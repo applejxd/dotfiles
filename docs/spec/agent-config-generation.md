@@ -1,8 +1,17 @@
 # pi の設定の生成と所有権
 
-pi の設定（`~/.pi/agent/`・`~/.cc-safety-net`・囲いの設定）を、このリポジトリがどう配り、何を利用者の持ち物として残すか。
-pi は公式の既定に、人気の拡張（pi の package）だけを入れた構成（stock）で使う。旧 custom プロファイルと、pi 以外の AI CLI（Claude Code・Codex・Copilot CLI・Gemini CLI・OpenCode）の設定生成は撤去した
-（[ADR-0037](../adr/0037-retire-custom-profile-and-other-harnesses.md)）。
+pi の設定（`~/.pi/agent/`・`~/.cc-safety-net`・囲い）の配布範囲、宣言と利用者設定の所有権、権限ポリシーの仕様。
+旧 custom プロファイルと他 AI CLI の設定生成は撤去済み（[ADR-0037](../adr/0037-retire-custom-profile-and-other-harnesses.md)）。
+
+## 目次
+
+| 領域 | 主な節 |
+| --- | --- |
+| 構成・生成規則 | [ファイル構成](#ファイル構成) / [コメントの書き分け](#コメントの書き分け) / [modify スクリプトの文字コード](#modify-スクリプトの文字コード) |
+| 設定の所有権 | [設定の置き場](#設定の置き場pi-の標準の形と機械ごとの上書き) / [配るもの](#配るもの) / [Windows](#windows) / [会社のモデルプロファイル切替](#会社の-pi-のモデルプロファイルを切り替える) |
+| 権限・安全ガード | [permission-system の設定](#permission-system-の設定) / [cc-safety-net の規則](#cc-safety-net-の規則) / [権限の方針の試験](#権限の方針の試験) / [データセット読取専用許可](#プロジェクト単位でデータセットを読み取り専用にする) |
+| MCP・拡張 | [MCP 設定](#mcp-設定) / [T3 Code の MCP ツールの権限](#t3-code-の-mcp-ツールの権限) / [追加 package](#追加の-4-つの-packagebackgroundplan-modegoalrewind) / [拡張の追加と削除](#拡張の追加と削除) / [自作拡張の置き場](#自作の拡張の置き場) / [Copilot Gemini 画像ガード](#copilot-gemini-の画像ガード) |
+| 体験・サブエージェント | [テーマ（iceberg）](#テーマiceberg) / [圧縮の設定](#圧縮の設定) / [プロンプトテンプレート](#プロンプトテンプレートfleetstepback) / [pi-subagents の設定](#pi-subagents-の設定) |
 
 ## ファイル構成
 
@@ -112,59 +121,47 @@ pi の設定は、1 か所にまとまっていない。これは pi の標準�
 
 ### permission-system の設定
 
-stock の確認画面は package `@gotgenes/pi-permission-system`。設定ファイルが無いと**全部のツール呼び出しを ask にする**ので、
-方針を `~/.pi/agent/extensions/pi-permission-system/config.json` へ配る。
+stock の確認画面は package `@gotgenes/pi-permission-system` を使用する。設定ファイルが無いと**全ツール呼び出しが ask になる**ため、`home/.chezmoitemplates/pi-permission-policy.json` を正本として `~/.pi/agent/extensions/pi-permission-system/config.json` へ配備する。
 
-- **消す範囲**: 撤去した自作の拡張のディレクトリだけを `.chezmoiremove` が消す。`.pi/agent/extensions` を丸ごと消さないので、`pi-permission-system/`・package 由来のもの・利用者が置いた拡張は残る。
-- **配り方**: `modify_config.json.py.tmpl`（`modify_pi_stock_settings.py.tmpl` と同じ流儀）。リポジトリが持つのは `permission`・`commandEffects`・`shellTools` の自分の項目だけで、`permission`・`commandEffects` は毎回その値で置き換える。`yoloMode`・`debugLog`・`permissionReviewLog`・`doublePressToConfirm`・`promptTimeoutMs` など実行時の値は**既存のファイルの値を保つ**（無ければ拡張の既定: `yoloMode: false` など）。壊れた JSON はそのまま返す。
-- **方針（元データは `home/.chezmoitemplates/pi-permission-policy.json`。2026-11-09 に「bash は ask が既定」から、YOLO を切る前提の「bash は allow が既定」へ変えた）**:
-  - **運用は YOLO を切る前提**。YOLO が入っていると下の ask が全部自動承認になり、強制 ask は意味を持たない（下の「YOLO mode」）。リポジトリは `yoloMode` を配らないので、機械ごとに `/permission-system` で OFF にする。
-  - **利用者の承認を、方針の根拠にしない（2026-11-11 の利用者の判断）**。承認は、内容を理解しないまま通ることがあり、防御としては数えない。ask は摩擦であって守る手段ではない。守るものは deny にする。許可を足すかどうかは、承認された件数ではなく、パスそのものの危険度で決める。プロジェクトの信頼（trust）も同じ種類の承認なので、プロジェクトの設定（`.pi/extensions/pi-permission-system/config.json`）で緩める許可は、利用者が自分のリポジトリにだけ置く。共通の方針（このファイル）には、全プロジェクトで要る公開のパスだけを置く。
-  - **ディレクトリを根にした再帰への備え（2026-11-11）**: `grep -r`・`find` の再帰は、ゲートに中が見えない。**秘密のディレクトリの deny は、ディレクトリ自体の規則も併せて置く**。pi の公開ディレクトリの許可は `/*` だけ。**受容した限界**: `extensions/<名前>` を根にした再帰は `logs` の ask をすり抜ける。 経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#再帰への備えの根拠)。
-  - 作業ツリーの中の `read`・`write`・`edit`・`grep`・`find`・`ls` は allow。作業ツリーの外（`external_directory`）は、**読み書きとも allow は `/tmp/*` だけ**、**読み取りだけ allow は下の許可リスト**、それ以外は ask。プロジェクトごとの事前許可（データセットの読み取りなど）は [プロジェクト単位でデータセットを読み取り専用にする](#プロジェクト単位でデータセットを読み取り専用にする)。
-    - **読み取りの許可リスト**（2026-11-10）: `~/.pi/agent/` の公開ディレクトリ（`npm/`・`agents/`・`skills/` など）・`~/.agents/skills/`・`/tmp` 自体・Orca の貼り付け画像は**読み取りだけ** allow。`extensions/*/logs`・認証情報・`sessions/` は ask。 経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#読み取りの許可リストの経緯)。
-    - **Orca の添付ファイル（`~/.orca/agent-session-attachments/*`）は、読み取りだけ allow**（2026-11-16）。書き込みは allow にしない。展開は `cat` で作業ツリーへ写してから行う。**受容した限界**: 添付の配下の symlink 経由で、リンク先の読み取りが通る。 経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#orca-の添付ファイル)。
-    - **T3 Code の添付ファイル（`~/.t3/userdata/attachments/*`）も、読み取りだけ allow**（2026-11-19。利用者の指示）。T3 は、利用者が添付した画像・ファイルを作業ツリーの外のこの場所に置き、パスを指示に添える。読むたびに確認が出ていたため。書き込みは allow にしない。`~/.t3/userdata/` のそのほか（状態の DB など）は ask のまま。**受容した限界**: Orca の添付と同じく、配下の symlink 経由で、リンク先の読み取りが通る。 経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#t3-code-の-mcp-ツールと添付ファイル)。
-    - **子エージェントの出力の読み取り（2026-11-11）**: `subagent-artifacts/` の `*_output.md` と `outputs/*` だけ allow（transcript・依頼文・セッションは ask）。 経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#子の出力の読み取り)。
-    - **`external_directory_read` の並び順と、`..` を含む綴り（2026-11-18）**: **allow、`..` を含む綴りの ask（`*/../*`・`*/..`）、deny・ask の順**に並べる（後勝ち。試験で固定）。代償: 原形に `..` が残る綴りは ask になる（正規化したパスで書く）。**受容した限界**: 許可した場所の中の symlink は、リンク先が「既定の ask」の場所なら通る。 経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#並び順と--を含む綴り)。
-    - **システム診断の読み取りの許可リスト（2026-11-11。OS の条件は付けない）**: `/var/log`・`/proc`・`/sys`・`/etc` の診断用のパスを、**ディレクトリではなく名前で**許可する。`btmp`・`auth.log`・`/proc/*/environ`・`/etc/shadow` など秘密が残りうるものは ask のまま。草案で、実在は未確認。 経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#システム診断の許可リスト)。
-    - **deny は、開発に支障が出ない範囲で最大限まで（2026-11-15 の利用者の指示）**。安全側に倒して広く deny にすると、その開発が実質できなくなり、手作業を利用者に回すことになって、エージェントを使う意味が無い。守りたい害（秘密の流出・囲いの外での実行）を特定し、その害を生む操作だけを deny にする。決めかねて ask に残す、または広く deny にするのは、どちらも避ける。手順は [dotfiles-conventions の「権限ポリシーを変えるとき」](../../.agents/skills/dotfiles-conventions/SKILL.md#権限ポリシーを変えるとき)。確認件数の集計には `friction-review` を使う。
-    - **systemd の unit（2026-11-15。決め直しを 3 回した）**: 読み取りは unit の種類の名前だけ allow。書き込みは `~/.config/systemd/user` が ask、`/etc/systemd/system` が deny。`enable`・`link` は ask、`--user` の `start` などは確認なし。**受容**: user unit に書くと任意のコードが動く。 経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#systemd-の-unit-の決め直し)。
-    - **`commandEffects`（パス引数の向きの宣言。2026-11-10）**: `git` の `log`・`status`・`diff`・`show` と `python3` を読み取りと宣言する（`--output`・`-c`・`-m` が付くと外す）。 経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#commandeffects)。
-    - **広く許可（`external_directory_read` の `*` を allow）にしない理由**: ① `path` の deny は 42 件（allow は 2 件）で、`.docker`・クラウドの認証などは `runner.toml` の `hide` と同じ集合として deny 済みだが、`.npmrc`・ブラウザのデータなど列挙にない場所は網羅していない。② 外部への送信は `curl` などを止めていない（bash の既定が allow）ので、読み取りと送信が連鎖しうる。③ 実測では、yolo を切った後の最初の 13 分間に出た確認 8 件が、すべて許可リストの範囲に収まった。広げる必要が実測で無い。
-    - **`~/.pi/agent` と `watchdog_diff` の deny（2026-11-14）**: 権限の設定そのもの（`~/.pi/agent` 自体・`pi-permissions.jsonc`）と `watchdog_diff` は deny。見直しの条件: 上流が `--no-textconv` を付け、path 無しでも path の deny が効くようになったとき。 経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#pi-agent-と-watchdog_diff-の-deny)。
-    - **広げたいとき**: 規則を 1 行足す（`~/src/*` など）か、確認画面の「このセッション中は許可」を使う。足したら、判定表に例を足して試験を回す。Windows の Temp を全体に広げるなら、`/mnt/c/Users/<名前>/AppData/Local/Temp/*` と `…/Temp` を足す（他のアプリの一時ファイルも読めるようになる）。
-  - `bash` の既定は **allow**。止めるものだけを、後ろに書いた規則で決める（後勝ち）。判定は 2 つの拡張の組み合わせで、役割を分ける: **deny と強制 ask はこの方針（`pi-permission-system`。tree-sitter で複合コマンドを分解し、1 コマンドずつ前方一致で照合する）**、**破壊的な操作（`git reset --hard`・`rm -rf` の危険な対象・`find -delete` など）の意味解析は `cc-safety-net`**（[規則](#cc-safety-net-の規則)）。
-    - **deny**: `sudo`・`git push`・スクリプトをシェルへ渡す形（`sh`・`bash`・`sh -s` など）、**秘密を取るコマンド**（`gh auth token`・`gh secret set|list`・`bw get|list|export`・`op read`・`op item get`・`vault read`・`vault kv get`・`chezmoi secret`）、環境変数の一覧（`printenv`・`env` の単独。`printenv <名前>` は許す）、**グローバルな環境変更**（`pip`・`pipx`・`uv tool install`・`npm -g`・`pnpm add -g`・`yarn global add`・`mise use -g`・`brew install`・`cargo`・`go`・`gem` の `install`）。プロジェクト内の変更（`uv add`・`uv pip install`・`npm install <pkg>`・`mise use <tool>`）は止めない。既知の限界: `npm install foo -g` のようにフラグが後ろにある形は前方一致で拾えない。`path` の deny はファイルの読み書きを止めるだけで、コマンド経由の取得は止めないので別に置く。**`rm -rf` の一律 deny は置かない**: 過去のコマンドの 2.0% を誤って止めていた。`cc-safety-net` が対象（作業ツリーの外・home・root・`.git`）で判定する。 経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#グローバルな環境変更の-deny)。
-    - **`git flow … publish` は deny**（2026-11-18）: feature 枝のリモートへの push になるため。`git flow`・`git -C * flow`・`git-flow` の 3 つの前置きごとに、`<前置き> publish *` と `<前置き> * publish *` の 6 規則（末尾の `*` は、直前の空白ごと省略できるので、引数なしの形も当たる）。**bash の規則の末尾に置く**（後勝ち。前にある `git flow * finish*`・`git -C * config*` の ask が、枝名に `finish`・`config` を含む publish の deny を上書きしてしまうため。独立した監査で見つかった）。種別（`feature`・`release` など）は列挙しない（`-v` などの前置きや独自の種別も止める）。**受容した誤検知**: 引数のどこかに語として `publish` を含む `git flow` も deny になる（枝名が `publish` そのものの `start`・`update`・`finish`、`-m`・`-M` のメッセージの語など。`*` は引用符をまたぐため、引数の中身までは区別できない。枝名やメッセージの語を変える。理由文にも書いてある）。**受容した限界**: `git -c <鍵>=<値> flow …` の前置きは規則に当たらない。`env`・`bash -c` などのラッパーの後ろは、ラッパーの床の確認（YOLO を切っているとき ask）になる。
-    - **`nohup`（2026-11-17。利用者の指示）**: `nohup *` を理由つきの deny にした（長い処理は `bg_run` へ誘導する。YOLO でも効く）。**受容した限界**: 別のラッパーの後ろ・`bash -c` の中・末尾の `&` だけの常駐は止めない。囲い（pib）の中では、バックグラウンドのジョブはコマンドの終了で消える。 経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#nohup-の-deny-の実測)。
-    - **強制 ask**（YOLO を切ると、毎回確認が出る）: ① 外部への投稿・変更（`gh` の `pr`・`issue`・`workflow`・`variable`・`gist` の変更系、`gh repo fork|rename|archive|unarchive`、`chezmoi apply|update`）、② 公開・配布・統合（`git flow integrate`・`git flow feature|release|hotfix|bugfix|support finish` = `develop`・`main` へのマージ（2026-11-11。`-C` 付き・`git-flow` 形も。feature 同士のマージと `develop` から feature への取り込みは allow）・`gh pr merge`・`gh release create|edit|delete|upload`・`gh repo create|edit|delete`・`gh gist create`・各種 `publish`・`twine upload`・`gem push`・`docker push`）、③ 履歴・設定の改変（`git rebase|filter-branch|update-ref -d|reflog expire|worktree remove|remote add|remote set-url`。`git config` はここに無い（下の「`git config`」。2026-11-15 に deny へ移した）。`git worktree remove` は、パスが `.tmp/worktrees/` の下で、`--force`・`-f`・`..` を含まないときだけ allow（git 自身が、未コミットの変更がある worktree の削除を断る）。実際の分類の順序は「最後に当たった規則が勝つ」ので、allow の例外は ask の後ろに置く）、④ 外部送信・永続化（`scp`・`sftp`・`ssh`・`rsync`・`socat`・`ncat`・`nc`・`telnet`・`aws s3 cp|sync`・`gsutil cp`・`az storage blob upload`・`crontab`・`at`・`batch`・`systemctl` の変更系・`systemd-run`・`fdisk`・`parted`）。 経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#git-worktree-remove)。
-    - **`git config`（2026-11-15。利用者の指示）**: 書き込みは **deny**、名乗りの鍵（`user.name`・`user.email`）だけ ask、読み取り（`--get`・`--list` など）は allow、否定オプション（`--no-*`）は deny。`-C` 付きは ask。**受容した限界**: `git -c`・`GIT_CONFIG_COUNT` などの前置きは規則に当たらない。値に `user.name`・`user.email` を含む別の鍵の書き込みは、deny でなく名乗りの ask に当たる（人が全文を見て判断する）。 経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#git-config-の-deny-の根拠)。
-    - **サブコマンドの前に付くオプションを読み飛ばすため、規則を広げてある**: `gh` と `chezmoi` は `gh *pr create*`・`chezmoi *apply*` の形（`gh -R o/r pr create`・`chezmoi --force apply` を拾う）。`git` は `git -C <dir> <サブコマンド>` の形を別に足す（過去のコマンドの 3.4% が `git -C` を使う）。広げた分は、余分に ask が出ることはあっても、見逃しは減る。`git` の ask に `git *rebase*` のような広い形を使わないのは、コミットメッセージや `--grep` の語まで拾うため（試験で確認する）。
-    - **`gh api` の書き込み**は、撤去したフルガードの `check_gh_api_mutation`（意味解析）を再現できないので、`-X`・`--method`・`-f`・`-F`・`--field`・`--raw-field`・`--input` を含む形を ask にする近似にした（GraphQL の読み取り `-f query=…` も ask になる）。`gh *api *…` の形で、前置きオプション付き（`gh -R o/r api … --method POST`）も ask（2026-11-18）。
-    - **受容するもの**: 変数経由・インラインコードでの迂回は検出しない（ガードは意図的な迂回を保証しない）。 経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#bash-の規則の出典)。
-  - `path`（全ツール・bash 共通）の deny: `.env`・`*.env.*`（`*.env.example` は allow）・`~/.ssh`・`~/.aws`・`~/.gnupg`・`~/.netrc`・`~/.config/gh`・`~/.config/agents/websearch-keys.json`（検索の鍵ファイル。Bitwarden から同期される）・`~/.config/sops/age`（age 秘密鍵）・`~/.config/Bitwarden CLI`（`bw` のデータ）・`~/.zsh_history`・`~/.bash_history`（直接打った秘密が残りうる。2026-11-22）・秘密鍵（`*.pem`・`*.key`・`id_rsa*` など）。**pi 自身の認証情報・設定（`~/.pi/agent/` の認証・信頼・モデル設定・MCP の設定、`ayu/` = pi-rewind のスナップショット）も deny**（2026-11-10）。利用者はいつも拒否するものなので、ask にせず deny にして確認で待たせない（理由をモデルへ返す）。`sessions/`・`extensions/*/logs` は、振り返りの分析で読むことがあるので ask のまま。ディレクトリ自体の deny も併せて置く（上の「再帰への備え」）。
-  - **`path` の deny は、pib の囲いの `hide`（`runner.toml`）と同じ集合に保つ**（2026-11-12）。食い違いは `test_pi_sandbox_runner` が検出する。 経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#path-の-deny-と-hide)。
-  - **`path_write`（書き込みだけの deny。読み取りは許す）**: ファイルの道具は囲いの外で動き、これらは次のコマンド・次の起動から効く（囲いが外れる・方針が緩む・拡張やランチャーのコードが実行される）ため、次を拒否する。
-    - **`~/.pi/agent/` の、pi が読み込む・実行するもの**（`settings.json`・`AGENTS.md`・`extensions/`・`agents/`・`bin/`・`tmp/` など）を 1 つずつ deny にする（`sessions/` は除く。許可リスト型にしない）。**chezmoi が `~/.pi/agent` へ配るものは、すべて deny に入っていることを試験で固定する**。 経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#pi-agent-の-deny-の置き方)。
-    - **`~/.config/pi-sandbox/`**（囲いの設定。runner はコマンドごとに読む）。
-    - **囲いの中で読み取り専用に見せるもの（`runner.toml` の `visible.read`）**: `~/.local/bin/`・mise・uv など。**一致は `test_pi_sandbox_runner` が固定する**。 経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#囲いの読み取り専用の一覧)。
-    - 変えるのは利用者（chezmoi・mise・uv）。シェルの起動ファイル（`~/.bashrc` など）はまだ対象にしていない（[限界](sandbox/pi-sandbox-runner.md#保証しないこと限界)）。
-    - **この保護は既定の場所に固定**: `pib` は、設定の場所の環境変数が既定と違うと、制御ファイルがリンクで外を指していると、起動しない。 経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#囲いの保護の固定)。
-  - **全 deny に理由をつける**（2026-11-11）: `deny` の値は `{ "action": "deny", "reason": "…" }` と書ける。理由は、拒否の文に付いてエージェントへ届く（「なぜ拒否され、代わりに何をすべきか」を読める）。すべての deny に理由がある（件数は書かない。試験 `test_every_deny_rule_carries_a_reason` が全件を検査する）。
-    **ask には、理由を付ける仕組みが無い**（拡張の docs: 理由は deny の値にだけ書ける）。確認の画面には、コマンドとパスだけが出る。そのため、「子が絶対にやってはいけない」操作は、理由つきの deny にする（無人の確認は 5 分で拒否され、止まる）。人が在席して承認したい操作（`gh` の変更系・`git rebase` など）だけを、ask に残す。
-  - `mcp` は ask（検索の `websearch`・`agentcore-websearch`・`webfetch` と、T3 Code の読み取り・PR/Issue/リンク参照・表示・閲覧・描画・整理・監視・新規スレッド起動・子の起動などの 52 本だけ allow。上の「MCP 設定」と [T3 Code の MCP ツールの権限](#t3-code-の-mcp-ツールの権限)）、`skill` は allow。入れる拡張の自分のツール（`todo`・`ask_user_question`・`subagent`・`subagents_enable`・`bg_wait`）は毎回の確認を出さないよう allow。**`tool_search`（pi 組み込み）も allow**（2026-11-23。利用者の指示）。宣言されていないツール（MCP の `deferred`・`codemode` など）を探して、次の呼び出しに宣言するだけで、実行はしない。宣言されたツールの呼び出しは、そのツールごとの規則（`mcp` は ask など）で判定されるので、allow にしても**呼び出しの権限は広がらない**。**受容した点**: 検索は権限の規則を参照せず、登録済みの `deferred`・`codemode` のツールを列挙し、一致したものの名前と説明の先頭行を、ツール結果の本文としてモデルへ返す（pi 1.5.2 `dist/extensions/tool-search/tool.js` の `searchAndLoad`。確かめ済み）。つまり、**呼び出しが deny のツールでも、`deferred`・`codemode` なら、説明（外部の内容。MCP サーバ由来）が確認なしにモデルへ届き、宣言もされ得る**（呼び出しは各ツールの規則で止まる）。この機が配る MCP の既定は `direct` だが、利用者が足したサーバや T3 Code のツール（91 本）は `deferred` になりうる。上のどれにも当たらないツール（`*`）は ask。**pi 組み込みの MCP が足す資源のツール**（2026-11-24。利用者の承認）は、`list_mcp_resources`・`list_mcp_resource_templates` だけ allow（読み取り専用。資源の名前・URI・説明を返し、本文は読まない）。`read_mcp_resource`（本文を読む）と `codemode`（スクリプトを走らせる）は ask のまま（判定表で固定）。**受容した点**: (1) `server` を省くと、資源を持つ全サーバ（有効かつ `hidden` でないもの）へ一覧を要求する（資源は `resources/list`、テンプレートは `resources/templates/list`）。指定すると、そのサーバの 1 ページだけを取る。`mcp` 面のサーバ単位の ask を通らない。(2) `cursor` は、そのサーバが出した値かを照合せず、モデルが指定した文字列が（前後の空白を除いて）そのまま対象サーバへ渡る（対象は構成済みのサーバに限られ、接続先は変わらない）。(3) 結果（資源の名前・URI・説明）はサーバ由来の信頼できない内容で、`readOnlyHint` はその信頼性を保証しない（プロンプトインジェクションの入力になりうる）。ファイル系のサーバが `file://` の URI を出すと、`path` の deny の対象のパスや存在が、本文を読まずにモデルへ届きうる（本文は `read_mcp_resource` の ask で止まる）。利用者が足した第三者サーバでも同じ。分類の根拠・出典は [research](../research/agents/permission-policy-rationale-2026-11.md#pi-組み込みの-mcp-が足すツールの分類2026-11-24)。
-  - **`subagent_launch` は allow**（2026-11-09。当面の運用）。workflow の子の起動ごとの確認を出さないため。`gate`・`acceptance.verify` のシェルはこの時点で検査されないので、運用では使わない。 経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#subagent_launch)。
-  - 子と親の連絡用のツール（`contact_supervisor`・`intercom`・`structured_output`・`subagent_command`）も allow。YOLO を切ると、規則の無いツールは `*` の ask になり、子が進捗を連絡するたびに確認が出るため。
-  - 追加の 4 つの package のツール（下の「追加の 4 つの package」）: `bg_status`・`bg_kill`・`plan_mode_question`・`plan_mode_complete`・`goal_complete`・`goal_blocked`・`goal_wait` も allow（状態を記録するだけ、または読み取りのツール）。`bg_run` は allow にしない（`shellTools` で bash と同じ判定に通す）。
-- **`shellTools`（マージ）**: `pi-permission-policy.json` の `shellTools`（`bg_run` の `commandArgument: command`・`workdirArgument: cwd`）を、既存の `shellTools` にマージする。リポジトリが持つキーだけをこの値にし、利用者が足した他のキーは保つ（`permission`・`commandEffects` は従来どおり置き換え）。
-- **YOLO mode**: 拡張の `/permission-system` で ON / OFF できる。ON は ask を自動で承認するだけで、**明示の deny は YOLO でも効く**（上の deny・`path` の deny は残る）。**強制 ask は表現できない**（YOLO が全部 allow に戻す。`cc-safety-net` も ask にはできない）ので、強制 ask を使うなら YOLO を切る。切り替えた `yoloMode` は `chezmoi apply` で戻らない（上の「実行時の値は保つ」）。
-  - **`/sandbox`（ローカルの拡張）は、囲いに合わせて YOLO も切り替える**（囲いあり = ON、囲いなし = OFF。[ADR-0040](../adr/0040-pi-sandbox-session-toggle.md)。仕様は [実行中の切り替え](sandbox/pi-sandbox-runner.md#実行中の切り替え)）。囲いの外の強制 ask は YOLO で働かなくなる。 経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#sandbox-と-yolo-の連動)。
-  - **YOLO を切ると、規則に無くても ask になるもの**（拡張の `docs/configuration.md` の「Fail-closed behavior」）: `bash -c`・`eval`（中身を再解析しない）、`sudo`・`env`・`xargs`・`nohup`・`parallel`・`watch`・`flock`・`find -exec` など別のコマンドを実行する前置き（このうち `sudo`・`nohup` は、それぞれ先頭に置いた形が明示の deny に当たる。床はそれ以外の形に残る）（`time`・`timeout`・`nice`・`stdbuf`・`setsid` は中のコマンドで判定）、パースできないコマンド（例: heredoc と `2>&1` とパイプを同時に使う形）。YOLO が入っているときは、これらも自動承認されていた。確認画面の「このセッション中は許可」で、同じパターンは再質問されない。
-- **確認で待たせない方針（2026-11-10）**: 確認（ask）が利用者待ちで自律稼働を止めるのを避ける。① **誰も答えない確認は 5 分で拒否して先へ進む**（`promptTimeoutMs: 300000`。初期値だけで、変えた値は apply で戻らない）。② **いつも拒否するものは ask にせず deny にする**（上の `path`）。③ 許可リストで、確認を出さない読み取りを増やす（上の `external_directory`）。④ エージェントの振る舞い（指示に追記）: 確認が出る操作を避ける（`cd` を絶対パスで書くのは上流の不具合の[一時対処](temporary-workarounds.md#pi-permission-system-の-cd-先の誤判定)）。拒否・誰も答えなかった操作は繰り返さず、他の作業を続けて、最後に「承認待ち」として一覧で報告する。 経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#確認で待たせない方針)。
-- **承認待ちの通知（BEL）**: 確認ダイアログが開くとき、端末の BEL を鳴らす（`promptNotifications: ["bell"]`。初期値だけで、変えた値は apply で戻らない）。Zed の Terminal Threads や Orca が、フォーカス外の端末の BEL を通知にする。`ask_user_question`（rpiv-ask-user-question）も、質問を待つときに BEL を 1 回鳴らす（拡張の仕様）。**完了時の BEL は、評価した package（pi-notify 系）に無い**。
-- **方針の変え方**: `pi-permission-policy.json` を編集して `chezmoi apply`（書式は拡張の docs の configuration.md。後に書いた規則が勝つので、全許可の `*` は先頭、例外は後ろに置く）。**変えたら、判定表（`test/agents/pi_stock/permission_cases.json`）に例を足して試験を回す**（[権限の方針の試験](#権限の方針の試験)）。`~/.pi/agent/extensions/pi-permission-system/config.json` を手で書き換えた `permission` は、次の apply でリポジトリの値へ戻る。
-- bash のパターンは 1 コマンドずつ照合される（`curl … | sh` のような連結は書けない）。パイプ先の `sh`・`bash` を deny して防ぐ。
+#### 配布と所有権（`modify_config.json.py.tmpl`）
+
+| 項目 | 扱い |
+| --- | --- |
+| `permission`・`commandEffects` | リポジトリ定義で毎回置き換える |
+| `shellTools` | リポジトリ管理キー（`bg_run`）のみマージし、利用者追加キーは保持する |
+| `yoloMode`・`debugLog`・`permissionReviewLog`・`doublePressToConfirm`・`promptTimeoutMs` | 既存ファイルの値を保持する（無ければ拡張の既定値） |
+| 壊れた JSON / `.pi/agent/extensions` の他ファイル | 壊れた JSON は無変更で返す。撤去済み自作拡張のみ `.chezmoiremove` で消す |
+
+#### 基本原則
+
+- **運用は YOLO OFF 前提**: YOLO ON では ask が全自動承認され強制 ask が効かない（deny だけは効く）。機械ごとに `/permission-system` で切り替える（`chezmoi apply` では戻らない）。`/sandbox` は囲い ON/OFF と YOLO を連動させる（[ADR-0040](../adr/0040-pi-sandbox-session-toggle.md)・[実行中の切り替え](sandbox/pi-sandbox-runner.md#実行中の切り替え)）。
+- **承認は防御に数えない**: ask は摩擦であって防御ではない。守る対象（秘密の流出・囲い外での破壊）は理由付き deny にする。許可の追加は承認件数ではなくパスの危険度で決める（2026-11-11）。
+- **全 deny に理由を付ける**: deny のみ理由文をエージェントへ返せる（ask は理由不可）。全件に理由があることは `test_every_deny_rule_carries_a_reason` で検査する。
+- **deny は開発に支障が出ない範囲で最大限まで**: 広すぎる deny は作業を止めて手作業を増やすため、害を生む操作だけを特定して deny にする（2026-11-15。変更手順は [dotfiles-conventions](../../.agents/skills/dotfiles-conventions/SKILL.md#権限ポリシーを変えるとき)）。
+- **再帰探索への備え**: `grep -r`・`find` の再帰は中が見えないため、秘密ディレクトリの deny はディレクトリ自体も併記し、pi 公開領域の許可は `/*` に絞る（[根拠](../research/agents/permission-policy-rationale-2026-11.md#再帰への備えの根拠)）。
+
+#### 面（surface）別のルール一覧
+
+| 面 | 既定 | allow | ask（強制含む） | deny |
+| --- | --- | --- | --- | --- |
+| 作業ツリー内 (`read/write/edit/grep/find/ls`) | `allow` | 作業ツリー配下 | — | `path` / `path_write` の対象 |
+| `external_directory`（読み書き） | `ask` | `/tmp/*` のみ | その他すべて | `path` / `path_write` の対象 |
+| `external_directory_read`（読取のみ） | `ask` | `~/.pi/agent/` 公開領域・`~/.agents/skills/`・`/tmp`・Orca/T3 添付・`subagent-artifacts/*_output.md`・`outputs/*`・システム診断ファイル名指定 | `*/../*`・`*/..`・`sessions/`・`extensions/*/logs`・認証/秘密系 | `path` の対象（秘密領域） |
+| `bash`（後勝ち・tree-sitter 分解） | `allow` | 一般開発コマンド・読み取り系 `git config`・`.tmp/worktrees/` 下の安全な `git worktree remove` | 外部変更（`gh` 変更系・`gh api` 書込近似・`chezmoi apply\|update`）・統合/配布（`git flow * finish\|integrate`・`publish`・`docker push`）・履歴改変（`git rebase` 等）・外部転送/永続化（`ssh`/`scp`/`rsync`/`systemctl` 変更系）・`git config` 名乗り鍵と `-C` 付き・ラッパーの床（`bash -c`/`eval`/`env`/`xargs` 等） | `sudo`・`git push`・`git flow … publish`・`nohup *`・パイプ先 `sh`/`bash`・秘密取得コマンド（`gh auth token` / `bw get\|list\|export` / `chezmoi secret` 等）・単独 `env`/`printenv`・グローバル導入（`pip`/`npm -g`/`brew install` 等）・`git config` 書き込み/否定オプション |
+| `path`（全ツール共通の読取・書込禁止） | — | `*.env.example` | `sessions/`・`extensions/*/logs` | `.env`・`*.env.*`・`~/.ssh`・`~/.aws`・`~/.gnupg`・`~/.netrc`・`~/.config/{gh,sops/age,Bitwarden CLI,dotfiles-ai}`・`websearch-keys.json`・シェル履歴・秘密鍵（`*.pem`/`*.key`）・`~/.pi/agent` 認証/信頼/設定/`ayu/`（`runner.toml` の `hide` と同期） |
+| `path_write`（書込のみ禁止） | — | — | — | `~/.pi/agent/` 配下の実行・設定ファイル（`settings.json`/`AGENTS.md`/`extensions/`/`local-packages/` 等）・`~/.config/pi-sandbox/`・`runner.toml` の `visible.read`（`~/.local/bin/` 等） |
+| `mcp` / 拡張ツール（トップレベル規則含む） | `ask` | `websearch`・`agentcore-websearch`・`webfetch`・T3 Code MCP 52 本（[詳細](#t3-code-の-mcp-ツールの権限)）・`skill`・`tool_search`・`list_mcp_resource*`・拡張管理ツール（`todo`/`ask_user_question`/`subagent*`/`bg_wait`/`bg_status`/`bg_kill`/`plan_mode_*`/`goal_*`/`contact_supervisor`/`intercom`） | 上記以外の MCP・`read_mcp_resource`・`codemode`・`bg_run`（`shellTools` で `bash` 判定へ回す） | `watchdog_diff`（トップレベルツール規則。上流が `--no-textconv` 対応で見直し） |
+
+#### 運用上の要点と既知の制約
+
+- **確認で待たせない方針**: 応答のない確認は 5 分で自動拒否（`promptTimeoutMs: 300000`）して自律稼働の停止を防ぐ。確認ダイアログや `ask_user_question` 開示時は端末の BEL（`promptNotifications: ["bell"]`）を鳴らす。`cd` を絶対パスで書くのは上流不具合の[一時対処](temporary-workarounds.md#pi-permission-system-の-cd-先の誤判定)（[根拠](../research/agents/permission-policy-rationale-2026-11.md#確認で待たせない方針)）。
+- **並び順と後勝ち**: `external_directory_read` は `allow` → `..` を含む綴りの `ask` → `deny/ask` の順、`git flow … publish` の `deny` は `bash` 規則末尾、`git worktree remove` の `.tmp/worktrees/` 例外は `ask` の後ろに置く。
+- **`commandEffects` と広めの照合**: `git log|status|diff|show` と `python3`（`-c`/`-m`/`--output` なし）は読取扱い。`gh *pr create*`・`chezmoi *apply*`・`git -C` は前置きオプションを読み飛ばすため広めに照合する。
+- **`tool_search` / `list_mcp_resources` の受容点**:
+  - `tool_search`（`searchAndLoad`）は権限規則を参照しないため、呼び出しが `deny` の `deferred` / `codemode` ツールでも説明文が確認なしにモデルへ届き宣言され得る（呼び出し自体は各ツール規則で止まる）。
+  - `list_mcp_resources` / `list_mcp_resource_templates` は、(1) `server` 省略で全対象サーバへ一覧要求（`mcp` 面 ask を通らない）、(2) `cursor` はモデル入力を未照合で渡す、(3) 返る資源名・URI・説明は信頼できない外部入力であり `file://` URI 経由で `path` deny 対象の存在が本文なしで漏れ得る（[根拠](../research/agents/permission-policy-rationale-2026-11.md#pi-組み込みの-mcp-が足すツールの分類2026-11-24)）。
+- **未網羅・受容した限界**: `external_directory_read` を `*` にしないのは `.npmrc` 等が未列挙かつ `curl` 送信を止めないため。許可領域内 symlink や変数経由・インラインコード・`git -c` 前置き・`npm install foo -g` などの迂回は完全検出しない（詳細は [権限根拠記録](../research/agents/permission-policy-rationale-2026-11.md)）。
+- **方針変更の手順**: `pi-permission-policy.json` を編集し、`test/agents/pi_stock/permission_cases.json` に判定例を追加して試験を通したうえで適用する（[権限の方針の試験](#権限の方針の試験)）。`~/.pi/agent/extensions/pi-permission-system/config.json` を直接書き換えても次回 `apply` で戻る。
 
 ### cc-safety-net の規則
 
@@ -219,48 +216,42 @@ package `cc-safety-net` は、破壊的なコマンド（`git reset --hard`・`r
 
 ### T3 Code の MCP ツールの権限
 
-2026-11-19（2026-11-21 に allow を 21 本から 39 本へ、2026-11-28 に T3 のツール拡充に合わせて 91 本中 allow 52 本・ask 39 本へ整理）。T3 Code の中で pi を動かすと、T3 が MCP のツール（91 本。pi では `mcp__t3-code__<名前>`）を足す。`mcp.json` に無いサーバなので、権限の判定は名前を最初の `__` で分け、`t3-code_<名前>`・`t3-code:<名前>`・`t3-code`・`<名前>`・完全名・`mcp_call` と、面全体の `mcp` の 7 つを照合する（拡張 42.0.0 の `createPiMcpToolTargets` と `normalizeMcpTargets`）。既定は ask（`"*": "ask"`）。
+T3 Code 内で pi を起動すると、T3 の MCP ツール（91 本、`mcp__t3-code__<名前>`）が追加される。既定は `ask`（`"*": "ask"`）で、サーバ単位の `t3-code` allow は置かず**ツール名ごとに個別許可**（`t3-code:<名前>`）する（名前単位のため引数の中身は区別しない）。
 
-- **ツールごとに allow する**（`t3-code:<名前>`）。サーバ単位の `t3-code` の allow は、全ツールと将来の追加分まで通すので置かない（試験で固定）。名前単位の規則なので、**引数（対象のスレッド・URL・パス）は区別できない**。
-- **allow は 52 本**。基準は、読み取り・PR/Issue/リンク参照・表示・ブラウザの閲覧・HTML の描画・元に戻せる整理・PR/背景監視・新規スレッド起動・自分の子の起動と取消（承認された件数は根拠にしない）。**外への送信は防がない**（下の「プロンプトインジェクションによる外部送信」。利用者がリスクを受容した）。
-  - 読み取り・PR/Issue/リンク参照 25: `orchestrator_capabilities`・`task_status`・`t3_thread_list`・`t3_thread_search`・`t3_thread_read`・`t3_thread_wait`・`t3_worktree_list`・`t3_worktree_status`・`list_thread_pull_requests`・`read_pull_request_guide`・`t3_project_list`・`t3_project_read`・`t3_environment_read`・`t3_environment_links`・`list_scheduled_tasks`・`t3_preview_list`・`preview_status`・`t3_theme_read`・`device_list`・`pull_request_read`・`pull_request_list`・`ci_logs`・`list_issues`・`read_issue`・`list_thread_issues`
-  - 表示だけ 1: `send_to_user`
-  - ブラウザの付随操作 2: `preview_wait_for`（待つだけ）・`t3_preview_close`（このスレッドが持つタブを閉じるだけ）
-  - **ブラウザの閲覧 7**（2026-11-21。利用者の指示は「ブラウザ操作は閲覧系は allow で、操作系は ask」という分類。どのツールを閲覧系に入れるかは実装者の判断で、`preview_resize`・`preview_set_appearance` を含めた）。性質で 3 つに分けて、記録する:
-    - 閲覧: `preview_open`・`preview_navigate`（任意の URL を開く。開いた時点で、ページのスクリプトが動く）。`preview_open` の `profileId` の既定は利用者のプロファイルで、現在のタブを再利用できる。ログイン済みのページを読めるか、サーバ側のブラウザにログイン情報があるかは**未確認**（利用者は、これを受容して allow にした）。
-    - 取得・保存: `preview_snapshot`（ページの状態・要素を返す。利用者が操作中のタブにも使える。画像を保存できる）・`preview_recording_start`・`preview_recording_stop`（録画のファイルへの、ローカルのパスを返す。最大 50 MiB）。
-    - 表示状態の変更: `preview_resize`・`preview_set_appearance`。2026-11-19 に reviewer の指摘で ask に戻したが、実装者の判断で閲覧系に含めて戻した（利用者の個別の指定ではない）。開いたページのスクリプトを `resize`・`matchMedia` で動かし、通信につながりうるリスクは残る。
-    - 操作系 3（`preview_act`・`preview_evaluate`・`preview_dialog`）は ask。
-  - **HTML の描画 2**（同。利用者の指示は「描画のみでフォーム送信などを想定してないものであれば allow」。**この条件は強制されない**）: `html_preview`・`html_render`。モデルが書いた HTML は、外部へ要求を送れる（下の「T3 のソースで確かめたこと」と、「プロンプトインジェクションによる外部送信」）。ローカルの画像・`.html` の読み取りの範囲も、下に記録した。
-  - **元に戻せる整理・監視 11**（2026-11-21・2026-11-28 更新。利用者の指示）: `t3_thread_update`・`t3_thread_organize`・`link_pull_request`・`link_pull_requests`・`unlink_pull_request`・`unlink_pull_requests`・`watch_pull_request`・`unwatch_pull_request`・`link_issue`・`unlink_issue`・`t3_background_wait`。`threadId` を指定すれば、**ほかのスレッドにも効く**（`t3_thread_organize` の `archive`・`settle` など）。`watch_pull_request` はツール定義上チェック・レビュー完了で自動起床させる監視設定のみで PR マージ等の外部変更は行わず、`unwatch_pull_request` で解除できる（T3 ソース未確認・利用者受容）。`link_issue` / `unlink_issue` はスレッドとの紐づけのみで Issue 本体は変えない。`t3_background_wait` は進行中作業の完了待ち状態を示すだけ。**戻せないもの**: `t3_thread_update` の改名は元のタイトルが失われる（事前に読めるので手で戻せる）。`link_pull_request` は PR のマージでスレッドを settle する副作用がある。
-  - **新規スレッド起動・自分の子の起動と取消 4**（2026-11-21・2026-11-28 更新。利用者の指示）:
-    - `t3_thread_launch`・`create_threads`: 新しいトップレベルスレッドを作成する（2026-11-28 にモバイルからの確認タイムアウト解消のため利用者承認で allow 化）。ツール定義上は既存スレッドの履歴や走行中ターンには触れず、起動先の権限モードは呼び手より広くならない（T3 ソース未確認・利用者受容）。**受容した点**: 新規スレッドの初回実行で API トークン消費が起き、また `workspaceStrategy` 省略時はプロジェクトルートに紐づく（誤起動しても既存スレッドを止めず、不要ならアーカイブ/削除で片付けられる）。
-    - `delegate_task`: 子を起動する。**別プロバイダのモデルも指定でき**、親が組み立てた `task` の文字列が、選んだプロバイダへ渡る（親の履歴は自動では継がない。「秘密を書かない」は指示で、検査ではない）。子の実行モードは、親より広くできない（`resolveRuntimeMode`。`runtime_mode_escalation_denied`。既定は親のモードを継ぐ。継いだモードを委譲先が提供しなければ、提供する最も広いモードに下がる。明示したモードは、提供しなければ拒否される。このスレッドは `full-access`）。狭いモードは、人の承認で止まるだけで、読み取り専用ではない。子が pi の方針・`pib` の囲いを継ぐかは、**未確認**（継ぐものとして扱わない）。
-    - `task_cancel`: **呼び手のスレッドが起動したタスクだけ**止められる（T3 のソース: `readTask` が `candidate.threadId === scope.thread.threadId` と `origin === "app_owned"` で絞り、無ければ `task_not_found`）。止める範囲は、そのタスクの子と、その下のすべてのタスク（子スレッドの後の実行・待ち行列・孫の委譲・PR の監視を含む）。停止の前に、子とその下のスレッドの実行モード・対話モードが、親より広くないかを検査する（`assertStoppable`）。
-  - **確実とは言い切れないが、リスクを受容して allow にした例外 3 本**（2026-11-19。実装者の判断）:
-    `t3_thread_read` は、子の最終結果を読むと「配信済み」になる（`task_status` も同じ）。任意のスレッドを読めるので、ほかのスレッドの子の結果を読んだとき、その親の完了の通知に影響するかが未確認。毎回使う読み取りで、ask にすると allow を足した意味が薄れるため残した。害は、通知が先に「配信済み」になる程度と見たが、裏付けは無い。最初の監査の reviewer は ask を勧めた。`t3_environment_read` は、返却項目と秘匿化が未確認（「identity と preferences の読み取り」という定義だけが根拠）。`send_to_user` は、Markdown が外部画像を取得するかが未確認（通常の返信と同じ表示の経路なら、新しい経路ではない）。いずれも、T3 側の改修後に確かめ、危ういと分かれば ask に戻す。
-- **ask は 39 本**:
-  - **既存スレッドへの送信・停止・変更 7**: `t3_thread_send`・`t3_thread_send_attachments`・`t3_thread_interrupt`・`t3_workflow_stop`・`t3_thread_transfer`・`t3_thread_configure`・`t3_queue`。**ほかのスレッドに触れる**（走行中のターンの中断・再開、待ち行列のメッセージの編集・取消、文脈への書き込み、モデルやプロバイダの変更）。名前単位の許可は対象のスレッドを区別できず、呼び手が `full-access` だと「呼び手より広い権限の相手へは送れない」歯止めも効かないため ask を維持する。
-  - **GitHub 書き込み系（PR / Issue / CI 再実行） 9**: `pull_request_create`・`pull_request_update`・`pull_request_respond`・`pull_request_review`・`pull_request_merge`・`ci_rerun`・`create_issue`・`comment_on_issue`・`set_issue_state`。外部リポジトリへ書き込む操作のため、`gh` の書き込み系と同じく ask を維持する（このリポジトリの `develop` PR は専用入口 `scripts/ai_pr.py` 経由で行う）。
-  - **スケジュール 3**（`schedule_task`・`delete_scheduled_task`・`run_scheduled_task_now`）、**設定・プロジェクト・環境リンクの変更 9**（`t3_project_create`・`t3_project_update`・`t3_project_delete`・`t3_project_clone`・`t3_environment_preferences_update`・`t3_theme_set`・`t3_environment_link`・`t3_environment_unlink`・`t3_worktree_handoff`）。`t3_environment_preferences_update` は全スレッドに効く常設の指示を書き換えられ、`t3_environment_link` / `unlink` は別マシン接続を変えるため ask を維持する。
-  - **ブラウザの操作系 3**（利用者の指示）: `preview_act`（クリック・入力・アップロードなど）・`preview_evaluate`（ページでスクリプトを実行）・`preview_dialog`（ダイアログの承認・却下）。
-  - **その他 8**（別途検討）: `request_secret`・`t3_pending_request`・`write_pull_request_guides`・`t3_attachment_prepare_upload`・`t3_attachment_discard`・`device_open`・`device_close`・`device_screenshot`。
-- **T3 のソースで確かめたこと**（2026-11-21。利用者の fork の `apps/server`・`apps/web`。T3 の改修は入れていない前提で読んだ。読んだ範囲の記録で、全体の保証ではない）:
-  - **`html_render`** は、利用者のローカルのブラウザの iframe で描く（`BrowserDocumentFrame.tsx` の `HtmlRenderDocument`。`sandbox="allow-scripts allow-forms"`。`allow-same-origin` が無いので、ページは opaque origin になり、T3 の画面の cookie・保存領域へ直接は触れない）。ページは T3 のサーバが `Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups allow-downloads` で配る（`http.ts`）。**`connect-src`・`img-src`・`form-action` の制限は無い**。外部の描画サービスへは委託しないが、描画の実行時に、ページが外部へ要求を送れる。
-  - **`html_preview`** は、T3 のホストの headless Chrome で描く（`htmlRender/headlessChrome.ts`）。要求は `publicProxy` を通り、**ループバック・プライベート・リンクローカルなどの宛先（`10/8`・`172.16/12`・`192.168/16`・`127/8`・`169.254/16`・`100.64/10` など）を拒否する**（DNS の細工への備えを含む。この宛先制限は維持される）。公開の宛先へは届く。メインのフレームを固定し、ポップアップは禁止。全通信がこのプロキシを通るかは、読んでいない（上の宛先制限が効くのは、プロキシを経由する要求）。
-  - **`preview_*`** のブラウザ: `apps/server/src/preview` を `proxy`・`blocklist`・`loopback` などで検索した範囲では、`publicProxy` のような宛先の制限は見つからなかった（開発サーバの確認が目的で、ローカルへ届く）。`t3_preview_list` の定義は、「自動化できるのは `runtime:'server'` のタブだけで、ほかは利用者のローカルのデスクトップのアプリにある」と述べる。実装は Playwright で Chrome を操作する（`preview/DesktopBrowserChannel.ts` の注釈）。サーバ側のタブとデスクトップ側のタブの経路の違いは、読んでいない。
-  - **ページ本体の `path`**（`htmlRender/HtmlRender.ts` の `readPageFile`）: 絶対パスで、ネットワークのパスでなく、実体が `/\.html?$/i` に一致し（`.html`・`.htm`）、T3 内部のパスでなく、リンクをたどらずに開いて、ハードリンクが 1 つだけの通常のファイルで、サイズの上限以下のものに限る。
-  - **埋め込まれるローカル画像**（同 `inlineLocalImages`。`html`・`path` どちらの入力にも `prepare` が適用される）: HTML 中の絶対パスの文字列で、拡張子が `png`・`jpg`・`jpeg`・`gif`・`webp`・`avif`・`svg`・`bmp`・`ico` のものを、ファイルの先頭のバイトで画像と確かめて（`isImageBytes`。確かめる形式は PNG・JPEG・GIF・ICO・BMP・WEBP・AVIF。拡張子の候補にある SVG の扱いは未確認。全部は読んでいない）、1 枚 10 MiB まで（事前の `stat` と、読み取り量の指定）を data URI に埋め込む。**`readPageFile` にある T3 内部のパス・ハードリンク・リンク先の検査は、この経路には無い**（`fileSystem.stat`・`stream` で読む）。T3 のサーバの権限で読める画像を、場所を絞らずに埋め込める。`html_render` の描画が同じ `prepare` を通るかは、未確認。pi の `path` の deny は、MCP の名前の判定には掛からない。
-  - したがって、T3 が内容を外部へ送るのではないが、**モデルが書いた HTML や URL は、外部のホストへ要求を送れる**。
-- **プロンプトインジェクションによる外部送信は、防がない（リスクを受容。2026-11-21。利用者の判断）**: ブラウザ・描画の 4 本（`preview_open`・`preview_navigate`・`html_preview`・`html_render`）は、モデルが書いた URL・HTML が、LLM プロバイダ以外の、各ツールから到達できるホストへ要求を送れる。悪意のあるページやファイルの指示に従ったモデルが、見た内容（会話・読んだファイル）を URL やフォームに載せて送る経路（プロンプトインジェクション）が成り立つ。利用者は、当初の条件（「描画のみでフォーム送信などを想定しないもの」）が強制されないこと、今回検討した追加の制限・監視が未実装であることを聞いたうえで、次のように述べ、4 本を allow に戻すことに「OK」と答えた（原文）: 「プロンプトインジェクション対策するとかなり制限することになる気がします。pi ハーネス側も対策するのを諦めました。」。
-  - **受容した範囲**: 4 本を、家も仕事の機も allow にし、今回検討した直接送信（各ツールから到達できる、LLM プロバイダ以外のホストへの送信）への、追加の制限・監視は導入しない。既存の保護（`html_preview` の `publicProxy` の宛先制限、`pib` の囲いなど）は変更しない。これを、4 本の外へ広げた一般方針とは扱わない。
-  - **変わらないもの**: 害を生む操作の deny（破壊的な操作など）と、秘密のファイル（`.env`・鍵・SSH の鍵など）の読み書きの deny（`permission.path`）は、プロンプトインジェクション対策とは別の理由（モデルの誤りを含む）で残す。この deny は、対象のファイル操作を、名前・パスの形で拒否する。環境変数、規則に一致しない秘密、T3 内部の読み取りや通信（`html_preview` の画像の埋め込みなど）は、この規則の対象外。外部送信の防止とは、結びつけない。
-  - 利用者の発言（原文。T3 の責務の整理）: 「LLMプロバイダーが更にどこに渡すかはT3codeの責務外ですよね？ならT3側は問題なし。LLMプロバイダーの読み取り側を制限するのではなく、送信側を制限・監視する方針で。この方針だと？」。T3 の責務外かと尋ねたのは、LLM プロバイダから先の転送。
-  - **見送った対策の候補**（未実施。効果は未検証。対象と、確かめる項目）は、`docs/research/agents/permission-policy-rationale-2026-11.md` の「見送った対策の候補」。
-  - **通信の遮断**（`pib --offline`・`/sandbox offline`）は、T3 のツールに及ばない。YOLO では、ask も自動承認される。遮断が要る作業では、T3 のツールを使わない（対象のツールを無効化する、または deny にする）。
-  - 未確認: 会社の方針が「T3 のブラウザ・描画」を禁じていないか（利用者が聞いた範囲は、内部の内容を外部へ送信しない、まで）。サーバ側のブラウザのプロファイルに、ログイン情報があるか。
-- **注意**: T3 のツールは pi の囲い（sandbox）の外で動く。**deny にした MCP のツールは、モデルから隠れる**（対象のどれかに一致した最後の規則が deny なら隠す。拡張の `isToolFullyDenied`）ので、deny の理由に書いた案内は、モデルに届かない。
-- 試験: 判定表の `t3_mcp`（91 本の分類）を、実ゲートの `normalizeInput`（対象の生成）と `evaluateAnyValue` に通して、規則が意図どおりに当たることを確かめる（駆動の `mcpTools`）。T3 のツールが増減したら、表と方針をそろえる。
+#### 分類一覧（全 91 本: allow 52 / ask 39）
+
+| 区分 | 件数 | 主なツール・方針 |
+| --- | --- | --- |
+| allow: 読み取り・PR/Issue/リンク参照 | 25 | `orchestrator_capabilities`, `task_status`, `t3_thread_list/search/read/wait`, `t3_worktree_list/status`, `list_thread_pull_requests`, `read_pull_request_guide`, `t3_project_list/read`, `t3_environment_read/links`, `list_scheduled_tasks`, `t3_preview_list`, `preview_status`, `t3_theme_read`, `device_list`, `pull_request_read/list`, `ci_logs`, `list_issues`, `read_issue`, `list_thread_issues` |
+| allow: 表示・ブラウザ閲覧・HTML 描画 | 12 | `send_to_user`, `preview_open/navigate/snapshot/wait_for/resize/set_appearance`, `preview_recording_start/stop`, `t3_preview_close`, `html_preview`, `html_render` |
+| allow: 元に戻せる整理・監視 | 11 | `t3_thread_update/organize`, `link/unlink_pull_request(s)`, `watch/unwatch_pull_request`, `link/unlink_issue`, `t3_background_wait` |
+| allow: 新規スレッド・子の起動と取消 | 4 | `t3_thread_launch`, `create_threads`, `delegate_task`, `task_cancel` |
+| ask: 既存スレッド送信・停止・変更 | 7 | `t3_thread_send`, `t3_thread_send_attachments`, `t3_thread_interrupt`, `t3_workflow_stop`, `t3_thread_transfer`, `t3_thread_configure`, `t3_queue` |
+| ask: GitHub 書き込み系 | 9 | `pull_request_create/update/respond/review/merge`, `ci_rerun`, `create_issue`, `comment_on_issue`, `set_issue_state` |
+| ask: スケジュール・設定・環境変更 | 12 | `schedule_task`, `delete_scheduled_task`, `run_scheduled_task_now`, `t3_project_*`（4 本）, `t3_environment_preferences_update`, `t3_theme_set`, `t3_environment_link/unlink`, `t3_worktree_handoff` |
+| ask: ブラウザ操作系 | 3 | `preview_act`, `preview_evaluate`, `preview_dialog` |
+| ask: その他（別途検討） | 8 | `request_secret`, `t3_pending_request`, `write_pull_request_guides`, `t3_attachment_prepare_upload/discard`, `device_open/close/screenshot` |
+
+#### T3 のソースで確かめたこと（2026-11-21）
+
+| 対象 | ソース確認の要点（`apps/server`・`apps/web`、全体の保証ではない） |
+| --- | --- |
+| `html_render` | `BrowserDocumentFrame.tsx` の opaque iframe（`sandbox="allow-scripts allow-forms"`）で描画。CSP（`http.ts`）に `connect-src`/`img-src`/`form-action` の制限は無く、描画時に外部へ通信し得る |
+| `html_preview` | `htmlRender/headlessChrome.ts` で描画し、`publicProxy` がループバック・プライベート IP（`10/8`・`172.16/12`・`192.168/16`・`127/8`・`169.254/16`・`100.64/10` 等）を拒否。公開宛先へは届く |
+| `preview_*` | Playwright 経由でブラウザ操作。`publicProxy` 相当の宛先制限は見つからずローカル開発サーバへ届く（サーバ側タブとデスクトップ側タブの差異は未確認） |
+| `path` / ローカル画像埋込 | `readPageFile` は `.html`/`.htm`・非リンク・通常ファイル・T3 内部除外を検査する。一方 `inlineLocalImages` には同様のパス検査が無く、T3 サーバ権限で読める画像（最大 10 MiB）を data URI 埋め込みでき、pi の `path` deny も掛からない |
+| `delegate_task` / `task_cancel` | `delegate_task` は別プロバイダへ `task` 文字列を渡せ、実行モードは `resolveRuntimeMode` で親以下（`runtime_mode_escalation_denied`）。`task_cancel` は自スレッド起源のタスクのみ停止（`assertStoppable`） |
+
+#### 受容しているリスクと注意点
+
+- **外部送信（プロンプトインジェクション）**: `preview_open`・`preview_navigate`・`html_preview`・`html_render` はモデルが書いた URL/HTML から外部へ通信できる。完全遮断すると制限が強すぎるため利用者がリスクを受容して allow にしている（2026-11-21。既存の `publicProxy` プライベート IP 遮断や `permission.path` の秘密ファイル deny は維持。見送った対策候補は [2026-11-21 記録](../research/agents/permission-policy-rationale-2026-11.md#t3-code-の-mcp-ツールの-allow-の拡大2026-11-21)）。
+- **未確認・利用者受容の事項**:
+  - `delegate_task`: 子が pi の権限方針や `pib` の囲いを引き継ぐかは未確認（継ぐものとして扱わない）。
+  - `t3_thread_launch`・`create_threads`・`watch_pull_request`: ツール定義上は既存スレッド不干渉／親以下の権限／監視設定のみだが T3 ソース未確認・利用者受容（起動系は初回ターンでトークン消費あり）。
+  - `t3_thread_read`（他スレッドの子の結果を「配信済み」にし得る）・`t3_environment_read`・`send_to_user`（外部画像取得の有無）。
+  - 会社方針が T3 のブラウザ・描画ツールを禁じていないか、サーバ側ブラウザのプロファイルにログイン情報があるかは未確認。
+- **囲いの外で動く**: T3 のツールは `pib` サンドボックスの外で動くため、`pib --offline` では止まらない。完全オフラインが要る作業では T3 ツールを使わない（または deny にする。deny にした MCP ツールはモデルから隠れる）。
+- **検証**: `test/agents/pi_stock/permission_cases.json` の `t3_mcp`（91 本）を実判定エンジンで検査する。T3 ツールが増減したら表と方針を揃える。
 
 ### 追加の 4 つの package（background・plan mode・goal・rewind）
 
