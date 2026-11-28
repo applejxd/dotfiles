@@ -1,10 +1,18 @@
 # トラブルシューティング: 導入と適用
 
-`chezmoi apply` / `chezmoi update` の途中で起きる障害と、Python・Bitwarden・mise・
-APT・AI CLI の導入で起きる障害をまとめる。症状からの索引は
-[トラブルシューティング](troubleshooting.md)。
+`chezmoi apply` / `chezmoi update` や Python・Bitwarden・mise・APT・pi の導入で起きる障害をまとめる。
+症状からの逆引き索引は [トラブルシューティング](troubleshooting.md)。
 
-各項目は「対象 → 症状 → 確認 → 原因 → 対処 → 成功の確認」の順に書く。
+各項目は「対象 → 症状 → 確認 → 原因 → 対処 → 成功の確認」の順で統一する。
+
+## 目次（カテゴリ別）
+
+| カテゴリ | 項目 |
+| --- | --- |
+| chezmoi・スクリプト | [スクリプトを走らせ直す](#スクリプトを走らせ直す) / [external が取得されない](#apply-しても-zinit-などの-external-が取得されない) / [config file template has changed](#config-file-template-has-changed-と警告される) / [sudo のパスワードで止まる](#sudo-のパスワードで止まる) |
+| Python・Bitwarden | [Unix の tomllib 不足](#unix-で-tomllib-が無いと言われて-apply-が止まる) / [Windows の tomllib / Python エラー](#windows-で-tomllib-や-python-のエラーが出る) / [Bitwarden で止まる](#chezmoi-update-が-bitwarden-で止まる) |
+| mise・APT・ツール | [mise の npm ツールが動かない](#mise-の-npm-ツールが突然動かなくなる) / [VS Code 拡張が入っていない](#vs-code-の拡張が入っていない) / [apt: GitHub CLI の NO_PUBKEY](#apt-update-が-github-cli-の-no_pubkey-を警告する) / [apt: VS Code 二重登録](#apt-update-が-vs-code-のソース二重登録を警告する) |
+| AI CLI・pi | [Windows で pi が起動しない](#windows-で-pi-が起動しない古い-node-が先に見つかる) / [mise の global default version 要求](#ai-cli-が-mise-に-global-default-version-を指定しろと言う) |
 
 ## スクリプトを走らせ直す
 

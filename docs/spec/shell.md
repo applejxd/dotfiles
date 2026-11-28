@@ -1,6 +1,15 @@
 # シェル
 
-シェルの起動ファイルの契約、マシン固有の設定の置き場、zsh の起動時間とプラグイン（zinit・fzf）、PowerShell のプロファイル。全体の構成は [プロジェクト構造](structure.md)。
+シェルの起動契約、マシン固有設定の置き場、zsh の起動高速化とプラグイン（zinit・fzf）、PowerShell プロファイルの仕様。全体の構成は [プロジェクト構造](structure.md)。
+
+## 目次
+
+| 領域 | 節 |
+| --- | --- |
+| 共通契約・pi 起動 | [シェルの起動契約](#シェルの起動契約) / [pi の特殊な起動 drypi と superpi](#pi-の特殊な起動-drypi-と-superpi) / [T3 Code の入口 pi-t3](#t3-code-から起動する-pi-の入口-pi-t3) |
+| マシン固有設定 | [マシン固有の設定の置き場](#マシン固有の設定の置き場) |
+| zsh・Unix | [zsh の起動時間](#zsh-の起動時間) / [シェルプラグインの取得](#シェルプラグインの取得) / [zinit の遅延読み込みの順序](#zinit-の遅延読み込みの順序) / [fzf の関数](#fzf-の関数) |
+| Windows PowerShell | [bash/zsh と PowerShell の対応](#bashzsh-と-powershell-の対応) / [PowerShell プロファイル](#powershellプロファイル) |
 
 ## シェルの起動契約
 
@@ -276,14 +285,15 @@ Linux 側の定義（`shellrc.sh`・`fzf/*.sh`・`functions/*.sh`・`.zshrc.d/`�
 
 ### 仕組みと制約
 
-- **起動時間**: `.ps1` を 1 つ dot-source するたびに約 16〜20 ms かかる（実測。原因は未調査。既存の小さい `commands/*.ps1` でも同じだった）。関数は `commands/` ではなく、`home/dot_config/powershell/modules/<名前>/` の小さなモジュールにして、`interactive.ps1` が `PSModulePath` へ足す。**関数を初めて呼んだときに** PowerShell が自動で `Import-Module` する（manifest の `FunctionsToExport` が一覧。ワイルドカードにしない）。起動で読むのは `commands/interactive.ps1` の 1 ファイルだけ。この構成での、プロンプトまでの時間の増加は、基準（1255〜1282 ms）に対して約 +25〜60 ms（中央値 約 +40 ms。[内訳と測り方](../research/shell/powershell-linux-parity-2026-11.md#起動時間の内訳)）。Management / Utility モジュールの読み込みを伴う cmdlet（`Test-Path`・`Remove-Item` など）と `GetNewClosure()` は、`interactive.ps1` の最上位では使わない（`$ExecutionContext.InvokeProvider` などを直接呼ぶ）。
-- **外部の実行ファイルが先に解決される**: 自動読み込みは、PATH の実行ファイルより**後**に解決される。`cat`（Git・gow の `cat.exe`）と `pk`（`~/.local/bin/pk` という拡張子の無いファイル）は負けるので、`interactive.ps1` が薄い関数（`cat` / `pk`）を定義して、モジュールの関数（`Invoke-ShellCat` / `Invoke-ShellPk`）を呼ぶ。同じ名前の実行ファイルが PATH に入ると、他の関数も隠れうる（見つけたら同じ形にする）。
-- **外部コマンドの有無**は、`Get-Command`（初回に 0.25 秒前後。[既存の計測](#powershellプロファイル)。見つからないコマンドは PATH 全体を走査する）ではなく、`Find-Executable`（.NET で PATH を探す）で調べる。起動時には調べず、使う時点で決める。
-- **場所のスタック**（`Push-Location`）はモジュールごとの SessionState なので、`dirs` はグローバルの関数にする。
-- **補完のスタブ**: ツールの補完スクリプトは大きい（uv は 750 KB）ので、起動では登録だけ（`Register-ArgumentCompleter -Native`）。初めて Tab を押したときに、`Get-CachedInitScript`（[cache.ps1](#powershellプロファイル)）で生成・キャッシュ（`%LOCALAPPDATA%\PowerShellProfileCache\completion-<名前>.ps1`。実行ファイルが変わるまで再生成しない）し、スクリプトの `Register-ArgumentCompleter` を**横取り**して、そのスクリプトブロックを呼ぶ。本物の登録でスタブを置き換える方式は、cobra 製（gh・chezmoi）で効かなかった。cobra の補助の `function`・`filter` はグローバルへ定義し直す。補完の登録を含まない出力（使い方の表示）はキャッシュしない。
-- **snippet**: `home/dot_config/powershell/snippets.json.tmpl` が、zeno の YAML（`home/dot_config/zeno/*.yml`）のうち Windows で通じるもの（`01_git`・`02_docker`・`05_gh`・`10_cpp` と、`00_config` の `null,`（`*> $null` へ書き換え）・`b,`・`kgen,`・`pgen,`・`sha2,`）を `include | fromYaml | toJson` で JSON にする。YAML を二重に持たない。Space のハンドラは、左の語が `,` で終わるときだけモジュールを読む（ふつうの空白でモジュールを読み込まない）。Enter での展開は、oh-my-posh が Enter のハンドラを持つので足さない。
-- **リポジトリごとの TEMP**: `Update-RepoLocalTemp` が、git のリポジトリ（`.git` がディレクトリでもファイルでも）の中にいる間、`TEMP` / `TMP` を `<repo>\.tmp` へ向ける。外では、最初に読まれた時点の値へ戻す。`TEMP` と `TMP` は、別の値でも別々に控える（`_TMPDIR_REPO_LOCAL_ORIG` が `TEMP`、`_TMPDIR_REPO_LOCAL_ORIG_TMP` が `TMP`。未設定は `<unset>`）。`TEMP` が `<repo>\.tmp\s\`（pi のセッションの置き場）の配下なら維持する。次のときは向けず、元の値を保つ: `.tmp` が作れない・ディレクトリでない（ファイルがある）、`.tmp` が再解析ポイント（ジャンクションなど。行き先がリポジトリの外かもしれない）、リポジトリが UNC（`\\wsl.localhost\…` など）。cd への追従は `LocationChangedAction`（PowerShell 6 以降。5.1 は起動時だけ）。別の拡張が登録済みのハンドラは残して呼び、プロファイルや `interactive.ps1` の再読み込みでは、自分の古いハンドラを置き換える（登録したデリゲートを読み戻して見分ける）。**書き込みの試しはしない**（ファイルの作成はウイルス対策の走査で起動が遅れる。Linux の `-w` / `-O` の確認の代わりに、作れるかだけを見る）。Windows の所有者の確認はしない。mise の cache は、Windows では既定で `%TEMP%` の下の `mise` ディレクトリなので、TEMP を向けるとリポジトリごとに冷える（`<repo>/.tmp/mise` が増える）。そのため `MISE_CACHE_DIR` が未指定なら、向ける前の TEMP の `mise` に固定する（利用者の指定を優先）。
-- **クロスプラットフォームの Python**: `home/dot_local/bin/executable_pk` は、Windows では `os.execvp` が子の終了を待たずに親が終わる（終了コードも失う）ので、`subprocess.call` で待つ。
+| 領域 | 仕組み・制約の要点 |
+| --- | --- |
+| 起動時間 | `.ps1` 1 本の dot-source に約 16〜20 ms かかるため、関数は `modules/<名前>/` へ分割して自動読み込みにする。起動で読むのは `commands/interactive.ps1` のみ（増加は中央値 約 +40 ms、[内訳](../research/shell/powershell-linux-parity-2026-11.md#起動時間の内訳)）。最上位で `Test-Path` / `Remove-Item` / `GetNewClosure()` を使わない |
+| 外部実行ファイル優先 | 自動読み込みモジュールより PATH の実行ファイル（`cat.exe`・`~/.local/bin/pk`）が先に解決されるため、`interactive.ps1` が薄い関数 `cat` / `pk` を定義してモジュール関数を呼ぶ |
+| 外部コマンド探索 | 初回 0.25 秒かかる `Get-Command` を使わず、.NET の `Find-Executable` を使う時点でだけ呼ぶ。場所スタックを使う `dirs` は SessionState の都合でグローバル関数にする |
+| 補完スタブの遅延生成 | `Register-ArgumentCompleter -Native` だけ登録し、初回 Tab 時に `Get-CachedInitScript` で `%LOCALAPPDATA%\PowerShellProfileCache\completion-<名前>.ps1` を生成して横取り実行する（cobra 製 `gh`/`chezmoi` 対応） |
+| snippet 生成 | `snippets.json.tmpl` が `home/dot_config/zeno/*.yml` から Windows 対応分を自動生成（二重管理なし）。Space ハンドラは直前の語が `,` 終端のときだけモジュールを読む |
+| リポジトリごとの TEMP | `Update-RepoLocalTemp` が git リポジトリ内のみ `TEMP`/`TMP` を `<repo>\.tmp` へ向ける（`LocationChangedAction` で cd 追従、UNC・reparse point・`<repo>\.tmp\s\` は維持）。mise キャッシュ冷却防止のため未指定時は `MISE_CACHE_DIR` を元の TEMP 下に固定 |
+| クロスプラットフォーム `pk` | Windows の `os.execvp` は子を待たないため、`executable_pk` は Windows 分岐で `subprocess.call` を使う |
 
 ### 差が出るもの
 
@@ -332,111 +342,25 @@ Linux 側の定義（`shellrc.sh`・`fzf/*.sh`・`functions/*.sh`・`.zshrc.d/`�
 | `home/.chezmoitemplates/powershell/git-config-env.ps1` | プロファイルとScoopスクリプトで共有する `GIT_CONFIG_*` の正規化 |
 | `home/.chezmoiscripts/300_windows/run_after_345_powershell_profile.ps1.tmpl` | `Documents` がリダイレクトされている場合のローダー再配置 |
 
-この構成には次の理由があります。
+### 設計上の要点（ファイル配置・起動高速化・SSH 対策）
 
-- **実体を `Documents` の外に置く**: OneDriveの既知フォルダーリダイレクトが
-  有効だと `$PROFILE` はOneDrive側を指し、`~/Documents` へ配置したファイルが
-  読まれません。実体を `~/.config` に置き、ローダーだけを実際の `MyDocuments`
-  へ再配置します。
-- **パスは `{{ .chezmoi.homeDir }}` で埋め込む**: PowerShellの `$HOME` は
-  `HOMEDRIVE`+`HOMEPATH` 由来で、ホームをリダイレクトしたドメイン参加機では
-  chezmoiの `~`（`%USERPROFILE%`）と一致しません。
-- **PowerShellソースにはUTF-8 BOMを付ける**: Windows PowerShell 5.1はBOMの無い
-  `.ps1` をANSIコードページ（ja-JPならCP932）として読みます。日本語コメントの
-  行末バイトが改行を飲み込み、**直後のコードがエラーも警告も無く実行されなく
-  なります**。`test_powershell_sources_start_with_a_utf8_bom` で強制します。
-- **分割したファイルはトップレベルで dot-source する**: 関数の中から dot-source すると
-  定義がその関数のスコープに閉じ、セッションから見えなくなります。
-  `test_init_cache_is_dot_sourced_at_the_top_level` で固定します。
-  `.chezmoitemplates/` 配下は他ファイルへ埋め込むため対象外です。
-- **対話時と非対話時を分ける**: `profile.ps1` はAllHostsプロファイルのため、
-  エージェントやスクリプトからの起動でも毎回読み込まれます。プロンプト
-  （oh-my-posh）、キーバインド、モジュール読み込み、関数（`open` や
-  `commands/*.ps1`）は対話時だけ定義・実行します。docker の `dclean` などは
-  権限の規則がコマンド名しか見ないため、非対話で定義すると権限規則を素通りします。
-  cmdletの既定エンコーディング（`*:Encoding`）は非対話でも `utf8` にします。
-  外すと5.1の既定（`Out-File` はUTF-16LE、`Set-Content` はANSI）に戻るためです。
-  5.1では `utf8` がBOM付きになりますが、こちらを許容します。
-  Consoleのエンコーディングは非対話でも設定し、失敗は無視します。
-  判定はstdioのリダイレクトに加え、起動引数（`-Command` / `-File` /
-  `-EncodedCommand` / `-NonInteractive`。ただし `-NoExit` があれば対話）も見ます。
-- **起動経路でcmdletを使わない**: `Microsoft.PowerShell.Management`
-  （`Test-Path`、`Join-Path`）、`Microsoft.PowerShell.Utility`
-  （`New-Object`、`Set-Alias`）、`Get-Command` のコマンド探索は、初回呼び出しに
-  それぞれモジュールの読み込みが乗り、起動が目に見えて遅くなります
-  （[計測](../research/shell/powershell-profile-startup.md)）。対話ブロックより前は
-  同等の.NET APIで書きます。
-  `pbcopy` はエイリアスから関数へ変えたため、`$input` で明示的にパイプライン
-  入力を渡します。
-- **init出力をキャッシュする**: `mise activate` の外部プロセス起動を避けるため、
-  出力を `%LOCALAPPDATA%\PowerShellProfileCache` へ保存し、実行ファイルのパス・
-  サイズ・更新時刻が変わったときだけ再生成します。キャッシュは最適化なので、
-  読み書きに失敗しても警告に留め、`mise` を直接実行するフォールバックへ回ります。
-  一時ファイルは `.ps1` で終わらせます（dot-sourceは `.ps1` 以外を `Application`
-  として扱い、実行しません）。
-  なお **`oh-my-posh init` はキャッシュしません**。oh-my-posh はテーマ設定を
-  セッションIDに紐付けて登録するため、別セッションでIDを採番し直すと設定を
-  引けず、既定のpowerlineテーマに戻ります。
-- **oh-my-posh のテーマ**: `POSH_THEMES_PATH` の `pure.omp.json` があればそれを、無ければ `~/.config/powershell/themes/pure.omp.json`
-  （同梱の複製）を使います。winget の MSIX 版（`ohmyposh.cli`）は `POSH_THEMES_PATH` を設定せず、
-  従来はテーマが見つからないまま既定のプロンプトで起動していました（[観測](../research/chezmoi/structure-windows-notes.md)）。
-- **oh-my-posh は streaming で動かす（pwsh のみ）**: テーマ（`themes/pure.omp.json`）の `"streaming": 100` が、
-  プロンプトごとの `oh-my-posh.exe` の起動（MSIX の別名経由で約 65 ms）を、常駐の `oh-my-posh serve` に置き換える。
-  遅い区画（git）は 100 ms で打ち切って `...` を出し、結果が出たらその場で描き直す。`Enter`→次のプロンプトは
-  非 git で 146→48 ms、git で 269→142 ms（[実測](../research/shell/powershell-slow-2026-11.md)）。
-  - **5.1・PSES・ISE では切る**: 5.1 は常駐でなくプロンプトごとの `stream` の起動になり、実測で遅かった。
-    プロファイルは、ConsoleHost 以外と 5.1 のとき、`POSH_DISABLE_STREAMING` を init の間だけ立てる
-    （init が `Enable-PoshStreaming` を呼ぶ時点で読まれる。子プロセスへ漏らさない。利用者が自分で立てていれば触らない）。
-    5.1 は `$env:X = ''` が変数を削除するので、値は `'1'`、戻すときは `[NullString]::Value`。
-  - **streaming が無いときは transient prompt を切る**: transient prompt は streaming が先に描いておく。
-    無いと Enter ごとに `oh-my-posh` を起動し、5.1 で 143→295 ms（git で 270→393 ms）に遅くなる。
-    `POSH_THEMES_PATH` のテーマ（`streaming` を持たない）のときも同じで、これまでの見た目と速さを保つ。
-  - **テーマへの設定は `streaming` だけが効く**: 環境変数 `POSH_STREAMING` は、oh-my-posh が書き出す init スクリプトが
-    設定の変更でしか作り直されないので、一度作られた後は反映されない（実測）。
-- **キーバインドの設定は oh-my-posh の init より前に置く**: `Set-PSReadLineOption -EditMode` は割り当てを初期化する。
-  init の後に置くと、init が足した Enter / Ctrl+c のハンドラが消え、transient prompt が出ず、streaming の
-  プロンプトが更新されなくなる（`Get-PSReadLineKeyHandler -Bound` で Enter が `AcceptLine` なら消えている。
-  試験は `test_deployed_profile_in_interactive_terminal`）。
-- **起動後の idle の処理は最小にする**: `PowerShell.OnIdle` の action は PSReadLine の入力ループと同じスレッドで走り、
-  その間は打った文字が画面に出ない（実測: Chocolatey・PSFzf・ZLocation を読むと、プロンプトの後 0.3〜1.1 秒）。
-  登録は 1 箇所に集約し、中身は ZLocation の読み込みと `Register-FzfKeyHandler` だけにする。
-  - PSFzf の Ctrl+t / Ctrl+r は、仮のハンドラ（`PSFzf (lazy)`）を置き、初めて押されたときに読み込んで本物へ差し替える（約 0.25 秒）。
-    読み込めないとき（未導入・壊れている）は警告し、標準の割り当て（Ctrl+r は履歴の逆方向の検索、Ctrl+t は文字の入れ替え）へ戻す。
-  - Chocolatey のプロファイル（`refreshenv`・`choco` の補完）は、仮の関数と補完を置き、使われたときに読み込む（約 0.3 秒）。
-    読み込み済みのとき（プロファイルの再読み込み）は仮の定義を置かない。仮の補完が本物を上書きした状態で自分自身へ戻らないよう、仮の補完の `Import-Module` は `-Force`。
-  - ZLocation は、プロンプトごとに `prompt` を包んで重みを書くので、使うときまで遅らせられない。起動後に 1 回、約 0.37 秒止まる。
-- **遅さを測る**: `scripts/windows/measure_pwsh_latency.py`（ConPTY。起動・打鍵の反映・Enter→プロンプト）。
-  結果と、原因でなかったもの・残った候補は [調査記録](../research/shell/powershell-slow-2026-11.md)。
+| 項目 | 設計と理由 |
+| --- | --- |
+| `Documents` 外に実体を置く | OneDrive のフォルダーリダイレクト時も読まれるよう、実体を `~/.config/powershell/` に置き、ローダーだけ `MyDocuments` へ再配置する。パスは `{{ .chezmoi.homeDir }}` で埋め込む |
+| UTF-8 BOM 必須 | PowerShell 5.1 は BOM なし `.ps1` を CP932 扱いし、日本語コメント直後の行を無警告で飲み込む（`test_powershell_sources_start_with_a_utf8_bom` で強制） |
+| トップレベル dot-source | 関数内で dot-source すると定義がローカルスコープに閉じる（`test_init_cache_is_dot_sourced_at_the_top_level` で強制） |
+| 対話 / 非対話の分離 | `profile.ps1` は AllHosts のため、プロンプト・キーバインド・`commands/*.ps1` は対話時のみ実行する（`docker` の `dclean` 等は権限規則がコマンド名しか見ないため、非対話で定義すると権限規則を素通りする）。判定は stdio リダイレクトに加え起動引数（`-Command` / `-File` / `-EncodedCommand` / `-NonInteractive`、ただし `-NoExit` は対話）を見る。`*:Encoding = utf8` と Console エンコーディングは非対話でも設定する |
+| 起動高速化（.NET API + キャッシュ） | 対話ブロック前は `Test-Path` / `Get-Command` 等の重い cmdlet を避け .NET API で書く。`mise activate` は `%LOCALAPPDATA%\PowerShellProfileCache` にキャッシュする（`oh-my-posh init` はセッション ID 依存のためキャッシュしない） |
+| oh-my-posh テーマと streaming | `POSH_THEMES_PATH` に無ければ同梱 `~/.config/powershell/themes/pure.omp.json` を使う。pwsh 7 はテーマの `"streaming": 100` で常駐 `oh-my-posh serve` を使う（Enter→プロンプト 146→48 ms、[実測](../research/shell/powershell-slow-2026-11.md)。環境変数 `POSH_STREAMING` は効かない）。5.1・PSES・ISE は `POSH_DISABLE_STREAMING=1` で切り、streaming 無効時は Enter ごとに起動して遅くなるため transient prompt も切る。`Set-PSReadLineOption -EditMode` は必ず init より前に置く |
+| アイドル処理の最小化 | `PowerShell.OnIdle` は ZLocation 読込と `Register-FzfKeyHandler` に限定。PSFzf（Ctrl+t/r）と Chocolatey は初回使用時に遅延読込する |
+| PATH の冪等更新と `%VAR%` 展開 | `mise activate` 後の重複を畳み、sshd 経由で未展開のまま渡る `%USERPROFILE%` 等を展開する |
 
-- **ssh では RedirectionGuard が junction を止める**: sshd は RedirectionGuard（管理者でないユーザーが作った junction を
-  辿らせない保護）を有効にして動き、子のシェルも引き継ぐ（scoop の
-  [Issue #6594](https://github.com/ScoopInstaller/Scoop/issues/6594)。2026-11-25 取得）。この機で、保護を有効にしたプロセスから
-  scoop の shim を呼ぶと、報告と同じ `Shim: Could not create process` を再現した
-  （`scripts/windows/run-with-redirection-guard.ps1`。再現の記録と、ほかの影響は
-  [調査記録](../research/shell/redirectionguard-ssh-2026-11.md)）。
-  - **scoop の `current`（junction）は実体のバージョンのディレクトリで置き換える**: 環境変数 `SSH_CONNECTION` がある
-    （ssh のセッションと、その子孫が継承する。保護が効いているかの判定ではない）ときだけ `scoop-path.ps1` を読み、
-    `Add-ScoopRealPathEntry` が PATH を次のとおりにする（PowerShell 7.2 以降の `ResolveLinkTarget`。sshd の既定シェルは pwsh 7）。
-    1. PATH の `apps/<app>/current/…` の項目は、**その位置で**実体へ置き換える（`gcc` など、別のツールとの解決の順を変えない）。
-       入れ子のシェルが引き継いだ前の版の実体の項目（`apps/<app>/<版>/…`）も、最新の実体へ置き換える（scoop の更新後に旧版が先に解決されない）。
-    2. shim（`shims/*.shim`）の指す先のディレクトリを、shims の直前へ足す。ローカルと同じ優先順位（shims より前の Windows 標準のコマンドが先）を保つ。
-       shim の無いディレクトリと、`current` が壊れている・無いアプリは対象にしない。失敗しても PATH は変えず、警告だけ出す。
-    ローカルの起動の時間は増えない。確認したのは、保護を有効にしたプロセスでの `ghq`・`gcc`・`make`・`7z`・`pdftk` の起動まで
-    （shim 119 個すべてを実行したわけではない。実際の ssh は未確認）。
-  - **`vim` は Git for Windows の実体を直接呼ぶ**（対話時だけの関数。実体が無い機では定義しない）: gow の `vim` は 7.4（2013 年）で、
-    この `.vimrc` の `signcolumn` や `fixendofline` を解釈できず、構文の runtime も無い。ssh でなくても、Git の vim を使う意味がある。
-    パイプの入力は `$MyInvocation.ExpectingInput` で明示的に渡す。
-  - **uv は システムの Python だけを使わせる**: uv が管理する Python は、`%APPDATA%\uv\python\cpython-3.14-…` の junction 経由なので、ssh では
-    `uv run`・`uvx`・pre-commit の ruff などが `Failed to inspect Python interpreter` で動かない。ssh のとき（`SSH_CONNECTION`）だけ
-    `UV_PYTHON_PREFERENCE=only-system` を設定する（利用者が指定していれば尊重）。システムに無い版を求めると `No interpreter found` になる。
-    uv の管理 Python で作った既存の `.venv`（`pyvenv.cfg` の `home` が junction）は、この設定でも ssh では動かない。作り直す
-    （[調査記録](../research/shell/redirectionguard-ssh-2026-11.md#対処)）。
-- **PATHを冪等に更新する**: `mise activate` は毎回PATHの先頭へ追加するため、
-  追加後に重複を畳みます。
-  あわせて未展開の `%VAR%`（例: `%USERPROFILE%\AppData\Local\Microsoft\WindowsApps`）を展開します。
-  ssh（`sshd`）経由のセッションは、ユーザー PATH の `%VAR%` を展開せずに渡し、MSIX 版 oh-my-posh の
-  エイリアス（`WindowsApps`）が見つからずテーマが出なかった（[観測](../research/chezmoi/structure-windows-notes.md)）。
+#### SSH 経由（RedirectionGuard）の対処
 
-この構成にしたときの起動時間の計測は
-[PowerShell プロファイルの起動時間](../research/shell/powershell-profile-startup.md)
-にあります。
+`sshd` 配下は RedirectionGuard により非管理者の junction が遮断され、scoop の shim や uv 管理 Python が失敗する（[調査記録](../research/shell/redirectionguard-ssh-2026-11.md)）。
+
+- **scoop の実体パス置換**: `SSH_CONNECTION` があるときだけ `scoop-path.ps1` が `apps/<app>/current/` を実体バージョンへ置換し、shim 指し先を shims 直前へ追加する。
+- **`vim` は Git for Windows を直接呼ぶ**: 対話時の `vim` 関数が `%ProgramFiles%\Git\usr\bin\vim.exe` を呼ぶ（scoop `gow` の Vim 7.4 は `.vimrc` 非対応のため）。
+- **uv のシステム Python 固定**: `SSH_CONNECTION` 時は未指定なら `UV_PYTHON_PREFERENCE=only-system` を設定する（既存の管理 Python 製 `.venv` は作り直す）。
+
+起動時間の詳細計測は [PowerShell プロファイルの起動時間](../research/shell/powershell-profile-startup.md) を参照。
