@@ -43,7 +43,7 @@ description = "web-search の API キーを Bitwarden から取り直す（BW_SE
 run = "uv run --no-project {{ get_env(name='USERPROFILE', default=env.HOME) }}/.config/agents/websearch/core.py sync-keys --force --unlock"
 
 [tasks.dotfiles-update]
-description = "Update zinit itself and all zinit-managed plugins (run after `chezmoi update` on other PCs)"
+description = "zinit 本体と zinit 管理プラグイン・zeno キャッシュを更新する（Linux / WSL / macOS のみ）"
 run = [
   "zsh -ic 'zinit self-update && zinit update --all'",
   # zeno のモジュールキャッシュを明示更新

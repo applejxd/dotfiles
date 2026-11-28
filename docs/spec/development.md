@@ -1,10 +1,17 @@
 # 開発ガイド
 
-このリポジトリを変更するときの準備と検証の手順。
-各検証のコマンドは [dotfiles-conventions スキルの検証表](../../.agents/skills/dotfiles-conventions/SKILL.md#検証)（常時の 3 コマンドは [AGENTS.md](../../AGENTS.md#検証)）、テストの種類と入口は
-[test/README.md](../../test/README.md)、Docker ハーネスと GitHub Actions の仕組みは
-[テストと検証の仕組み](testing.md) にある。dotfiles の編集・反映の手順は
-[README の「設定ファイルの編集」](../../README.md#設定ファイルの編集)。
+このリポジトリを変更するときの環境準備・検証・ブランチ運用・一時領域の手順。
+常時の 3 コマンドは [AGENTS.md](../../AGENTS.md#検証)、テスト入口は [test/README.md](../../test/README.md)、Docker / Actions の契約は [テストと検証の仕組み](testing.md)、dotfiles の編集は [README の「設定ファイルの編集」](../../README.md#設定ファイルの編集) を参照。
+
+## 目次
+
+| 目的 | 節 |
+| --- | --- |
+| クローン直後の準備 | [環境の準備](#環境の準備) |
+| 変更に応じた検証・テンプレート検査 | [変更の種類ごとの検証](#変更の種類ごとの検証) / [検証の方針と選択実行](#検証の方針と選択実行) / [テンプレートの検査](#テンプレートの検査) |
+| Windows / Docker の実機検証 | [Windows 実機での検証](#windows-実機での検証) / [Docker での初回導入検証](#新しい機械での初回導入を-docker-で検証する) |
+| chezmoi スクリプト・sudo 制御 | [スクリプトを追加するとき](#スクリプトを追加するとき) / [sudo 無しモード](#sudo-無しモード) / [スクリプトの無効化](#スクリプトの無効化) |
+| PR・Auto-Merge・main 昇格 | [ブランチモデル](#ブランチモデルai-pr--develop-auto-merge) / [作業ツリーの一時領域（`.tmp/`）](#作業ツリーの一時領域tmp) |
 
 ## 環境の準備
 
@@ -344,29 +351,25 @@ chezmoi apply --exclude=scripts
 
 ## ブランチモデル（`ai/*` PR + `develop` Auto-Merge）
 
-このリポジトリは、`main`（リリース。他マシンの `chezmoi update` が見る）・`develop`（統合。日常の開発起点）・`ai/<slug>`（作業。専用の worktree）で運用する（[ADR-0044](../adr/0044-github-app-auto-merge-and-3os-ci.md)。旧 `git flow feature finish` 運用を定めた [ADR-0039](../adr/0039-merge-to-develop.md) を置き換えた）。
+`main`（リリース・他マシンの更新先）・`develop`（日常統合）・`ai/<slug>`（専用 worktree）の 3 層で運用する（[ADR-0044](../adr/0044-github-app-auto-merge-and-3os-ci.md)）。
+全体の流れとインタラクティブ仕様図は [全体パイプライン仕様](automation-pipeline.md)（[仕様図 HTML](automation-pipeline.html)）を参照。
 
 ### `develop` への統合（専用 GitHub App + 3 OS `ci-gate`）
 
-- **起票**: `uv run --no-project python scripts/ai_pr.py start <slug>` で、`develop` 基点の `ai/<slug>` 枝と `.tmp/worktrees/<slug>` を作る。AI は担当 worktree の中だけで実装・検証・独立レビュー・ローカルコミットを行う（`develop` / `main` への直接コミット禁止）。
-- **提出と無承認 Auto-Merge**: `uv run --no-project python scripts/ai_pr.py submit --cwd .tmp/worktrees/<slug> --title "<Conventional Commits>" --summary "<1〜3行要約>"` を使う（事前に `--dry-run` で差分と保護パス判定を確認する）。生の `git push` や `gh pr merge` は使わない。
-  - 専用 GitHub App（`applejxd-dotfiles-ai`、`contents: write` / `pull_requests: write` / `metadata: read` のみ）が内部で `gitleaks` 検査・`ai/*` への非強制 push・`develop` 向け PR 作成・Squash Auto-Merge の予約を行う。
-  - `develop` には Branch Ruleset（`protect-develop-ci-gate`、ID `28273156`）が有効で、PR 必須・Squash のみ・最新 base 必須・`ci-gate`（GitHub Actions）必須をサーバ側で強制する。App は bypass 対象外。
-  - 保護パス（権限ポリシー・ガード・pi 拡張・agent 定義・検査基盤・`.chezmoiscripts/**`、`scripts/ci_policy.py` が正本）を含まない PR は、3 OS CI と `ci-gate` の通過後に無承認で Squash Auto-Merge される。
-  - 保護パスを含む PR は、3 OS CI 通過後に GitHub Environment `protected-path-approval`（`deployment: false`）で承認待ち（`waiting`）になり、オーナーの 1 クリック承認後にのみ自動統合される。`.github/workflows/**` の変更は App に `workflows` 権限を与えずサーバ側で物理拒否するため、人手で push する。
-- **CI 失敗時の自動修正ループと停止条件**:
-  - 3 OS CI が失敗した場合は、GitHub Actions の失敗ログ（T3 Code の `ci_logs` ツール、または `gh run view --log-failed`）で原因を特定して同一 `ai/*` 枝で修正 → 関連検査・独立レビュー → 再 `submit` を行う。
-  - 自動修正は **最大 2 ラウンド** までとする。同じ失敗に対する修正を 2 回試して原因を絞れない、保護パス／`.github/workflows/**` 変更が必要になった、または仕様判断が要る場合は再 `submit` せず停止して利用者に報告する。
-- **片付け**:
-  - リモート: マージ時はリポジトリ設定 `delete_branch_on_merge`、未マージ close 時は `.github/workflows/cleanup-closed-ai-branch.yml` が `ai/*` 枝を自動削除する。
-  - ローカル: `uv run --no-project python scripts/ai_pr.py cleanup --verify-github` で、`origin` を prune して本体 `develop` を `ff-only` 更新し、GitHub 上で `merged` かつローカル先端 SHA が一致する `[gone]` な `ai/*` の worktree と枝だけを安全に削除する（未 push コミット・dirty・open PR・未マージ close 枝は保護される）。未マージ close 枝を手動確認後に消す場合は `--branch ai/<slug> --allow-squashed` を使う。
-- **端末反映**: 統合（`develop` 更新）と実機反映は別段階。必要な端末で `develop` を同期したあと `chezmoi apply [対象]` を実行する（`chezmoi apply` は利用者確認が要る）。
+| 段階 | 入口・仕組み | 備考 |
+| --- | --- | --- |
+| 1. 起票 | `uv run --no-project python scripts/ai_pr.py start <slug>` | `.tmp/worktrees/<slug>` と `ai/<slug>` を作成。`develop`/`main` への直接コミット禁止 |
+| 2. 提出 | `scripts/ai_pr.py submit --dry-run` → `submit` | 専用 App（`applejxd-dotfiles-ai`、`contents: write` / `pull_requests: write` / `metadata: read` のみ・bypass 対象外）が `gitleaks`・非強制 push・PR 作成・Squash Auto-Merge を実行。生の `git push` / `gh pr merge` は使わない |
+| 3. ゲート | `.github/workflows/ci.yml` + Ruleset `28273156` | `main`/`develop` push と全 PR で実行。保護パス（正本は `scripts/ci_policy.py`）を含まない PR は 3 OS CI＋`ci-gate` 通過後に無承認統合。保護パスは `protected-path-approval` で 1 クリック承認。`.github/workflows/**` は App に権限が無いためサーバ側で物理拒否（人手 push） |
+| 4. CI 修正 | `ci_logs` で原因特定 → 同一枝で再 `submit` | 自動修正は最大 2 ラウンド。原因が絞れない・保護/workflow 変更・仕様判断が必要なら停止して報告 |
+| 5. 片付け | `scripts/ai_pr.py cleanup --verify-github` | リモートは GitHub 設定＋`cleanup-closed-ai-branch.yml` で削除。ローカルは `merged`＋SHA 一致の `[gone]` 枝だけ削除し `develop` を `ff-only` 同期（未 push・dirty・open PR・未マージ close は保護。手動確認後の例外は `--branch ai/<slug> --allow-squashed`） |
+| 6. 端末反映 | 利用者が `mise run safe-update` または `chezmoi apply` | 統合と端末反映は分離。AI は利用者の明示指示なしに適用しない |
 
 ### `main` への昇格と旧 `git flow` について
 
-- **main へ**: 手動トリガーの `.github/workflows/promote-main.yml` で 3 OS 隔離スモーク（`scripts/isolated_smoke.py`）を通し、オーナー承認を経て `develop` → `main` を更新する（[ADR-0045](../adr/0045-stage3-smoke-promotion-and-safe-update.md)・[全体パイプライン仕様](automation-pipeline.md)）。各端末の取り込み・適用は隔離プレフライト＋自動ファイル切り戻し付きの `mise run safe-update`（`scripts/chezmoi_safe_update.py`）を使える。AI は利用者の明示指示なしに `main` 昇格や実機への適用を行わない。
-- **旧 `git flow` の扱いと設定の経緯**: ローカルの `git flow feature finish` による `develop` 直統合は廃止した（`git flow * finish` / `git flow integrate` の権限 ask ガードは誤実行防止のため維持）。既存の `feature/*` 枝から移行する場合は、`ai_pr.py start` で作った `ai/*` worktree へ `git cherry-pick` して PR 提出する。共有 `.gitflow` と `scripts/gitflow-setup.sh` は他リポジトリや移行互換のため残しており、グローバル `~/.gitconfig`（`home/dot_config/git/config.tmpl`）の `[gitflow] worktreePath = .tmp/worktrees/{{ branch }}` は `.gitflow` を持たないリポジトリでも git-flow-next の既定（`../<repo>-worktrees/`）が作業ツリー外へ出るのを防ぐ目的で維持している（主 worktree のルート基準）。
-- **ガードと一時領域の補足**: worktree 置き場は主 worktree 直下の `.tmp/worktrees/<slug>` とする。`develop` / `main` の作業ツリーへの直接編集・コミットはローカルのフックではなく `AGENTS.md` の規則と GitHub Ruleset（push 拒否）で守る。linked worktree の中から操作すると本体は作業ツリー外になるため、worktree 内で完結させ、本体の参照は `git show develop:<パス>` を使う。スタンプは worktree ごと。CI は `main` と `develop` への push と全ての pull request で動く。
+- **`main` 昇格**: 手動起動の `.github/workflows/promote-main.yml` で 3 OS 隔離スモーク（`scripts/isolated_smoke.py`）を通し、オーナー承認を経て更新する（[ADR-0045](../adr/0045-stage3-smoke-promotion-and-safe-update.md)）。各端末の反映は `mise run safe-update` を使う。
+- **旧 `git flow` の扱い**: ローカルの `git flow feature finish` による `develop` 直統合は廃止（誤実行防止の `ask` ガードは維持）。旧 `feature/*` 枝から移行する場合は `ai_pr.py start` で作った `ai/*` 枝へ `git cherry-pick` して PR 化する。共有 `.gitflow` と `home/dot_config/git/config.tmpl` の `[gitflow] worktreePath = .tmp/worktrees/{{ branch }}` は他リポジトリ互換・作業ツリー外出力防止のため維持する。
+- **worktree 運用上の制約**: linked worktree 内から操作すると本体は作業ツリー外になるため、worktree 内で完結させ本体参照は `git show develop:<パス>` を使う。検証スタンプは worktree ごとに独立する。
 
 ## 作業ツリーの一時領域（`.tmp/`）
 
