@@ -287,7 +287,13 @@ RULES: tuple[Rule, ...] = (
     ),
     Rule(
         "CI ポリシーと ai-pr 入口",
-        ("scripts/ci_policy.py", "scripts/ai_pr.py", ".github/workflows/ci.yml", ".github/workflows/cleanup-closed-ai-branch.yml"),
+        (
+            ".github/CODEOWNERS",
+            "scripts/ci_policy.py",
+            "scripts/ai_pr.py",
+            ".github/workflows/ci.yml",
+            ".github/workflows/cleanup-closed-ai-branch.yml",
+        ),
         ("test_ci_policy", "test_ai_pr"),
     ),
     Rule(

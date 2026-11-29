@@ -17,13 +17,14 @@ import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from pathlib import Path
 
-# 保護パスの正本（ADR-0044）。小文字化して比較し、Windows / macOS の大文字小文字差を吸収する。
+# 保護パスの正本（ADR-0044）。元ケースを保持し、CODEOWNERS（大文字小文字区別）のすり抜け検知と
+# 大文字小文字非依存の保護判定の両方に使う。
 # - .github/workflows/** は App の権限でも物理拒否されるが、人間の PR や念のための二重防御として含める。
 # - AGENTS.md・スキル・プロンプト・一般 dotfiles は意図的に含めない（無承認自動統合の対象）。
-PROTECTED_EXACT: frozenset[str] = frozenset(
-    p.lower()
-    for p in (
+PROTECTED_EXACT_CASED: frozenset[str] = frozenset(
+    (
         ".gitattributes",
+        ".github/CODEOWNERS",
         ".gitleaks.toml",
         ".gitleaksignore",
         ".pre-commit-config.yaml",
@@ -59,26 +60,28 @@ PROTECTED_EXACT: frozenset[str] = frozenset(
         "test/test_pi_permission_decisions.py",
     )
 )
+PROTECTED_EXACT: frozenset[str] = frozenset(p.lower() for p in PROTECTED_EXACT_CASED)
 
-PROTECTED_PREFIXES: tuple[str, ...] = tuple(
-    p.lower()
-    for p in (
-        ".github/workflows/",
-        "home/.chezmoiscripts/",
-        "home/dot_cc-safety-net/",
-        "home/dot_config/dotfiles-ai/",
-        "home/dot_config/pi-sandbox/",
-        "home/dot_pi/agent/agents/",
-        "home/dot_pi/agent/extensions/",
-        "home/dot_pi/agent/local-packages/",
-    )
+PROTECTED_PREFIXES_CASED: tuple[str, ...] = (
+    ".github/workflows/",
+    "home/.chezmoiscripts/",
+    "home/dot_cc-safety-net/",
+    "home/dot_config/dotfiles-ai/",
+    "home/dot_config/pi-sandbox/",
+    "home/dot_pi/agent/agents/",
+    "home/dot_pi/agent/extensions/",
+    "home/dot_pi/agent/local-packages/",
 )
+PROTECTED_PREFIXES: tuple[str, ...] = tuple(p.lower() for p in PROTECTED_PREFIXES_CASED)
 
-PROTECTED_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"^home/dot_local/bin/executable_pib(?:$|-)", re.IGNORECASE),
-    re.compile(r"^scripts/verify[^/]*\.py$", re.IGNORECASE),
-    re.compile(r"^test/test_verify[^/]*\.py$", re.IGNORECASE),
-    re.compile(r"^test/test_pi_sandbox_[^/]+\.py$", re.IGNORECASE),
+PROTECTED_PATTERNS_CASED: tuple[re.Pattern[str], ...] = (
+    re.compile(r"^home/dot_local/bin/executable_pib(?:$|-)"),
+    re.compile(r"^scripts/verify[^/]*\.py$"),
+    re.compile(r"^test/test_verify[^/]*\.py$"),
+    re.compile(r"^test/test_pi_sandbox_[^/]+\.py$"),
+)
+PROTECTED_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(p.pattern, re.IGNORECASE) for p in PROTECTED_PATTERNS_CASED
 )
 
 # Conventional Commits の件名規則（PR タイトル → Squash コミット件名）。
@@ -106,6 +109,23 @@ def is_protected_path(path: str) -> bool:
     if any(low.startswith(prefix) for prefix in PROTECTED_PREFIXES):
         return True
     return any(pattern.match(norm) for pattern in PROTECTED_PATTERNS)
+
+
+def is_protected_path_exact_case(path: str) -> bool:
+    """大文字小文字を厳密に区別した保護パス判定（GitHub CODEOWNERS の一致条件に対応）。"""
+    norm = normalize_path(path)
+    if not norm or norm == ".":
+        return False
+    if norm in PROTECTED_EXACT_CASED:
+        return True
+    if any(norm.startswith(prefix) for prefix in PROTECTED_PREFIXES_CASED):
+        return True
+    return any(pattern.match(norm) for pattern in PROTECTED_PATTERNS_CASED)
+
+
+def find_case_evasion_paths(paths: Sequence[str]) -> list[str]:
+    """大文字小文字を変えて CODEOWNERS をすり抜け得る保護パス（例: Home/.chezmoiscripts/x.sh）を返す。"""
+    return sorted({normalize_path(p) for p in paths if is_protected_path(p) and not is_protected_path_exact_case(p)})
 
 
 def find_protected_paths(paths: Sequence[str]) -> list[str]:
@@ -240,6 +260,21 @@ def _cmd_check_paths(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_check_case(args: argparse.Namespace) -> int:
+    if args.files:
+        paths = list(args.files)
+    elif args.base:
+        paths = changed_files_between(args.base, args.head)
+    else:
+        paths = [line.strip() for line in sys.stdin if line.strip()]
+    evasions = find_case_evasion_paths(paths)
+    print(json.dumps({"ok": not evasions, "case_evasion_paths": evasions}, ensure_ascii=False))
+    if evasions:
+        print(f"CODEOWNERS 大文字小文字すり抜け候補を検出: {evasions}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def _cmd_check_title(args: argparse.Namespace) -> int:
     err = validate_pr_title(args.title)
     if err:
@@ -294,6 +329,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_paths.add_argument("--head", default="HEAD", help="比較先の git ref（既定 HEAD）")
     p_paths.add_argument("files", nargs="*", help="明示するファイル一覧（省略時は --base か標準入力）")
     p_paths.set_defaults(func=_cmd_check_paths)
+
+    p_case = sub.add_parser("check-case", help="CODEOWNERS を大文字小文字差ですり抜ける保護パス変更を拒否する")
+    p_case.add_argument("--base", help="比較元の git ref（base...head で差分を取る）")
+    p_case.add_argument("--head", default="HEAD", help="比較先の git ref（既定 HEAD）")
+    p_case.add_argument("files", nargs="*", help="明示するファイル一覧（省略時は --base か標準入力）")
+    p_case.set_defaults(func=_cmd_check_case)
 
     p_title = sub.add_parser("check-title", help="PR タイトルが Conventional Commits か検査する")
     p_title.add_argument("title", help="PR タイトル文字列")

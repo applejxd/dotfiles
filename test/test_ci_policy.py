@@ -22,6 +22,7 @@ _spec.loader.exec_module(policy)
 @pytest.mark.parametrize(
     "path",
     [
+        ".github/CODEOWNERS",
         ".github/workflows/ci.yml",
         ".github/workflows/nested/release.yml",
         ".gitattributes",
@@ -219,6 +220,52 @@ def test_junit_gate_rejects_zero_tests_and_excessive_skips(tmp_path):
     empty_xml = tmp_path / "empty.xml"
     empty_xml.write_text('<testsuites><testsuite tests="0" failures="0" errors="0" skipped="0"/></testsuites>', encoding="utf-8")
     assert policy.main(["check-junit", str(empty_xml), "--min-passed", "0", "--max-skipped", "0"]) == 1
+
+
+def test_codeowners_covers_every_ci_policy_rule_and_blocks_case_evasion():
+    """`.github/CODEOWNERS` が ci_policy の全保護規則を覆い、大文字小文字すり抜けも検出できること。"""
+    import fnmatch
+
+    co = (ROOT / ".github" / "CODEOWNERS").read_text(encoding="utf-8")
+    lines = [ln.strip() for ln in co.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    patterns = [ln.split()[0] for ln in lines]
+    assert "*" not in patterns
+    assert "/CODEOWNERS" in patterns
+    assert "/docs/CODEOWNERS" in patterns
+
+    def matches_codeowners(rel_path: str) -> bool:
+        for pat in patterns:
+            p = pat.lstrip("/")
+            if p.endswith("/"):
+                if rel_path.startswith(p):
+                    return True
+            elif fnmatch.fnmatchcase(rel_path, p):
+                return True
+        return False
+
+    # PROTECTED_EXACT_CASED / PROTECTED_PREFIXES_CASED / PROTECTED_PATTERNS_CASED の全代表例が一致すること
+    samples = list(policy.PROTECTED_EXACT_CASED)
+    samples.extend(f"{prefix}sample.txt" for prefix in policy.PROTECTED_PREFIXES_CASED)
+    samples.extend(
+        [
+            "home/dot_local/bin/executable_pib",
+            "home/dot_local/bin/executable_pib-shell",
+            "scripts/verify.py",
+            "scripts/verify_stamp.py",
+            "test/test_verify.py",
+            "test/test_verify_stamp.py",
+            "test/test_pi_sandbox_runner.py",
+        ]
+    )
+    missing = [s for s in samples if not matches_codeowners(s)]
+    assert not missing, f"CODEOWNERS に漏れている保護パス: {missing}"
+
+    # 大文字小文字すり抜け検知（Windows/macOS の大文字小文字非区別チェックアウト対策）
+    assert policy.find_case_evasion_paths(
+        ["Home/.chezmoiscripts/x.sh", "Scripts/ci_policy.py", ".GitHub/CODEOWNERS", "home/.chezmoiscripts/ok.sh", "Docs/a.md"]
+    ) == [".GitHub/CODEOWNERS", "Home/.chezmoiscripts/x.sh", "Scripts/ci_policy.py"]
+    assert policy.main(["check-case", "home/.chezmoiscripts/ok.sh", "README.md"]) == 0
+    assert policy.main(["check-case", "Home/.chezmoiscripts/evil.sh"]) == 1
 
 
 def test_ci_workflow_structure_keeps_always_gate_and_trusted_base():

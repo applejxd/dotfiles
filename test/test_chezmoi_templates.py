@@ -121,9 +121,9 @@ def test_dotfiles_ai_is_personal_only(tmp_path):
 
 
 def test_tachy_wrapper_is_split_by_os(tmp_path):
-    """Unix は .local/bin/tachy のみ、Windows は .local/bin/tachy.cmd のみ配る。"""
+    """Windows は tachy (Git Bash) と tachy.cmd (pwsh/cmd) の両方を配り、Unix は tachy のみ配る。"""
     win = render(home=str(tmp_path), os_name="windows")
-    assert ".local/bin/tachy" in win
+    assert ".local/bin/tachy" not in win
     assert ".local/bin/tachy.cmd" not in win
 
     for unix_os in ("linux", "darwin"):

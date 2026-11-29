@@ -1,5 +1,5 @@
 #!/bin/sh
-# GitHub / Gitea 両対応の ai/* PR パイプライン CLI (tachy) の Unix 入口。
+# GitHub / Gitea 両対応の ai/* PR パイプライン CLI (tachy) の POSIX シェル入口（Linux / macOS / WSL / Windows Git Bash）。
 # 本体は ~/.agents/skills/ai-pr-pipeline/scripts/ai_pr_cli.py（単一ソース）。
 set -eu
 
@@ -9,4 +9,11 @@ if [ ! -f "$script" ]; then
   exit 1
 fi
 
-exec python3 "$script" "$@"
+export PYTHONUTF8=1
+if command -v py >/dev/null 2>&1; then
+  exec py -3 "$script" "$@"
+fi
+if command -v python3 >/dev/null 2>&1; then
+  exec python3 "$script" "$@"
+fi
+exec python "$script" "$@"

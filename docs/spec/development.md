@@ -358,11 +358,11 @@ chezmoi apply --exclude=scripts
 
 | 段階 | 入口・仕組み | 備考 |
 | --- | --- | --- |
-| 1. 起票 | `uv run --no-project python scripts/ai_pr.py start <slug>` | `.tmp/worktrees/<slug>` と `ai/<slug>` を作成。`develop`/`main` への直接コミット禁止 |
-| 2. 提出 | `scripts/ai_pr.py submit --dry-run` → `submit` | 専用 App（`applejxd-dotfiles-ai`、`contents: write` / `pull_requests: write` / `metadata: read` のみ・bypass 対象外）が `gitleaks`・非強制 push・PR 作成・Squash Auto-Merge を実行。生の `git push` / `gh pr merge` は使わない |
-| 3. ゲート | `.github/workflows/ci.yml` + Ruleset `28273156` | `main`/`develop` push と全 PR で実行。保護パス（正本は `scripts/ci_policy.py`）を含まない PR は 3 OS CI＋`ci-gate` 通過後に無承認統合。保護パスは `protected-path-approval` で 1 クリック承認。`.github/workflows/**` は App に権限が無いためサーバ側で物理拒否（人手 push） |
-| 4. CI 修正 | `ci_logs` で原因特定 → 同一枝で再 `submit` | 自動修正は最大 2 ラウンド。原因が絞れない・保護/workflow 変更・仕様判断が必要なら停止して報告 |
-| 5. 片付け | `scripts/ai_pr.py cleanup --verify-github` | リモートは GitHub 設定＋`cleanup-closed-ai-branch.yml` で削除。ローカルは `merged`＋SHA 一致の `[gone]` 枝だけ削除し `develop` を `ff-only` 同期（未 push・dirty・open PR・未マージ close は保護。手動確認後の例外は `--branch ai/<slug> --allow-squashed`） |
+| 1. 起票 | `tachy start <slug>` | `.tmp/worktrees/<slug>` と `ai/<slug>` を作成。`develop`/`main` への直接コミット禁止 |
+| 2. 提出 | `tachy finish --dry-run` → `tachy finish` | 専用 App（`applejxd-dotfiles-ai`、`contents: write` / `pull_requests: write` / `metadata: read` のみ・bypass 対象外）が `gitleaks`・非強制 push・PR 作成・Squash Auto-Merge を実行。生の `git push` / `gh pr merge` は使わない |
+| 3. ゲート | `.github/workflows/ci.yml` + Ruleset `28273156` + `.github/CODEOWNERS` | `main`/`develop` push と全 PR で実行。通常変更は 3 OS CI＋`ci-gate` 通過後に 0 Approve で自動統合。保護パス（正本は `.github/CODEOWNERS`）は通常の PR Approve 待ち（Approve 直後に自動統合）。`.github/workflows/**` は App に権限が無いためサーバ側で物理拒否（人手 push） |
+| 4. CI 修正 | `ci_logs` で原因特定 → 同一枝で再 `tachy finish` | 自動修正は最大 2 ラウンド。原因が絞れない・保護/workflow 変更・仕様判断が必要なら停止して報告 |
+| 5. 片付け | `tachy cleanup --verify` | リモートは GitHub 設定＋`cleanup-closed-ai-branch.yml` で削除。ローカルは `merged`＋SHA 一致の `[gone]` 枝だけ削除し `develop` を `ff-only` 同期（未 push・dirty・open PR・未マージ close は保護。手動確認後の例外は `--branch ai/<slug> --allow-squashed`） |
 | 6. 端末反映 | 利用者が `mise run safe-update` または `chezmoi apply` | 統合と端末反映は分離。AI は利用者の明示指示なしに適用しない |
 
 ### `main` への昇格と旧 `git flow` について

@@ -8,10 +8,10 @@
 
 | 段階 | 入口・仕組み | 人手介入の要否 |
 | --- | --- | --- |
-| 1. 隔離 worktree 実装 | `scripts/ai_pr.py start <slug>` → 実装 → `mise run verify:all` ＋ 独立 `reviewer` 監査 → ローカル commit | 計画合意のみ（ローカル自走） |
-| 2. PR 提出 | `scripts/ai_pr.py submit`（専用 GitHub App `applejxd-dotfiles-ai`、`gitleaks` 走査＋`ai/*` 非強制 push＋Auto-Merge 予約） | 不要 |
-| 3. 3 OS CI と権限境界 | `.github/workflows/ci.yml`（`policy`・`static`・`linux`・`windows`・`macos` → `ci-gate`）＋ Ruleset `28273156` | 通常パスは**無承認**／保護パスは `protected-path-approval` で **1 クリック承認**／`.github/workflows/**` は**人手 push** |
-| 4. 終了後の自動片付け | リモート: `delete_branch_on_merge` ＋ `cleanup-closed-ai-branch.yml` ／ ローカル: `scripts/ai_pr.py cleanup --verify-github` | 不要 |
+| 1. 隔離 worktree 実装 | `tachy start <slug>` → 実装 → `mise run verify:all` ＋ 独立 `reviewer` 監査 → ローカル commit | 計画合意のみ（ローカル自走） |
+| 2. PR 提出 | `tachy finish`（専用 GitHub App `applejxd-dotfiles-ai`、`gitleaks` 走査＋`ai/*` 非強制 push＋Auto-Merge 予約） | 不要 |
+| 3. 3 OS CI と権限境界 | `.github/workflows/ci.yml`（`policy`・`static`・`linux`・`windows`・`macos` → `ci-gate`）＋ Ruleset `28273156` ＋ `.github/CODEOWNERS` | 通常パスは**無承認**／保護パスは通常の **PR Approve**／`.github/workflows/**` は**人手 push** |
+| 4. 終了後の自動片付け | リモート: `delete_branch_on_merge` ＋ `cleanup-closed-ai-branch.yml` ／ ローカル: `tachy cleanup --verify` | 不要 |
 | 5. `main` 昇格と端末反映 | 昇格: `.github/workflows/promote-main.yml`（手動起動 → 3 OS `isolated_smoke.py` → 人承認 → `main` 更新） ／ 端末: `mise run safe-update`（`scripts/chezmoi_safe_update.py`） | 昇格開始・承認と端末実行は人操作（失敗時のファイル切り戻しは自動） |
 
 ## 隔離スモーク検査（`scripts/isolated_smoke.py`）
