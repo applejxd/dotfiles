@@ -1,5 +1,7 @@
 # develop 統合を GitHub App + 3 OS CI + Squash Auto-Merge へ移行する
 
+> **2026-11-29 追記（運用更新）**: 保護パスの承認ゲートは GitHub Actions の Environment `protected-path-approval` から **Ruleset `28273156` ＋ `.github/CODEOWNERS`（`required_approving_review_count: 0`・`require_code_owner_review: true`・通常の PR Approve）** へ統一し、PR 提出入口も GitHub / Gitea 両対応の汎用 CLI **`tachy`**（`home/dot_agents/skills/ai-pr-pipeline/scripts/ai_pr_cli.py`）へ移行した（PR #43〜#47。`promote-main.yml` の昇格承認のみ引き続き Environment を使用）。実測根拠は [CODEOWNERS 実測と先行事例](../research/agents/codeowners-ai-pr-pipeline-2026-11.md)。
+
 - **ステータス**: Accepted
 - **日付**: 2026-11-27
 - **決定者**: applejxd

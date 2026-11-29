@@ -4,7 +4,7 @@
 
 ## F（既定）
 
-親が `git flow feature start <名前> --worktree` で feature worktree を作り、`subagent({ agent: "worker", task, cwd: "<その worktree の絶対パス>", async: true, options: { timeoutMs, checkpointBeforeDeadlineMs } })` を、feature ごとに呼ぶ。枝・commit・統合が、従来の git flow のまま使える（`worktree: true` は使わない）。契約の雛形は [worker-contract.md](worker-contract.md)。
+親が `tachy start <slug>` で `ai/<slug>` worktree（`.tmp/worktrees/<slug>`）を作り、`subagent({ agent: "worker", task, cwd: "<その worktree の絶対パス>", async: true, options: { timeoutMs, checkpointBeforeDeadlineMs } })` を案件ごとに呼ぶ（`worktree: true` は使わない）。契約の雛形は [worker-contract.md](worker-contract.md)。
 
 ## 運用の規則
 

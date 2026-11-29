@@ -33,7 +33,7 @@ GitHub と Gitea（v28.0.0 以上、推奨 v28.4.0+）のリポジトリへ、**
 
 ## 進め方（セットアップ手順）
 
-クロスプラットフォーム入口コマンド **`tachy`**（Unix: `~/.local/bin/tachy`、Windows: `~/.local/bin/tachy.cmd`）が全 OS で使える。
+クロスプラットフォーム入口コマンド **`tachy`**（Linux / macOS / WSL / Windows Git Bash: `~/.local/bin/tachy`、Windows PowerShell / cmd: `~/.local/bin/tachy.cmd`）が全 OS で使える。
 
 1. **対象リポジトリの判別と現状診断**:
 

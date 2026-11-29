@@ -446,7 +446,7 @@
       <div class="step">
         <div class="step-k">起票</div>
         <div class="step-v">ai/* worktree</div>
-        <div class="step-sub"><code>scripts/ai_pr.py start &lt;slug&gt;</code><br><code>develop</code> 基点で分離</div>
+        <div class="step-sub"><code>tachy start &lt;slug&gt;</code><br><code>develop</code> 基点で分離</div>
       </div>
       <div class="step">
         <div class="step-k">実装</div>
@@ -479,12 +479,12 @@
     <div class="grid-2">
       <div class="subbox" data-routes="normal protected">
         <div class="subbox-title">
-          <code>scripts/ai_pr.py submit</code>
+          <code>tachy finish</code>
           <span class="badge b-auto">非強制 push</span>
         </div>
         <ul>
-          <li><code>--dry-run</code> で差分・保護パス・workflows 非含有を事前検査</li>
-          <li><code>merge-base..HEAD</code> 全履歴を <code>gitleaks</code> で走査</li>
+          <li><code>--dry-run</code> で差分・<code>.github/workflows</code> 非含有を事前検査</li>
+          <li><code>origin/develop..HEAD</code> 全履歴を <code>gitleaks</code> で走査</li>
           <li>短命 Installation Token で <code>ai/*</code> へ push → PR 作成 ＋ <strong>Squash Auto-Merge 予約</strong></li>
         </ul>
       </div>
@@ -494,7 +494,7 @@
           <span class="badge b-deny">DENY / 拒否</span>
         </div>
         <ul>
-          <li>生の <code>git push</code>・<code>gh pr merge</code>・<code>~/.config/dotfiles-ai</code> 読取 → pi 権限で <strong>deny</strong></li>
+          <li>生の <code>git push</code>・<code>gh pr merge</code>・<code>tachy --apply</code>・鍵ディレクトリ読取 → pi 権限で <strong>deny</strong></li>
           <li><code>develop</code> 直接 push → Ruleset <code>GH013</code> でサーバ側拒否</li>
           <li><code>.github/workflows/**</code> → 入口拒否 ＋ App に <code>workflows</code> 権限なしでサーバ側拒否</li>
         </ul>
@@ -514,7 +514,7 @@
     </div>
 
     <div class="lanes">
-      <div class="lane">policy <span>(base 側 ci_policy.py + gitleaks)</span></div>
+      <div class="lane">policy <span>(title / check-case / gitleaks / codeowners)</span></div>
       <div class="lane">static <span>(pre-commit / lint_templates / shellcheck)</span></div>
       <div class="lane">linux <span>(ubuntu-24.04 + JUnit)</span></div>
       <div class="lane">windows <span>(windows-2025 + JUnit)</span></div>
@@ -528,16 +528,16 @@
           <span class="badge b-auto">無承認統合</span>
         </div>
         <p>一般 dotfiles・<code>AGENTS.md</code>・スキル・docs</p>
-        <p><code>protected-approval</code> 自動 skip → <strong>ci-gate 成功 → App が即 Squash Auto-Merge</strong></p>
+        <p><code>CODEOWNERS</code> 非一致 → <strong>ci-gate 成功 → 0 Approve で App が即 Squash Auto-Merge</strong></p>
       </div>
 
       <div class="subbox branch-warn" data-branch="protected">
         <div class="subbox-title">
           <span>保護パス</span>
-          <span class="badge b-human">1 クリック承認</span>
+          <span class="badge b-human">通常 PR Approve</span>
         </div>
         <p>権限・ガード・pi 拡張・<code>agents/</code>・検査/更新基盤・<code>.chezmoiscripts/</code></p>
-        <p>3 OS 通過後 <code>protected-path-approval</code>（<code>deployment: false</code>）で <strong>Waiting</strong> → オーナー承認後に自動統合</p>
+        <p><code>.github/CODEOWNERS</code> 一致 → <strong>通常の PR Approve 待ち</strong> → Approve 直後に自動統合</p>
       </div>
 
       <div class="subbox branch-deny" data-branch="workflow">
@@ -552,7 +552,7 @@
 
     <div class="retry-note">
       <strong>CI 失敗時:</strong>
-      <span>失敗ログで原因特定 → 同一 <code>ai/*</code> 枝で修正・検査・独立再監査・再 <code>submit</code>（<strong>最大 2 ラウンド</strong>で停止し利用者へ報告）</span>
+      <span>失敗ログで原因特定 → 同一 <code>ai/*</code> 枝で修正・検査・独立再監査・再 <code>tachy finish</code>（<strong>最大 2 ラウンド</strong>で停止し利用者へ報告）</span>
     </div>
   </section>
 
@@ -583,7 +583,7 @@
           <span class="badge b-auto">誤削除防止ガード</span>
         </div>
         <ul>
-          <li><code>scripts/ai_pr.py cleanup --verify-github</code></li>
+          <li><code>tachy cleanup --verify</code></li>
           <li>本体 <code>develop</code> を <code>ff-only</code> 更新 ＋ GitHub 上で open PR 不在・<code>merged</code>・ローカル先端 SHA 一致の <code>[gone]</code> 枝/worktree のみ削除</li>
           <li>未 push・dirty・open PR・未マージ close・<code>.tmp/worktrees</code> 外は自動保護</li>
         </ul>
@@ -649,12 +649,12 @@
           </tr>
           <tr>
             <td><strong>保護パスの無断改変</strong></td>
-            <td><code>ai_pr.py</code> が保護対象を事前表示・PR 明記</td>
-            <td>base コミット側 <code>ci_policy.py</code> で判定 → <code>protected-path-approval</code> で承認停止</td>
+            <td><code>test_ci_policy.py</code> が <code>CODEOWNERS</code> 網羅を検査</td>
+            <td>Ruleset <code>#28273156</code> ＋ base 側 <code>.github/CODEOWNERS</code>（通常 PR Approve 必須）＋ <code>check-case</code> / <code>codeowners/errors</code></td>
           </tr>
           <tr>
             <td><strong>CI・昇格 workflow 改ざん</strong></td>
-            <td><code>submit</code> が <code>.github/workflows/</code> を即拒否</td>
+            <td><code>tachy finish</code> が <code>.(github|gitea)/(workflows|actions)/</code> を即拒否</td>
             <td>専用 App に <code>workflows</code> 権限なし（サーバ側で物理拒否、人手 push のみ）</td>
           </tr>
           <tr>
@@ -676,11 +676,11 @@
     },
     normal: {
       title: "通常パス（無承認 Auto-Merge）",
-      desc: "対象: 一般 dotfiles・<code>AGENTS.md</code>・スキル・docs。3 OS CI 通過後、承認スキップで App が自動 Squash 統合 → <code>cleanup --verify-github</code> で完結。"
+      desc: "対象: 一般 dotfiles・<code>AGENTS.md</code>・スキル・docs。3 OS CI 通過後、0 Approve で App が自動 Squash 統合 → <code>tachy cleanup --verify</code> で完結。"
     },
     protected: {
-      title: "保護パス（オーナー 1 クリック承認）",
-      desc: "対象: 権限ポリシー・<code>.chezmoiscripts/</code>・pi 拡張・<code>agents/</code>・検査/更新スクリプト等。3 OS 全通後に <code>protected-path-approval</code> で待機し、承認後に自動統合。"
+      title: "保護パス（通常 PR Approve）",
+      desc: "対象: 権限ポリシー・<code>.chezmoiscripts/</code>・pi 拡張・<code>agents/</code>・検査/更新スクリプト等。<code>.github/CODEOWNERS</code> により通常の PR Approve 待ちになり、Approve 直後に自動統合。"
     },
     workflow: {
       title: "Workflows 変更（人手 push 必須）",
