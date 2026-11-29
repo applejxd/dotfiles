@@ -121,9 +121,13 @@ RULES: tuple[Rule, ...] = (
     ),
     Rule("modify ラッパー", ("home/*/modify_*",), ("test_modifier_wrappers",)),
     Rule(
-        "pk (補助スクリプトの短い入口)",
-        ("home/dot_local/bin/executable_pk", "home/dot_local/share/zsh/site-functions/_pk"),
-        ("test_pk",),
+        "krun (補助スクリプトの短い入口)",
+        (
+            "home/dot_local/bin/executable_krun",
+            "home/dot_local/bin/krun.cmd",
+            "home/dot_local/share/zsh/site-functions/_krun",
+        ),
+        ("test_krun", "test_pk", "test_chezmoi_templates", "test_windows_assets"),
     ),
     Rule(
         "websearch の核と MCP サーバ",

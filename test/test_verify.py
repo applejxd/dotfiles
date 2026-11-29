@@ -319,23 +319,23 @@ def test_hook_pytest_files_are_what_the_pre_commit_hook_runs():
 
 def test_all_runs_the_tests_for_the_changed_paths_first(monkeypatch, capsys):
     # verify:all でも、変更に当たる試験を T1 として先に回し、T2 では除く
-    monkeypatch.setattr(verify, "collect_changed", lambda _run: ["test/test_pk.py"])
+    monkeypatch.setattr(verify, "collect_changed", lambda _run: ["test/test_krun.py"])
     monkeypatch.setattr(verify, "tracked_shell_files", lambda _run: [])
     assert verify.main(["--all", "--dry-run"]) == 0
     lines = capsys.readouterr().out.splitlines()
     t1 = next(
-        i for i, line in enumerate(lines) if line.endswith("test/test_pk.py -q")
+        i for i, line in enumerate(lines) if line.endswith("test/test_krun.py -q")
     )
     t2 = next(
-        i for i, line in enumerate(lines) if "--ignore=test/test_pk.py" in line
+        i for i, line in enumerate(lines) if "--ignore=test/test_krun.py" in line
     )
     gates = [i for i, line in enumerate(lines) if line.startswith("# ---")]
     assert t1 < t2 and len(gates) == 2 and gates[0] < t1 < gates[1] < t2
 
 
 def test_plan_records_the_selected_tests():
-    result = _plan("home/dot_local/bin/executable_pk")
-    assert "test/test_pk.py" in result.selected
+    result = _plan("home/dot_local/bin/executable_krun")
+    assert "test/test_krun.py" in result.selected
 
 
 class _FakeStamp:

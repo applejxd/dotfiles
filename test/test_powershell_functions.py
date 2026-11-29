@@ -563,7 +563,7 @@ runcpp -c -r hello.cpp
 
 
 #-------------#
-# pi と pk    #
+# pi と krun  #
 #-------------#
 
 
@@ -594,7 +594,7 @@ Set-Location '{work}'
     assert values["AFTER"] == str(work)
 
 
-def test_pk_runs_the_python_entry_through_sh_and_returns_its_exit_code(tmp_path: Path):
+def test_krun_cmd_runs_from_powershell_through_sh_and_returns_its_exit_code(tmp_path: Path):
     sh = shutil.which("sh") or next(
         (str(path) for path in (Path(os.environ.get("PROGRAMFILES", "")) / "Git" / "bin" / "sh.exe",) if path.exists()), None
     )
@@ -602,20 +602,24 @@ def test_pk_runs_the_python_entry_through_sh_and_returns_its_exit_code(tmp_path:
     if not sh or not python:
         pytest.skip("sh (Git for Windows) か python が無い")
     home = tmp_path / "home"
-    (home / ".local" / "bin").mkdir(parents=True)
-    shutil.copy(ROOT / "home/dot_local/bin/executable_pk", home / ".local" / "bin" / "pk")
+    bin_dir = home / ".local" / "bin"
+    bin_dir.mkdir(parents=True)
+    shutil.copy(ROOT / "home/dot_local/bin/executable_krun", bin_dir / "krun")
+    shutil.copy(ROOT / "home/dot_local/bin/krun.cmd", bin_dir / "krun.cmd")
     keep = tmp_path / "keep"
     topic = keep / "demo"
     topic.mkdir(parents=True)
     (topic / "run.sh").write_text('# デモの道具\necho "args=$*"\nexit 3\n', encoding="utf-8", newline="\n")
     body = r"""
 $global:LASTEXITCODE = 0
-'LIST=' + ((pk) -join '|')
-'RUN=' + ((pk demo a 'b c' 2>$null) -join '|')
+'LIST=' + ((krun) -join '|')
+'RUN=' + ((krun demo a 'b c' 2>$null) -join '|')
 'EXIT=' + $LASTEXITCODE
 """
     lines, stderr, code = powershell(
-        tmp_path, body, env={"HOME": str(home), "USERPROFILE": str(home), "PK_ROOT": str(keep)}
+        tmp_path,
+        body,
+        env={**with_path(bin_dir), "HOME": str(home), "USERPROFILE": str(home), "KRUN_ROOT": str(keep)},
     )
     assert code == 0, stderr
     values = dict(line.split("=", 1) for line in lines if "=" in line)
