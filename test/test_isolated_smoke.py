@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -74,14 +75,116 @@ def test_check_destination_passes_on_valid_layout_and_detects_corruption(tmp_pat
 
     # 2. Vim の SSH_CONNECTION ガード違反を検出する（vim がある環境のみ）
     _write_minimal_valid_dest(dest)
-    if shutil.which("vim"):
+    vim_bin = smoke._resolve_vim_binary()
+    if vim_bin:
         (dest / ".vimrc").write_text("set clipboard=unnamedplus\n", encoding="utf-8")
         steps_bad_vim = smoke.check_destination(dest, min_entries=5)
         by_name_vim = {s.name: s for s in steps_bad_vim}
         # clipboard 対応ビルドなら失敗、非対応ビルドなら &clipboard=="" のためスキップ相当
-        has_cb = smoke._run(["vim", "--version"]).stdout
+        has_cb = smoke._run([vim_bin, "--version"]).stdout
         if "+clipboard" in has_cb:
             assert by_name_vim["vim-smoke"].status == "failed"
+            assert f"vim={vim_bin}" in by_name_vim["vim-smoke"].detail
+
+
+def test_resolve_vim_binary_prefers_git_vim_on_windows_and_falls_back(tmp_path, monkeypatch):
+    """Windows では %ProgramFiles%\\Git\\usr\\bin\\vim.exe を PATH より優先し、無ければ shutil.which に戻る。"""
+    prog_files = tmp_path / "Program Files"
+    git_vim = prog_files / "Git" / "usr" / "bin" / "vim.exe"
+    git_vim.parent.mkdir(parents=True)
+    git_vim.write_text("", encoding="utf-8")
+
+    monkeypatch.setenv("PROGRAMFILES", str(prog_files))
+    monkeypatch.delenv("PROGRAMW6432", raising=False)
+    monkeypatch.setattr(smoke.shutil, "which", lambda _cmd: r"C:\scoop\shims\vim.exe")
+
+    assert smoke._resolve_vim_binary(is_windows=True) == str(git_vim)
+
+    # Git 付属 vim.exe が無ければ shutil.which("vim") にフォールバックする
+    git_vim.unlink()
+    assert smoke._resolve_vim_binary(is_windows=True) == r"C:\scoop\shims\vim.exe"
+
+    # PROGRAMFILES 未設定でも PROGRAMW6432 が設定されていればそちらを参照する
+    git_vim.write_text("", encoding="utf-8")
+    monkeypatch.delenv("PROGRAMFILES", raising=False)
+    monkeypatch.setenv("PROGRAMW6432", str(prog_files))
+    assert smoke._resolve_vim_binary(is_windows=True) == str(git_vim)
+
+    # PROGRAMFILES / PROGRAMW6432 両方未設定でも例外なく shutil.which にフォールバックする
+    monkeypatch.delenv("PROGRAMW6432", raising=False)
+    assert smoke._resolve_vim_binary(is_windows=True) == r"C:\scoop\shims\vim.exe"
+
+    # 非 Windows では PROGRAMFILES を見ず shutil.which("vim") を使う
+    monkeypatch.setenv("PROGRAMFILES", str(prog_files))
+    monkeypatch.setattr(smoke.shutil, "which", lambda _cmd: "/usr/bin/vim")
+    assert smoke._resolve_vim_binary(is_windows=False) == "/usr/bin/vim"
+
+
+def test_vim_smoke_failure_detail_includes_vim_path_and_verbose_fallback(tmp_path, monkeypatch):
+    """-es で stderr が空の失敗時は -V1 再実行でエラー詳細を補完し、使用した vim パスも残す。"""
+    dest = tmp_path / "dest"
+    _write_minimal_valid_dest(dest)
+    fake_vim = r"C:\fake\vim.exe"
+    monkeypatch.setattr(smoke, "_resolve_vim_binary", lambda: fake_vim)
+
+    calls: list[list[str]] = []
+    real_run = smoke._run
+
+    def fake_run(cmd, *, cwd=None, env=None, timeout=180):
+        cmd_list = list(cmd)
+        if cmd_list[0] == fake_vim:
+            calls.append(cmd_list)
+            if "-V1" in cmd_list:
+                return subprocess.CompletedProcess(
+                    cmd_list,
+                    1,
+                    "",
+                    "not found in 'packpath': \"pack/*/start/*\"\n"
+                    "Error detected while processing .vimrc:\n"
+                    "line   38:\n"
+                    "E518: Unknown option: signcolumn=yes\n",
+                )
+            return subprocess.CompletedProcess(cmd_list, 1, "", "")
+        return real_run(cmd_list, cwd=cwd, env=env, timeout=timeout)
+
+    monkeypatch.setattr(smoke, "_run", fake_run)
+
+    steps = smoke.check_destination(dest, min_entries=5)
+    vim_step = {s.name: s for s in steps}["vim-smoke"]
+    assert vim_step.status == "failed"
+    assert f"vim={fake_vim}" in vim_step.detail
+    assert "E518: Unknown option: signcolumn=yes" in vim_step.detail
+    assert "not found in 'packpath'" not in vim_step.detail
+    assert any("-V1" in c for c in calls)
+    # local 失敗時は ssh チェックを実行しない
+    assert len(calls) == 2
+
+
+def test_vim_smoke_failure_detail_skips_verbose_rerun_on_timeout(tmp_path, monkeypatch):
+    """タイムアウト(124)時は -V1 再実行を重ねず、タイムアウト理由と vim パスを返す。"""
+    dest = tmp_path / "dest"
+    _write_minimal_valid_dest(dest)
+    fake_vim = r"C:\fake\vim.exe"
+    monkeypatch.setattr(smoke, "_resolve_vim_binary", lambda: fake_vim)
+
+    calls: list[list[str]] = []
+    real_run = smoke._run
+
+    def fake_run(cmd, *, cwd=None, env=None, timeout=180):
+        cmd_list = list(cmd)
+        if cmd_list[0] == fake_vim:
+            calls.append(cmd_list)
+            return subprocess.CompletedProcess(cmd_list, 124, "", "timed out after 20s: ")
+        return real_run(cmd_list, cwd=cwd, env=env, timeout=timeout)
+
+    monkeypatch.setattr(smoke, "_run", fake_run)
+
+    steps = smoke.check_destination(dest, min_entries=5)
+    vim_step = {s.name: s for s in steps}["vim-smoke"]
+    assert vim_step.status == "failed"
+    assert f"vim={fake_vim}" in vim_step.detail
+    assert "timed out after 20s" in vim_step.detail
+    assert len(calls) == 1
 
 
 def test_cli_check_dest_outputs_json_and_exit_code(tmp_path, capsys):

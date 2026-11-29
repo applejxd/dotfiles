@@ -88,6 +88,65 @@ def _run(
         return subprocess.CompletedProcess(list(cmd), 127, "", f"os error: {exc}")
 
 
+def _resolve_vim_binary(*, is_windows: bool | None = None) -> str | None:
+    """起動スモークで使う vim 実行ファイルを解決する。
+
+    Windows では PowerShell プロファイル（`profile.ps1.tmpl` の `function vim`）と揃え、
+    `%ProgramFiles%\\Git\\usr\\bin\\vim.exe` が存在すれば PATH 上の別物（scoop `gow` の古い
+    Vim 7.4 等）より優先し、無ければ `shutil.which("vim")` にフォールバックする。
+    """
+    if is_windows is None:
+        is_windows = os.name == "nt"
+    if is_windows:
+        program_files = (os.environ.get("PROGRAMFILES") or os.environ.get("PROGRAMW6432") or "").strip()
+        if program_files:
+            git_vim = Path(program_files) / "Git" / "usr" / "bin" / "vim.exe"
+            if git_vim.is_file():
+                return str(git_vim)
+    return shutil.which("vim")
+
+
+def _extract_vim_diagnostics(output: str) -> str:
+    """`vim -V1` などの診断出力から無関係な runtimepath 探索ログを除いて要約する。"""
+    lines = [ln.strip() for ln in output.splitlines() if ln.strip()]
+    filtered = [
+        ln
+        for ln in lines
+        if not ln.startswith("not found in '")
+        and not ln.startswith("Reading viminfo ")
+        and not ln.startswith("Writing viminfo ")
+    ]
+    chosen = filtered or lines
+    return " | ".join(chosen)[:240]
+
+
+def _vim_failure_detail(
+    label: str,
+    vim_bin: str,
+    proc: subprocess.CompletedProcess[str],
+    vimrc: Path,
+    vim_cmd: str,
+    env: dict[str, str],
+) -> str:
+    """`vim-smoke` 失敗時に使用した vim パスとエラー詳細を組み立てる。
+
+    `-es`（silent Ex モード）はエラー出力を抑止するため、stderr/stdout が空なら
+    `-V1` 付きで再実行してエラー行を補完する。
+    """
+    raw = (proc.stderr or "").strip() or (proc.stdout or "").strip()
+    diag = _extract_vim_diagnostics(raw)
+    if not diag and proc.returncode not in (124, 127):
+        diag_proc = _run(
+            [vim_bin, "-X", "-Nu", str(vimrc), "-i", "NONE", "-es", "-V1", "-c", vim_cmd, "-c", "qa!"],
+            env=env,
+            timeout=20,
+        )
+        diag_raw = (diag_proc.stderr or "").strip() or (diag_proc.stdout or "").strip()
+        diag = _extract_vim_diagnostics(diag_raw)
+    base = f"{label} exit {proc.returncode} (vim={vim_bin})"
+    return f"{base}: {diag}" if diag else base
+
+
 def _isolated_env(dest: Path) -> dict[str, str]:
     """起動スモークが実機の認証・Bitwarden・SSH・X11 状態に触れない最小環境を作る。"""
     env = dict(os.environ)
@@ -160,7 +219,7 @@ def check_destination(dest: Path, *, min_entries: int = 1) -> list[StepResult]:
 
     # 3. Vim 起動スモーク（ローカル設定と SSH 接続時の unnamedplus 抑止の両方）
     vimrc = dest / ".vimrc"
-    vim_bin = shutil.which("vim")
+    vim_bin = _resolve_vim_binary()
     if not vimrc.is_file():
         results.append(StepResult("vim-smoke", "failed", ".vimrc が存在しません"))
     elif not vim_bin:
@@ -168,19 +227,34 @@ def check_destination(dest: Path, *, min_entries: int = 1) -> list[StepResult]:
     else:
         env_local = _isolated_env(dest)
         # -X: ヘッドレス Linux 上でも X11 サーバへ接続しない（ハング・エラー防止）
-        p_local = _run([vim_bin, "-X", "-Nu", str(vimrc), "-es", "-c", "qa!"], env=env_local, timeout=20)
-        env_ssh = dict(env_local, SSH_CONNECTION="192.0.2.1 50000 192.0.2.2 22")
-        p_ssh = _run(
-            [vim_bin, "-X", "-Nu", str(vimrc), "-es", "-c", 'if &clipboard !=# "" | cquit 2 | endif | qa!'],
-            env=env_ssh,
-            timeout=20,
-        )
+        # -i NONE: 実ホームや展開先の viminfo を読み書きしない
+        p_local = _run([vim_bin, "-X", "-Nu", str(vimrc), "-i", "NONE", "-es", "-c", "qa!"], env=env_local, timeout=20)
         if p_local.returncode != 0:
-            results.append(StepResult("vim-smoke", "failed", f"local exit {p_local.returncode}: {p_local.stderr.strip()[:240]}"))
-        elif p_ssh.returncode != 0:
-            results.append(StepResult("vim-smoke", "failed", f"ssh clipboard guard exit {p_ssh.returncode}: {p_ssh.stderr.strip()[:240]}"))
+            results.append(
+                StepResult(
+                    "vim-smoke",
+                    "failed",
+                    _vim_failure_detail("local", vim_bin, p_local, vimrc, "qa!", env_local),
+                )
+            )
         else:
-            results.append(StepResult("vim-smoke", "passed", "local + SSH_CONNECTION guard ok"))
+            env_ssh = dict(env_local, SSH_CONNECTION="192.0.2.1 50000 192.0.2.2 22")
+            ssh_cmd = 'if &clipboard !=# "" | cquit 2 | endif'
+            p_ssh = _run(
+                [vim_bin, "-X", "-Nu", str(vimrc), "-i", "NONE", "-es", "-c", ssh_cmd, "-c", "qa!"],
+                env=env_ssh,
+                timeout=20,
+            )
+            if p_ssh.returncode != 0:
+                results.append(
+                    StepResult(
+                        "vim-smoke",
+                        "failed",
+                        _vim_failure_detail("ssh clipboard guard", vim_bin, p_ssh, vimrc, ssh_cmd, env_ssh),
+                    )
+                )
+            else:
+                results.append(StepResult("vim-smoke", "passed", "local + SSH_CONNECTION guard ok"))
 
     # 4. OS 別のシェル・補助コマンド起動スモーク
     if os.name == "nt":
