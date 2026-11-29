@@ -1,0 +1,15 @@
+#compdef krun
+# krun の補完: 1 つ目の引数 (と -n / --dry-run の次) は話題名。krun --complete が「名前:説明」を 1 行ずつ返す
+_krun() {
+  local -a topics
+  topics=( ${(f)"$(command krun --complete 2>/dev/null)"} )
+  if (( CURRENT == 2 )); then
+    _describe -t topics '話題' topics
+    compadd -- -n --dry-run --help
+  elif (( CURRENT == 3 )) && [[ ${words[2]} == (-n|--dry-run) ]]; then
+    _describe -t topics '話題' topics
+  else
+    _files
+  fi
+}
+_krun "$@"

@@ -52,8 +52,8 @@ Python の Windows 環境変数復元処理は空文字列を削除してしま�
 | `policy` | `ubuntu-24.04` | PR タイトルの Conventional Commits 検査・`check-case`（大文字小文字すり抜け拒否）・`gitleaks` 秘密検査・GitHub `codeowners/errors` 0 件検査 |
 | `static` | `ubuntu-24.04` | `mise` 導入後に `pre-commit`（commit 段・pre-push 段の `lint-templates-local` を含む）、全 `*.sh` の `shellcheck`、`test_verify`・`test_ci_policy`・`test_ai_pr` |
 | `linux` | `ubuntu-24.04` | `chezmoi`・`zsh` 導入後に `test/` 全件の pytest |
-| `windows` | `windows-2025` | `PYTHONUTF8=1` で共通コア + `test_windows_assets`・`test_powershell_functions`・`test_windows_terminal_settings`・`test_t3code_remote_access`・`test_pk` |
-| `macos` | `macos-latest` | 共通コア + `test_bootstrap_scripts`（BSD `date` 含む）・`test_shell_*`・`test_zshenv_tmpdir`・`test_pk` |
+| `windows` | `windows-2025` | `PYTHONUTF8=1` で共通コア + `test_windows_assets`・`test_powershell_functions`・`test_windows_terminal_settings`・`test_t3code_remote_access`・`test_krun`（`ci.yml` は当面 `test_pk` 互換シム経由で実行） |
+| `macos` | `macos-latest` | 共通コア + `test_bootstrap_scripts`（BSD `date` 含む）・`test_shell_*`・`test_zshenv_tmpdir`・`test_krun`（`ci.yml` は当面 `test_pk` 互換シム経由で実行） |
 | `ci-gate` | `ubuntu-24.04` | `if: always()` で全ジョブの `success` を検証（依存失敗による `skipped` 通過を禁止）。保護パスの人手承認は Ruleset `28273156` ＋ `.github/CODEOWNERS`（通常 PR Approve）が担う |
 
 未マージのまま close された同一リポジトリ内の `ai/*` 枝は `.github/workflows/cleanup-closed-ai-branch.yml` が自動削除する。

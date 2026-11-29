@@ -379,14 +379,14 @@ chezmoi apply --exclude=scripts
 
 `pyproject.toml` の `tmp_path_retention_count = 1`・`tmp_path_retention_policy = "failed"` で、pytest が落ちたテストの分だけ残す。
 
-### 補助スクリプトの短い入口（`pk`）
+### 補助スクリプトの短い入口（`krun`）
 
 利用者に実行してもらう使い捨ての補助スクリプト（実機確認・掃除など）は `.tmp/keep/<話題>/` に置く。
-長い `sh <絶対パス>` を打たせないため、**`pk <話題> [引数]`** で実行する（`~/.local/bin/pk`。本体は `home/dot_local/bin/executable_pk`）。
+長い `sh <絶対パス>` を打たせないため、**`krun <話題> [引数]`** で実行する（`~/.local/bin/krun`。本体は `home/dot_local/bin/executable_krun`、Windows 入口は `home/dot_local/bin/krun.cmd`）。
 
 - 入口は `<話題>/run.sh`。無ければ、その話題の唯一の `*.sh`。話題名は一意な部分一致でよい（曖昧なら実行せず候補を出す）
-- **忘れても辛くないように**: `pk` だけで使い方と話題の一覧（入口の先頭のコメントの 1 行目を説明として出す。新しい順）。zsh の Tab 補完（`~/.local/share/zsh/site-functions/_pk` が `pk --complete` を呼ぶ。実機の見え方は未確認）。AI が利用者へ実行をお願いするときは、必ずこの形で示す（[AGENTS.md](../../AGENTS.md)）
-- `pk -n <話題>` は実行せず、入口のパスと先頭のコメントだけを見る。実行するときは、実際のパスを必ず先に表示する
-- 置き場: `$PK_ROOT` → カレントから上へ探した `.tmp/keep` → `~/.local/share/chezmoi/.tmp/keep`
-- 守り: 置き場の外を指すシンボリックリンクの入口・`..` や `/` を含む話題名を拒否する。**スクリプトの中身を信頃してよいという保証ではない**（AI が書いたものを利用者が実行する、という信頼の前提は従来の `sh <パス>` と同じ。不安なときは `-n` で先頭のコメントを読む）
-- 対象: Linux・macOS・WSL（`sh` と `python3` が要る）。Windows の PowerShell は、同名の関数 `pk`（`commands/interactive.ps1` と、モジュール `ShellPk`）が python で本体を呼び、`sh` は PATH に無ければ Git for Windows のものを使う（[対応表](shell.md#bashzsh-と-powershell-の対応)）。Windows の `os.execvp` は子を待たないので、本体は Windows では `subprocess.call` で待つ。Tab 補完は PowerShell には無い。試験は `test/test_pk.py`（Windows では、symlink の権限と、MSYS の `sh` に渡す Windows パスの 2 件が、もともと通らない）と `test/test_powershell_functions.py`
+- **忘れても辛くないように**: `krun` だけで使い方と話題の一覧（入口の先頭のコメントの 1 行目を説明として出す。新しい順）。`krun --help` で詳細な日本語ヘルプを出す。zsh の Tab 補完（`~/.local/share/zsh/site-functions/_krun` が `krun --complete` を呼ぶ。実機の見え方は未確認）。AI が利用者へ実行をお願いするときは、必ずこの形で示す（[AGENTS.md](../../AGENTS.md)）
+- `krun -n <話題>`（または `krun --dry-run <話題>`）は実行せず、入口のパスと先頭のコメントだけを見る。実行するときは、実際のパスを必ず先に表示する
+- 置き場: `$KRUN_ROOT`（未設定時は互換の `$PK_ROOT`）→ カレントから上へ探した `.tmp/keep` → `~/.local/share/chezmoi/.tmp/keep`
+- 守り: 置き場の外を指すシンボリックリンクの入口・`..` や `/` を含む話題名を拒否する。**スクリプトの中身を信頼してよいという保証ではない**（AI が書いたものを利用者が実行する、という信頼の前提は従来の `sh <パス>` と同じ。不安なときは `-n` で先頭のコメントを読む）
+- 対象: Linux・macOS・WSL・Windows（`sh` と Python 3 が要る）。Windows では `krun.cmd`（`PYTHONUTF8=1`＋`py -3` → `python` フォールバック）経由で `~/.local/bin/krun` を呼び、`executable_krun` 本体が PATH に `sh` が無ければ Git for Windows の `sh.exe` を補完して MSYS 互換パスで `subprocess.call` 実行する（PowerShell 対話/非対話・cmd・Git Bash のすべてで同じ入口）。Tab 補完は PowerShell には無い。試験は `test/test_krun.py`（CI 互換シムとして `test/test_pk.py` を維持）と `test/test_powershell_functions.py`

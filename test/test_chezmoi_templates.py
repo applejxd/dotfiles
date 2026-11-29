@@ -132,6 +132,18 @@ def test_tachy_wrapper_is_split_by_os(tmp_path):
         assert ".local/bin/tachy" not in ux
 
 
+def test_krun_wrapper_is_split_by_os(tmp_path):
+    """Windows は krun (Git Bash) と krun.cmd (pwsh/cmd) の両方を配り、Unix は krun のみ配る。"""
+    win = render(home=str(tmp_path), os_name="windows")
+    assert ".local/bin/krun" not in win
+    assert ".local/bin/krun.cmd" not in win
+
+    for unix_os in ("linux", "darwin"):
+        ux = render(home=str(tmp_path), os_name=unix_os)
+        assert ".local/bin/krun.cmd" in ux
+        assert ".local/bin/krun" not in ux
+
+
 def test_dotfiles_ai_is_deployed_once_on_windows(tmp_path):
     """Windows でも .config/dotfiles-ai/ はディレクトリだけ戻し、初回のみ展開する。"""
     rendered = render(home=str(tmp_path), os_name="windows", bw_session="session")
