@@ -1,0 +1,68 @@
+# GitHub CODEOWNERS（最優先パス .github/CODEOWNERS に配置）
+# 末尾に `*` を書かないこと（通常変更を 0 Approve で Squash Auto-Merge するため）。
+# 保護パスの範囲は ADR-0044（scripts/ci_policy.py）と同等。AGENTS.md・一般スキル・一般 dotfiles は無承認対象。
+
+# 1. CODEOWNERS 自身と全候補パス（別パス新設による乗っ取り防止）
+/.github/CODEOWNERS @applejxd
+/CODEOWNERS @applejxd
+/docs/CODEOWNERS @applejxd
+
+# 2. CI ワークフロー・アクション・検証基盤・リポジトリ設定
+/.github/workflows/ @applejxd
+/.github/actions/ @applejxd
+/.gitattributes @applejxd
+/.gitleaks.toml @applejxd
+/.gitleaksignore @applejxd
+/.pre-commit-config.yaml @applejxd
+/.python-version @applejxd
+/mise.toml @applejxd
+/pyproject.toml @applejxd
+
+# 3. chezmoi 基盤・スクリプト・鍵展開
+/home/.chezmoi.toml.tmpl @applejxd
+/home/.chezmoiexternal.toml.tmpl @applejxd
+/home/.chezmoiignore.tmpl @applejxd
+/home/.chezmoiscripts/ @applejxd
+/home/dot_config/dotfiles-ai/ @applejxd
+
+# 4. Pi 権限ポリシー・ガード・サンドボックス・拡張・agent 定義・tachy 入口
+/home/.chezmoitemplates/modify_pi_permission_config.py.tmpl @applejxd
+/home/.chezmoitemplates/modify_pi_stock_settings.py.tmpl @applejxd
+/home/.chezmoitemplates/pi-mcp-servers.toml @applejxd
+/home/.chezmoitemplates/pi-permission-policy.json @applejxd
+/home/dot_cc-safety-net/ @applejxd
+/home/dot_config/pi-sandbox/ @applejxd
+/home/dot_local/bin/executable_pi-sandbox-runner @applejxd
+/home/dot_local/bin/executable_pib @applejxd
+/home/dot_local/bin/executable_pib-* @applejxd
+/home/dot_local/bin/executable_tachy @applejxd
+/home/dot_local/bin/tachy.cmd @applejxd
+/home/dot_pi/agent/modify_mcp.json.py.tmpl @applejxd
+/home/dot_pi/agent/modify_settings.json.py.tmpl @applejxd
+/home/dot_pi/agent/agents/ @applejxd
+/home/dot_pi/agent/extensions/ @applejxd
+/home/dot_pi/agent/local-packages/ @applejxd
+/home/dot_agents/skills/ai-pr-pipeline/scripts/ai_pr_cli.py @applejxd
+
+# 5. 検証・CI ポリシー・安全更新スクリプトと対応試験
+/scripts/agents/validate_mcp.py @applejxd
+/scripts/agents/validate_skills.py @applejxd
+/scripts/ai_pr.py @applejxd
+/scripts/check_staged_drop.py @applejxd
+/scripts/chezmoi_safe_update.py @applejxd
+/scripts/ci_policy.py @applejxd
+/scripts/gitleaks_prepush.py @applejxd
+/scripts/isolated_smoke.py @applejxd
+/scripts/lint_templates.py @applejxd
+/scripts/verify*.py @applejxd
+/test/agents/agents_common.py @applejxd
+/test/agents/conftest.py @applejxd
+/test/agents/pi_stock/permission_cases.json @applejxd
+/test/test_ai_pr.py @applejxd
+/test/test_ai_pr_pipeline_skill.py @applejxd
+/test/test_chezmoi_safe_update.py @applejxd
+/test/test_ci_policy.py @applejxd
+/test/test_isolated_smoke.py @applejxd
+/test/test_pi_permission_decisions.py @applejxd
+/test/test_pi_sandbox_*.py @applejxd
+/test/test_verify*.py @applejxd
