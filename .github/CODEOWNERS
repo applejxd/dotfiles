@@ -1,0 +1,5 @@
+# CODEOWNERS 実験用（保護パスのみ指定・末尾 * なし）
+/.github/CODEOWNERS @applejxd
+/CODEOWNERS @applejxd
+/docs/CODEOWNERS @applejxd
+/docs/exp-codeowners/protected/ @applejxd
