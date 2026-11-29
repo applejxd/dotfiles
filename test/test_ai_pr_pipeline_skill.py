@@ -439,5 +439,442 @@ def test_help_is_in_japanese(capsys):
     assert exc.value.code == 0
     help_text = capsys.readouterr().out
     assert "よく使う流れ:" in help_text
+    assert "tachy list" in help_text
+    assert "tachy status" in help_text
     assert "tachy promote" in help_text
     assert "main 昇格" in help_text
+
+    # list / status のサブコマンドヘルプも日本語で allow_abbrev=False
+    for subcmd in ("list", "status"):
+        with pytest.raises(SystemExit) as sub_exc:
+            cli.build_parser().parse_args([subcmd, "--help"])
+        assert sub_exc.value.code == 0
+        sub_help = capsys.readouterr().out
+        assert "--json" in sub_help
+    with pytest.raises(SystemExit) as abbr_exc:
+        cli.build_parser().parse_args(["status", "--bra", "ai/demo"])
+    assert abbr_exc.value.code == 2
+
+
+def test_list_offline_fallback_and_worktree_states(tmp_path, capsys, monkeypatch):
+    """認証プロファイル無し（オフライン）でもローカル ai/* 枝・worktree・dirty 状態を落とさず表示する。"""
+    repo = _init_repo_with_develop(tmp_path)
+    monkeypatch.setenv("AI_PR_PROFILES", str(tmp_path / "nonexistent-profiles.json"))
+    monkeypatch.setenv("DOTFILES_AI_APP_DIR", str(tmp_path / "nonexistent-legacy"))
+
+    # ai/alpha: worktree 付きで未コミット変更あり
+    wt_alpha = repo / ".tmp" / "worktrees" / "alpha"
+    wt_alpha.parent.mkdir(parents=True, exist_ok=True)
+    _git(repo, "worktree", "add", "-q", "-b", "ai/alpha", str(wt_alpha), "develop")
+    (wt_alpha / "dirty.txt").write_text("uncommitted\n", encoding="utf-8")
+
+    # ai/beta: ローカル枝のみ（worktree なし）
+    _git(repo, "branch", "ai/beta", "develop")
+
+    # テキスト出力
+    rc = cli.main(["list", "--cwd", str(wt_alpha)])
+    assert rc == 0
+    text = capsys.readouterr().out
+    assert "リモート PR: 取得不可" in text
+    assert "* ai/alpha" in text
+    assert "dirty:1" in text
+    assert "ai/beta" in text
+    assert "wtなし" in text
+    assert "pr: (取得不可)" in text
+
+    # JSON 出力
+    rc_json = cli.main(["list", "--cwd", str(wt_alpha), "--json"])
+    assert rc_json == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["pr_error"] is not None
+    by_branch = {it["branch"]: it for it in data["items"]}
+    assert set(by_branch.keys()) == {"ai/alpha", "ai/beta"}
+    assert by_branch["ai/alpha"]["is_current"] is True
+    assert by_branch["ai/alpha"]["dirty_count"] == 1
+    assert by_branch["ai/beta"]["worktree"] is None
+    assert by_branch["ai/beta"]["dirty_count"] is None
+
+
+def test_list_github_and_all_flag(tmp_path, capsys, monkeypatch):
+    """GitHub モックで ai/* 既定一覧と --all での通常ブランチ open PR 統合を検証する。"""
+    repo = _init_repo_with_develop(tmp_path)
+    _git(repo, "remote", "set-url", "origin", "https://github.com/applejxd/dotfiles.git")
+    _git(repo, "checkout", "-q", "-b", "ai/feat-one")
+
+    monkeypatch.setattr(cli, "_try_auth", lambda t, _p: (t, "Bearer test-token", None))
+
+    def fake_http(method, url, *, auth_header, accept="application/json", body=None):
+        if url.endswith("/pulls?state=open&per_page=100"):
+            return [
+                {
+                    "number": 10,
+                    "title": "feat: ai one",
+                    "html_url": "https://github.com/applejxd/dotfiles/pull/10",
+                    "state": "open",
+                    "draft": False,
+                    "head": {"ref": "ai/feat-one", "sha": "aaa111"},
+                    "base": {"ref": "develop"},
+                },
+                {
+                    "number": 11,
+                    "title": "chore: normal pr",
+                    "html_url": "https://github.com/applejxd/dotfiles/pull/11",
+                    "state": "open",
+                    "draft": True,
+                    "head": {"ref": "feature/human-work", "sha": "bbb222"},
+                    "base": {"ref": "develop"},
+                },
+            ]
+        if url.endswith("/pulls/10"):
+            return {
+                "number": 10,
+                "title": "feat: ai one",
+                "html_url": "https://github.com/applejxd/dotfiles/pull/10",
+                "state": "open",
+                "draft": False,
+                "mergeable": True,
+                "mergeable_state": "blocked",
+                "auto_merge": {"merge_method": "squash"},
+                "requested_reviewers": [{"login": "applejxd"}],
+                "requested_teams": [],
+                "head": {"ref": "ai/feat-one", "sha": "aaa111"},
+                "base": {"ref": "develop"},
+            }
+        if url.endswith("/pulls/11"):
+            return {
+                "number": 11,
+                "title": "chore: normal pr",
+                "html_url": "https://github.com/applejxd/dotfiles/pull/11",
+                "state": "open",
+                "draft": True,
+                "mergeable": True,
+                "mergeable_state": "draft",
+                "auto_merge": None,
+                "requested_reviewers": [],
+                "requested_teams": [],
+                "head": {"ref": "feature/human-work", "sha": "bbb222"},
+                "base": {"ref": "develop"},
+            }
+        if "/reviews" in url:
+            return []
+        if "/check-runs" in url:
+            return {"check_runs": [{"name": "ci-gate", "status": "completed", "conclusion": "success"}]}
+        if "/status" in url:
+            return {"statuses": []}
+        raise AssertionError(f"unexpected URL: {method} {url}")
+
+    monkeypatch.setattr(cli, "_http_json", fake_http)
+
+    # 既定（--all なし）: ai/* のみ
+    rc1 = cli.main(["list", "--cwd", str(repo), "--json"])
+    assert rc1 == 0
+    d1 = json.loads(capsys.readouterr().out)
+    assert [it["branch"] for it in d1["items"]] == ["ai/feat-one"]
+    assert d1["items"][0]["pr"]["number"] == 10
+    assert d1["items"][0]["pr"]["checks_summary"]["passed"] == 1
+
+    # --all 付き: 通常ブランチの open PR も含まれる
+    rc2 = cli.main(["list", "--cwd", str(repo), "--all"])
+    assert rc2 == 0
+    text2 = capsys.readouterr().out
+    assert "ai/feat-one" in text2
+    assert "#10 [blocked / checks: 全成功 (1/1)] feat: ai one" in text2
+    assert "feature/human-work" in text2
+    assert "remoteのみ" in text2
+    assert "#11 [draft / checks: 全成功 (1/1)] chore: normal pr" in text2
+
+
+def test_status_github_blocked_without_review_decision(tmp_path, capsys, monkeypatch):
+    """GitHub で reviewDecision=null でも mergeable_state=blocked + requested_reviewers から承認待ちを表示する。"""
+    repo = _init_repo_with_develop(tmp_path)
+    _git(repo, "remote", "set-url", "origin", "https://github.com/applejxd/dotfiles.git")
+    _git(repo, "checkout", "-q", "-b", "ai/protected-change")
+    (repo / "a.txt").write_text("updated\n", encoding="utf-8")
+    _git(repo, "add", "a.txt")
+    _git(repo, "commit", "-q", "-m", "feat: edit a")
+
+    # 未コミットの workflow 変更も検知できることを確認
+    wf = repo / ".github" / "workflows" / "test-wf.yml"
+    wf.write_text("name: test\n", encoding="utf-8")
+
+    monkeypatch.setattr(cli, "_try_auth", lambda t, _p: (t, "Bearer test-token", None))
+
+    def fake_http(method, url, *, auth_header, accept="application/json", body=None):
+        if "/pulls?" in url and "state=open" in url:
+            return [{"number": 42}]
+        if url.endswith("/pulls/42"):
+            return {
+                "number": 42,
+                "title": "feat: edit protected file",
+                "html_url": "https://github.com/applejxd/dotfiles/pull/42",
+                "state": "open",
+                "draft": False,
+                "mergeable": True,
+                "mergeable_state": "blocked",
+                "auto_merge": {"merge_method": "squash"},
+                "requested_reviewers": [{"login": "applejxd"}],
+                "requested_teams": [],
+                "head": {"ref": "ai/protected-change", "sha": "abc12345"},
+                "base": {"ref": "develop"},
+            }
+        if url.endswith("/pulls/42/reviews?per_page=100"):
+            return [{"user": {"login": "reviewer-bot"}, "state": "COMMENTED"}]
+        if "/check-runs" in url:
+            return {
+                "check_runs": [
+                    {"name": "ci-gate", "status": "completed", "conclusion": "success"},
+                    {"name": "windows", "status": "in_progress", "conclusion": None},
+                ]
+            }
+        if "/status" in url:
+            return {"statuses": []}
+        raise AssertionError(f"unexpected URL: {method} {url}")
+
+    monkeypatch.setattr(cli, "_http_json", fake_http)
+
+    rc_json = cli.main(["status", "--cwd", str(repo), "--json"])
+    assert rc_json == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["ahead"] == 1
+    assert data["behind"] == 0
+    assert data["dirty_count"] == 1
+    assert data["changed_files_count"] == 1
+    assert data["workflow_changed"] is True
+    assert ".github/workflows/test-wf.yml" in data["workflow_files"]
+    pr = data["pr"]
+    assert pr["number"] == 42
+    assert pr["mergeable_state"] == "blocked"
+    assert pr["auto_merge"] is True
+    assert pr["review"]["approval_waiting"] is True
+    assert "承認待ち" in pr["review"]["summary"]
+    assert "applejxd" in pr["review"]["summary"]
+    assert pr["checks_summary"]["passed"] == 1
+    assert pr["checks_summary"]["pending"] == 1
+
+    # 日本語人間出力
+    rc_txt = cli.main(["status", "--cwd", str(repo)])
+    assert rc_txt == 0
+    out_txt = capsys.readouterr().out
+    assert "ahead/behind: +1 / -0" in out_txt
+    assert "workflow変更: あり" in out_txt
+    assert "PR        : #42 (open / mergeable_state: blocked)" in out_txt
+    assert "Auto-Merge: 予約済み (squash)" in out_txt
+    assert "承認待ち" in out_txt
+    assert "[OK] ci-gate: success" in out_txt
+    assert "[..] windows: in_progress" in out_txt
+
+
+def test_status_gitea_and_branch_arg_validation(tmp_path, capsys, monkeypatch):
+    """Gitea v28.4.0 API モックと --branch 引数検証・オフライン動作を検証する。"""
+    repo = _init_repo_with_develop(tmp_path)
+    _git(repo, "checkout", "-q", "-b", "ai/gitea-task")
+    (repo / "a.txt").write_text("gitea\n", encoding="utf-8")
+    _git(repo, "add", "a.txt")
+    _git(repo, "commit", "-q", "-m", "feat: gitea change")
+    _git(repo, "checkout", "-q", "develop")
+
+    # 不正な --branch 名（= 形式で先頭ハイフンや .. を渡した場合）は拒否
+    rc_bad = cli.main(["status", "--cwd", str(repo), "--branch=--evil-opt"])
+    assert rc_bad == 1
+    assert "--branch の形式が不正" in capsys.readouterr().err
+    rc_dots = cli.main(["status", "--cwd", str(repo), "--branch", "ai/a..b"])
+    assert rc_dots == 1
+    assert "--branch の形式が不正" in capsys.readouterr().err
+
+    monkeypatch.setattr(cli, "_try_auth", lambda t, _p: (t, "token test-gitea-tok", None))
+
+    def fake_http(method, url, *, auth_header, accept="application/json", body=None):
+        if "/pulls?state=open" in url:
+            return [{"number": 7, "head": {"ref": "ai/gitea-task", "sha": "999888"}}]
+        if url.endswith("/pulls/7"):
+            return {
+                "number": 7,
+                "title": "feat: gitea change",
+                "html_url": "https://gitea.example.internal/owner/demo/pulls/7",
+                "state": "open",
+                "draft": False,
+                "merged": False,
+                "mergeable": True,
+                "requested_reviewers": [{"login": "owner"}],
+                "head": {"ref": "ai/gitea-task", "sha": "999888"},
+                "base": {"ref": "develop"},
+            }
+        if url.endswith("/pulls/7/reviews"):
+            return [{"user": {"username": "owner"}, "state": "APPROVED"}]
+        if "/commits/999888/status" in url:
+            return {
+                "statuses": [
+                    {"context": "ci-gate", "status": "success"},
+                    {"context": "lint", "status": "failure"},
+                ]
+            }
+        raise AssertionError(f"unexpected URL: {method} {url}")
+
+    monkeypatch.setattr(cli, "_http_json", fake_http)
+
+    rc = cli.main(["status", "--cwd", str(repo), "--branch", "ai/gitea-task", "--json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["platform"] == "gitea"
+    assert data["branch"] == "ai/gitea-task"
+    assert data["ahead"] == 1
+    assert data["pr"]["number"] == 7
+    assert data["pr"]["mergeable_state"] == "unstable"
+    assert data["pr"]["checks_summary"]["failed"] == 1
+    assert data["pr"]["checks_summary"]["passed"] == 1
+    assert data["pr"]["review"]["approved_by"] == ["owner"]
+
+    # Gitea オフライン（認証失敗）時はローカル情報のみ出力して exit 0
+    monkeypatch.setattr(cli, "_try_auth", lambda t, _p: (t, None, "認証プロファイル未設定"))
+    rc_off = cli.main(["status", "--cwd", str(repo), "--branch", "ai/gitea-task"])
+    assert rc_off == 0
+    txt_off = capsys.readouterr().out
+    assert "ahead/behind: +1 / -0" in txt_off
+    assert "PR        : (取得不可: 認証プロファイル未設定)" in txt_off
+
+
+def test_list_and_status_resilient_to_corrupt_profile_and_errors(tmp_path, capsys, monkeypatch):
+    """壊れたプロファイル JSON・必須キー欠損・API 403・fork PR・Gitea COMMENT/dismissed を安全に処理する。"""
+    repo = _init_repo_with_develop(tmp_path)
+    _git(repo, "remote", "set-url", "origin", "https://github.com/applejxd/dotfiles.git")
+    _git(repo, "checkout", "-q", "-b", "ai/resilient")
+
+    # 1. 壊れた profiles.json でも traceback せずローカル一覧を返す
+    bad_prof = tmp_path / "broken.json"
+    bad_prof.write_text("{not valid json", encoding="utf-8")
+    monkeypatch.setenv("AI_PR_PROFILES", str(bad_prof))
+    monkeypatch.setenv("DOTFILES_AI_APP_DIR", str(tmp_path / "none"))
+    rc_bad_json = cli.main(["list", "--cwd", str(repo), "--json"])
+    assert rc_bad_json == 0
+    d_bad = json.loads(capsys.readouterr().out)
+    assert d_bad["pr_error"] and "JSONDecodeError" in d_bad["pr_error"]
+    assert [it["branch"] for it in d_bad["items"]] == ["ai/resilient"]
+
+    # 2. キー欠損プロファイル（KeyError）でも落ちない
+    missing_key_prof = tmp_path / "missing-key.json"
+    missing_key_prof.write_text('{"github": {"app_id": 1}}', encoding="utf-8")
+    monkeypatch.setenv("AI_PR_PROFILES", str(missing_key_prof))
+    rc_key = cli.main(["status", "--cwd", str(repo), "--json"])
+    assert rc_key == 0
+    d_key = json.loads(capsys.readouterr().out)
+    assert d_key["pr_error"] and "KeyError" in d_key["pr_error"]
+
+    # 3. checks / reviews の取得失敗時は「なし」ではなく「取得不可」を表示する
+    monkeypatch.setattr(cli, "_try_auth", lambda t, _p: (t, "Bearer test", None))
+
+    def fake_http_403(method, url, *, auth_header, accept="application/json", body=None):
+        if "/pulls?" in url and "state=open" in url:
+            return [{"number": 99}]
+        if url.endswith("/pulls/99"):
+            return {
+                "number": 99,
+                "title": "feat: test\x1b[31m",
+                "html_url": "https://github.com/applejxd/dotfiles/pull/99",
+                "state": "open",
+                "draft": False,
+                "mergeable": True,
+                "mergeable_state": "clean",
+                "auto_merge": None,
+                "requested_reviewers": [],
+                "requested_teams": [],
+                "head": {
+                    "ref": "ai/resilient",
+                    "label": "applejxd:ai/resilient",
+                    "sha": "123456",
+                    "repo": {"full_name": "applejxd/dotfiles"},
+                },
+                "base": {"ref": "develop"},
+            }
+        if "/reviews" in url or "/check-runs" in url or "/status" in url:
+            raise cli.AiPrCliError("HTTP 403 forbidden")
+        raise AssertionError(f"unexpected URL: {method} {url}")
+
+    monkeypatch.setattr(cli, "_http_json", fake_http_403)
+    rc_403 = cli.main(["status", "--cwd", str(repo), "--json"])
+    assert rc_403 == 0
+    d_403 = json.loads(capsys.readouterr().out)
+    assert d_403["pr"]["checks_summary"]["summary"] == "取得不可"
+    assert d_403["pr"]["checks_summary"]["error"] is not None
+    assert d_403["pr"]["review"]["summary"] == "取得不可"
+    assert d_403["pr"]["review"]["error"] is not None
+
+    # 人間向け出力では ANSI エスケープが除去される
+    rc_txt = cli.main(["status", "--cwd", str(repo)])
+    assert rc_txt == 0
+    txt = capsys.readouterr().out
+    assert "\x1b[" not in txt
+
+    # 4. fork PR はローカル同名ブランチへ誤結合しない
+    def fake_http_fork(method, url, *, auth_header, accept="application/json", body=None):
+        if url.endswith("/pulls?state=open&per_page=100"):
+            return [
+                {
+                    "number": 55,
+                    "title": "feat: from fork",
+                    "html_url": "https://github.com/applejxd/dotfiles/pull/55",
+                    "state": "open",
+                    "draft": False,
+                    "head": {
+                        "ref": "ai/resilient",
+                        "label": "otheruser:ai/resilient",
+                        "sha": "fff000",
+                        "repo": {"full_name": "otheruser/dotfiles"},
+                    },
+                    "base": {"ref": "develop"},
+                }
+            ]
+        if url.endswith("/pulls/55"):
+            return {
+                "number": 55,
+                "title": "feat: from fork",
+                "html_url": "https://github.com/applejxd/dotfiles/pull/55",
+                "state": "open",
+                "draft": False,
+                "mergeable": True,
+                "mergeable_state": "clean",
+                "auto_merge": None,
+                "requested_reviewers": [],
+                "requested_teams": [],
+                "head": {
+                    "ref": "ai/resilient",
+                    "label": "otheruser:ai/resilient",
+                    "sha": "fff000",
+                    "repo": {"full_name": "otheruser/dotfiles"},
+                },
+                "base": {"ref": "develop"},
+            }
+        if "/reviews" in url:
+            return []
+        if "/check-runs" in url:
+            return {"check_runs": []}
+        if "/status" in url:
+            return {"statuses": []}
+        raise AssertionError(f"unexpected URL: {method} {url}")
+
+    monkeypatch.setattr(cli, "_http_json", fake_http_fork)
+    rc_fork = cli.main(["list", "--cwd", str(repo), "--all", "--json"])
+    assert rc_fork == 0
+    d_fork = json.loads(capsys.readouterr().out)
+    local_item = next(it for it in d_fork["items"] if it["branch"] == "ai/resilient")
+    fork_item = next(it for it in d_fork["items"] if it["branch"] == "otheruser:ai/resilient")
+    assert local_item["pr"] is None
+    assert fork_item["local"] is False
+    assert fork_item["pr"]["number"] == 55
+    assert fork_item["pr"]["same_repo"] is False
+
+    # 5. Gitea の COMMENT / REQUEST_REVIEW / dismissed レビューの集計
+    rev_res = cli._summarize_reviews(
+        mergeable_state="clean",
+        requested_reviewers=[],
+        reviews=[
+            {"user": {"username": "alice"}, "state": "APPROVED", "dismissed": False},
+            {"user": {"username": "alice"}, "state": "COMMENT", "dismissed": False},
+            {"user": {"username": "bob"}, "state": "APPROVED", "dismissed": True},
+            {"user": {"username": "carol"}, "state": "REQUEST_REVIEW", "dismissed": False},
+        ],
+        pr_state="open",
+        draft=False,
+    )
+    assert rev_res["approved_by"] == ["alice"]
+    assert "bob" not in rev_res["approved_by"]
+    assert rev_res["approval_waiting"] is False

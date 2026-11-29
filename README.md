@@ -80,7 +80,7 @@ chezmoi update --init
 | --- | --- | --- |
 | 管理ファイルだけ安全更新（scripts 除外） | `uv run --no-project python scripts/chezmoi_safe_update.py update --exclude-scripts` | 全 OS |
 | 直前正常世代へ管理ファイルを戻す | `uv run --no-project python scripts/chezmoi_safe_update.py rollback` | 全 OS |
-| `ai/*` PR の起票・提出・片付け / 診断 | `tachy start` / `tachy finish` / `tachy cleanup --verify` / `tachy doctor` | 全 OS |
+| `ai/*` PR の起票・確認・提出・片付け / 診断 | `tachy start` / `tachy list` / `tachy status` / `tachy finish` / `tachy cleanup --verify` / `tachy doctor` | 全 OS |
 | `develop` → `main` 昇格ワークフロー起動（人間専用） | `tachy promote`（確認のみ `tachy promote --dry-run`） | 全 OS |
 | zinit 管理の zsh プラグイン・zeno キャッシュ更新 | `mise run dotfiles-update` | Linux / WSL / macOS のみ |
 | 変更に応じた検証 / 全件検証 | `mise run verify` / `mise run verify:all` | 全 OS |
