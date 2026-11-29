@@ -802,15 +802,22 @@ def _github_pr_detail(target: RepoTarget, pr_number: int, auth_header: str) -> d
         reviews_error = str(exc)
 
     requested = _extract_requested_reviewers(detail)
-    # GraphQL で補完可能な場合（mergeStateStatus が REST で unknown かつ open 等）にのみ軽く参照
-    if pr_state == "open" and mergeable_state == "unknown":
-        gql_url = "https://api.github.com/graphql" if target.host.lower() == "github.com" else f"{target.web_base}/api/graphql"
+    # GraphQL で mergeQueueEntry（および REST で mergeable_state=unknown 時の mergeStateStatus/autoMergeRequest）を補完する
+    merge_queue_entry: dict[str, object] | None = None
+    if pr_state == "open":
+        gql_url = _github_graphql_url(target)
         gql_q = """
         query($owner: String!, $repo: String!, $number: Int!) {
           repository(owner: $owner, name: $repo) {
             pullRequest(number: $number) {
               mergeStateStatus
               autoMergeRequest { mergeMethod }
+              mergeQueueEntry {
+                position
+                state
+                estimatedTimeToMerge
+                enqueuedAt
+              }
             }
           }
         }
@@ -827,13 +834,22 @@ def _github_pr_detail(target: RepoTarget, pr_number: int, auth_header: str) -> d
                 repo_node = gql["data"].get("repository")
                 pr_node = repo_node.get("pullRequest") if isinstance(repo_node, dict) else None
                 if isinstance(pr_node, dict):
-                    ms = str(pr_node.get("mergeStateStatus") or "").lower()
-                    if ms:
-                        mergeable_state = ms
+                    if mergeable_state == "unknown":
+                        ms = str(pr_node.get("mergeStateStatus") or "").lower()
+                        if ms:
+                            mergeable_state = ms
                     amr = pr_node.get("autoMergeRequest")
                     if isinstance(amr, dict) and not auto_merge_enabled:
                         auto_merge_enabled = True
                         auto_merge_method = str(amr.get("mergeMethod") or "").lower() or None
+                    mqe = pr_node.get("mergeQueueEntry")
+                    if isinstance(mqe, dict):
+                        merge_queue_entry = {
+                            "position": mqe.get("position"),
+                            "state": str(mqe.get("state") or ""),
+                            "estimated_time_to_merge": mqe.get("estimatedTimeToMerge"),
+                            "enqueued_at": mqe.get("enqueuedAt"),
+                        }
         except AiPrCliError:
             pass
 
@@ -862,6 +878,7 @@ def _github_pr_detail(target: RepoTarget, pr_number: int, auth_header: str) -> d
         "mergeable_state": mergeable_state,
         "auto_merge": auto_merge_enabled,
         "auto_merge_method": auto_merge_method,
+        "merge_queue_entry": merge_queue_entry,
         "review": review_info,
         "checks": checks,
         "checks_summary": checks_summary,
@@ -974,6 +991,7 @@ def _gitea_pr_detail(target: RepoTarget, pr_obj: dict[str, object], auth_header:
         "mergeable_state": mergeable_state,
         "auto_merge": auto_merge_enabled,
         "auto_merge_method": auto_merge_method,
+        "merge_queue_entry": None,
         "review": review_info,
         "checks": checks,
         "checks_summary": checks_summary,
@@ -1022,6 +1040,7 @@ def _fetch_open_prs(target: RepoTarget, auth_header: str, *, include_all: bool) 
                             "mergeable_state": "unknown",
                             "auto_merge": bool(pr.get("auto_merge")),
                             "auto_merge_method": None,
+                            "merge_queue_entry": None,
                             "review": {"approval_waiting": False, "summary": "取得不可", "error": str(exc)},
                             "checks": [],
                             "checks_summary": _summarize_checks([], error=str(exc)),
@@ -1104,6 +1123,16 @@ def _short_worktree_label(wt: Path | None, main_root: Path) -> str:
         return str(wt)
 
 
+def _format_merge_queue_entry(entry: dict[str, object]) -> str:
+    pos = entry.get("position")
+    state = _sanitize_terminal_text(str(entry.get("state") or "UNKNOWN"))
+    parts = [f"#{pos} {state}" if pos is not None else state]
+    eta = entry.get("estimated_time_to_merge")
+    if isinstance(eta, int) and eta >= 0:
+        parts.append(f"目安 {eta}s")
+    return " / ".join(parts)
+
+
 def _format_list_human(data: dict[str, object]) -> str:
     lines: list[str] = []
     repo = data.get("repo")
@@ -1151,8 +1180,10 @@ def _format_list_human(data: dict[str, object]) -> str:
             title = _sanitize_terminal_text(str(pr.get("title") or ""))
             url = _sanitize_terminal_text(str(pr.get("url") or ""))
             draft_tag = "draft" if pr.get("draft") else _sanitize_terminal_text(str(pr.get("mergeable_state") or "open"))
+            mqe = pr.get("merge_queue_entry")
+            mq_tag = f" / queue: {_format_merge_queue_entry(mqe)}" if isinstance(mqe, dict) else ""
             chk_sum = (pr.get("checks_summary") or {}).get("summary") if isinstance(pr.get("checks_summary"), dict) else "なし"
-            lines.append(f"    pr: #{num} [{draft_tag} / checks: {chk_sum}] {title}")
+            lines.append(f"    pr: #{num} [{draft_tag}{mq_tag} / checks: {chk_sum}] {title}")
             if url:
                 lines.append(f"        {url}")
         elif pr_error:
@@ -1221,6 +1252,10 @@ def _format_status_human(data: dict[str, object]) -> str:
     else:
         am_str = "不明 (API 非公開)"
     lines.append(f"Auto-Merge: {am_str}")
+
+    mqe = pr.get("merge_queue_entry")
+    if isinstance(mqe, dict):
+        lines.append(f"MergeQueue: キュー投入中 ({_format_merge_queue_entry(mqe)})")
 
     review = pr.get("review") if isinstance(pr.get("review"), dict) else None
     if review:
@@ -1562,8 +1597,66 @@ def _github_create_or_update_pr(
     )
 
 
-def _github_enable_auto_merge(target: RepoTarget, node_id: str, title: str, summary: str, auth_header: str) -> tuple[bool, str]:
-    gql_url = "https://api.github.com/graphql" if target.host.lower() == "github.com" else f"{target.web_base}/api/graphql"
+def _github_graphql_url(target: RepoTarget) -> str:
+    return "https://api.github.com/graphql" if target.host.lower() == "github.com" else f"{target.web_base}/api/graphql"
+
+
+def _github_enqueue_pull_request(
+    target: RepoTarget, node_id: str, head_sha: str, auth_header: str
+) -> tuple[bool, str]:
+    """Merge Queue へ直接投入する（`enqueuePullRequest` GraphQL mutation）。"""
+    query = """
+    mutation($prId: ID!, $expectedHeadOid: GitObjectID) {
+      enqueuePullRequest(input: {
+        pullRequestId: $prId,
+        expectedHeadOid: $expectedHeadOid
+      }) {
+        mergeQueueEntry {
+          position
+          state
+        }
+      }
+    }
+    """
+    try:
+        resp = _http_json(
+            "POST",
+            _github_graphql_url(target),
+            auth_header=auth_header,
+            accept="application/vnd.github+json",
+            body={"query": query, "variables": {"prId": node_id, "expectedHeadOid": head_sha or None}},
+        )
+        if isinstance(resp, dict) and resp.get("errors"):
+            msg = "; ".join(str(e.get("message", e)) for e in resp["errors"])
+            return False, msg
+        entry = (
+            (resp.get("data") or {}).get("enqueuePullRequest", {}).get("mergeQueueEntry")
+            if isinstance(resp, dict)
+            else None
+        )
+        if isinstance(entry, dict):
+            pos = entry.get("position")
+            state = entry.get("state") or "QUEUED"
+            return True, f"enqueued (position={pos}, state={state})"
+        return True, "enqueued"
+    except AiPrCliError as exc:
+        return False, str(exc)
+
+
+def _github_enable_auto_merge(
+    target: RepoTarget,
+    node_id: str,
+    title: str,
+    summary: str,
+    auth_header: str,
+    *,
+    head_sha: str = "",
+) -> tuple[bool, str]:
+    """Auto-Merge を有効化する。
+
+    Merge Queue 必須かつ即投入可能な状態（または auto-merge 無効時）は enqueuePullRequest へフォールバックする。
+    """
+    gql_url = _github_graphql_url(target)
     query = """
     mutation($prId: ID!, $headline: String!, $body: String!) {
       enablePullRequestAutoMerge(input: {
@@ -1586,7 +1679,10 @@ def _github_enable_auto_merge(target: RepoTarget, node_id: str, title: str, summ
         )
         if isinstance(resp, dict) and resp.get("errors"):
             msg = "; ".join(str(e.get("message", e)) for e in resp["errors"])
-            return False, msg
+            enq_ok, enq_note = _github_enqueue_pull_request(target, node_id, head_sha, auth_header)
+            if enq_ok:
+                return True, f"{enq_note} (auto-merge fallback: {msg})"
+            return False, f"{msg} (enqueue fallback failed: {enq_note})"
         return True, "enabled"
     except AiPrCliError as exc:
         return False, str(exc)
@@ -1777,41 +1873,64 @@ def _render_codeowners_content(
     return "CODEOWNERS", "\n".join(lines) + "\n"
 
 
-def _github_ruleset_payload(base_branch: str, required_check: str, *, include_admin_bypass: bool = True) -> dict[str, object]:
+def _github_ruleset_payload(
+    base_branch: str,
+    required_check: str,
+    *,
+    include_admin_bypass: bool = True,
+    merge_queue: bool = False,
+) -> dict[str, object]:
     bypass = (
         [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "pull_request"}]
         if include_admin_bypass
         else []
     )
+    rules: list[dict[str, object]] = [
+        {"type": "deletion"},
+        {"type": "non_fast_forward"},
+        {
+            "type": "pull_request",
+            "parameters": {
+                "required_approving_review_count": 0,
+                "dismiss_stale_reviews_on_push": True,
+                "require_code_owner_review": True,
+                "require_last_push_approval": False,
+                "required_review_thread_resolution": False,
+                "allowed_merge_methods": ["squash"],
+            },
+        },
+        {
+            "type": "required_status_checks",
+            "parameters": {
+                # Merge Queue 有効時はキュー側が最新 base との合成＋merge_group CI を保証するため strict は不要
+                "strict_required_status_checks_policy": not merge_queue,
+                "do_not_enforce_on_create": False,
+                "required_status_checks": [{"context": required_check, "integration_id": 15368}],
+            },
+        },
+    ]
+    if merge_queue:
+        rules.append(
+            {
+                "type": "merge_queue",
+                "parameters": {
+                    "merge_method": "SQUASH",
+                    "grouping_strategy": "ALLGREEN",
+                    "check_response_timeout_minutes": 60,
+                    "max_entries_to_build": 5,
+                    "min_entries_to_merge": 1,
+                    "max_entries_to_merge": 5,
+                    "min_entries_to_merge_wait_minutes": 5,
+                },
+            }
+        )
     return {
         "name": f"protect-{base_branch}-ai-pr",
         "target": "branch",
         "enforcement": "active",
         "conditions": {"ref_name": {"include": [f"refs/heads/{base_branch}"], "exclude": []}},
         "bypass_actors": bypass,
-        "rules": [
-            {"type": "deletion"},
-            {"type": "non_fast_forward"},
-            {
-                "type": "pull_request",
-                "parameters": {
-                    "required_approving_review_count": 0,
-                    "dismiss_stale_reviews_on_push": True,
-                    "require_code_owner_review": True,
-                    "require_last_push_approval": False,
-                    "required_review_thread_resolution": False,
-                    "allowed_merge_methods": ["squash"],
-                },
-            },
-            {
-                "type": "required_status_checks",
-                "parameters": {
-                    "strict_required_status_checks_policy": True,
-                    "do_not_enforce_on_create": False,
-                    "required_status_checks": [{"context": required_check, "integration_id": 15368}],
-                },
-            },
-        ],
+        "rules": rules,
     }
 
 
@@ -1851,11 +1970,11 @@ def _require_human_tty(target: RepoTarget, summary_lines: Sequence[str], *, acti
         raise AiPrCliError("確認入力が一致しないためキャンセルされました。")
 
 
-def _apply_github_remote(target: RepoTarget, required_check: str) -> dict[str, object]:
+def _apply_github_remote(target: RepoTarget, required_check: str, *, merge_queue: bool = False) -> dict[str, object]:
     gh = shutil.which("gh")
     if not gh:
         raise AiPrCliError("gh CLI が PATH に見つかりません（GitHub の --apply には人間ログイン済みの gh が必要）。")
-    ruleset_payload = _github_ruleset_payload(target.base_branch, required_check)
+    ruleset_payload = _github_ruleset_payload(target.base_branch, required_check, merge_queue=merge_queue)
 
     # 1. リポジトリ基本設定（Squash / Auto-Merge / 自動ブランチ削除）
     repo_patch = {
@@ -2005,23 +2124,32 @@ def cmd_init(args: argparse.Namespace) -> int:
     # --apply 時はローカルファイルへ書く前に人間の対話確認を行う（拒否時にゴミを残さない）
     remote_result: dict[str, object] = {"mode": "dry-run" if args.dry_run else ("apply" if args.apply else "local-only")}
     if target.platform == "github":
-        payload = _github_ruleset_payload(target.base_branch, required_check)
+        use_mq = bool(getattr(args, "merge_queue", False))
+        payload = _github_ruleset_payload(target.base_branch, required_check, merge_queue=use_mq)
+        remote_result["merge_queue"] = use_mq
         remote_result["ruleset_payload"] = payload
-        remote_result["manual_steps"] = [
+        manual_steps = [
             "1. GitHub App のインストール設定に対象リポジトリを追加する（Web UI）",
             f"2. {co_rel} と CI ワークフロー（codeowners/errors 0件チェック含む）を人間がコミット・push する",
             "3. まだ Ruleset 未適用なら、人間端末から `tachy init --apply`（または出力 payload を gh api へ投入）を実行する",
         ]
+        if use_mq:
+            manual_steps.append(
+                "4. Merge Queue は Organization 所有の公開リポジトリ（または GitHub Enterprise Cloud の非公開リポジトリ）のみ対応。"
+                "CI ワークフローへ `on: merge_group: types: [checks_requested]` を追加しておくこと"
+            )
+        remote_result["manual_steps"] = manual_steps
         if args.apply:
+            mq_desc = " + Merge Queue (SQUASH/ALLGREEN)" if use_mq else ""
             _require_human_tty(
                 target,
                 [
                     "リポジトリ設定: allow_squash_merge=true, allow_auto_merge=true, delete_branch_on_merge=true",
                     f"Ruleset '{payload['name']}' を {target.base_branch} へ作成/更新"
-                    f"（0承認 + CODEOWNERS + 必須チェック '{required_check}'）",
+                    f"（0承認 + CODEOWNERS + 必須チェック '{required_check}'{mq_desc}）",
                 ],
             )
-            remote_result["applied"] = _apply_github_remote(target, required_check)
+            remote_result["applied"] = _apply_github_remote(target, required_check, merge_queue=use_mq)
     else:
         payload = _gitea_branch_protection_payload(target.base_branch, required_check)
         remote_result["branch_protection_payload"] = payload
@@ -2065,6 +2193,50 @@ def cmd_init(args: argparse.Namespace) -> int:
     }
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0
+
+
+def _workflows_have_merge_group_trigger(cwd: Path) -> tuple[bool, list[str]]:
+    """`.github/workflows/*.yml|*.yaml` のトップレベル `on` に `merge_group` トリガがあるかを調べる。"""
+    wf_dir = cwd / ".github" / "workflows"
+    if not wf_dir.is_dir():
+        return False, []
+    matched: list[str] = []
+    # トップレベル on: セクション内のみを走査（ブロック記法 / リスト記法 / インライン記法に対応）
+    on_key_re = re.compile(r"^['\"]?on['\"]?\s*:(.*)$")
+    top_key_re = re.compile(r"^[^\s#][^:]*:")
+    sub_mg_re = re.compile(r"^[ \t]+(?:-\s*)?['\"]?merge_group['\"]?\s*(?::|$)")
+    for wf in sorted(wf_dir.iterdir()):
+        if not wf.is_file() or wf.suffix.lower() not in (".yml", ".yaml"):
+            continue
+        try:
+            text = wf.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        in_on = False
+        found = False
+        for raw_ln in text.splitlines():
+            stripped = raw_ln.lstrip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            code = raw_ln.split("#", 1)[0]
+            if not raw_ln[0].isspace():
+                m_on = on_key_re.match(code)
+                if m_on:
+                    in_on = True
+                    rest = m_on.group(1).strip()
+                    if rest and re.search(r"\bmerge_group\b", rest):
+                        found = True
+                        break
+                    continue
+                if top_key_re.match(code):
+                    in_on = False
+                continue
+            if in_on and sub_mg_re.match(code):
+                found = True
+                break
+        if found:
+            matched.append(wf.name)
+    return bool(matched), matched
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
@@ -2133,6 +2305,40 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 checks.append({"name": "active-rulesets", "ok": len(active_rs) > 0, "detail": rs_detail})
             except AiPrCliError as exc:
                 checks.append({"name": "active-rulesets", "ok": False, "detail": str(exc)})
+            try:
+                branch_rules = _http_json(
+                    "GET",
+                    f"{target.api_base}/repos/{target.full_name}/rules/branches/{urllib.parse.quote(target.base_branch, safe='')}",
+                    auth_header=auth_header,
+                    accept=accept,
+                )
+                mq_rules = (
+                    [r for r in branch_rules if isinstance(r, dict) and r.get("type") == "merge_queue"]
+                    if isinstance(branch_rules, list)
+                    else []
+                )
+                if mq_rules:
+                    has_mg, mg_files = _workflows_have_merge_group_trigger(cwd)
+                    checks.append(
+                        {
+                            "name": "merge-queue-workflow-trigger",
+                            "ok": has_mg,
+                            "detail": (
+                                f"merge_group トリガあり ({', '.join(mg_files)})"
+                                if has_mg
+                                else "Merge Queue 有効だが .github/workflows/ に merge_group トリガが無い"
+                            ),
+                        }
+                    )
+            except AiPrCliError as exc:
+                # 権限不足や未対応プランで取得できない場合は既存リポジトリ互換のため診断スキップ扱いとする
+                checks.append(
+                    {
+                        "name": "merge-queue-workflow-trigger",
+                        "ok": True,
+                        "detail": f"取得不可のためスキップ ({exc})",
+                    }
+                )
         else:
             del_ok = bool(repo_info.get("default_delete_branch_after_merge"))
             checks.append({"name": "delete-branch-after-merge", "ok": del_ok, "detail": str(del_ok)})
@@ -2233,7 +2439,9 @@ def cmd_submit(args: argparse.Namespace) -> int:
 
     if target.platform == "github":
         pr = _github_create_or_update_pr(target, branch, title, summary, auth_header)
-        am_ok, am_note = _github_enable_auto_merge(target, str(pr["node_id"]), title, summary, auth_header)
+        am_ok, am_note = _github_enable_auto_merge(
+            target, str(pr["node_id"]), title, summary, auth_header, head_sha=head_sha
+        )
     else:
         pr = _gitea_create_or_update_pr(target, branch, title, summary, auth_header)
         am_ok, am_note = _gitea_enable_auto_merge(target, int(pr["number"]), head_sha, auth_header)
@@ -2562,6 +2770,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--check", default="ci-gate", help="必須ステータスチェック名（既定: ci-gate）")
     p_init.add_argument("--protect", action="append", default=[], help="追加で保護するパス（複数回指定可）")
     p_init.add_argument("--no-agent-docs", action="store_true", help="AGENTS.md / CLAUDE.md を保護テンプレートから外す")
+    p_init.add_argument(
+        "--merge-queue",
+        action="store_true",
+        help="GitHub Ruleset に merge_queue ルール（SQUASH/ALLGREEN）を含める（Organization 所有リポジトリ向け）",
+    )
     p_init.add_argument("--force", action="store_true", help="既存の CODEOWNERS を上書きする")
     p_init.add_argument("--dry-run", action="store_true", help="ファイルを変更せず生成予定内容のみ表示する")
     p_init.add_argument("--apply", action="store_true", help="【人間 TTY 専用】リポ設定と Ruleset/BP も API で適用する")
