@@ -561,6 +561,14 @@ def test_list_github_and_all_flag(tmp_path, capsys, monkeypatch):
             return {"check_runs": [{"name": "ci-gate", "status": "completed", "conclusion": "success"}]}
         if "/status" in url:
             return {"statuses": []}
+        if url.endswith("/graphql"):
+            return {
+                "data": {
+                    "repository": {
+                        "pullRequest": {"mergeStateStatus": "BLOCKED", "autoMergeRequest": None, "mergeQueueEntry": None}
+                    }
+                }
+            }
         raise AssertionError(f"unexpected URL: {method} {url}")
 
     monkeypatch.setattr(cli, "_http_json", fake_http)
@@ -628,6 +636,14 @@ def test_status_github_blocked_without_review_decision(tmp_path, capsys, monkeyp
             }
         if "/status" in url:
             return {"statuses": []}
+        if url.endswith("/graphql"):
+            return {
+                "data": {
+                    "repository": {
+                        "pullRequest": {"mergeStateStatus": "BLOCKED", "autoMergeRequest": None, "mergeQueueEntry": None}
+                    }
+                }
+            }
         raise AssertionError(f"unexpected URL: {method} {url}")
 
     monkeypatch.setattr(cli, "_http_json", fake_http)
@@ -785,7 +801,7 @@ def test_list_and_status_resilient_to_corrupt_profile_and_errors(tmp_path, capsy
                 },
                 "base": {"ref": "develop"},
             }
-        if "/reviews" in url or "/check-runs" in url or "/status" in url:
+        if "/reviews" in url or "/check-runs" in url or "/status" in url or url.endswith("/graphql"):
             raise cli.AiPrCliError("HTTP 403 forbidden")
         raise AssertionError(f"unexpected URL: {method} {url}")
 
@@ -849,6 +865,14 @@ def test_list_and_status_resilient_to_corrupt_profile_and_errors(tmp_path, capsy
             return {"check_runs": []}
         if "/status" in url:
             return {"statuses": []}
+        if url.endswith("/graphql"):
+            return {
+                "data": {
+                    "repository": {
+                        "pullRequest": {"mergeStateStatus": "CLEAN", "autoMergeRequest": None, "mergeQueueEntry": None}
+                    }
+                }
+            }
         raise AssertionError(f"unexpected URL: {method} {url}")
 
     monkeypatch.setattr(cli, "_http_json", fake_http_fork)
@@ -878,3 +902,203 @@ def test_list_and_status_resilient_to_corrupt_profile_and_errors(tmp_path, capsy
     assert rev_res["approved_by"] == ["alice"]
     assert "bob" not in rev_res["approved_by"]
     assert rev_res["approval_waiting"] is False
+
+
+def test_init_merge_queue_flag_rules_and_strict_policy(tmp_path, capsys):
+    """tachy init --merge-queue で merge_queue ルールが付与され strict_required_status_checks_policy が false になること。"""
+    repo = _init_repo_with_develop(tmp_path)
+    _git(repo, "remote", "set-url", "origin", "https://github.com/my-org/sample.git")
+
+    # 既定（OFF）: merge_queue ルール無し、strict=True
+    rc_def = cli.main(["init", "--cwd", str(repo), "--owner", "my-org", "--dry-run"])
+    assert rc_def == 0
+    out_def = json.loads(capsys.readouterr().out)
+    assert out_def["remote"]["merge_queue"] is False
+    rules_def = {r["type"]: r for r in out_def["remote"]["ruleset_payload"]["rules"]}
+    assert "merge_queue" not in rules_def
+    assert rules_def["required_status_checks"]["parameters"]["strict_required_status_checks_policy"] is True
+
+    # --merge-queue ON: merge_queue ルール追加、strict=False、手順に merge_group 案内あり
+    rc_mq = cli.main(["init", "--cwd", str(repo), "--owner", "my-org", "--merge-queue", "--dry-run"])
+    assert rc_mq == 0
+    out_mq = json.loads(capsys.readouterr().out)
+    assert out_mq["remote"]["merge_queue"] is True
+    rules_mq = {r["type"]: r for r in out_mq["remote"]["ruleset_payload"]["rules"]}
+    assert rules_mq["required_status_checks"]["parameters"]["strict_required_status_checks_policy"] is False
+    mq_params = rules_mq["merge_queue"]["parameters"]
+    assert mq_params["merge_method"] == "SQUASH"
+    assert mq_params["grouping_strategy"] == "ALLGREEN"
+    assert mq_params["min_entries_to_merge"] == 1
+    assert mq_params["max_entries_to_build"] >= 1
+    assert any("merge_group" in step for step in out_mq["remote"]["manual_steps"])
+
+
+def test_status_and_list_display_merge_queue_entry(tmp_path, capsys, monkeypatch):
+    """GitHub GraphQL の mergeQueueEntry（position/state/estimatedTimeToMerge）を status/list で表示する。"""
+    repo = _init_repo_with_develop(tmp_path)
+    _git(repo, "remote", "set-url", "origin", "https://github.com/my-org/sample.git")
+    _git(repo, "checkout", "-q", "-b", "ai/mq-demo")
+
+    monkeypatch.setattr(cli, "_try_auth", lambda t, _p: (t, "Bearer tok", None))
+
+    def fake_http(method, url, *, auth_header, accept="application/json", body=None):
+        if "/pulls?state=open&per_page=100" in url or ("/pulls?" in url and "state=open" in url):
+            return [
+                {
+                    "number": 88,
+                    "title": "feat: queued pr",
+                    "html_url": "https://github.com/my-org/sample/pull/88",
+                    "state": "open",
+                    "draft": False,
+                    "head": {"ref": "ai/mq-demo", "sha": "abc000"},
+                    "base": {"ref": "develop"},
+                }
+            ]
+        if url.endswith("/pulls/88"):
+            return {
+                "number": 88,
+                "title": "feat: queued pr",
+                "html_url": "https://github.com/my-org/sample/pull/88",
+                "state": "open",
+                "draft": False,
+                "mergeable": True,
+                "mergeable_state": "clean",
+                "auto_merge": {"merge_method": "squash"},
+                "requested_reviewers": [],
+                "requested_teams": [],
+                "head": {"ref": "ai/mq-demo", "sha": "abc000"},
+                "base": {"ref": "develop"},
+            }
+        if url.endswith("/graphql"):
+            return {
+                "data": {
+                    "repository": {
+                        "pullRequest": {
+                            "mergeStateStatus": "CLEAN",
+                            "autoMergeRequest": {"mergeMethod": "SQUASH"},
+                            "mergeQueueEntry": {
+                                "position": 2,
+                                "state": "AWAITING_CHECKS",
+                                "estimatedTimeToMerge": 180,
+                                "enqueuedAt": "2026-11-30T00:00:00Z",
+                            },
+                        }
+                    }
+                }
+            }
+        if "/reviews" in url:
+            return []
+        if "/check-runs" in url:
+            return {"check_runs": [{"name": "ci-gate", "status": "completed", "conclusion": "success"}]}
+        if "/status" in url:
+            return {"statuses": []}
+        raise AssertionError(f"unexpected URL: {method} {url}")
+
+    monkeypatch.setattr(cli, "_http_json", fake_http)
+
+    rc_st = cli.main(["status", "--cwd", str(repo)])
+    assert rc_st == 0
+    txt_st = capsys.readouterr().out
+    assert "MergeQueue: キュー投入中 (#2 AWAITING_CHECKS / 目安 180s)" in txt_st
+
+    rc_ls = cli.main(["list", "--cwd", str(repo)])
+    assert rc_ls == 0
+    txt_ls = capsys.readouterr().out
+    assert "queue: #2 AWAITING_CHECKS / 目安 180s" in txt_ls
+
+    rc_json = cli.main(["status", "--cwd", str(repo), "--json"])
+    assert rc_json == 0
+    d = json.loads(capsys.readouterr().out)
+    assert d["pr"]["merge_queue_entry"]["position"] == 2
+    assert d["pr"]["merge_queue_entry"]["state"] == "AWAITING_CHECKS"
+
+
+def test_github_enable_auto_merge_falls_back_to_enqueue_pull_request(monkeypatch):
+    """enablePullRequestAutoMerge がエラー（即投入可能／auto-merge 無効）のとき enqueuePullRequest へフォールバックする。"""
+    target = cli.RepoTarget("github", "github.com", "https", "my-org", "sample", "develop", "https://github.com/my-org/sample.git")
+    calls: list[dict[str, object]] = []
+
+    def fake_http(method, url, *, auth_header, accept="application/json", body=None):
+        assert isinstance(body, dict)
+        calls.append(body)
+        q = str(body.get("query") or "")
+        if "enablePullRequestAutoMerge" in q:
+            return {"errors": [{"message": "Pull request is in clean status"}]}
+        if "enqueuePullRequest" in q:
+            assert body["variables"]["expectedHeadOid"] == "deadbeef"
+            return {"data": {"enqueuePullRequest": {"mergeQueueEntry": {"position": 1, "state": "QUEUED"}}}}
+        raise AssertionError(f"unexpected query: {q}")
+
+    monkeypatch.setattr(cli, "_http_json", fake_http)
+    ok, note = cli._github_enable_auto_merge(target, "PR_node_1", "feat: x", "sum", "Bearer tok", head_sha="deadbeef")
+    assert ok is True
+    assert "enqueued (position=1, state=QUEUED)" in note
+    assert len(calls) == 2
+
+    # enqueuePullRequest も失敗した場合は元のエラーを返す
+    def fake_http_both_fail(method, url, *, auth_header, accept="application/json", body=None):
+        q = str(body.get("query") or "")
+        if "enablePullRequestAutoMerge" in q:
+            return {"errors": [{"message": "auto-merge disabled"}]}
+        return {"errors": [{"message": "merge queue not enabled"}]}
+
+    monkeypatch.setattr(cli, "_http_json", fake_http_both_fail)
+    ok2, note2 = cli._github_enable_auto_merge(target, "PR_node_1", "feat: x", "sum", "Bearer tok", head_sha="deadbeef")
+    assert ok2 is False
+    assert "auto-merge disabled" in note2
+    assert "merge queue not enabled" in note2
+
+
+def test_doctor_checks_merge_group_trigger_when_merge_queue_active(tmp_path, capsys, monkeypatch):
+    """Merge Queue 有効リポジトリで doctor が .github/workflows/*.yml の merge_group トリガ有無を検証する。"""
+    repo = _init_repo_with_develop(tmp_path)
+    _git(repo, "remote", "set-url", "origin", "https://github.com/my-org/sample.git")
+    (repo / ".github" / "CODEOWNERS").write_text("/.github/workflows/ @my-org\n", encoding="utf-8")
+
+    monkeypatch.setattr(cli, "load_profiles", lambda _p=None: {"github": {"app_id": 1, "installation_id": 2, "pem_path": "x"}})
+    monkeypatch.setattr(cli, "mint_auth", lambda _t, _p: ("x-access-token", "tok", "Bearer tok"))
+
+    def fake_http(method, url, *, auth_header, accept="application/json", body=None):
+        if url.endswith("/repos/my-org/sample"):
+            return {"allow_squash_merge": True, "allow_auto_merge": True, "delete_branch_on_merge": True}
+        if "/codeowners/errors" in url:
+            return {"errors": []}
+        if url.endswith("/rulesets"):
+            return [{"name": "protect-develop", "enforcement": "active"}]
+        if "/rules/branches/develop" in url:
+            return [{"type": "merge_queue", "parameters": {"merge_method": "SQUASH"}}]
+        raise AssertionError(f"unexpected URL: {method} {url}")
+
+    monkeypatch.setattr(cli, "_http_json", fake_http)
+
+    # 1. merge_group トリガが無い → FAIL
+    rc1 = cli.main(["doctor", "--cwd", str(repo)])
+    assert rc1 == 1
+    out1 = json.loads(capsys.readouterr().out)
+    mq_chk1 = next(c for c in out1["checks"] if c["name"] == "merge-queue-workflow-trigger")
+    assert mq_chk1["ok"] is False
+
+    # 2. jobs: 配下の無関係な merge_group: は誤検出せず、on: リスト記法・ブロック記法を正しく検出する
+    (repo / ".github" / "workflows" / "ci.yml").write_text(
+        "name: ci\non:\n  pull_request:\njobs:\n  merge_group:\n    runs-on: ubuntu-latest\n",
+        encoding="utf-8",
+    )
+    assert cli._workflows_have_merge_group_trigger(repo) == (False, [])
+
+    (repo / ".github" / "workflows" / "ci.yml").write_text(
+        "name: ci\non:\n  - pull_request\n  - merge_group\n",
+        encoding="utf-8",
+    )
+    assert cli._workflows_have_merge_group_trigger(repo) == (True, ["ci.yml"])
+
+    # 3. ci.yml に merge_group トリガ（ブロック記法）を追加 → PASS
+    (repo / ".github" / "workflows" / "ci.yml").write_text(
+        'name: ci\n"on":\n  pull_request:\n  merge_group:\n    types: [checks_requested]\n',
+        encoding="utf-8",
+    )
+    rc2 = cli.main(["doctor", "--cwd", str(repo)])
+    assert rc2 == 0
+    out2 = json.loads(capsys.readouterr().out)
+    mq_chk2 = next(c for c in out2["checks"] if c["name"] == "merge-queue-workflow-trigger")
+    assert mq_chk2["ok"] is True
+    assert "ci.yml" in mq_chk2["detail"]
