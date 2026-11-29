@@ -2,7 +2,7 @@
 name: powerpoint-studio
 description: "編集可能な PowerPoint（.pptx）の新規作成・大幅改稿・テンプレートへの内容充填に使う。「パワポを作って」「PowerPoint 資料で図や実験結果を見やすく貼って」「スライドをデザインして」「テンプレートに収めて」で使う。Use to create, substantially redesign, or fill a template with an editable .pptx deck. .pptx のテキスト抽出や軽微な一語置換には使わない。"
 disable-model-invocation: true
-allowed-tools: Read, Write, Edit, Bash, Grep, Glob, WebFetch, WebSearch, Task
+allowed-tools: Read, Write, Edit, Bash, Grep, Glob, WebFetch, WebSearch
 ---
 
 # PowerPoint Studio
@@ -214,7 +214,7 @@ uv run --project "$SKILL_DIR" "$SKILL_DIR/scripts/validate_deck.py" deck.pptx \
    保護したい整列・主要語の文字下限は `meta.layout_checks` に宣言して再発を検出する。
    表現の見直しでは、画像化された図の文字と話者ノートも対象にする。
    「予算」の単位や、反復・終了の関係を訳語だけで曖昧にしない。
-3. 内容を作ったエージェントとは別のレビュアーに、PPTX と PNG を渡して評価させる。
+3. 内容を作ったエージェントとは別の独立したレビュアー（pi では `reviewer`）に、PPTX と PNG を渡して評価させる。
 4. 指摘は資料のソース（`.js`・`deck-plan.json`・素材）だけへ反映し、再生成する。
    スキル自体の変更はしない。スキルへの改善案は報告で提案するに留める
    （書き換えは別途利用者の承認が要る）。

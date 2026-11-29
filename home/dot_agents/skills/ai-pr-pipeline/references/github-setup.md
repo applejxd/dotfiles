@@ -107,7 +107,7 @@ GitHub は構文エラー行をサイレントにスキップするため、必�
 
 ## 3. 導入直後の疎通スモーク（必須）
 
-1. **通常パス編集 PR**: `ai_pr_cli.py submit` で作成 → CI 通過後に 0 Approve で自動 Squash Merge ＆ 枝自動削除されること。
+1. **通常パス編集 PR**: `tachy finish` で作成 → CI 通過後に 0 Approve で自動 Squash Merge ＆ 枝自動削除されること。
 2. **保護パス編集 PR**: CI 通過後も `blocked`（`Waiting on code owner review`）で止まり、人間が PR を Approve した直後に自動 Squash Merge されること。
 3. **保護パス削除 PR**: 削除のみでも `blocked` で止まること。
-4. **workflow 改ざん拒否**: `.github/workflows/**` 変更の `submit` が入口・サーバの双方で拒否されること。
+4. **workflow 改ざん拒否**: `.github/workflows/**` 変更の `tachy finish` が入口・サーバの双方で拒否されること。

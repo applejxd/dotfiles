@@ -1,20 +1,20 @@
 # 束ねる・積み重ねる（複数の `ai/*` 枝の統合）
 
-工程 8（PR 提出）の前後で、変更が複数・依存つきのときに使う。
+工程 5（PR 提出）の前後で、変更が複数・依存つきのときに使う。
 
 ## 束ねる（複数の `ai/*` 枝を 1 つの PR で統合する）
 
 2 件以上の独立した `ai/*` 枝を 1 本の Squash PR にまとめたいときに使う（[ADR-0044](../../../../docs/adr/0044-github-app-auto-merge-and-3os-ci.md)）。
 
-1. **前提を確かめる**: 束ねる `ai/*` 枝がすべてコミット済みで、それぞれ単体で検査が通っている（工程 4〜7）。担当ファイルが重なるものは、衝突しうるので順序を決める。
+1. **前提を確かめる**: 束ねる `ai/*` 枝がすべてコミット済みで、それぞれ単体で検査が通っている（工程 3〜5）。担当ファイルが重なるものは、衝突しうるので順序を決める。
 2. **束ね用の枝を切る**: `tachy start bundle-<日付か話題>`（worktree は `.tmp/worktrees/bundle-…/`）。
 3. **各枝を束ね用へ取り込む**: `git -C <束ねの worktree の絶対パス> merge ai/<名前> -m "merge: ai/<名前> を取り込む"` を枝ごとに。`git -C <絶対パス> merge` は判定表で allow と確認済み。`cd … && git merge …` の連結は確認が出ることがあるので使わない。
    **衝突したら止めて利用者に報告する**（子に直させない。docs の索引・`scripts/verify.py` の同じ位置は、両方の行を残す）。
 4. **束ねた先で全件検査**: `bg_run` で `mise run verify:all`（1 本だけ）。落ちたら、どの枝が原因かを切り分ける。
 5. **1 本の PR として提出**: `tachy finish --cwd .tmp/worktrees/bundle-<…> --title "<Conventional Commits>" --summary "<取り込んだ一覧と要約>"` で PR 提出・Auto-Merge を予約する。
-6. **後始末**: 取り込んだ各枝の worktree は [工程 9 の①](../SKILL.md)（git 管理外ファイルの救出）を済ませたあと `git worktree remove .tmp/worktrees/<名前>` で消し、マージ後に `tachy cleanup --verify` を実行する。
+6. **後始末**: 取り込んだ各枝の worktree は [工程 6](../SKILL.md)（`clean -ndX` と `.tmp/keep/` 救出）を済ませたあと `git worktree remove .tmp/worktrees/<名前>` で消し、マージ後に `tachy cleanup --verify` を実行する。
 
-1 件だけの統合は、そのまま工程 8 の `tachy finish` を直接使う（束ねない）。
+1 件だけの統合は、そのまま工程 5 の `tachy finish` を直接使う（束ねない）。
 
 ## 積み重ね（依存する `ai/*` 枝）
 
