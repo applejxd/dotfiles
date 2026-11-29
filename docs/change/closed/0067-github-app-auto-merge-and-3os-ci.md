@@ -1,14 +1,16 @@
 # CHG-0067: 3 OS CI と GitHub App Auto-Merge による無承認統合・自動片付け基盤
 
-- **状態**: In progress
-- **更新日**: 2026-11-28
-- **基準**: `develop` `53c134fb`（Windows 11 + Ubuntu/WSL + GitHub Free 個人公開リポジトリ）
+> この文書は 2026-11-27〜29 当時の検討・実装・実測記録。現在の仕様は [全体パイプライン仕様](../../spec/automation-pipeline.md)（[仕様図 HTML](../../spec/automation-pipeline.html)）・[ADR-0044](../../adr/0044-github-app-auto-merge-and-3os-ci.md)・[ADR-0045](../../adr/0045-stage3-smoke-promotion-and-safe-update.md) を参照。
+
+- **状態**: Done
+- **更新日**: 2026-11-29
+- **終了日**: 2026-11-29
+- **基準**: `develop` / `main` `da7b284f`（Windows 11 + Ubuntu/WSL + GitHub Free 個人公開リポジトリ）
 
 ## 要約
 
-- 結論: Windows ネイティブ開発を維持したまま、計画合意後の実装・3 OS 検証・無承認 Squash Auto-Merge・終了後片付け・隔離スモーク昇格・端末自動切り戻しを一貫整備する（[ADR-0044](../adr/0044-github-app-auto-merge-and-3os-ci.md)・[ADR-0045](../adr/0045-stage3-smoke-promotion-and-safe-update.md)・[パイプライン仕様](../spec/automation-pipeline.md)）。
-- いまの判断: 段 0〜2 の全実測と、段 3 の `scripts/isolated_smoke.py`・`scripts/chezmoi_safe_update.py`・冪等修正・仕様 HTML の実装と試験まで完了した。
-- 次の一手: 本 PR を統合したあと、`.github/workflows/promote-main.yml` を人手 push して 3 OS 隔離スモーク付き `main` 昇格を実測する。
+- 結論: Windows ネイティブ開発を維持したまま、計画合意後の実装・3 OS 検証・無承認 Squash Auto-Merge・終了後片付け・隔離スモーク昇格・端末自動切り戻しまで段 0〜3 の全項目を実装・実測完了した（[ADR-0044](../../adr/0044-github-app-auto-merge-and-3os-ci.md)・[ADR-0045](../../adr/0045-stage3-smoke-promotion-and-safe-update.md)・[パイプライン仕様](../../spec/automation-pipeline.md)）。
+- 最終結果: 詳細は末尾の「[終了結果](#終了結果)」を参照。
 
 ## 目的と非目的
 
@@ -22,13 +24,13 @@
 | 0 | 方式と権限境界の確定 | 3 OS 必須チェック表・保護パス・App 登録・リポ設定・ADR-0044 | 完了 |
 | 1 | Windows 検証基盤と 3 OS ゲート整備 | Win 基本 4 点修正、`ci.yml`（3 OS + `ci-gate` + 保護承認）、未マージ削除、`scripts/ai_pr.py`、権限ポリシー更新 | 完了 |
 | 2 | Ruleset 強制と実戦検証・運用切替 | `develop` Ruleset 有効化、PR #27/#28/#29 による保護承認・無承認自動統合・未マージ削除・App 拒否・pi 実エンジン試験の実測、`cleanup --verify-github`、運用文書同期 | 完了 |
-| 3 | `main` 昇格と端末ロールバック | `scripts/isolated_smoke.py`、`scripts/chezmoi_safe_update.py`、冪等修正、ADR-0045・仕様 HTML、`promote-main.yml` | 進行中 |
+| 3 | `main` 昇格と端末ロールバック | `scripts/isolated_smoke.py`、`scripts/chezmoi_safe_update.py`、冪等修正、ADR-0045・仕様 HTML、`promote-main.yml`、実機 `safe-update`・初回 `main` 昇格・`promote-main` dry-run 3 OS 実測 | 完了 |
 
 状態: 未着手 / 進行中 / 完了 / 保留 / 見送り / 消滅
 
 ## 現在地
 
-- GitHub App `applejxd-dotfiles-ai`（App ID `5955830`、Installation ID `186565652`）を Tailscale 越しの Manifest フローで作成・インストール済み（[手順記録](../research/agents/github-app-manifest-tailscale-setup-2026-11.md)）。
+- GitHub App `applejxd-dotfiles-ai`（App ID `5955830`、Installation ID `186565652`）を Tailscale 越しの Manifest フローで作成・インストール済み（[手順記録](../../research/agents/github-app-manifest-tailscale-setup-2026-11.md)）。
 - `applejxd/dotfiles` で `allow_auto_merge: true`、`delete_branch_on_merge: true`、`squash_merge_commit_title: PR_TITLE`、`squash_merge_commit_message: BLANK` を設定済み。
 - Environment `protected-path-approval`（Required reviewer: `applejxd`、`prevent_self_review: false`、`deployment: false`）を作成済み。
 - Ruleset `protect-develop-ci-gate`（ID `28273156`）が `develop` で active。適用ルールは `deletion`・`non_fast_forward`・`pull_request`（`allowed_merge_methods: ["squash"]`、`required_approving_review_count: 0`）・`required_status_checks`（`strict_required_status_checks_policy: true`、`ci-gate` / GitHub Actions `integration_id: 15368`）。`update` ルールは PR マージ自体を阻害したため除外済み（App は bypass 対象外）。
@@ -115,7 +117,13 @@ flowchart TD
 - 2026-11-28（段 3・隔離スモーク・安全更新 CLI・仕様 HTML）:
   - `scripts/isolated_smoke.py` を実装し、Windows 実機で隔離 `chezmoi init` → 2 回 `apply --exclude scripts,externals` → 残差分 0 件 → Pi JSON / gitconfig / Vim（ローカル＋`SSH_CONNECTION` ガード）/ PowerShell `profile.ps1` の起動スモーク通過を確認（`home/dot_vimrc` の `silent! colorscheme iceberg` と Keypirinha `modify_*.ini` 3 件の初回改行冪等化も同時修正）。
   - `scripts/chezmoi_safe_update.py`（隔離プレフライト → ブランチ先行移動なしの本番適用 → 失敗時の直前正常 SHA 自動ファイル切り戻し ＋ `run_*` 副作用警告 ＋ 手動 `rollback` / `status`）と状態遷移試験を実装。
-  - [ADR-0045](../adr/0045-stage3-smoke-promotion-and-safe-update.md) と [パイプライン仕様](../spec/automation-pipeline.md)（および単体仕様図 [automation-pipeline.html](../spec/automation-pipeline.html)）を追加。
+  - [ADR-0045](../../adr/0045-stage3-smoke-promotion-and-safe-update.md) と [パイプライン仕様](../../spec/automation-pipeline.md)（および単体仕様図 [automation-pipeline.html](../../spec/automation-pipeline.html)）を追加。
+- 2026-11-28〜29（段 3 完了・実機昇格・横展開スキル化）:
+  - PR #31（`72e28eeb`）で `isolated_smoke.py`・`chezmoi_safe_update.py`・ADR-0045・仕様 HTML を統合。PR #32（`510e83bd`）で `.github/workflows/promote-main.yml` を人手 push 経由で統合。
+  - PR #33（`26343738`）で Bitwarden Secure Note `dotfiles-ai-github-app` からの全 OS 初回鍵展開と T3 Code MCP 権限最適化を統合。
+  - PR #36（`ce3e266a`）で Windows 通常 PowerShell での `isolated_smoke` Vim 解決を修正し、Windows 実機で `mise run safe-update` の通し成功（`status: "ok"`, `last_good_sha: da7b284f`）を確認。
+  - 初回 `main` 昇格（`origin/develop` `da7b284f` へ Fast-Forward、`ci.yml` on `main` run `46234732228` success）を実施し、直後に `promote-main.yml` を `workflow_dispatch`（`dry_run=true`, run `46234777062`）で実行して 3 OS 隔離スモーク（Linux/Windows/macOS）→ `protected-path-approval` オーナー承認 → 完走まで実測確認。
+  - PR #42（`1fea4524`）で GitHub・Gitea v28.4.0 の CODEOWNERS 0 承認ゲート実測と先行事例を記録し、PR #43（`da7b284f`）で他リポジトリへ再利用できる汎用 `ai-pr-pipeline` スキル＋CLI を統合。
 
 ## 重要な更新
 
@@ -123,4 +131,17 @@ flowchart TD
 | --- | --- | --- |
 | 2026-11-27 | 案件を起票し段 0（App 作成・リポ設定・ADR-0044）を完了 | Windows ネイティブ開発を残した全自動統合へ移行するため |
 | 2026-11-28 | 段 1・段 2 の全実測と運用文書同期を完了（PR #27〜#30） | 3 OS CI・保護承認・無承認統合・未マージ削除・`cleanup --verify-github` が揃ったため |
-| 2026-11-28 | 段 3 の隔離スモーク・安全更新/自動切り戻し CLI・ADR-0045・仕様 HTML を実装 | `main` 昇格前検査と端末更新の自動復旧を揃えるため |
+| 2026-11-28 | 段 3 の隔離スモーク・安全更新/自動切り戻し CLI・ADR-0045・仕様 HTML を実装（PR #31・#32） | `main` 昇格前検査と端末更新の自動復旧を揃えるため |
+| 2026-11-29 | Windows 実機 `safe-update`・初回 `main` 昇格・`promote-main` 3 OS 実測・BW 鍵展開・汎用スキル化を完了し案件を終了 | 段 0〜3 の全受入条件を実機・実ランナーで検証完了したため |
+
+## 終了結果
+
+- **最終的に採用したもの**: 専用 GitHub App（`applejxd-dotfiles-ai`）＋ `scripts/ai_pr.py`（`start` / `submit` / `cleanup --verify-github`）＋ 3 OS `ci-gate` ＋ Ruleset `28273156` ＋ 保護パス承認（`protected-path-approval`）＋ 3 OS 隔離スモーク昇格（`promote-main.yml`）＋ 端末安全更新・自動切り戻し（`mise run safe-update`）＋ Bitwarden からの全 OS 初回鍵展開 ＋ 他リポ横展開用の `ai-pr-pipeline` スキル。
+- **撤回・見送りしたもの**: ローカル `git flow feature finish` 維持（他 OS 検証・外部ゲートなし）、自前プライベート Git サーバ（保守費過大）、Linux 1 本化（Windows 開発要件に反する）、Fine-grained PAT 本人名義（権限分離不可）、Ruleset の `update` 制限（PR マージ自体を阻害するため除外）。
+- **反映先**:
+  - 仕様: [全体パイプライン仕様](../../spec/automation-pipeline.md)（[仕様図 HTML](../../spec/automation-pipeline.html)）・[開発ガイド](../../spec/development.md)・[テストと検証](../../spec/testing.md)・[セキュリティ](../../spec/security.md)・[README](../../../README.md)
+  - 決定: [ADR-0044](../../adr/0044-github-app-auto-merge-and-3os-ci.md)・[ADR-0045](../../adr/0045-stage3-smoke-promotion-and-safe-update.md)
+  - 観測: [App Manifest 手順](../../research/agents/github-app-manifest-tailscale-setup-2026-11.md)・[CODEOWNERS 実測と先行事例](../../research/agents/codeowners-ai-pr-pipeline-2026-11.md)
+- **移管した未完事項**:
+  - 旧 `linux.yml` / `windows.yml` の整理（未起票。`ci.yml` の長期安定後に人手 push で削除検討）
+  - `home/dot_pi/agent/agents/**` の保護範囲見直し・`dotfiles` 自身の保護ゲートを Environment から `CODEOWNERS` へ移行するか（未起票。実運用頻度を見て判断）

@@ -67,7 +67,6 @@
 | [0047](0047-gitflow.md) | main 一本から gitflow（main / develop / feature）へ切り替える（feature の起票・クローズの AI 化は CHG-0050 で撤去。動機: コミット粒度・main の安定・並列開発） | In progress | ブランチモデルは運用中。起票・クローズは利用者のシェル、AI は feature の worktree の `pi` から `git_commit`。経緯の本文は撤去前の設計の記録 | 実機で、feature の worktree から `git_commit` が期待どおり動くかを確認 | 2026-10-31 |
 | [0051](0051-verification-tiers.md) | 検査（verify / verify:all）を段階化し、安い検査を先に・重い検査を後にする（失敗の見つかる順序・並列度・印の記録を直す） | In progress | T0 / T1 / T2 の段階化、fail-fast、並列度の上限と nice、印の開始時記録を実装済み。故意の失敗で 23 秒で止まることを確認 | 印の段と義務の置き場の判断、`AGENTS.md` の縮約、`pi` を起動する試験の起動費用の削減 | 2026-10-31 |
 | [0066](0066-pi-sandbox-boundary.md) | pi のコマンド実行を包む囲いの問題を洗い出し、境界を決めて実装する（ADR-0036。拡張を外し、`shellPath` の囲いにした） | In progress | 実装は feature に入れた（未統合）。TUI の `!` と、YOLO を切ったときの確認の実機の試験は未実施 | 統合の指示を受けて統合し、配備して使い始める | 2026-11-12 |
-| [0067](0067-github-app-auto-merge-and-3os-ci.md) | 3 OS CI と専用 GitHub App Auto-Merge で計画後の検証・統合・片付けを全自動化する（ADR-0044） | In progress | 本物 3 OS ランナーでの初回通過と Ruleset 強制下の Auto-Merge 挙動が未実測 | 段 1（Windows 基本 4 点・3 OS `ci-gate`・`ai_pr.py`・権限ポリシー）を実装して検証する | 2026-11-27 |
 
 ## 保留
 
@@ -78,6 +77,7 @@
 
 | # | 目的 | 結果 | 終了日 | 現行仕様 / ADR |
 | --- | --- | --- | --- | --- |
+| [0067](closed/0067-github-app-auto-merge-and-3os-ci.md) | 3 OS CI と専用 GitHub App Auto-Merge・隔離スモーク昇格・端末安全更新で計画後の検証・統合・片付けを全自動化する（ADR-0044・ADR-0045） | 採用・実測完了（3 OS `ci-gate`・無承認 Squash Auto-Merge・保護承認・`cleanup --verify-github`・BW 鍵展開・Windows 実機 `safe-update`・初回 `main` 昇格・`promote-main` 3 OS 隔離スモーク承認通し実測・汎用 `ai-pr-pipeline` スキルまで完了） | 2026-11-29 | [全体パイプライン仕様](../spec/automation-pipeline.md)・[ADR-0044](../adr/0044-github-app-auto-merge-and-3os-ci.md)・[ADR-0045](../adr/0045-stage3-smoke-promotion-and-safe-update.md) |
 | [0065](closed/0065-agent-stack-freeze.md) | エージェント基盤の全面凍結と、公式既定の pi への切り替え（記録と再開の手引き） | 完了（凍結の記録。再開の入口。凍結の作業が終わった） | 2026-11-09 | [CHG-0065](closed/0065-agent-stack-freeze.md)・ADR-0030 |
 | [0048](closed/0048-ansible-system-layer.md) | sudo を使う Linux のシステム層（apt・`/etc`・サービス）を Ansible に移すと保守しやすくなるかを、実際に移して測って決める | 見送り（Docker での試作で、行数が減らず回避策が増え、まっさらな環境の `--check` が予測にならなかった。残す改善はキープアライブの Linux への共有） | 2026-10-29 | [実測](../research/chezmoi/ansible-trial-121.md) |
 | [0028](closed/0028-verification-speed-and-delegation.md) | 全件の検証を速くし、調査・実装・レビューを子エージェントへ任せる運用を整える | 採用（並列化 `worksteal` で直列 643.67 秒→ 96.25 秒、`verify.py` と Linux の CI、委譲の指示、完了通知の追跡、`todo` の `blocked` と必須化、判定器の穴 3 種の修正。CI の初回結果・`HOME` 隔離・通知の症状の原因は ToDo、`verifier` 役と完了時の自動検証は CHG-0029、`todo` の階層化は CHG-0025 へ移管） | 2026-10-22 | [検証の方針と選択実行](../spec/development.md#検証の方針と選択実行) / pi のガード |
