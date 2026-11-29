@@ -1,7 +1,7 @@
 # pi-sandbox-runner（pi のコマンド実行を包む囲い）
 
 pi の `shellPath`（pi のシェル）に差す囲い。pi が実行するコマンド（bash ツール・`bg_run`・利用者の `!`・子エージェントの bash）を、bwrap の内側で動かす。見える範囲は許可リスト型で、GPU は通す。
-採用の判断は [ADR-0036](../../adr/0036-pi-sandbox-shell-wrap-and-tool-policy.md)（拡張を使う [ADR-0035](../../adr/0035-pi-sandbox-gpu-runner.md) を置き換えた）、実測は [調査記録（Fence と bwrap）](../../research/agents/fence-latency-2026-11.md)・[調査記録（拡張の比較）](../../research/agents/pi-gpu-sandbox-2026-11.md)。Linux（Ubuntu / WSL）専用。
+採用の判断は [ADR-0036](../../adr/0036-pi-sandbox-shell-wrap-and-tool-policy.md)（旧 ADR-0035 の拡張方式を置き換えた）、実測は [調査記録（Fence と bwrap）](../../research/agents/fence-latency-2026-11.md)・[調査記録（拡張の比較）](../../research/agents/pi-gpu-sandbox-2026-11.md)。Linux（Ubuntu / WSL）専用。
 
 ## 位置づけ
 
@@ -70,7 +70,14 @@ pib-shell -c <コマンド>
   PIB_SANDBOX = offline → pi-sandbox-runner --offline -c <コマンド>
 ```
 
-`pib` が `PIB_SANDBOX` を立てて pi を exec する。囲いを通すと決まったのに runner が無いときは、`pib-shell` の exec が失敗して終わる（**素の bash へ落とさない**）。`pib-shell` は、自分の隣の `pi-sandbox-runner` を、**システムの `/usr/bin/python3` を隔離モード（`-I -S`）で**起動する（`#!/usr/bin/env python3` は使わない）。作業ツリーの venv や mise の Python は、ファイルの道具やコマンドで書き換えられる。その起動時のコード（`.pth`・`sitecustomize`・`PATH` 上の `python3`）が、**bwrap を作る前にホストで実行される**のを避けるため（再監査の指摘。試験で固定）。**囲いを作る前の実行は、すべて書き換えられない場所に固定する**: ① `pib-shell` の shebang は `#!/bin/bash -p`（非対話の bash が起動時に読む `BASH_ENV`・`ENV` と、環境由来の関数を無視する）。② `dirname`・`readlink` は絶対パス（`/usr/bin/...`）で呼ぶ。③ runner は、`bwrap` を **`PATH` ではなく** `/usr/bin/bwrap`・`/bin/bwrap`・`/usr/local/bin/bwrap` から探す。④ `pib` は、pi 自身（囲いの外）に渡す `PATH` から、**作業ディレクトリの中・相対・空の要素を除く**（リンクを解決した実体が中なら除き、**残す要素は実体のパスに直す**: 書いた位置のままだと、途中にある作業ディレクトリ内のリンク（`//w/link`・`/w/link/../x` などの表記違いを含む）を起動後に差し替えられ、探索先を中へ向けられる。実体のパスに `:` が含まれる（リンク先の名前に `:` がある）要素は除く（連結すると、空・相対・作業ディレクトリの要素に化けるため）。venv の `bin` など。除いた結果が空だと `execvpe` が作業ディレクトリの `pi` を実行するので、`pi` は整えた `PATH` から自分で探して絶対パスで起動し、見つからなければ起動しない。pi の `grep`・`find` は `fd`・`rg` を `shellPath` を通さず `PATH` から直接起動し、管理済みの実体が無いと `PATH` にフォールバックする）。元の `PATH` は `PIB_ORIG_PATH` で runner へ渡し、囲いの中のコマンドには元の `PATH`（venv の `bin` を含む）を `--setenv` で渡す（運び役の変数は渡さない）。**限界**: 作業ディレクトリの外にある、エージェントが書ける `PATH` の要素（例: `~/go/bin`）は除かない。`path_write` が守るのは `visible.read` の集合などで、それ以外は `external_directory` の確認に頼る（YOLO を切る）。
+`pib` が `PIB_SANDBOX` を立てて pi を exec する。囲いを通す指定なのに runner が無い場合、`pib-shell` は素の bash へ落とさず失敗終了する。
+
+囲いを作る前の実行は、作業ツリーや mise/venv の改ざんを受けないよう書き換え不能な場所へ固定する。
+
+- **runner 起動**: `pib-shell` は `#!/bin/bash -p`（`BASH_ENV`・環境関数を無視）で、`/usr/bin/dirname`・`/usr/bin/readlink` を絶対パスで呼び、システムの `/usr/bin/python3 -I -S` で `pi-sandbox-runner` を起動する。
+- **bwrap 探索**: runner は `PATH` を使わず `/usr/bin/bwrap`・`/bin/bwrap`・`/usr/local/bin/bwrap` から探す。
+- **pi 側の `PATH` 整理**: `pib` は pi 本体に渡す `PATH` から作業ディレクトリ内・相対・空・実体に `:` を含む要素を除き、残す要素も実体パスへ正規化する。除いた結果が空になると `execvpe` が作業ディレクトリの `pi` を実行するため、`pi` は整えた `PATH` から自分で探して絶対パスで起動し、見つからなければ起動しない。元の `PATH` は `PIB_ORIG_PATH` で runner へ渡し、囲い内のコマンドへ `--setenv` で復元する（運び役変数は渡さない）。
+- **限界**: 作業ツリー外でエージェントが書ける `PATH` 要素（例: `~/go/bin`）は除かない。`path_write` 対象外は `external_directory` の確認（非 YOLO）に委ねる。
 
 ### bwrap の引数（並びはコードに固定。設定では変えられない）
 
@@ -157,13 +164,10 @@ protect = true
 - **一度に 1 つ**: 切り替えの途中（確認・idle 待ち・試し実行）に、別の `/sandbox` が割り込むと、「`off` のあとに YOLO が入る」などの食い違いが出る。実行中は、次の `/sandbox`（`status` を含む）を断る。**起動時の確認（下の「起動時」）も同じ枠を使う**: pi は、起動の途中（`session_start` の完了前）から入力を受け付けるので、確認の最中に `/sandbox off` が通ると、囲いを外したあとに起動時の処理が YOLO を入れてしまう。起動時の確認の間の `/sandbox` は断る。先に始まった `/sandbox` があれば、起動時の確認は**捨てずに、その終了を待ってから**行う（捨てると、先行の `on` が失敗して囲いなしに戻ったとき、前回の YOLO が残る）。
 - 囲いを入れるとき: ① `settings.json` の実効の `shellPath` が `pib-shell` の絶対パスそのもの（`~/` の略記は可）で、`HOME` が正規の絶対パスであること（`pib` と同じ規則）を確かめる。② 環境変数を書き換える。③ pi の bash と同じ経路で試し実行し、囲いの内側の印（runner が内側だけに設定する `MISE_STATE_DIR=/tmp/pib-mise-state`）が見えることを確かめる。見えなければ（runner・bwrap・設定が使えない、作業ディレクトリが広すぎる、など）環境変数を元に戻し、YOLO も触らない。④ YOLO を入れる（下の条件を満たすときだけ。満たさなくても、囲いは入ったまま、YOLO を入れなかったと知らせる）。
 - 囲いを外すとき: 確認を出し、**ターンの切れ目まで待ち**（実行中のターンは YOLO が入ったまま続くため）、**YOLO を先に切ってから**囲いを外す。YOLO を切れなければ囲いを外さない（設定ファイルが壊れている、**信頼済みのプロジェクトの設定が `yoloMode` を on にしている**、など）。UI が無ければ外さない。
-- **YOLO は囲いに従う。** `pi-permission-system` の設定ファイル（`~/.pi/agent/extensions/pi-permission-system/config.json`）の `yoloMode` だけを書く（他の項目は保つ。壊れていれば触らない。一意な名前の一時ファイルに書いて rename し、失敗時は消す）。拡張が毎ターンの開始時に読み直すので、**次のターンから**効く。
-  - **YOLO を入れるのは、permission-system に「保護が実効の方針で効いている」と確かめられたときだけ。** YOLO は ask を自動承認するので、囲いの外で動くファイルの道具（`write`・`edit`）が、`pi-sandbox-runner`・`pib-shell`・`pib`・`runner.toml`・`runner.local.toml`・`settings.json`・権限の設定・この拡張（本体と、`pi.extensions` の向き先の `package.json`）を書き換えられないことが前提になる。拡張は、規則の評価を**再現せず**、permission-system の公開の判定 API（`checkPermission("path_write", <パス>)`。`write`・`edit` のゲートと同じ判定。global・信頼済みプロジェクト・agent の設定を重ねた、実効の方針）に、この 9 つのパス（拡張の `PROTECTED_PATHS`）を 1 つずつ問い、**すべて、明示の規則が一致した `deny`**（`state === "deny"` かつ `matchedPattern` がある）のときだけ入れる。規則が無く、既定の deny（`permission["*"]`）が答えたものは、`write`・`edit` の path ゲートが何もせず通す（上流の `describePathGate` は、明示の規則が一致しなければスキップする）ので、数えない。ask・allow・例外・判定 API が見つからない、のどれでも入れない。入れないときも、囲いは入る（理由を知らせる）。**確かめられなければ、残っている YOLO（前回の YOLO・手動の YOLO）も切る**（確かめられない保護のまま残さない。切れなければ、そう知らせる）。設定ファイルが無いときも入れず、YOLO だけのファイルは作らない。
-    - 判定 API は、permission-system が起動時（`session_start`）に、ノードの session id をキーに `globalThis` の `Symbol.for("@gotgenes/pi-permission-system:session-services")` へ公開する。拡張の読み込み順で、起動時の同期がそれより前になったときは、`permissions:ready`（公開後に知らせるイベント。上流の文書が、読み込み順に依らない受け取り方として勧める）で**もう一度確かめる**（公開待ちの間は、残っている YOLO を切っておく。セッションの終了・入れ替え `/new`・`/reload` では、保留と購読を捨てる）。
-    - 9 つのパスが、リポジトリの方針でも、明示の規則で deny になることは、判定表（`test/agents/pi_stock/permission_cases.json`。本物の判定エンジンで評価する）と、拡張のパスの一致、本物の判定エンジンで規則が一致すること（`test_sandbox_toggle_protected_paths_are_denied_by_an_explicit_rule`）を試験で固定している。
-  - **YOLO を切るときは、項目が無くても明示の `false` を書く**（global より前に読まれる旧い置き場の `yoloMode: true` に勝つため）。ファイルが無ければ作らない（既定が off）。
-  - **信頼済みのプロジェクトの設定**（`<作業ディレクトリ>/.pi/extensions/pi-permission-system/config.json` と、旧い置き場の `.pi/agent/pi-permissions.jsonc`）が `yoloMode: true` なら、permission-system は global の後にそれを重ねて、global の `false` に勝つ。拡張は、この 2 つを、上流と同じ解釈（コメントを除いて JSON として読み、`yoloMode === true` で判定。キーの `\u` エスケープ・文字列の中の `//`・同じキーが 2 つあるときは最後が勝つ、も上流と同じ）で読み、on なら YOLO を切れないと扱う。**読めない（構文エラー・読み取りエラー）ときも、off と確かめられないので、囲いを外さない**（上流は、読めないファイルを丸ごと無視するが、解釈の食い違いに備えて外さない側に倒す）。信頼していないプロジェクトは読まれないので、見ない。
-  - YOLO は設定ファイルに残るため、**起動時**（`/new`・`/resume`・`/reload` ではない）にも、囲いの状態に揃える。**囲いが効いていると確かめられたとき（`shellPath` の検査と試し実行）だけ**YOLO を入れる。確かめられなければ、YOLO を入れず（前回の YOLO は切る）、エラーとフッターの `（効いていない）` で知らせる。囲いなしの `pi` は YOLO off で始まり、`pib` は（確かめられれば）YOLO on で始まる。`/permission-system` での手動の切り替えは、次の起動まで保たれる。
+- **YOLO 連動の安全条件**: `pi-permission-system` の設定ファイル（`~/.pi/agent/extensions/pi-permission-system/config.json`）の `yoloMode` だけを一時ファイル＋rename で更新し、次のターンから反映する。
+  - **入れる条件**: 囲い・権限設定を守る制御ファイル 9 パス（`PROTECTED_PATHS`）すべてについて、permission-system の公開判定 API（`checkPermission("path_write", <パス>)`）が明示規則一致の `deny`（`matchedPattern` あり。既定 deny は除外）を返したときだけ YOLO を有効化する。確かめられないときは囲いだけ入れ、残っている YOLO も切る。起動順序で判定 API が未公開のときは `permissions:ready` で再確認する（9 パスの明示 deny は `test_sandbox_toggle_protected_paths_are_denied_by_an_explicit_rule` で固定）。
+  - **切る条件**: `yoloMode: false` を明示書き込みする（旧設定ファイルに勝つため）。信頼済みプロジェクト設定（`.pi/extensions/pi-permission-system/config.json`・`.pi/agent/pi-permissions.jsonc`）で `yoloMode: true` または読取不能な場合は YOLO を切れないとみなし、囲いを外さない。
+  - **起動時同期**: 初回起動時（`/new`・`/resume`・`/reload` 除く）にも囲いの実効状態へ揃える。囲いが確認できた `pib` のみ YOLO on、素の `pi` は YOLO off で始める。
 - `pib-shell` は、囲いなしのとき `PIB_ORIG_PATH`（`pib` が保存した元の PATH）を渡す。`pib` で起動して囲いを外しても、venv の `bin` が見える（囲いの中と同じ）。
 
 ### 安全上の扱い
@@ -204,7 +208,7 @@ protect = true
    - `/usr/bin/python3` が無い（runner は書き換えられないシステムの Python で動かす）。
    - 置き場のディレクトリ（`~/.local/bin`・`~/.config/pi-sandbox`・`~/.pi/agent`・`~/.pi/agent/bin`）と、制御ファイル（`pi-sandbox-runner`・`pib-shell`・`runner.toml`・`runner.local.toml`・`~/.pi/agent/settings.json`・pi が直接実行する管理済みの `bin/fd`・`bin/rg`・`bin/pi`）が、リンクなどで既定の位置の外を指している（ファイルの道具の拒否は名前に付くので、リンク先を直接指されると効かない。`runner` 自体は設定のリンクを読めるが、`pib` は起動しない）。
    - `--approve` / `-a` が引数にある。`pib` は pi を**常に `--no-approve` で起動する**。プロジェクトの `.pi/settings.json` は利用者の設定に勝ち、`shellPath` を上書きできる。起動時の作業ディレクトリを検査するだけでは、セッションの再開（`--session`）や `/resume` で別のディレクトリのセッションへ移ったときに、その設定を検査できない。`--no-approve` は、実行時（runtime）に、プロジェクトの `.pi/` の設定・拡張・MCP を読まない（pi の project trust の仕様で、コマンドラインの指定が最優先。実測: 作業ツリーの `shellPath` が、`--no-approve` なしでは効き、ありでは無視された）。**起動時の例外**: セッション保存先の `sessionDir` だけは、信頼の判断より前に読まれる（pi 同梱の文書 security.md の「Understand project trust」）。これは `shellPath` に影響しない。runtime は別の設定管理を、プロジェクトを信頼しない状態で作る（pi 1.5.0 のソースで確認）。**代償**: `pib` の実行では、プロジェクトの `.pi/` の設定（例: データセットを読み取り専用にする権限の設定）が効かない。そういう作業は `pi` で行うか、見せたい場所を `runner.local.toml` の `visible` に足す。
-   - 早期の警告として、作業ツリーの `.pi/settings.json` に `shellPath` のキーがあり**、値が `pib-shell` の絶対パスそのものでない**（`null`・`false`・`0` も含む）、または**読めない**（壊れた JSON・オブジェクトでない・ディレクトリ・不正な文字コード。BOM は pi と同じく取り除いて読む）場合も、起動しない。保証は `--no-approve` が担い、この検査は、起動時の作業ディレクトリの誤りを早く知らせるもの。
+   - 早期の警告として、作業ツリーの `.pi/settings.json` に `shellPath` のキーがあり値が `pib-shell` の絶対パスそのものでない（`null`・`false`・`0` も含む）、または読めない（壊れた JSON・オブジェクトでない・ディレクトリ・不正な文字コード。BOM は pi と同じく取り除いて読む）場合も、起動しない。保証は `--no-approve` が担い、この検査は起動時の作業ディレクトリの誤りを早く知らせるもの。
 3. **`pib --status` で、いま効いている設定を確かめる**（`pi-sandbox-runner [--offline] --status` が本体で、`pib` は配備の検査を足して呼ぶ。bwrap は起動しない）。表示するのは、設定の場所と、このマシンの追記の有無・通信（開いている／遮断）・GPU・作業ディレクトリ（`.git` を渡せない理由、ホームを含む場所では起動できない理由を含む）・見える場所（読み取り専用／書き込み可）・隠す場所・消す環境変数。`visible` / `hide` の無い場所は黙って飛ばされるので、**存在の印**を付ける: `✓` ある、`-` この PC に無い（共有の既定。入れていない道具が多いので警告しない）、`✗` **このマシンの追記なのに無い**（綴りの誤り。`hide` の綴りの誤りは、秘密を隠せないので特に注意）。使える状態なら終了コード 0、使えないなら 2（理由を列挙する）。runner が、この場所・この設定では起動できないと答えたとき（作業ディレクトリがホームかその親、`visible` がホームを指す、など）も、一覧は出したうえで 2 を返し、`pib --status` の見出しは「使えない」になる。
 4. `python3 scripts/pi_sandbox_selftest.py` で、書き込み・見えない場所（履歴・Windows のドライブ・共有の `/tmp` とソケット）・秘密の隠蔽・git の認証・環境変数・docker・worktree の git・`--offline`・GPU の CUDA カーネルを、内側から確かめる（確認できない項目は SKIP）。
 5. pi を通した確認（2026-11-12、WSL2、pi 1.5.0）: 作業ツリーの `.pi/settings.json` に `shellPath` を置き、`PIB_SANDBOX=1` で `pi -p` を動かした。次の 4 つが、同じ囲いを通った（内側では `/mnt/c` が見えず、`MISE_STATE_DIR` が設定される）。
@@ -227,7 +231,9 @@ protect = true
 | 環境変数のトークン（`GH_TOKEN`・`GITHUB_TOKEN`・`AWS_*`・`ANTHROPIC_API_KEY`・`BW_SESSION`・`HF_TOKEN`・検索の API キー・`SOPS_AGE_KEY` など。一覧は `runner.toml` の `[env]`） | `env.unset` の一覧の名前と、`unset_patterns` の型（`*_TOKEN`・`*_KEY`・`*_SECRET`・`*PASSWORD*`・`BW_*`）に当たる名前は消える。**どちらにも当たらない名前は渡る**（拒否リスト） | 自己確認（`GH_TOKEN`） |
 | シェル履歴・Windows のドライブ | 見えない | 自己確認 |
 
-- **見えないのは、コマンドの内側だけ。** pi の `read` ツール（プロセス内）は囲いの外。秘密のパスを読ませない役は、`pi-permission-system` の path ルールが担う。**ファイルの道具が囲いの外にあることの帰結**（2026-11-12、YOLO を入れた `pib` で実測。無害なプローブファイルを使った）: ① `read` ツールが、囲いの `hide` にあるディレクトリのファイルを確認なしで読めた。② `write` ツールが、囲い自身の設定ディレクトリ `~/.config/pi-sandbox/` に確認なしで書けた（runner はコマンドごとに設定を読むので、緩められると次のコマンドから効く）。YOLO は `ask` をすべて `allow` に書き換える（`deny` は残る）ので、`external_directory` の確認には頼れない。**対策**: `path` の deny を `hide` と同じ集合に保ち（食い違いは試験で検出）、囲いと pi の制御ファイルを `path_write` で書き込み拒否にした（[設定](../agent-config-generation.md#permission-system-の設定)）。**残る限界**: ① このマシンの追記（`runner.local.toml`）の `hide` は、path の deny に入らない（権限の設定は apply で配る共有のもので、マシンごとの追記の仕組みが無い）。② シェルの起動ファイル（`~/.bashrc` など）への書き込みは、まだ拒否していない。ホストで後から実行されるため、囲いの外への持ち込み（永続化）になりうる（`~/.gitconfig`・`~/.local/bin/`・mise・uv の実行環境・`~/.pi/agent/` は、拒否済み。囲いが読み取り専用に見せるものと同じ集合）。③ 保護は既定の場所に固定。`pib` は、`PI_CODING_AGENT_DIR`・`PI_SANDBOX_RUNNER_CONFIG`・`XDG_CONFIG_HOME` が既定と違うと起動しない。④ YOLO を切ると、`external_directory` の確認が出るが、その確認は利用者の承認に依存する。ファイルの道具が作業ツリーの外を触るときの判定は、ソースで確認した: 外かどうかの判定は、**シンボリックリンクを解決した実体のパス**で行う（`external-directory` のゲート）。
+- **見えないのはコマンドの内側だけ**: pi のプロセス内ツール（`read`・`write`・`edit`）は囲いの外にあるため、`pi-permission-system` のパス判定で守る。
+  - **実測と対策（2026-11-12）**: YOLO 時の `pib` で `read` が `hide` 対象を読め、`write` が `~/.config/pi-sandbox/` へ書けたため、`path` deny を `hide` と同一集合に固定（試験でずれ検出）し、囲い・pi の制御ファイルを `path_write` deny にした（[設定](../agent-config-generation.md#permission-system-の設定)）。
+  - **残る限界**: ① `runner.local.toml` の `hide` は権限設定へ反映されない。② `~/.bashrc` 等のシェル起動ファイルへの書き込みは未拒否（`~/.gitconfig`・`~/.local/bin/`・mise/uv・`~/.pi/agent/` は拒否済み）。③ 保護は既定パス固定のため、環境変数で既定外へ変えた設定では `pib` が起動しない。④ 非 YOLO 時の `external_directory` 確認は実体パス（シンボリックリンク解決後）で判定する。
 - **通信は開いている**ので、内側から見えるものは外へ出せる。見える範囲を絞ることで、持ち出せるものを減らす。通信を使わない作業は `pib --offline`。
 - **gh・git push・issue / PR の投稿は、内側では認証がなく失敗する。** 利用者が打つ `!gh ...` も囲いの内側なので失敗する。外側が要るときは、`pi` か別のターミナルで行う。権限の方針（`git push` は deny、`gh` の変更系は強制 ask）が第一の層で、囲いは第二の層。
 

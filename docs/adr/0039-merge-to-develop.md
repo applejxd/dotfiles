@@ -1,28 +1,22 @@
-# develop への統合は merge、rebase は feature の枝の追従だけ
+# develop への統合は merge、rebase は feature の追従だけ（旧方針）
 
-- **ステータス**: Superseded by [ADR-0044](0044-github-app-auto-merge-and-3os-ci.md)
-- **日付**: 2026-11-14
+- **ステータス**: Superseded by ADR-0044
+- **日付**: 2026-11-14（2026-11-27 置き換え）
 - **決定者**: applejxd
-- **関係**: ADR-0038（`init` の前提）。feature-orchestration の統合の手順（束ねる）を定める
+- **結論**: ローカル `git flow feature finish` 時代の統合方針。現在は [ADR-0044](0044-github-app-auto-merge-and-3os-ci.md) の専用 GitHub App + 3 OS `ci-gate` + Squash Auto-Merge へ完全に置き換えた。
 
-## コンテキスト
+> **置き換え（2026-11-27）**: `develop` への統合は [ADR-0044](0044-github-app-auto-merge-and-3os-ci.md) へ移行済み。この文書は外部参照と経緯保持のために残す。
 
-- `develop` は、この PC だけでなく、他のホスト（主に自宅）も試験的な設定を試すために取り込む。**公開された履歴**なので、書き換えると他のホストの履歴と食い違う。
-- `chezmoi update` は `git pull --autostash --rebase` を固定で実行する（`chezmoi update --help`。`pull.rebase` の設定では変えられない）。
-- 2026-11-14、未 push の `develop` に `chezmoi update --init` を実行すると、`git flow feature finish --no-ff` で作った merge commit 5 件が平らに作り直された（ファイルの内容は同じ。ツリーのハッシュが一致）。
-- 複数の feature を 1 回の統合（ask 1 回・検査 1 回）にまとめたい。
-- 検討して退けた案: feature 同士を rebase で積んで一番上だけを `finish` する。そのために `git -C <worktree> rebase feature/*` を allow にすると、`reviewer` が、後続引数（`main` や `--onto main`）・追加の `-C`・`-c core.hooksPath=…`・省略形の `--ex=…` で、保護ブランチの書き換えや任意コマンドの実行に回り込めると指摘した。glob のパターンでは、安全な形だけを通せない。
+## 旧決定の要約
 
-## 決定
+- `feature/*` → `develop` と `develop` → `main` は `--no-ff` の merge とし、公開された履歴を書き換えない。
+- rebase は未公開の feature 枝を最新 `develop` へ追従させるときだけ使い、`git rebase` の直接実行は ask のままにする。
+- `chezmoi update` は `git pull --autostash --rebase` を固定実行し未 push の merge commit を作り直すため、未 push がある間は `chezmoi apply` を使う。
 
-- **feature → `develop` と、`develop` → `main` は merge**（`--no-ff`）。公開された履歴は書き換えない。
-- **rebase は、feature の枝を最新の `develop` に追従させるときだけ**: `git flow feature update <名前> --rebase`（git-flow が親への rebase だけを行う。確認なしで通る）。feature の枝は未公開なので書き換えてよい。push・publish した feature は rebase しない。
-- **複数の feature は、束ね用の feature へ `git merge` で取り込んでから、1 回だけ `finish` する**（merge commit は 1 つ。ask は 1 回、検査は 1 回）。手順は [feature-orchestration の束ねる](../../.agents/skills/feature-orchestration/references/bundle-and-stack.md)。
-- **`git rebase` の直接の実行は ask のまま**（allow にしない）。
-- **統合後の実機への反映は `chezmoi apply`**（pull しない）。`chezmoi update` は、未 push のコミットが無いときだけ使う（未 push の merge commit を平らにするため）。
+## 置き換えた理由
 
-## 結果
+ローカルの `git flow` 運用では他 OS の検証と外部ゲートを強制できない。統合先を GitHub の Squash Auto-Merge に一本化したことで、ローカルの未 push マージコミット問題も解消した（[ADR-0044](0044-github-app-auto-merge-and-3os-ci.md)）。
 
-- 良い点: 統合 1 回で ask 1 回・検査 1 回。公開された履歴を書き換えない。権限を緩めない。
-- 悪い点: `chezmoi update` を、未 push のコミットがある `develop` で使えない（`apply` を使う）。feature 同士の rebase が必要になったら、確認が出る（直接の `git rebase` は ask）。
-- 見直しの条件: `chezmoi update` が rebase 以外を選べるようになったとき。`git flow` が feature 同士の載せ替えを標準で提供したとき。
+## 関連 ADR
+
+- [ADR-0044](0044-github-app-auto-merge-and-3os-ci.md): 本 ADR を置き換えた現行の `develop` 統合方針

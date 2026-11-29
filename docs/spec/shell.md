@@ -121,7 +121,7 @@ Nix 化・`rm` の alias 差し替え・環境変数の列挙による人間判�
 
 ## T3 Code から起動する pi の入口 pi-t3
 
-2026-11-22。T3 Code（WSL 内のサーバ）が起動する pi には、`userenv.sh` の変数（`HF_HOME` など）が届かない。そのため `~/.local/bin/pi-t3`（Linux / WSL のみ。`home/dot_local/bin/executable_pi-t3`）を足した。`shellenv.sh`（`wslenv.sh`・`userenv.sh` を含む）を読んでから `exec pi "$@"` するだけの bash の wrapper で、決めた理由と選ばなかった案は [ADR-0042](../adr/0042-t3-code-pi-wrapper-reads-shellenv.md)。
+2026-11-22。T3 Code（WSL 内のサーバ）が起動する pi には、`userenv.sh` の変数（`HF_HOME` など）が届かない。そのため `~/.local/bin/pi-t3`（Linux / WSL のみ。`home/dot_local/bin/executable_pi-t3`）を足した。`shellenv.sh`（`wslenv.sh`・`userenv.sh` を含む）を読んでから `exec pi "$@"` するだけの bash の wrapper で、決めた理由と選ばなかった案は [ADR-0031](../adr/0031-evaluate-existing-extensions-first.md)（旧 ADR-0042 を統合）。
 
 - **原因**（t3code 側の調べ。この repo では未確認）: Windows のデスクトップは `wsl.exe --exec env PATH=… <t3> --bootstrap-fd 0` で WSL のサーバを起動し、login シェルを通らない。サーバが起動時に 1 回だけ `$SHELL -ilc` から取り込むのは `PATH`・`__MISE_DIFF`・`JAVA_HOME` だけ。Pi の起動・状態確認・text generation は、binary path（既定は `pi`）をシェルを介さず直接起動する。上の契約表のどの入口も通らないので、`shellenv.sh` が作る環境（`LC_ALL`・`LD_LIBRARY_PATH`・条件つきの `AWS_REGION`・`userenv.sh` の変数）が pi に届かない。
   出典（2026-11-22 取得）: [pingdotgg/t3code#16703](https://github.com/pingdotgg/t3code/issues/16703)（Open。WSL のサーバに、シェルのプロファイルで export した `NODE_EXTRA_CA_CERTS` が届かない、という報告。同じ原因）、[#12494](https://github.com/pingdotgg/t3code/pull/12494)（Closed。login シェルの全環境を取り込む案）。メンテナの見解と、直った版は未確認。

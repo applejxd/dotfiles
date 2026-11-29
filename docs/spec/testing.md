@@ -334,7 +334,7 @@ OVERALL STATUS: FAILED
 
 現状:
 
-- 主力の CI は `ci.yml`（`policy`・`static`〔pre-commit / `lint_templates` / shellcheck〕・`linux`・`windows`・`macos`・`protected-approval`・`ci-gate`）。Ruleset `protect-develop-ci-gate`（ID `28273156`）は `ci-gate` を必須チェックに強制している。未マージ close 時の `ai/*` 自動削除は `cleanup-closed-ai-branch.yml`。
+- 主力の CI は `ci.yml`（`policy`・`static`〔pre-commit / `lint_templates` / shellcheck〕・`linux`・`windows`・`macos`・`ci-gate`）。Ruleset `protect-develop-ci-gate`（ID `28273156`）は `ci-gate` を必須チェックに強制し、保護パスの承認は `.github/CODEOWNERS`（通常 PR Approve）で行う。未マージ close 時の `ai/*` 自動削除は `cleanup-closed-ai-branch.yml`。
 - 旧ワークフロー `linux.yml`・`windows.yml` は移行期間として並走中。cold start の検証は `e2e.yml`（毎月 2 日の schedule と手動）。
 - リポジトリは public
 

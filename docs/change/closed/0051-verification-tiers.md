@@ -1,7 +1,9 @@
 # CHG-0051: 検査（verify / verify:all）を段階化し、安い検査を先に・重い検査を後にする
 
-- **状態**: In progress
-- **更新日**: 2026-10-31
+> **この文書は当時の記録。** 現行の検証仕様は [開発ガイドの「検証の方針と選択実行」](../../spec/development.md#検証の方針と選択実行) が正本。本文中の「現在地」「残る課題」は 2026-10-31 時点の記録であり、最終結果は末尾の「終了結果」を参照。
+
+- **状態**: Done
+- **更新日**: 2026-11-29（終了）
 - **基準**: コミット 135417f 以降（作業ブランチ `feature/verify-tiers`）
 
 ## 目的と非目的
@@ -28,7 +30,7 @@
 
 | 段 | 内容 | 状態 |
 | --- | --- | --- |
-| S0 | 実測（試験ごとの内訳・T0 の所要）。[E5](../research/testing/development-timing-notes.md) | 完了 |
+| S0 | 実測（試験ごとの内訳・T0 の所要）。[E5](../../research/testing/development-timing-notes.md) | 完了 |
 | S1 | 数字の整合（「約 9 分」を外す） | 完了 |
 | S2 | `verify.py` の段階化（T0 / T1 / T2、fail-fast、`--keep-going`） | 完了 |
 | S4 | 全件のときも、規則・参照で選んだ試験を T1 として先に回す | 完了 |
@@ -62,7 +64,7 @@
 
 | 変更対象 | 変更前 → 変更後 | 理由・証拠 | 適用結果 |
 | --- | --- | --- | --- |
-| [開発](../spec/development.md)の検証の方針 | 全件は 1 回に流す → 段階化と fail-fast、並列度、印の記録方法 | 実測 E5 | 適用済み |
+| [開発](../../spec/development.md)の検証の方針 | 全件は 1 回に流す → 段階化と fail-fast、並列度、印の記録方法 | 実測 E5 | 適用済み |
 | `AGENTS.md` / `mise.toml` | 「約 9 分」→ 数字を外す | 実測は約 3 分 30 秒 | 適用済み |
 
 ## 実装・検証
@@ -91,4 +93,33 @@
 | --- | --- | --- |
 | 2026-10-31 | 案件を起こした。段階化・fail-fast・並列度の上限・印の開始時記録を実装した | 検査の重さと、失敗の見つかる順序の問題 |
 | 2026-10-31 | 独立レビュー（`review`、別系統モデル）の指摘 6 件を反映した: (1) `--all` でも変更に当たる試験を T1 にする (2) 補集合が空なら T2 を省く (3) pre-push の hook が走らせる試験 (`test_raspi_detection`) を T1・T2 から外す (4) 並列度の下限を 1 に (5) 未ステージで消した `.sh` を shellcheck に渡さない (6) 印の保証は「2 点の比較」と明記。BLOCKER は無かった | 静的レビュー（試験の再実行はできない役割）。全件成功時のエンドツーエンドは親が別途確かめる |
-| 2026-11-01 | 「閉じたモジュール」の規則を足した（初期は kcage）。変更がモジュールの範囲だけなら T2 を省き、`verify:full` で必ず全件を回せる。印に `scope` を足した。（2026-11-12 に撤去。[ADR-0037](../adr/0037-retire-custom-profile-and-other-harnesses.md)）。仕様は [検証の方針と選択実行](../spec/development.md#検証の方針と選択実行) | kcage だけの変更でも全件 (約 11 分) の約 1 万件が空振りだったため |
+| 2026-11-01 | 「閉じたモジュール」の規則を足した（初期は kcage）。変更がモジュールの範囲だけなら T2 を省き、`verify:full` で必ず全件を回せる。印に `scope` を足した。（2026-11-12 に撤去。[ADR-0037](../../adr/0037-retire-custom-profile-and-other-harnesses.md)）。仕様は [検証の方針と選択実行](../../spec/development.md#検証の方針と選択実行) | kcage だけの変更でも全件 (約 11 分) の約 1 万件が空振りだったため |
+
+## 終了結果
+
+T0 / T1 / T2 の段階化・fail-fast・並列度上限と `nice`・開始時スタンプ記録を実装し本番運用へ定着した。残課題だった CI 補強・`AGENTS.md` 縮約・重い試験の短縮も [ADR-0037](../../adr/0037-retire-custom-profile-and-other-harnesses.md) と [CHG-0067](0067-github-app-auto-merge-and-3os-ci.md) で解消したため終了する。
+
+### 採用したもの
+
+- `scripts/verify.py` の T0（pre-commit・shellcheck・`test_verify.py`）→ T1（変更対象試験）→ T2（補集合）の段階化と fail-fast・`--keep-going`。
+- 既定並列度（コア数/2）・`VERIFY_JOBS`/`--jobs`・`nice` 低優先度化と、開始/終了 2 点比較による検証スタンプ記録。
+
+### 撤回・見送ったもの
+
+| 項目 | いつ | 理由 |
+| --- | --- | --- |
+| `_PI_TESTS` の glob 化（S3） | 2026-10-31 | 別規則の試験まで過剰に拾うため見送り |
+| 閉じたモジュール（`verify:full`） | 2026-11-12 | 旧自作基盤撤去（ADR-0037）で全件約 40 秒になり不要化 |
+
+### 反映先
+
+- 仕様: [開発ガイドの「検証の方針と選択実行」](../../spec/development.md#検証の方針と選択実行)
+- 実装: `scripts/verify.py`・`scripts/verify_stamp.py`
+- 観測: [開発ガイドの実測メモ](../../research/testing/development-timing-notes.md)
+
+### 移管した未完事項
+
+| 内容 | 移管先 |
+| --- | --- |
+| 3 OS CI の補強（S9） | [CHG-0067](0067-github-app-auto-merge-and-3os-ci.md)（完了済み） |
+| 重い試験の削減（S10） | [ADR-0037](../../adr/0037-retire-custom-profile-and-other-harnesses.md) で解消済み（約 40 秒） |

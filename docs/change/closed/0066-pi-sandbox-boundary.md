@@ -1,10 +1,10 @@
 # CHG-0066: pi のツール単位 sandbox（層 b）の問題を洗い出し、自作の境界を決める
 
-> **2026-11-12**: 本文の `pis`・Fence・自作の判定器・共通設定（`common.toml`）への言及は、撤去した基盤（[ADR-0037](../adr/0037-retire-custom-profile-and-other-harnesses.md)）の記録。現行の構成は [サンドボックス（総覧）](../spec/sandbox/index.md)。
+> **この文書は当時の記録。** 現行の仕様は [pi-sandbox-runner](../../spec/sandbox/pi-sandbox-runner.md) と [サンドボックス総覧](../../spec/sandbox/index.md)、決定は [ADR-0036](../../adr/0036-pi-sandbox-shell-wrap-and-tool-policy.md)・[ADR-0040](../../adr/0040-pi-sandbox-session-toggle.md) が正本。本文中の「現在地」「実施計画」は 2026-11-12 時点の記録であり、最終結果は末尾の「終了結果」を参照。
 
-- **状態**: In progress
-- **更新日**: 2026-11-12
-- **基準**: [ADR-0035](../adr/0035-pi-sandbox-gpu-runner.md)（runner の採用。拡張を使う方式）と `pib` の配備（`ea7401cd`）後の実機（WSL2・Ubuntu 24.04）。実装後の仕様は [pi-sandbox-runner](../spec/sandbox/pi-sandbox-runner.md)、決定は [ADR-0036](../adr/0036-pi-sandbox-shell-wrap-and-tool-policy.md)
+- **状態**: Done
+- **更新日**: 2026-11-29（終了）
+- **基準**: 旧 ADR-0035 と `pib` の配備（`ea7401cd`）後の実機（WSL2・Ubuntu 24.04）。実装後の仕様は [pi-sandbox-runner](../../spec/sandbox/pi-sandbox-runner.md)、決定は [ADR-0036](../../adr/0036-pi-sandbox-shell-wrap-and-tool-policy.md)
 
 ## 目的と非目的
 
@@ -27,7 +27,7 @@
 | --- | --- | --- | --- |
 | 1 | 何が問題か分からない | 問題の洗い出し（実測・ソース・推測を分ける） | 完了（下の「現在地」） |
 | 2 | 何を守ると言うのかが曖昧 | 脅威モデルの決定（判断 D1） | 利用者の判断待ち |
-| 3 | 継ぎ足しになる | 境界（自作する・しない）の決定（判断 D2〜D8） | **責務の分担・原則・実装の方式（素の `bwrap`）は決定**（[ADR-0036](../adr/0036-pi-sandbox-shell-wrap-and-tool-policy.md)）。残りは、守る対象（D1）の確認と、ファイルの道具のパス判定の確認 |
+| 3 | 継ぎ足しになる | 境界（自作する・しない）の決定（判断 D2〜D8） | **責務の分担・原則・実装の方式（素の `bwrap`）は決定**（[ADR-0036](../../adr/0036-pi-sandbox-shell-wrap-and-tool-policy.md)）。残りは、守る対象（D1）の確認と、ファイルの道具のパス判定の確認 |
 | 4 | 決めた境界を実現したい | 実装（`shellPath` の囲い。拡張を外す。ADR-0035 の置き換えを含む） | **実装済み**（feature の中。未統合。下の「実装の結果」） |
 | 5 | 標準のキャッシュ領域（uv・npm・pre-commit など）に書けず、内側で失敗する | 標準の領域を、各ツールの位置のまま書き込み可にする | **実装済み**（`visible.write`。段 4 に含めた） |
 
@@ -45,7 +45,7 @@
 | --- | --- | --- |
 | A1 | `bg_run`（拡張 `pi-background`）は sandbox の外で動く（HOME に書けた）。ただし権限の層の判定は効く（`~/.config/gh` の読み取りが bash と同じ規則で拒否された） | 実測 |
 | A2 | 利用者が打つ `!` `!!` は、拡張の仕様で sandbox の外 | ソース |
-| A3 | 昇格（`danger-full-access`）は、1 コマンドが丸ごと外。承認は既定で別モデルの自動レビュー（HOME への書き込みを ALLOW した例がある） | 実測（[調査記録](../research/agents/pi-gpu-sandbox-2026-11.md#発見)）。遅延・費用・判断の質は未観測 |
+| A3 | 昇格（`danger-full-access`）は、1 コマンドが丸ごと外。承認は既定で別モデルの自動レビュー（HOME への書き込みを ALLOW した例がある） | 実測（[調査記録](../../research/agents/pi-gpu-sandbox-2026-11.md#発見)）。遅延・費用・判断の質は未観測 |
 | A4 | `read` ツールの読み取りは無制限（拡張の仕様）。秘密を止めるのは権限の層の path 規則で、bash・`bg_run` では確認済み。`read` ツールでは未確認。`write` / `edit` は拡張がプロセス内の防護で止める | ソース／実測（bash・`bg_run`）／未確認（`read`） |
 | A5 | MCP サーバー・他の拡張のツールは、ホストで動く（設計） | ソース |
 | A6 | 子エージェントに sandbox が及ぶか。拡張は「子にも適用」と書く。`ssh.ts`（層 c）の試験では、子が外で動いた | 未検証（層 b）／実測（層 c） |
@@ -143,7 +143,7 @@
 | 標準のキャッシュ（`~/.cache/uv`）（C3） | `allowWrite` に足せば書ける。足していない `~/.cache` 直下は書けない |
 | 通信（B3・D8） | 許可したドメインだけ通る（`example.com` は通り、`github.com` は止まる） |
 | git の worktree | `.` だけでは `git` が動かない（`gitdir` が外）。設定の生成で `gitdir`・`commondir` を足せば、`commit` もでき、共有の `hooks`・`config` は書けない |
-| 1 コマンドあたりの遅さ | 既定では**約 1 秒**（囲いなし 約 5 ミリ秒、`bwrap` 直接 約 8 ミリ秒）。原因は、WSL の `/mnt` 配下の `PATH` 要素と、cwd のファイル数に比例する走査。ラッパーで `PATH` から `/mnt` を外すと**約 0.25 秒**（[調査記録](../research/agents/fence-latency-2026-11.md)）。ファイル 14 万件の checkout（`.tmp` を含む main）では約 1.2 秒 |
+| 1 コマンドあたりの遅さ | 既定では**約 1 秒**（囲いなし 約 5 ミリ秒、`bwrap` 直接 約 8 ミリ秒）。原因は、WSL の `/mnt` 配下の `PATH` 要素と、cwd のファイル数に比例する走査。ラッパーで `PATH` から `/mnt` を外すと**約 0.25 秒**（[調査記録](../../research/agents/fence-latency-2026-11.md)）。ファイル 14 万件の checkout（`.tmp` を含む main）では約 1.2 秒 |
 
 読み取り:
 
@@ -153,7 +153,7 @@
 
 ### 実装の結果（2026-11-12）
 
-ADR-0036 の決定（コマンドの実行は `shellPath` の囲い 1 つ、方式は素の bwrap）を、feature の中で実装した。仕様は [pi-sandbox-runner](../spec/sandbox/pi-sandbox-runner.md)。
+ADR-0036 の決定（コマンドの実行は `shellPath` の囲い 1 つ、方式は素の bwrap）を、feature の中で実装した。仕様は [pi-sandbox-runner](../../spec/sandbox/pi-sandbox-runner.md)。
 
 | 洗い出した問題 | 結果 |
 | --- | --- |
@@ -245,7 +245,7 @@ ADR-0036 の決定（コマンドの実行は `shellPath` の囲い 1 つ、方�
 | 案 Y（現状＋シェル層） | bash は拡張、`bg_run`・`!` は `shellPath` | 同上＋ラッパーの設定 | 2 部品 | 継ぎ足し（入口 2・方針 2）。採らない |
 | **案 X（シェル層に一元化）** | `shellPath` の 1 部品。bash・`bg_run`・`!`・子の pi | 権限ポリシー（読ませない場所）＋ `runner.toml`（閉じ込めの追加設定だけ） | 1 部品（bwrap の引数を組み立てる runner のシェルモード）。拡張は外す。隔離の実体は既存の bubblewrap | 有望（未検証。次の調査の 2 行目） |
 | **案 X′（案 X の部品を既存の CLI にする）** | `shellPath` の先が、既存の sandbox の CLI。最有力は Fence（入手済みで、GPU は `devices.allow` で通る実測あり。穴は当時の記録のとおり） | 同上（CLI の設定を生成） | 設定の生成だけ（部品は自作しない。穴は自作で埋めない） | **実測で成立**（上の「実測: Fence を `shellPath` の先に置く」）。代償は 1 コマンドの遅さ（`PATH` から `/mnt` を外して約 0.25 秒）と、許可リストの保守。公式の推奨（全体を包む）とは違う使い方 |
-| 層 c（`ssh.ts`） | ツールを別環境へ | 環境側 | 環境の運用 | 子の穴・スキルの read・大きな書き込みで不利（[調査記録](../research/agents/pi-gpu-sandbox-2026-11.md#sshts-によるツール委譲の試験)）。別案件 |
+| 層 c（`ssh.ts`） | ツールを別環境へ | 環境側 | 環境の運用 | 子の穴・スキルの read・大きな書き込みで不利（[調査記録](../../research/agents/pi-gpu-sandbox-2026-11.md#sshts-によるツール委譲の試験)）。別案件 |
 
 ### 責務の分担（案 X の場合）
 
@@ -287,10 +287,41 @@ ADR-0036 の決定（コマンドの実行は `shellPath` の囲い 1 つ、方�
 | 2026-11-12 | ファイルの道具が囲いを素通りできる問題を直した。`path` の deny を `hide` と同じ集合にそろえ（試験で固定）、`path_write`（書き込みだけの deny）で、囲いが読み取り専用に見せるもの（`visible.read`）と、囲い・pi の制御ファイル（`~/.pi/agent/` の、pi が読み込む・実行するもの。`PATH` の先頭の `bin/` と、`-e` の一時 package の `tmp/` を含む。書けるのは成果物の `sessions/` など列挙しないもの）を拒否し、既定外の設定場所・リンクで移した制御ファイルでは `pib` を起動させず、runner は `pib-shell` がシステムの `/usr/bin/python3 -I -S` で起動し、囲いを作る前の実行（`bash -p`・`dirname`/`readlink`・`bwrap`）を書き換えられない場所に固定し、pi に渡す `PATH` から作業ツリーの中を除き（残す要素は実体のパスに固定する。空になったら、cwd の `pi` を実行しないよう起動しない）、`HOME` 自体のリンク・`tmp/`・管理済みの `fd`・`rg`・`bin/` のリンク移設を拒否する（再監査の指摘: `bin/` の `fd`・`pi` の置き換え、mise・venv の Python の置き換えが囲いの前に実行される、設定場所の変更・リンクで保護が外れる、許可リストの allow が `*.env` の deny を上書きする） | YOLO（ask → allow）の `pib` で、`read` ツールが `hide` のディレクトリのファイルを読み、`write` ツールが `~/.config/pi-sandbox/` に書けた（無害なプローブ。削除済み）。判定エンジンの表を 69 件足し、旧方針で落ち、新方針で通ることを確かめた |
 | 2026-11-12 | 配備後の確認で、WSL2 の内側の名前解決が壊れていると分かった。共有設定の `visible.read` に `/mnt/wsl/resolv.conf` を足し、自己確認に名前解決を足した | `/etc/resolv.conf` が `/mnt/wsl/resolv.conf` へのリンクで、`/mnt` を覆うと消える。内側の `npm view` が `EAI_AGAIN`。ホストは成功。見せたあとは内側でも 1.3.0 を返した |
 | 2026-11-12 | 起票。問題の洗い出し（段 1）を完了し、キャッシュ領域の変更（段 5）を保留にした | `pib` を実機で使い、`bg_run` が sandbox の外で動くこと、キャッシュに書けないことを確認した。利用者が、継ぎ足しを避け、境界を決めることを求めた |
-| 2026-11-12 | 「自前だけで sandbox するのか」への整理を反映。自作は引数の組み立てだけで、隔離の実体は既存の bubblewrap。既存の CLI を `shellPath` の先にできるかの評価（案 X′）を、次の調査の 1 行目に足した | 既存の評価が先（[ADR-0031](../adr/0031-evaluate-existing-extensions-first.md)）。これまでの比較は動かしておらず、GPU の記述がない |
+| 2026-11-12 | 「自前だけで sandbox するのか」への整理を反映。自作は引数の組み立てだけで、隔離の実体は既存の bubblewrap。既存の CLI を `shellPath` の先にできるかの評価（案 X′）を、次の調査の 1 行目に足した | 既存の評価が先（[ADR-0031](../../adr/0031-evaluate-existing-extensions-first.md)）。これまでの比較は動かしておらず、GPU の記述がない |
 | 2026-11-12 | 凍結前の検討を見返して反映（CHG-0023 の候補 E = bash だけを Fence に通す案は、範囲を理由に見送り済み。Fence は GPU を通せる実測がある）。「既存の囲いの穴を自作で埋めない」を境界の規則に足した | 利用者の指摘。CHG-0023・CHG-0029・CHG-0033 |
 | 2026-11-12 | Fence を `shellPath` の先に置く実測を記録した（bash・`bg_run`・`!` 相当・子の bash が囲いを通る。GPU・秘密・`/tmp`・通信・キャッシュも設定で通る。代償は 1 コマンド約 1 秒と許可リストの保守） | 利用者が囲いなし（yolo）で起動し直して、試験を依頼した |
-| 2026-11-12 | 起動の遅さを調べた（公式の docs・issue・PR と、手元の標本）。`PATH` から `/mnt` を外すと 1 コマンド約 1.0 秒が約 0.25 秒になる。公式は全体を 1 回包む使い方を勧め、常駐の仕組みは無い。Fence のメンテは緩い（最新リリース 2026-09-01） | 利用者が、時間は許容でも調査を求めた。[調査記録](../research/agents/fence-latency-2026-11.md) |
-| 2026-11-12 | 責務の分担と原則を ADR-0036 に決定した（コマンドの実行は `shellPath` の囲い 1 つ、ファイルの道具は権限の層のパス判定、見える範囲は許可リスト型、通信は既定で開ける）。素の `bwrap` の試作で、許可リスト型の見え方が約 20 行の引数で作れ、1 コマンド約 16 ミリ秒と分かった | 利用者が、責務の分担が自分の方針と一致すると承認した。[ADR-0036](../adr/0036-pi-sandbox-shell-wrap-and-tool-policy.md)・[調査記録](../research/agents/fence-latency-2026-11.md) |
-| 2026-11-12 | 実装の方式を素の `bwrap` と決めた（Fence は見送り）。`/mnt` は、既定で覆い、見せる所だけユーザー設定で足す | 利用者の決定（「いずれにせよ `bwrap` で良さそう」）。[ADR-0036](../adr/0036-pi-sandbox-shell-wrap-and-tool-policy.md) |
-| 2026-11-12 | 実装した（`pib`・`pib-shell`・runner のシェルモード。拡張を外した）。許可リスト型・worktree の git の検証・環境変数・`--offline`・PC ごとの追記設定（`runner.local.toml`）を含む。pi を通した実測で、bash・`bg_run`・利用者の bash・子の bash が同じ囲いを通った | 利用者の指示（「進めて」「自律的に進めておいて」）。[ADR-0036](../adr/0036-pi-sandbox-shell-wrap-and-tool-policy.md)・[仕様](../spec/sandbox/pi-sandbox-runner.md) |
+| 2026-11-12 | 起動の遅さを調べた（公式の docs・issue・PR と、手元の標本）。`PATH` から `/mnt` を外すと 1 コマンド約 1.0 秒が約 0.25 秒になる。公式は全体を 1 回包む使い方を勧め、常駐の仕組みは無い。Fence のメンテは緩い（最新リリース 2026-09-01） | 利用者が、時間は許容でも調査を求めた。[調査記録](../../research/agents/fence-latency-2026-11.md) |
+| 2026-11-12 | 責務の分担と原則を ADR-0036 に決定した（コマンドの実行は `shellPath` の囲い 1 つ、ファイルの道具は権限の層のパス判定、見える範囲は許可リスト型、通信は既定で開ける）。素の `bwrap` の試作で、許可リスト型の見え方が約 20 行の引数で作れ、1 コマンド約 16 ミリ秒と分かった | 利用者が、責務の分担が自分の方針と一致すると承認した。[ADR-0036](../../adr/0036-pi-sandbox-shell-wrap-and-tool-policy.md)・[調査記録](../../research/agents/fence-latency-2026-11.md) |
+| 2026-11-12 | 実装の方式を素の `bwrap` と決めた（Fence は見送り）。`/mnt` は、既定で覆い、見せる所だけユーザー設定で足す | 利用者の決定（「いずれにせよ `bwrap` で良さそう」）。[ADR-0036](../../adr/0036-pi-sandbox-shell-wrap-and-tool-policy.md) |
+| 2026-11-12 | 実装した（`pib`・`pib-shell`・runner のシェルモード。拡張を外した）。許可リスト型・worktree の git の検証・環境変数・`--offline`・PC ごとの追記設定（`runner.local.toml`）を含む。pi を通した実測で、bash・`bg_run`・利用者の bash・子の bash が同じ囲いを通った | 利用者の指示（「進めて」「自律的に進めておいて」）。[ADR-0036](../../adr/0036-pi-sandbox-shell-wrap-and-tool-policy.md)・[仕様](../../spec/sandbox/pi-sandbox-runner.md) |
+
+## 終了結果
+
+`shellPath` に素の `bwrap` ラッパー 1 部品を差し、ファイルツールは `pi-permission-system` のパス判定に任せる境界を確定・実装し、`develop` / `main` へ統合・実機配備した。後続のセッション中切替（`/sandbox`）も [ADR-0040](../../adr/0040-pi-sandbox-session-toggle.md) として完了しているため本案件を終了する。
+
+### 採用したもの
+
+- `pib`・`pib-shell`・`pi-sandbox-runner` による許可リスト型 `bwrap` 囲い（`visible`/`hide`・GPU・worktree git 検証・`--offline`・`--status`）。
+- `runner.toml` の `hide` と `pi-permission-policy.json` の `path` deny の同期、および `path_write` による制御ファイル保護。
+
+### 撤回・見送ったもの
+
+| 項目 | いつ | 理由 |
+| --- | --- | --- |
+| `@yuru7/pi-sandbox` 拡張＋`runnerCommand`（旧 ADR-0035） | 2026-11-12 | `bg_run`/`!` が抜け、拡張内部の引数順序に依存するため廃止 |
+| `shellPath` に Fence を置く案（案 X′） | 2026-11-12 | コマンド単位起動が想定外で遅く（約 0.25〜1 秒）、上流の保守も緩いため見送り |
+| 囲いからの昇格機構 | 2026-11-12 | 境界が曖昧になるため作らず、セッション中切替は `/sandbox`（ADR-0040）で別途解決 |
+
+### 反映先
+
+- 仕様: [pi-sandbox-runner](../../spec/sandbox/pi-sandbox-runner.md)・[サンドボックス総覧](../../spec/sandbox/index.md)
+- ADR: [ADR-0036](../../adr/0036-pi-sandbox-shell-wrap-and-tool-policy.md)・[ADR-0040](../../adr/0040-pi-sandbox-session-toggle.md)
+- 実装: `home/dot_local/bin/executable_pib`・`executable_pib-shell`・`executable_pi-sandbox-runner`・`home/dot_config/pi-sandbox/runner.toml`
+- 観測: [Fence と bwrap の実測](../../research/agents/fence-latency-2026-11.md)・[pi の sandbox 拡張と GPU](../../research/agents/pi-gpu-sandbox-2026-11.md)
+
+### 移管した未完事項
+
+| 内容 | 移管先 |
+| --- | --- |
+| セッション中の囲いと YOLO の切替 | [ADR-0040](../../adr/0040-pi-sandbox-session-toggle.md)（実装・配備済み） |
+| TUI の `!` と非 YOLO 時の実機確認・`~/.bashrc` 書き込み拒否判断 | 未起票（必要時に検討） |

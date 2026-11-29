@@ -59,7 +59,7 @@
 
 ### 問い
 
-`verify:all` が重い。どこが重く、安い検査はどれだけ軽いか。段階化の設計（[CHG-0051](../../change/0051-verification-tiers.md)）の根拠にする。
+`verify:all` が重い。どこが重く、安い検査はどれだけ軽いか。段階化の設計（[CHG-0051](../../change/closed/0051-verification-tiers.md)）の根拠にする。
 
 ### 結果
 
