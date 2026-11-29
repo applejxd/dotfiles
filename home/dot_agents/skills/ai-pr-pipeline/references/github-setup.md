@@ -74,7 +74,7 @@ gh api -X POST "repos/${OWNER}/${REPO}/rulesets" --input - <<'EOF'
     {
       "type": "required_status_checks",
       "parameters": {
-        "strict_required_status_checks_policy": true,
+        "strict_required_status_checks_policy": false,
         "do_not_enforce_on_create": false,
         "required_status_checks": [
           { "context": "ci-gate", "integration_id": 15368 }
@@ -85,6 +85,8 @@ gh api -X POST "repos/${OWNER}/${REPO}/rulesets" --input - <<'EOF'
 }
 EOF
 ```
+
+- 既定は `strict_required_status_checks_policy: false`（Loose: 並列 PR を最新ベース追従のたびに手動 Update branch せず即 Squash Auto-Merge）。厳格運用したい場合は `true`（`tachy init --strict`）にする。
 
 ### 2.4 CI に `CODEOWNERS` 構文エラー 0 件チェックを組み込む（fail-open 防御）
 

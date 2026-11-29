@@ -67,6 +67,7 @@
 | --- | --- |
 | [pstack 由来の汎用スキル 5 本の初回発火測定](agents/pstack-skill-trigger-2026-11.md) | 2026-11-26。候補 5 本で正例 15/15、誤発火 0/6、競合例 3/3。既存スキルとの発火競合は未測定 |
 | [Tailscale 越しの GitHub App Manifest 初回登録手順](agents/github-app-manifest-tailscale-setup-2026-11.md) | 2026-11-27。GitHub App Manifest と `tailscale serve` でモバイルから秘密鍵を落とさず 2 タップで PC へ保存・インストールした手順と実測（`applejxd-dotfiles-ai`） |
+| [GitHub Merge Queue の制約調査と並列 PR 向け `strict: false`（Loose）方針の検討（2026-11）](agents/merge-queue-and-strict-policy-2026-11.md) | 2026-11-30。個人アカウント所有リポジトリでの GitHub Merge Queue 制約（公式仕様と実リポ確認）、無料 Org 移管の副作用と Actions 課金、4 方式の比較により「Queue なし・Org 移管なし・`strict: false`（Loose）」を採用した根拠 |
 | [GitHub・Gitea における CODEOWNERS 0 承認ゲートと AI PR パイプラインの先行事例調査・実測（2026-11）](agents/codeowners-ai-pr-pipeline-2026-11.md) | 2026-11-28。GitHub（Ruleset 0 承認＋CODEOWNERS＋App PR）と Gitea v28.4.0（Docker 実機＋Bot＋CODEOWNERS＋pre-receive hook）の全ケース実測結果、両者の非互換点、および Stripe / Spotify / Shopify / GitLab / GitHub 等の AI PR パイプライン先行事例と実攻撃対策の整理 |
 | [長い文脈は要らない（論文）と圧縮の方針](agents/long-context-compaction-paper-2026-11.md) | 2026-11-09。arXiv:2611.05306 の要点（頻繁な圧縮でも精度はほぼ保たれる。良い圧縮は物語ではなく brief）と、自分の運用 104 セッションの集計（25 万超が 69%、圧縮の中央値は約 79 万、長さによる品質の低下は見えない。圧縮の直後に不満の手がかりが増える傾向）。確定した方針: 70 万で圧縮（本体の `reserveTokens`）、`pi-compaction` は要約の指示の恒久設定だけ、自作なし |
 | [圧縮の失敗の調査](agents/pi-compaction-failure-survey.md) | 2026-11-02。pi 1.4.0。セッション記録には成功した圧縮（11 回）しか残らず、失敗の文言が取れない（原因は未確定）。公式の既知の不具合は 1.4.0 で多くが修正済み。`session_compact_failed` で理由を残す観測を足す。要約の長さの実測（2026-11-03、8 回で 3.7 万〜5.9 万字）と、長さ・思考レベルの上限の対策 |
