@@ -56,8 +56,7 @@ description: "GitHub の issue・PR・Projects v2 を gh CLI で管理する。�
 3. field 更新: `gh project item-edit --project-id <PID> --id <ITEM_ID> --field-id <FID> <値フラグ>`
    （フラグは `gh project item-edit --help`）。bulk や item-edit で足りない場合は `gh api graphql` の mutation
 
-落とし穴と GraphQL 例は `references/gh-projects-cli.md`、典型手順は `references/workflows.md`。
-パスは `~/.agents/skills/github-operations/references/` 配下（Copilot CLI では `${CLAUDE_SKILL_DIR}` が展開されない）。
+落とし穴と GraphQL 例は `~/.agents/skills/github-operations/references/gh-projects-cli.md`、典型手順は `references/workflows.md`。
 
 ## 検証チェック（skill 開発者向け）
 

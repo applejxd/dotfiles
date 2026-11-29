@@ -36,6 +36,6 @@
 | `scripts/report.py` | `confine` |
 | `scripts/chain.py` | `refuse_secrets`（題名・著者名・ID） |
 | `references/theory.md` | 変更なし |
-| `SKILL.md` | `description` を二重引用符の 1 行にして、使わない場面（`oss-research`・`arxiv-paper-ja`）を足した。置き場を `~/research/` から `.tmp/research/` にした。検索役を、使える検索ツール（pi は MCP の `web_search` など）を使う親に置き換えた（当初は `web-search` スキルの `websearch.py`。2026-11-09 に廃止）。呼び方（`python3 ~/.agents/skills/imozuru/scripts/<名前>.py`）と、上流の `examples/` への参照を直した |
+| `SKILL.md` | `description` を二重引用符の 1 行にして、使わない場面（`oss-research`・`arxiv-paper-ja`）を足した。置き場を `~/research/` から `.tmp/research/` にした。検索役を、使える検索ツール（pi は MCP の `web_search` など）を使う親に置き換えた（当初は `web-search` スキルの `websearch.py`。2026-11-09 に廃止）。呼び方（`python3 ~/.agents/skills/imozuru/scripts/<名前>.py`）と、上流の `examples/` への参照を直した。公開性のため環境固有の呼称と 2026-10 の試行観測の逸話を削った |
 
 上流を更新するときは、上の sha256 と上流の新しい版を比べ、差分だけを取り込む。

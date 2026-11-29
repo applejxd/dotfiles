@@ -9,7 +9,7 @@ description: "公開 OSS の実装・仕様差・不具合の経緯・修正さ�
 **利用している版に対応する一次資料**から調べて報告する。索引済みの要約サービスは
 リビジョンが古いことがあるので頼らず、実体・ソース・issue / PR に直接当たる。
 
-references は `~/.agents/skills/oss-research/references/` 配下（Copilot CLI では `${CLAUDE_SKILL_DIR}` が展開されない）。
+references は `~/.agents/skills/oss-research/references/` 配下。
 
 ## 対象と境界
 

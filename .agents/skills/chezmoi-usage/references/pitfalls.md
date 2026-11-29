@@ -68,8 +68,8 @@
 
 ## 版の差
 
-- v2.67.0 → 最新で、`.ps1` の既定 interpreter（Windows は `pwsh` 優先）・`chezmoi remove` の撤去・`unmanaged --include` 等が変わった。[sources.md](sources.md#版ごとの差分v2670-以降)。
-- このリポジトリの挙動は v2.67.0 で確かめる。新機能を使うなら `.chezmoiversion` と、各機械の版を確かめる。
+- v2.67.0 → 最新で、`.ps1` の既定 interpreter（Windows は `pwsh` 優先）・`chezmoi remove` の撤去・`unmanaged --include` 等が変わった。[sources.md](sources.md#運用に効く版ごとの差分v2670-以降)。
+- 新機能を使うなら `chezmoi --version` で各機械の版を確かめる。
 
 ## update は pull --rebase を固定で実行する
 

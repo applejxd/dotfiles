@@ -40,10 +40,7 @@ allowed-tools: Read, Edit, Grep, Glob, Bash(uv run ruff *), Bash(uvx ruff *), Ba
 | Rust | `Cargo.toml` | `~/.agents/skills/fix/references/go-rust.md` |
 | C++ | `CMakeLists.txt`, `compile_commands.json` | `~/.agents/skills/fix/references/cpp.md` |
 
-参照ガイドのパスは `~/.agents/skills/fix/references/` 配下（pi・Copilot CLI では `${CLAUDE_SKILL_DIR}` が展開されないため、絶対パスで書く）。
-複数の言語が該当する場合はすべてのガイドを読み込み、順に実行する。
-ガイドのコマンドは例であり、手順 0 の範囲に合わせて対象パスを絞る。
-プロジェクトに設定の無い linter / formatter を新たに導入・適用しない（報告に留める）。
+参照ガイドは `~/.agents/skills/fix/references/` 配下。複数言語が該当する場合はすべて読み、手順 0 の範囲に合わせて対象パスを絞る。プロジェクトに設定の無い linter / formatter を新たに導入・適用しない（報告に留める）。
 
 ### 2. linter の実行
 
