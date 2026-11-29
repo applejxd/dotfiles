@@ -38,6 +38,8 @@ CONVENTIONAL_TITLE_RE = re.compile(
 )
 WORKFLOW_PATH_RE = re.compile(r"^\.(github|gitea)/(workflows|actions)/", re.IGNORECASE)
 SAFE_USER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+SAFE_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
+SAFE_WORKFLOW_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.ya?ml$")
 DEFAULT_PROFILE_PATH = Path.home() / ".config" / "ai-pr" / "profiles.json"
 LEGACY_DOTFILES_APP_DIR = Path.home() / ".config" / "dotfiles-ai"
 
@@ -793,14 +795,14 @@ def _gitea_branch_protection_payload(base_branch: str, required_check: str) -> d
     }
 
 
-def _require_human_tty(target: RepoTarget, summary_lines: Sequence[str]) -> None:
-    """`tachy init --apply` は人間の対話端末（TTY）からの明示確認を必須とする（AI 自動実行を遮断）。"""
+def _require_human_tty(target: RepoTarget, summary_lines: Sequence[str], *, action_label: str = "tachy init --apply") -> None:
+    """人間専用操作（`tachy init --apply` / `tachy promote`）は対話端末（TTY）からの明示確認を必須とする。"""
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise AiPrCliError(
-            "--apply は人間の対話端末（TTY）からのみ実行できます（エージェントや非対話シェルからは実行禁止）。"
+            f"{action_label} は人間の対話端末（TTY）からのみ実行できます（エージェントや非対話シェルからは実行禁止）。"
         )
     print(
-        f"\n[tachy init --apply] リモート設定を変更します: {target.platform} / {target.full_name} ({target.api_base})",
+        f"\n[{action_label}] リモート操作を実行します: {target.platform} / {target.full_name} ({target.api_base})",
         flush=True,
     )
     for ln in summary_lines:
@@ -1344,26 +1346,162 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
     return 0
 
 
+def _summarize_promote_diff(cwd: Path, from_branch: str, to_branch: str) -> str:
+    """昇格前後の差分概要（コミット数・SHA・FF 可否）をローカル git から取得する。"""
+    _git(cwd, "fetch", "origin", "--", from_branch, to_branch, check=False)
+    p_from = _git(cwd, "rev-parse", "--short", f"origin/{from_branch}", check=False)
+    p_to = _git(cwd, "rev-parse", "--short", f"origin/{to_branch}", check=False)
+    if p_from.returncode != 0 or p_to.returncode != 0:
+        return f"origin/{to_branch} -> origin/{from_branch}（リモート参照の事前集計を省略）"
+    cnt = _git(cwd, "rev-list", "--count", f"origin/{to_branch}..origin/{from_branch}", check=False).stdout.strip() or "?"
+    ff = _git(cwd, "merge-base", "--is-ancestor", f"origin/{to_branch}", f"origin/{from_branch}", check=False).returncode == 0
+    return (
+        f"origin/{to_branch} ({p_to.stdout.strip()}) -> origin/{from_branch} ({p_from.stdout.strip()})"
+        f" / +{cnt} commits / fast-forward={'可' if ff else '不可(merge)'}"
+    )
+
+
+def _dispatch_github_promote(target: RepoTarget, workflow: str, ref: str, dry_run: bool) -> dict[str, object]:
+    gh = shutil.which("gh")
+    if not gh:
+        raise AiPrCliError("gh CLI が PATH に見つかりません（GitHub の promote には人間ログイン済みの gh が必要）。")
+    dry_str = "true" if dry_run else "false"
+    proc = subprocess.run(
+        [gh, "workflow", "run", workflow, "-R", target.full_name, "--ref", ref, "-f", f"dry_run={dry_str}"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise AiPrCliError(f"gh workflow run {workflow} に失敗しました:\n{proc.stderr.strip()[:400]}")
+    return {
+        "dispatched": True,
+        "platform": "github",
+        "repo": target.full_name,
+        "workflow": workflow,
+        "ref": ref,
+        "dry_run": dry_run,
+        "actions_url": f"{target.web_base}/{target.full_name}/actions/workflows/{workflow}",
+    }
+
+
+def _dispatch_gitea_promote(target: RepoTarget, workflow: str, ref: str, dry_run: bool) -> dict[str, object]:
+    owner_token = os.environ.get("GITEA_OWNER_TOKEN", "").strip()
+    if not owner_token:
+        raise AiPrCliError(
+            "Gitea の promote には実行権限のあるトークンが必要です。実行時だけ GITEA_OWNER_TOKEN 環境変数を渡してください。"
+        )
+    dry_str = "true" if dry_run else "false"
+    wf_enc = urllib.parse.quote(workflow, safe="")
+    _http_json(
+        "POST",
+        f"{target.api_base}/repos/{target.full_name}/actions/workflows/{wf_enc}/dispatches",
+        auth_header=f"token {owner_token}",
+        body={"ref": ref, "inputs": {"dry_run": dry_str}},
+    )
+    return {
+        "dispatched": True,
+        "platform": "gitea",
+        "repo": target.full_name,
+        "workflow": workflow,
+        "ref": ref,
+        "dry_run": dry_run,
+        "actions_url": f"{target.web_base}/{target.full_name}/actions",
+    }
+
+
+def cmd_promote(args: argparse.Namespace) -> int:
+    """【人間端末 TTY 専用】promote-main ワークフローを手動起動する（3 OS 隔離スモーク → 承認 → main 昇格）。"""
+    # いかなる git fetch やネットワークアクセスよりも先に、引数検証と TTY チェックを行う
+    workflow = args.workflow.strip()
+    ref = args.ref.strip()
+    if not SAFE_WORKFLOW_RE.match(workflow) or ".." in workflow:
+        raise AiPrCliError(f"--workflow はファイル名のみ指定してください（例: promote-main.yml）: {workflow!r}")
+    if not SAFE_REF_RE.match(ref) or ".." in ref:
+        raise AiPrCliError(f"--ref の形式が不正です（先頭ハイフン・空白・.. は不可）: {ref!r}")
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise AiPrCliError(
+            "tachy promote は人間の対話端末（TTY）からのみ実行できます（エージェントや非対話シェルからは実行禁止）。"
+        )
+
+    cwd = Path(args.cwd).resolve() if args.cwd else Path.cwd()
+    target = detect_repo_target(cwd, platform_hint=args.platform, base_branch=args.base)
+    if not SAFE_REF_RE.match(target.base_branch) or ".." in target.base_branch:
+        raise AiPrCliError(f"--base の形式が不正です: {target.base_branch!r}")
+    profiles = load_profiles(Path(args.profiles) if args.profiles else None)
+    try:
+        profile = resolve_platform_profile(target, profiles)
+        target = apply_profile_base_url(target, profile)
+    except AiPrCliError:
+        pass
+
+    diff_summary = _summarize_promote_diff(cwd, target.base_branch, "main")
+    mode_desc = (
+        "dry_run=true（3 OS 隔離スモークと承認確認のみ・main 更新なし）"
+        if args.dry_run
+        else "dry_run=false（実昇格: 承認後に main を更新）"
+    )
+    _require_human_tty(
+        target,
+        [
+            f"ワークフロー: {workflow} (ref={ref})",
+            f"モード: {mode_desc}",
+            f"差分概要: {diff_summary}",
+        ],
+        action_label="tachy promote",
+    )
+
+    if target.platform == "github":
+        res = _dispatch_github_promote(target, workflow, ref, args.dry_run)
+    else:
+        res = _dispatch_gitea_promote(target, workflow, ref, args.dry_run)
+
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
-    # --app などの短縮表記で権限ポリシーの --apply deny をすり抜けないよう全パーサで allow_abbrev=False を強制する
+    # --app などの短縮表記で権限ポリシーの deny をすり抜けないよう全パーサで allow_abbrev=False を強制する
+    epilog = (
+        "よく使う流れ:\n"
+        "  1. 作業開始 (AI/人) : tachy start <slug>\n"
+        "  2. PR 提出 (AI/人)  : tachy finish --cwd .tmp/worktrees/<slug> --title \"feat: ...\" --summary \"...\"\n"
+        "  3. 後片付け (AI/人) : tachy cleanup --verify\n"
+        "  4. 新規リポ導入     : tachy init            (安全なローカル生成のみ)\n"
+        "                        tachy init --apply    (人間端末専用: Ruleset/BP も API 適用)\n"
+        "  5. 状態診断         : tachy doctor\n"
+        "  6. main 昇格 (人のみ): tachy promote        (3 OS 隔離スモーク → 承認 → main 更新)\n"
+        "                        tachy promote --dry-run\n"
+        "\n"
+        "各サブコマンドの詳細は `tachy <コマンド> --help` を参照してください。"
+    )
     p = argparse.ArgumentParser(
         prog="tachy",
         description="GitHub / Gitea 両対応の汎用 ai/* PR パイプライン CLI (tachy)",
+        epilog=epilog,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
         allow_abbrev=False,
     )
-    p.add_argument("--profiles", default=None, help=f"プロファイル JSON パス（既定: {DEFAULT_PROFILE_PATH}）")
-    p.add_argument("--platform", choices=["github", "gitea"], default=None, help="プラットフォームを明示指定")
+    p.add_argument("--profiles", default=None, help=f"プロファイル JSON のパス（既定: {DEFAULT_PROFILE_PATH}）")
+    p.add_argument(
+        "--platform",
+        choices=["github", "gitea"],
+        default=None,
+        help="プラットフォームを明示指定（未指定時は origin から自動判別）",
+    )
     p.add_argument("--base", default=None, help="PR ベースブランチを明示指定（既定: develop があれば develop、無ければ origin/HEAD）")
-    sub = p.add_subparsers(dest="cmd", required=True)
+    sub = p.add_subparsers(dest="cmd", metavar="<コマンド>", required=True)
 
     p_det = sub.add_parser("detect", help="対象リポジトリの platform / owner / repo / base を判別する", allow_abbrev=False)
-    p_det.add_argument("--cwd", default=None)
+    p_det.add_argument("--cwd", default=None, help="対象リポジトリのディレクトリ（既定: カレント）")
 
     p_chk = sub.add_parser("check-auth", help="プロファイル認証と対象リポジトリへの疎通を確認する", allow_abbrev=False)
-    p_chk.add_argument("--cwd", default=None)
+    p_chk.add_argument("--cwd", default=None, help="対象リポジトリのディレクトリ（既定: カレント）")
 
     p_doc = sub.add_parser("doctor", help="認証・リポ設定・CODEOWNERS・保護ルールを読み取り専用で一括診断する", allow_abbrev=False)
-    p_doc.add_argument("--cwd", default=None)
+    p_doc.add_argument("--cwd", default=None, help="対象リポジトリのディレクトリ（既定: カレント）")
 
     p_init = sub.add_parser(
         "init",
@@ -1372,17 +1510,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_init.add_argument("--owner", default=None, help="CODEOWNERS に記載する人間オーナー名（既定: origin の owner）")
     p_init.add_argument("--check", default="ci-gate", help="必須ステータスチェック名（既定: ci-gate）")
-    p_init.add_argument("--protect", action="append", default=[], help="追加で保護するパス（複数指定可）")
+    p_init.add_argument("--protect", action="append", default=[], help="追加で保護するパス（複数回指定可）")
     p_init.add_argument("--no-agent-docs", action="store_true", help="AGENTS.md / CLAUDE.md を保護テンプレートから外す")
     p_init.add_argument("--force", action="store_true", help="既存の CODEOWNERS を上書きする")
     p_init.add_argument("--dry-run", action="store_true", help="ファイルを変更せず生成予定内容のみ表示する")
     p_init.add_argument("--apply", action="store_true", help="【人間 TTY 専用】リポ設定と Ruleset/BP も API で適用する")
-    p_init.add_argument("--cwd", default=None)
+    p_init.add_argument("--cwd", default=None, help="対象リポジトリのディレクトリ（既定: カレント）")
 
     p_st = sub.add_parser("start", help="ai/<slug> 枝と .tmp/worktrees/<slug> を作成する", allow_abbrev=False)
-    p_st.add_argument("slug")
-    p_st.add_argument("--from-ref", default=None)
-    p_st.add_argument("--cwd", default=None)
+    p_st.add_argument("slug", help="作業名（英小文字・数字・._-。ai/ 接頭辞は自動付与）")
+    p_st.add_argument("--from-ref", default=None, help="分岐元の git ref（既定: ベースブランチ）")
+    p_st.add_argument("--cwd", default=None, help="対象リポジトリのディレクトリ（既定: カレント）")
 
     p_sub = sub.add_parser(
         "submit",
@@ -1390,17 +1528,27 @@ def build_parser() -> argparse.ArgumentParser:
         help="現在の ai/* 枝を非強制 push し PR 作成＋Squash Auto-Merge を予約する",
         allow_abbrev=False,
     )
-    p_sub.add_argument("--title", required=True)
-    p_sub.add_argument("--summary", required=True)
-    p_sub.add_argument("--cwd", default=None)
-    p_sub.add_argument("--dry-run", action="store_true")
+    p_sub.add_argument("--title", required=True, help="PR タイトル（Conventional Commits 形式。例: 'feat: ...'）")
+    p_sub.add_argument("--summary", required=True, help="PR 本文の要約（1〜3 行）")
+    p_sub.add_argument("--cwd", default=None, help="提出する worktree のディレクトリ（既定: カレント）")
+    p_sub.add_argument("--dry-run", action="store_true", help="push・PR 作成を行わず事前検査のみ実行する")
 
     p_cl = sub.add_parser("cleanup", help="完了済み ai/* の worktree・ローカル枝を安全に片付けベース枝を同期する", allow_abbrev=False)
-    p_cl.add_argument("--branch", default=None)
+    p_cl.add_argument("--branch", default=None, help="特定の ai/* 枝だけ片付ける")
     p_cl.add_argument("--verify", action="store_true", help="API で PR の merged 状態と先端 SHA 一致を照合して削除する")
-    p_cl.add_argument("--allow-squashed", action="store_true")
-    p_cl.add_argument("--dry-run", action="store_true")
-    p_cl.add_argument("--cwd", default=None)
+    p_cl.add_argument("--allow-squashed", action="store_true", help="手動確認済みの Squash/未マージ close 枝を --branch と併用して削除する")
+    p_cl.add_argument("--dry-run", action="store_true", help="削除せず対象の一覧だけを表示する")
+    p_cl.add_argument("--cwd", default=None, help="対象リポジトリのディレクトリ（既定: カレント）")
+
+    p_pro = sub.add_parser(
+        "promote",
+        help="【人間 TTY 専用】promote-main ワークフローを起動し 3 OS 隔離スモーク＋承認で main へ昇格する",
+        allow_abbrev=False,
+    )
+    p_pro.add_argument("--workflow", default="promote-main.yml", help="起動するワークフローファイル名（既定: promote-main.yml）")
+    p_pro.add_argument("--ref", default="main", help="ワークフローを実行するブランチ（既定: main）")
+    p_pro.add_argument("--dry-run", action="store_true", help="3 OS 隔離スモークと承認確認まで行い main の更新は行わない")
+    p_pro.add_argument("--cwd", default=None, help="対象リポジトリのディレクトリ（既定: カレント）")
     return p
 
 
@@ -1421,6 +1569,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return cmd_submit(args)
         if args.cmd == "cleanup":
             return cmd_cleanup(args)
+        if args.cmd == "promote":
+            return cmd_promote(args)
         raise AiPrCliError(f"未知のサブコマンド: {args.cmd}")
     except AiPrCliError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

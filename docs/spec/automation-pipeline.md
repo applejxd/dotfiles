@@ -47,7 +47,7 @@ uv run --no-project python scripts/isolated_smoke.py check-dest "$HOME"
 
 他端末の更新先である `main` は、日常統合ブランチ `develop` から以下のゲートを通して昇格させる。
 
-1. GitHub Actions の `promote-main` ワークフローを `workflow_dispatch`（手動）で起動する。
+1. 人間端末から `tachy promote`（確認のみは `tachy promote --dry-run`）または GitHub Actions UI の `promote-main` を `workflow_dispatch` で起動する。
 2. `ubuntu-24.04`・`windows-2025`・`macos-latest` の 3 OS で、`develop` 先端に対する既存テストと `scripts/isolated_smoke.py isolate` を並列実行する。
 3. 3 OS すべてが成功した場合のみ、Environment `protected-path-approval`（`deployment: false`）でオーナー承認待ちに入る。
 4. 承認後、`main` を検証済みの `develop` SHA へ更新する（Fast-Forward 優先、不可時は merge commit）。
