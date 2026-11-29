@@ -52,7 +52,7 @@ uv run --no-project python scripts/isolated_smoke.py check-dest "$HOME"
 3. 3 OS すべてが成功した場合のみ、Environment `protected-path-approval`（`deployment: false`）でオーナー承認待ちに入る。
 4. 承認後、`main` を検証済みの `develop` SHA へ更新する（Fast-Forward 優先、不可時は merge commit）。
 
-> `.github/workflows/promote-main.yml` 自体は `.github/workflows/**` 配下のため、専用 GitHub App からは push できない（初回投入および変更時は利用者が人手で push する。本 PR 統合後の次ステップで投入する）。
+> `.github/workflows/promote-main.yml` 自体は `.github/workflows/**` 配下のため、専用 GitHub App からは push できない（変更時は利用者が人手で push する。初回昇格後に `dry_run=true` で 3 OS 隔離スモーク＋承認ゲートまで実測済み）。
 
 ## 端末の安全更新と自動切り戻し（`scripts/chezmoi_safe_update.py`）
 
