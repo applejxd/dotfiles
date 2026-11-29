@@ -45,6 +45,8 @@ def _git(cwd: Path, *args: str) -> str:
         ("http://127.0.0.1:13088/owner/demo.git", None, ("gitea", "http", "127.0.0.1:13088", "owner", "demo")),
         # SSH の非標準ポート (2222) は HTTP API ホストへ引き継がない
         ("ssh://git@git.corp.local:2222/org/svc.git", "gitea", ("gitea", "https", "git.corp.local", "org", "svc")),
+        # ssh.github.com は github.com へ正規化する
+        ("ssh://git@ssh.github.com:443/applejxd/dotfiles.git", None, ("github", "https", "github.com", "applejxd", "dotfiles")),
     ],
 )
 def test_parse_remote_url(url: str, hint: str | None, expected: tuple[str, str, str, str, str]):
@@ -287,3 +289,95 @@ def test_skill_assets_and_references_exist():
         assert (SKILL_DIR / rel).is_file(), f"missing {rel}"
     # chezmoi が .tmpl 拡張子を外してしまう事故を防ぐため assets に .tmpl を置かない
     assert not list((SKILL_DIR / "assets").glob("*.tmpl"))
+    # クロスプラットフォーム入口 tachy (Unix) / tachy.cmd (Windows) が揃っている
+    assert (ROOT / "home" / "dot_local" / "bin" / "executable_tachy").is_file()
+    assert (ROOT / "home" / "dot_local" / "bin" / "tachy.cmd").is_file()
+
+
+def test_init_three_modes_and_tty_guard(tmp_path, capsys, monkeypatch):
+    repo = _init_repo_with_develop(tmp_path)
+    _git(repo, "remote", "set-url", "origin", "https://github.com/applejxd/sample.git")
+
+    # 1. --dry-run: ファイルを生成せずプレビューだけ返す
+    rc1 = cli.main(["init", "--cwd", str(repo), "--owner", "applejxd", "--protect", "infra/", "--dry-run"])
+    assert rc1 == 0
+    out1 = json.loads(capsys.readouterr().out)
+    assert out1["codeowners_status"] == "would_write"
+    assert "/infra/ @applejxd" in out1["codeowners_preview"]
+    assert not (repo / ".github" / "CODEOWNERS").exists()
+
+    # 2. 既定（ローカル安全生成のみ）: .github/CODEOWNERS を作成、再実行時は既存保護
+    rc2 = cli.main(["init", "--cwd", str(repo), "--owner", "applejxd", "--protect", "infra/"])
+    assert rc2 == 0
+    out2 = json.loads(capsys.readouterr().out)
+    assert out2["codeowners_status"] == "written"
+    assert out2["remote"]["mode"] == "local-only"
+    assert (repo / ".github" / "CODEOWNERS").is_file()
+
+    rc2_again = cli.main(["init", "--cwd", str(repo), "--owner", "applejxd"])
+    assert rc2_again == 0
+    assert json.loads(capsys.readouterr().out)["codeowners_status"] == "skipped_existing"
+
+    # 3. --apply は非対話（TTY でない）環境では必ず拒否され、CODEOWNERS も書かない
+    (repo / ".github" / "CODEOWNERS").unlink()
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    rc3 = cli.main(["init", "--cwd", str(repo), "--owner", "applejxd", "--apply"])
+    assert rc3 == 1
+    assert "対話端末（TTY）" in capsys.readouterr().err
+    assert not (repo / ".github" / "CODEOWNERS").exists()
+
+    # 4. --app 等の短縮表記は allow_abbrev=False で拒否される（権限ポリシー迂回防止）
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["init", "--cwd", str(repo), "--app"])
+    assert exc_info.value.code == 2
+
+
+def test_windows_tachy_cmd_preserves_exit_code(tmp_path):
+    """Windows の tachy.cmd が py/python 実行時の非ゼロ終了コードを正しく伝搬すること。"""
+    if os.name != "nt":
+        pytest.skip("Windows 専用試験")
+    cmd_file = ROOT / "home" / "dot_local" / "bin" / "tachy.cmd"
+    # 擬似 USERPROFILE に実スクリプトを配置して実行
+    fake_home = tmp_path / "home"
+    target_script = fake_home / ".agents" / "skills" / "ai-pr-pipeline" / "scripts" / "ai_pr_cli.py"
+    target_script.parent.mkdir(parents=True)
+    shutil.copy2(SCRIPT, target_script)
+    env = dict(os.environ, USERPROFILE=str(fake_home))
+
+    # 正常系: --help は exit 0
+    p_ok = subprocess.run(
+        ["cmd.exe", "/c", str(cmd_file), "--help"],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert p_ok.returncode == 0
+    assert "tachy" in p_ok.stdout
+
+    # 異常系: 非 git ディレクトリでの detect は非ゼロをそのまま返す（0 に潰れない）
+    non_git = tmp_path / "nogit"
+    non_git.mkdir()
+    p_err = subprocess.run(
+        ["cmd.exe", "/c", str(cmd_file), "detect", "--cwd", str(non_git)],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert p_err.returncode != 0
+
+
+def test_finish_alias_works_like_submit(tmp_path, capsys):
+    repo = _init_repo_with_develop(tmp_path)
+    _git(repo, "checkout", "-q", "-b", "ai/finish-alias")
+    (repo / "a.txt").write_text("alias-edit\n", encoding="utf-8")
+    _git(repo, "add", "a.txt")
+    _git(repo, "commit", "-q", "-m", "feat: alias test")
+    rc = cli.main(["finish", "--cwd", str(repo), "--title", "feat: alias test", "--summary", "s", "--dry-run"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["dry_run"] is True
+    assert out["branch"] == "ai/finish-alias"

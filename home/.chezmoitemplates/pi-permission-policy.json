@@ -236,6 +236,8 @@
       "gh *api *protection*": { "action": "deny", "reason": "ブランチ保護・Environment 保護の変更は AI から行わない。利用者が行う" },
       "gh *api *environments*": { "action": "deny", "reason": "Environment の保護規則の変更は AI から行わない。利用者が行う" },
       "gh *api *pending_deployments*": { "action": "deny", "reason": "保護パスの Environment 承認は利用者だけが行う" },
+      "*tachy*--apply*": { "action": "deny", "reason": "tachy init --apply は Ruleset・Branch Protection のリモート変更を行うため、人間の対話端末からのみ実行する。AI は tachy init（ローカル生成）または --dry-run を使う" },
+      "*ai_pr_cli.py*--apply*": { "action": "deny", "reason": "ai_pr_cli.py init --apply は Ruleset・Branch Protection のリモート変更を行うため、人間の対話端末からのみ実行する。AI は init（ローカル生成）または --dry-run を使う" },
       "gh label *": { "action": "deny", "reason": "ラベルの作成・変更・削除は AI から行わない" },
       "gh -R * label *": { "action": "deny", "reason": "ラベルの作成・変更・削除は AI から行わない" },
       "gh --repo * label *": { "action": "deny", "reason": "ラベルの作成・変更・削除は AI から行わない" },

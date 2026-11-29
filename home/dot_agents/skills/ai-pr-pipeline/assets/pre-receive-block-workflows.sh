@@ -10,11 +10,13 @@ if [ "$pusher_lc" != "$bot_lc" ]; then
   exit 0
 fi
 
+tmp_list=$(mktemp)
+trap 'rm -f "$tmp_list"' EXIT
+
 # NUL 区切りのパス列に .gitea/workflows/・.github/workflows/・.gitea/actions/・.github/actions/ が無いか検査する。
-# core.quotePath=false と -z で非 ASCII・引用符・空白・改行入りパスもそのまま照合し、
-# --no-renames でリネーム元の旧パス削除も必ず検出する。
-check_stream() {
-  if tr '\n' '?' | tr '\0' '\n' | grep -Eiq '^\.(gitea|github)/(workflows|actions)/'; then
+# 一時ファイル経由にして git 側の異常終了を fail-closed で確実に止める。
+check_file() {
+  if tr '\n' '?' < "$tmp_list" | tr '\0' '\n' | grep -Eiq '^\.(gitea|github)/(workflows|actions)/'; then
     echo "DENIED: ${BOT_USER} cannot push changes to .(gitea|github)/(workflows|actions)/" >&2
     exit 1
   fi
@@ -34,14 +36,15 @@ while read -r oldrev newrev _refname; do
       fi
     done
     if [ -n "$base" ]; then
-      git -c core.quotePath=false diff --no-renames -z --name-only "$base" "$newrev" | check_stream
+      git -c core.quotePath=false diff --no-renames -z --name-only "$base" "$newrev" > "$tmp_list" || exit 1
     else
       # 孤立ブランチは全ファイルツリーを検査する（先頭コミット以外の埋め込みを防ぐ）
-      git -c core.quotePath=false ls-tree -r -z --name-only "$newrev" | check_stream
+      git -c core.quotePath=false ls-tree -r -z --name-only "$newrev" > "$tmp_list" || exit 1
     fi
   else
-    git -c core.quotePath=false diff --no-renames -z --name-only "$oldrev" "$newrev" | check_stream
+    git -c core.quotePath=false diff --no-renames -z --name-only "$oldrev" "$newrev" > "$tmp_list" || exit 1
   fi
+  check_file
 done
 
 exit 0
