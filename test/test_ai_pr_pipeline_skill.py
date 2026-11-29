@@ -345,7 +345,14 @@ def test_windows_tachy_cmd_preserves_exit_code(tmp_path):
     env = dict(os.environ, USERPROFILE=str(fake_home))
 
     # 正常系: --help は exit 0
-    p_ok = subprocess.run(["cmd.exe", "/c", str(cmd_file), "--help"], env=env, capture_output=True, text=True)
+    p_ok = subprocess.run(
+        ["cmd.exe", "/c", str(cmd_file), "--help"],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
     assert p_ok.returncode == 0
     assert "tachy" in p_ok.stdout
 
@@ -357,6 +364,8 @@ def test_windows_tachy_cmd_preserves_exit_code(tmp_path):
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     assert p_err.returncode != 0
 
