@@ -145,8 +145,8 @@ stock の確認画面は package `@gotgenes/pi-permission-system` を使用す�
 | 面 | 既定 | allow | ask（強制含む） | deny |
 | --- | --- | --- | --- | --- |
 | 作業ツリー内 (`read/write/edit/grep/find/ls`) | `allow` | 作業ツリー配下 | — | `path` / `path_write` の対象 |
-| `external_directory`（読み書き） | `ask` | `/tmp/*` のみ | その他すべて | `path` / `path_write` の対象 |
-| `external_directory_read`（読取のみ） | `ask` | `~/.pi/agent/` 公開領域・`~/.agents/skills/`・`/tmp`・Orca/T3 添付・`subagent-artifacts/*_output.md`・`outputs/*`・システム診断ファイル名指定 | `*/../*`・`*/..`・`sessions/`・`extensions/*/logs`・認証/秘密系 | `path` の対象（秘密領域） |
+| `external_directory`（読み書き） | `ask` | `/tmp/*`・`~/AppData/Local/Temp/*`（Windows ユーザー Temp 配下） | その他すべて（`*/../*`・`*/..`・根 `~/AppData/Local/Temp` を含む） | `path` / `path_write` の対象 |
+| `external_directory_read`（読取のみ） | `ask` | `~/.pi/agent/` 公開領域・`~/.agents/skills/`・`/tmp`・`~/AppData/Local/mise/installs/*`・Orca/T3 添付・`subagent-artifacts/*_output.md`・`outputs/*`・システム診断ファイル名指定 | `*/../*`・`*/..`・根 `~/AppData/Local/Temp`・根 `~/AppData/Local/mise/installs`・`sessions/`・`extensions/*/logs`・認証/秘密系 | `path` の対象（秘密領域） |
 | `bash`（後勝ち・tree-sitter 分解） | `allow` | 一般開発コマンド・読み取り系 `git config`・`.tmp/worktrees/` 下の安全な `git worktree remove` | 外部変更（`gh` 変更系・`gh api` 書込近似・`chezmoi apply\|update`）・統合/配布（`git flow * finish\|integrate`・`publish`・`docker push`）・履歴改変（`git rebase` 等）・外部転送/永続化（`ssh`/`scp`/`rsync`/`systemctl` 変更系）・`git config` 名乗り鍵と `-C` 付き・ラッパーの床（`bash -c`/`eval`/`env`/`xargs` 等） | `sudo`・`git push`・`git flow … publish`・`nohup *`・パイプ先 `sh`/`bash`・秘密取得コマンド（`gh auth token` / `bw get\|list\|export` / `chezmoi secret` 等）・単独 `env`/`printenv`・グローバル導入（`pip`/`npm -g`/`brew install` 等）・`git config` 書き込み/否定オプション |
 | `path`（全ツール共通の読取・書込禁止） | — | `*.env.example` | `sessions/`・`extensions/*/logs` | `.env`・`*.env.*`・`~/.ssh`・`~/.aws`・`~/.gnupg`・`~/.netrc`・`~/.config/{gh,sops/age,Bitwarden CLI,dotfiles-ai}`・`websearch-keys.json`・シェル履歴・秘密鍵（`*.pem`/`*.key`）・`~/.pi/agent` 認証/信頼/設定/`ayu/`（`runner.toml` の `hide` と同期） |
 | `path_write`（書込のみ禁止） | — | — | — | `~/.pi/agent/` 配下の実行・設定ファイル（`settings.json`/`AGENTS.md`/`extensions/`/`local-packages/` 等）・`~/.config/pi-sandbox/`・`runner.toml` の `visible.read`（`~/.local/bin/` 等） |
@@ -155,12 +155,12 @@ stock の確認画面は package `@gotgenes/pi-permission-system` を使用す�
 #### 運用上の要点と既知の制約
 
 - **確認で待たせない方針**: 応答のない確認は 5 分で自動拒否（`promptTimeoutMs: 300000`）して自律稼働の停止を防ぐ。確認ダイアログや `ask_user_question` 開示時は端末の BEL（`promptNotifications: ["bell"]`）を鳴らす。`cd` を絶対パスで書くのは上流不具合の[一時対処](temporary-workarounds.md#pi-permission-system-の-cd-先の誤判定)（[根拠](../research/agents/permission-policy-rationale-2026-11.md#確認で待たせない方針)）。
-- **並び順と後勝ち**: `external_directory_read` は `allow` → `..` を含む綴りの `ask` → `deny/ask` の順、`git flow … publish` の `deny` は `bash` 規則末尾、`git worktree remove` の `.tmp/worktrees/` 例外は `ask` の後ろに置く。
-- **`commandEffects` と広めの照合**: `git log|status|diff|show` と `python3`（`-c`/`-m`/`--output` なし）は読取扱い。`gh *pr create*`・`chezmoi *apply*`・`git -C` は前置きオプションを読み飛ばすため広めに照合する。
+- **並び順と後勝ち**: `external_directory`・`external_directory_read` はともに `allow` → `..` を含む綴りの `ask`（`*/../*`・`*/..`） → 根の末尾セパレータ抑止や対象別 `deny/ask`（`~/AppData/Local/Temp`・`~/AppData/Local/mise/installs` 等）の順、`git flow … publish` の `deny` は `bash` 規則末尾、`git worktree remove` の `.tmp/worktrees/` 例外は `ask` の後ろに置く。
+- **`commandEffects` と広めの照合**: `git log|status|diff|show`（`--output` なし）と `python3`・`python`・`python.exe`・`py`・`py.exe`（`-c`/`-m` なし）は読取扱い。`gh *pr create*`・`chezmoi *apply*`・`git -C` は前置きオプションを読み飛ばすため広めに照合する。
 - **`tool_search` / `list_mcp_resources` の受容点**:
   - `tool_search`（`searchAndLoad`）は権限規則を参照しないため、呼び出しが `deny` の `deferred` / `codemode` ツールでも説明文が確認なしにモデルへ届き宣言され得る（呼び出し自体は各ツール規則で止まる）。
   - `list_mcp_resources` / `list_mcp_resource_templates` は、(1) `server` 省略で全対象サーバへ一覧要求（`mcp` 面 ask を通らない）、(2) `cursor` はモデル入力を未照合で渡す、(3) 返る資源名・URI・説明は信頼できない外部入力であり `file://` URI 経由で `path` deny 対象の存在が本文なしで漏れ得る（[根拠](../research/agents/permission-policy-rationale-2026-11.md#pi-組み込みの-mcp-が足すツールの分類2026-11-24)）。
-- **未網羅・受容した限界**: `external_directory_read` を `*` にしないのは `.npmrc` 等が未列挙かつ `curl` 送信を止めないため。許可領域内 symlink や変数経由・インラインコード・`git -c` 前置き・`npm install foo -g` などの迂回は完全検出しない（詳細は [権限根拠記録](../research/agents/permission-policy-rationale-2026-11.md)）。
+- **未網羅・受容した限界**: `external_directory_read` を `*` にしないのは `.npmrc` 等が未列挙かつ `curl` 送信を止めないため。許可領域内 symlink や変数経由・インラインコード・`git -c` 前置き・`npm install foo -g` などの迂回は完全検出しない。Windows の `~/AppData/Local/Temp/*` には同一ユーザーの他アプリの一時ファイルも同居し、また `~/AppData/Local/mise/installs/*` の書き込み保護は `external_directory_write` の既定 `ask`（`path_write` は Linux 囲い `runner.toml` の `visible.read` 同期対象のため Windows 固有パスは載せず）に留まる（詳細は [権限根拠記録](../research/agents/permission-policy-rationale-2026-11.md)）。
 - **方針変更の手順**: `pi-permission-policy.json` を編集し、`test/agents/pi_stock/permission_cases.json` に判定例を追加して試験を通したうえで適用する（[権限の方針の試験](#権限の方針の試験)）。`~/.pi/agent/extensions/pi-permission-system/config.json` を直接書き換えても次回 `apply` で戻る。
 
 ### cc-safety-net の規則
@@ -185,7 +185,7 @@ package `cc-safety-net` は、破壊的なコマンド（`git reset --hard`・`r
 
 ### プロジェクト単位でデータセットを読み取り専用にする
 
-作業ツリーの外にあるデータセット（例: `/data/datasets`）を、**そのプロジェクトでだけ**、読み取りを確認なしにし、書き込みは確認（ask）のままにする手順。グローバルの方針は `/tmp/*` だけを事前許可している。前提は YOLO を切っていること（YOLO が入っていると ask は自動承認され、事前許可の意味がない）。
+作業ツリーの外にあるデータセット（例: `/data/datasets`）を、**そのプロジェクトでだけ**、読み取りを確認なしにし、書き込みは確認（ask）のままにする手順。グローバルの方針は `/tmp/*` と Windows ユーザー Temp（`~/AppData/Local/Temp/*`）だけを事前許可している。前提は YOLO を切っていること（YOLO が入っていると ask は自動承認され、事前許可の意味がない）。
 
 1. プロジェクトを、pi の信頼の確認で許可しておく。**未信頼のプロジェクトの設定は読まれない**（警告が出る。拡張の仕様。プロジェクトの設定でグローバルの方針を緩められないようにするため）。
 2. プロジェクトの直下に `.pi/extensions/pi-permission-system/config.json` を作る。

@@ -142,6 +142,7 @@ def test_external_directory_read_keeps_denies_and_asks_after_every_allow():
 
     deny・ask が allow より前にあると、symlink や ``..`` を含む綴りが、allow に一致して deny・ask を上書きする。
     方針は「allow が前、``..`` を含む綴りの ask が次、deny・ask が最後」を守る (判定表の ``alias`` が実ゲートと同じ評価で確かめる)。
+    ``external_directory`` (読み書き) も同じく、先頭の既定 ``*`` の後に allow、その後に ``*/../*``・``*/..`` と末尾の根 ask を並べる。
     """
     policy = json.loads(POLICY.read_text(encoding="utf-8"))["permission"]
     rules = policy["external_directory_read"]
@@ -150,7 +151,18 @@ def test_external_directory_read_keeps_denies_and_asks_after_every_allow():
     assert all(a != "allow" for a in actions[first_non_allow:]), "allow が、deny・ask の後ろにある"
     assert list(rules)[first_non_allow : first_non_allow + 2] == ["*/../*", "*/.."], "`..` の ask は、deny・ask の前に置く"
     bare = policy["external_directory"]
+    bare_keys = list(bare)
+    bare_actions = [(v["action"] if isinstance(v, dict) else v) for v in bare.values()]
+    assert bare_keys[0] == "*" and bare_actions[0] == "ask", "external_directory の先頭は既定の ask にする"
+    bare_after_default = bare_actions[1:]
+    bare_first_non_allow = next(i for i, a in enumerate(bare_after_default) if a != "allow") + 1
+    assert all(a != "allow" for a in bare_actions[bare_first_non_allow:]), "external_directory で allow が ask・deny の後ろにある"
+    assert bare_keys[bare_first_non_allow : bare_first_non_allow + 2] == ["*/../*", "*/.."], (
+        "external_directory でも `..` の ask は allow の直後に置く"
+    )
     assert bare["*/../*"] == "ask" and bare["*/.."] == "ask"
+    assert bare["~/AppData/Local/Temp"] == "ask", "Temp 根の末尾セパレータ形 (Temp/) を塞ぐため、allow より後ろに根 ask を置く"
+    assert rules["~/AppData/Local/Temp"] == "ask" and rules["~/AppData/Local/mise/installs"] == "ask"
 
 
 def test_t3_mcp_allow_list_matches_the_policy():
