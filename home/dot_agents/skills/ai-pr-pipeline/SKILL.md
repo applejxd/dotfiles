@@ -13,7 +13,7 @@ GitHub と Gitea（v28.0.0 以上、推奨 v28.4.0+）のリポジトリへ、**
 
 | パス | いつ読む・使うか |
 | --- | --- |
-| `scripts/ai_pr_cli.py` | GitHub / Gitea 両対応の汎用 CLI（`tachy` の本体：`detect` / `doctor` / `init` / `start` / `submit` (`finish`) / `cleanup`）。標準ライブラリのみ（Python 3.11+） |
+| `scripts/ai_pr_cli.py` | GitHub / Gitea 両対応の汎用 CLI（`tachy` の本体：`detect` / `doctor` / `init` / `start` / `submit` (`finish`) / `cleanup` / `promote`）。標準ライブラリのみ（Python 3.11+） |
 | `references/github-setup.md` | GitHub 向けセットアップ（1 度きり App 準備・Ruleset JSON・`.github/CODEOWNERS`・`codeowners/errors` CI チェック・疎通確認） |
 | `references/gitea-setup.md` | Gitea v28.4.0+ 向けセットアップ（1 度きり Bot 作成・`pre-receive` hook・Branch Protection API・ルート `CODEOWNERS`・Scoped Workflows・疎通確認） |
 | `assets/pre-receive-block-workflows.sh` | Gitea サーバ側 `hooks/pre-receive.d/block-workflows` のテンプレート |
@@ -70,6 +70,9 @@ tachy finish --cwd .tmp/worktrees/<slug> --title "feat: ..." --summary "..."
 
 # 4. マージ後の安全な片付け（PR 終端状態と先端 SHA を照合し、ベースブランチを ff-only 同期）
 tachy cleanup --verify
+
+# 5. main 昇格（人間端末 TTY 専用・AI は deny）: 3 OS 隔離スモーク → 承認 → main 更新
+tachy promote          # テストのみなら tachy promote --dry-run
 ```
 
 - 既定プロファイルは `~/.config/ai-pr/profiles.json`（GitHub は既存の `~/.config/dotfiles-ai/app.json` にもフォールバック可能）。

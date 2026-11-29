@@ -381,3 +381,63 @@ def test_finish_alias_works_like_submit(tmp_path, capsys):
     out = json.loads(capsys.readouterr().out)
     assert out["dry_run"] is True
     assert out["branch"] == "ai/finish-alias"
+
+
+def test_promote_requires_tty_and_dispatches_on_confirm(tmp_path, capsys, monkeypatch):
+    repo = _init_repo_with_develop(tmp_path)
+    _git(repo, "remote", "set-url", "origin", "https://github.com/applejxd/dotfiles.git")
+
+    # ネットワークへ出ないよう _summarize_promote_diff をスタブ化（かつ TTY 拒否前には呼ばれないことも検証）
+    summary_called = []
+
+    def fake_summary(cwd, from_b, to_b):
+        summary_called.append((from_b, to_b))
+        return f"origin/{to_b} -> origin/{from_b} (stub)"
+
+    monkeypatch.setattr(cli, "_summarize_promote_diff", fake_summary)
+
+    # 1. 非対話環境（AI/パイプ）は git fetch より前に必ず拒否
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    rc1 = cli.main(["promote", "--cwd", str(repo)])
+    assert rc1 == 1
+    assert "対話端末（TTY）" in capsys.readouterr().err
+    assert summary_called == []
+
+    # 2. 先頭ハイフンの --ref=（git fetch オプション注入）と不正 --workflow は TTY 前に拒否
+    rc_opt = cli.main(["promote", "--cwd", str(repo), "--ref=--upload-pack=evil"])
+    assert rc_opt == 1
+    assert "形式が不正" in capsys.readouterr().err
+    rc_wf = cli.main(["promote", "--cwd", str(repo), "--workflow", "../evil.yml"])
+    assert rc_wf == 1
+    assert "ファイル名のみ" in capsys.readouterr().err
+
+    # 3. 対話 TTY でも owner/repo の確認入力が不一致ならキャンセル
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "wrong/repo")
+    rc2 = cli.main(["promote", "--cwd", str(repo), "--dry-run"])
+    assert rc2 == 1
+    assert "キャンセル" in capsys.readouterr().err
+
+    # 4. 確認入力一致で GitHub dispatch が呼ばれる
+    called = {}
+
+    def fake_dispatch(target, workflow, ref, dry_run):
+        called.update({"repo": target.full_name, "workflow": workflow, "ref": ref, "dry_run": dry_run})
+        return {"dispatched": True, "workflow": workflow, "ref": ref, "dry_run": dry_run}
+
+    monkeypatch.setattr(cli, "_dispatch_github_promote", fake_dispatch)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "applejxd/dotfiles")
+    rc3 = cli.main(["promote", "--cwd", str(repo), "--dry-run"])
+    assert rc3 == 0
+    assert called == {"repo": "applejxd/dotfiles", "workflow": "promote-main.yml", "ref": "main", "dry_run": True}
+
+
+def test_help_is_in_japanese(capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.build_parser().parse_args(["--help"])
+    assert exc.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "よく使う流れ:" in help_text
+    assert "tachy promote" in help_text
+    assert "main 昇格" in help_text
