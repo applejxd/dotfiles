@@ -1,0 +1,83 @@
+---
+name: ai-pr-pipeline
+description: "GitHub / Gitea リポジトリへ AI 駆動の自律 PR・CODEOWNERS 0 承認ゲート・Auto-Merge・workflow 改ざん物理防御のパイプラインを一括セットアップ・運用する。「AI の自動マージ環境をセットアップして」「CODEOWNERS で保護パスだけ承認待ちにしたい」「Gitea に ai/* PR パイプラインを入れて」「他リポジトリにも自動 PR・Auto-Merge を導入して」「ai-pr-pipeline」で使う。このリポジトリ（dotfiles）自身の日常の ai/* PR 提出は feature-orchestration、単発の Issue/PR 操作は github-operations を使う。"
+---
+
+# ai-pr-pipeline
+
+GitHub と Gitea（v28.0.0 以上、推奨 v28.4.0+）のリポジトリへ、**「通常変更は必須 CI 通過で 0 Approve 自動 Squash Merge、保護対象（権限・ポリシー・指示ファイル等）だけ人間の通常 PR Approve を必須、CI ワークフロー定義は AI からの push をサーバ側で物理拒否」** のパイプラインを導入・運用するスキル。
+
+各リポジトリへ独自スクリプトは複製しない。リポジトリ側に置くのは **テスト CI** と **（保護対象があるリポのみ）`CODEOWNERS` 1 ファイル** だけにし、PR 提出は同梱の汎用 CLI（`scripts/ai_pr_cli.py`）に集約する。
+
+## 同梱ファイル（段階的に読む）
+
+| パス | いつ読む・使うか |
+| --- | --- |
+| `scripts/ai_pr_cli.py` | GitHub / Gitea 両対応の汎用 PR 提出 CLI（`detect` / `check-auth` / `start` / `submit` / `cleanup`）。標準ライブラリのみ（Python 3.11+） |
+| `references/github-setup.md` | GitHub 向けセットアップ（1 度きり App 準備・Ruleset JSON・`.github/CODEOWNERS`・`codeowners/errors` CI チェック・疎通確認） |
+| `references/gitea-setup.md` | Gitea v28.4.0+ 向けセットアップ（1 度きり Bot 作成・`pre-receive` hook・Branch Protection API・ルート `CODEOWNERS`・Scoped Workflows・疎通確認） |
+| `assets/pre-receive-block-workflows.sh` | Gitea サーバ側 `hooks/pre-receive.d/block-workflows` のテンプレート |
+| `assets/codeowners.github.example` | GitHub 用 `.github/CODEOWNERS` テンプレート（最優先パス＋全候補パス保護） |
+| `assets/codeowners.gitea.example` | Gitea 用ルート `CODEOWNERS` テンプレート（Go 正規表現＋全候補パス保護） |
+
+## 守るべき不変条件（6 ルール）
+
+1. **AI アカウント分離**: 人間の認証を AI に渡さない。GitHub は専用 App（`contents: write` / `pull_requests: write` / `metadata: read` のみ）、Gitea は専用 Bot アカウント（Write Collaborator のみ）。
+2. **専用ブランチ系列**: AI の更新は `ai/<slug>` からの PR のみ（`ai_pr_cli.py` がブランチ名・非強制 push・`gitleaks` を入口で強制）。
+3. **保護ブランチへの直 push 禁止**: Ruleset / Branch Protection で直接 push・非 FF・削除をサーバ側で禁止し、必須ステータスチェックを登録する。
+4. **workflow 定義の物理保護**: `.github/workflows/**` は App の `workflows` 権限なし、`.gitea/workflows/**` はサーバ側 `pre-receive` hook で AI の push 自体を拒否（変更は人間が push）。
+5. **通常変更は無承認 Auto-Merge**: `required_approvals: 0` ＋ 必須 CI 通過で自動 Squash Merge ＋ マージ後ブランチ自動削除。
+6. **保護パスだけ通常の PR Approve 必須**: ベースブランチの `CODEOWNERS` に保護パス＋**全 `CODEOWNERS` 候補パス自身**（必要に応じて `AGENTS.md` / `CLAUDE.md` も）を記載し、`Dismiss stale approvals` を有効にする。
+
+> **重要（fail-open 防御）**: GitHub・Gitea とも `CODEOWNERS` の構文エラー行や不存在ユーザーは黙ってスキップ（fail-open）される。GitHub では必ず CI で `GET /repos/{owner}/{repo}/codeowners/errors` の 0 件を検査し、GitHub と Gitea で単一の `CODEOWNERS` ファイルを共有しないこと。
+
+## 進め方（セットアップ手順）
+
+1. **対象リポジトリの自動判別**:
+
+   ```bash
+   python3 ~/.agents/skills/ai-pr-pipeline/scripts/ai_pr_cli.py detect
+   ```
+
+   `platform`（`github` / `gitea`）、`owner/repo`、既定ベースブランチ（`develop` があれば `develop`、無ければリモート HEAD）を確認する。
+2. **1 度きり共通設定の確認**:
+   - GitHub なら `references/github-setup.md`、Gitea なら `references/gitea-setup.md` を読み、専用 App / Bot の認証設定（`~/.config/ai-pr/profiles.json` または環境変数）が済んでいるか `check-auth` で確かめる。
+
+   ```bash
+   python3 ~/.agents/skills/ai-pr-pipeline/scripts/ai_pr_cli.py check-auth
+   ```
+
+3. **リポジトリ別設定の適用（すべてリポ固有コードなし）**:
+   - 保護したいパス（権限・認証・デプロイ・設定・公開リポなら `AGENTS.md` 等）を利用者に確認する。
+   - プラットフォームに応じた `assets/codeowners.*.example` から `CODEOWNERS` を作成（**最優先パスに置き、全候補パス自身を保護、末尾 `*` は書かない**）。
+   - リポジトリ設定（Squash 許可・自動ブランチ削除・Auto-Merge）と Ruleset / Branch Protection を、利用者側の手順（`gh api` / `curl` / Web UI）で適用する。AI から Ruleset / Branch Protection の変更コマンドを勝手に実行しない（権限ポリシーに従う）。
+   - CI ワークフローに必須テスト（＋GitHub なら `codeowners/errors` チェック）を配置する（workflow ファイルは人間が push）。
+4. **疎通スモーク（導入直後に 1 回だけ必須）**:
+   - 通常パス PR（0 Approve で Auto-Merge）、保護パス編集 PR（ブロック → 人間 Approve で Auto-Merge）、保護パス削除 PR（ブロック）、workflow push 拒否の 4 点を確かめる。
+   - **注意**: GitHub の `required_approving_review_count: 0` では GraphQL の `reviewDecision` が `null` になるが、実マージ判定（Ruleset）は確実にブロックする。`reviewDecision` でゲート判定しないこと。
+
+## 日常の PR 運用（全リポジトリ共通 CLI）
+
+セットアップ済みの任意のリポジトリで以下を使う（Windows は `python3` を `uv run --no-project python` または `py -3` に読み替える）：
+
+```bash
+# 1. 専用 worktree と ai/<slug> ブランチを作成
+python3 ~/.agents/skills/ai-pr-pipeline/scripts/ai_pr_cli.py start <slug>
+
+# 2. 実装・テスト・独立レビュー・ローカルコミット後、提出前のドライラン確認
+python3 ~/.agents/skills/ai-pr-pipeline/scripts/ai_pr_cli.py submit --cwd .tmp/worktrees/<slug> --title "feat: ..." --summary "..." --dry-run
+
+# 3. 秘密スキャン + 非強制 push + PR 作成 + Squash Auto-Merge 予約
+python3 ~/.agents/skills/ai-pr-pipeline/scripts/ai_pr_cli.py submit --cwd .tmp/worktrees/<slug> --title "feat: ..." --summary "..."
+
+# 4. マージ後の安全な片付け（PR 終端状態と先端 SHA を照合し、ベースブランチを ff-only 同期）
+python3 ~/.agents/skills/ai-pr-pipeline/scripts/ai_pr_cli.py cleanup --verify
+```
+
+- 既定プロファイルは `~/.config/ai-pr/profiles.json`（GitHub は既存の `~/.config/dotfiles-ai/app.json` にもフォールバック可能）。
+- CI が落ちたときの自動修正は **最大 2 ラウンド** で止め、原因が絞れない・workflow 変更が必要・仕様判断が必要なら人間に返す。
+- PR 本文には「変更の意図・検証コマンドと結果・未確認事項」を簡潔に含める。
+
+## 根拠・実測記録
+
+GitHub・Gitea v28.4.0 の実機実測および先行事例（Stripe / Spotify / Shopify / GitLab / GitHub `gh-aw`）の詳細は、配布元リポジトリの `docs/research/agents/codeowners-ai-pr-pipeline-2026-11.md` を参照。

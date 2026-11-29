@@ -1,0 +1,18 @@
+# GitHub 用 CODEOWNERS（最優先パス .github/CODEOWNERS に配置する）
+# 末尾に `*` を書かないこと（通常パスを 0 Approve で自動マージするため）。
+# @OWNER を人間オーナーの GitHub ユーザー名へ置換する。
+
+# 1. CODEOWNERS 自身と全候補パス（別パス新設による乗っ取り防止）
+/.github/CODEOWNERS @OWNER
+/CODEOWNERS @OWNER
+/docs/CODEOWNERS @OWNER
+/.github/workflows/ @OWNER
+/.github/actions/ @OWNER
+
+# 2. 公開リポ・外部 PR があるリポでは AI 指示ファイルも保護推奨
+/AGENTS.md @OWNER
+/CLAUDE.md @OWNER
+
+# 3. リポジトリ固有の保護パス（権限・認証・インフラ・ガード等をここへ追加）
+# /infra/ @OWNER
+# /scripts/policy/ @OWNER
