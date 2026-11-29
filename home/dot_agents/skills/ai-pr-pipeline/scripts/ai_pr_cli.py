@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""GitHub / Gitea 両対応の汎用 ai/* PR 提出・片付け CLI（標準ライブラリのみ・Python 3.11+）。
+"""GitHub / Gitea 両対応の汎用 ai/* PR 提出・状態確認・片付け CLI（標準ライブラリのみ・Python 3.11+）。
 
 各リポジトリへ独自スクリプトを複製せず、以下を共通入口として強制する:
 - 対象リポジトリの origin URL からプラットフォーム（github / gitea）・ホスト・owner/repo・
@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import http.client
 import json
 import os
 import re
@@ -226,6 +227,8 @@ def detect_repo_target(
     remote_url = _git(cwd, "remote", "get-url", "origin").stdout.strip()
     platform, scheme, host, owner, repo = parse_remote_url(remote_url, platform_hint=platform_hint)
     base = detect_base_branch(cwd, explicit=base_branch)
+    if not SAFE_REF_RE.match(base) or ".." in base:
+        raise AiPrCliError(f"ベースブランチ名の形式が不正です: {base!r}")
     return RepoTarget(
         platform=platform,
         host=host,
@@ -355,6 +358,10 @@ def _http_json(
         raise AiPrCliError(f"API {method} {url} が失敗しました (HTTP {exc.code}): {err_body}") from None
     except urllib.error.URLError as exc:
         raise AiPrCliError(f"API {method} {url} への接続に失敗しました: {exc.reason}") from None
+    except (TimeoutError, OSError, http.client.HTTPException) as exc:
+        raise AiPrCliError(f"API {method} {url} の通信に失敗しました ({type(exc).__name__})") from None
+    except json.JSONDecodeError:
+        raise AiPrCliError(f"API {method} {url} の応答が不正な JSON です") from None
 
 
 def mint_auth(target: RepoTarget, profile: dict[str, object]) -> tuple[str, str, str]:
@@ -403,9 +410,31 @@ def _ensure_clean_worktree(root: Path) -> None:
         raise AiPrCliError(f"未コミット変更が残っています。コミット後に submit してください:\n{st}")
 
 
-def _changed_files_from_base(root: Path, base_branch: str) -> list[str]:
+def _worktree_map(main_root: Path) -> dict[str, Path]:
+    """ローカルブランチ名 -> worktree パス の対応表を返す。"""
+    wt_map: dict[str, Path] = {}
+    cur_wt: Path | None = None
+    for ln in _git(main_root, "worktree", "list", "--porcelain").stdout.splitlines():
+        if ln.startswith("worktree "):
+            cur_wt = Path(ln[len("worktree ") :]).resolve()
+        elif ln.startswith("branch refs/heads/") and cur_wt is not None:
+            wt_map[ln[len("branch refs/heads/") :]] = cur_wt
+    return wt_map
+
+
+def _dirty_count(wt: Path | None) -> int | None:
+    """worktree の未コミット変更ファイル数を返す（worktree 不在なら None）。"""
+    if wt is None or not wt.exists():
+        return None
+    proc = _git(wt, "--no-optional-locks", "status", "--porcelain", check=False)
+    if proc.returncode != 0:
+        return None
+    return sum(1 for ln in proc.stdout.splitlines() if ln.strip())
+
+
+def _changed_files_between(root: Path, base_ref: str, head_ref: str) -> list[str]:
     proc = subprocess.run(
-        ["git", "-c", "core.quotePath=false", "diff", "--no-renames", "-z", "--name-only", f"origin/{base_branch}...HEAD"],
+        ["git", "-c", "core.quotePath=false", "diff", "--no-renames", "-z", "--name-only", f"{base_ref}...{head_ref}", "--"],
         cwd=root,
         capture_output=True,
         check=False,
@@ -414,6 +443,1013 @@ def _changed_files_from_base(root: Path, base_branch: str) -> list[str]:
         err = proc.stderr.decode("utf-8", errors="replace").strip()
         raise AiPrCliError(f"git diff --name-only が失敗しました:\n{err}")
     return [chunk.decode("utf-8", errors="surrogateescape") for chunk in proc.stdout.split(b"\0") if chunk]
+
+
+def _changed_files_from_base(root: Path, base_branch: str) -> list[str]:
+    return _changed_files_between(root, f"origin/{base_branch}", "HEAD")
+
+
+def _resolve_base_ref(root: Path, base_branch: str) -> str | None:
+    """比較対象のベース ref（origin/<base> を優先、無ければローカル <base>）を返す。"""
+    for cand in (f"refs/remotes/origin/{base_branch}", f"refs/heads/{base_branch}"):
+        if _git(root, "rev-parse", "--verify", "--quiet", cand, check=False).returncode == 0:
+            return cand
+    return None
+
+
+def _ahead_behind(root: Path, base_ref: str, head_ref: str) -> tuple[int | None, int | None]:
+    """base_ref に対する head_ref の (ahead, behind) コミット数を返す。"""
+    proc = _git(root, "rev-list", "--left-right", "--count", f"{base_ref}...{head_ref}", check=False)
+    if proc.returncode != 0:
+        return None, None
+    parts = proc.stdout.strip().split()
+    if len(parts) != 2:
+        return None, None
+    try:
+        behind = int(parts[0])
+        ahead = int(parts[1])
+        return ahead, behind
+    except ValueError:
+        return None, None
+
+
+def _sanitize_terminal_text(text: str) -> str:
+    """端末表示向けに ANSI エスケープや制御文字を除去する。"""
+    no_ansi = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
+    return "".join(ch for ch in no_ansi if ch >= " " or ch == "\t").replace("\t", " ")
+
+
+def _try_auth(
+    target: RepoTarget,
+    profiles_arg: str | None,
+) -> tuple[RepoTarget, str | None, str | None]:
+    """読み取り専用コマンド向けに認証を試行する。失敗しても例外を投げず理由を返す。"""
+    try:
+        profiles = load_profiles(Path(profiles_arg) if profiles_arg else None)
+        profile = resolve_platform_profile(target, profiles)
+        resolved = apply_profile_base_url(target, profile)
+        _, _, auth_header = mint_auth(resolved, profile)
+        return resolved, auth_header, None
+    except AiPrCliError as exc:
+        return target, None, str(exc)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return target, None, f"認証設定または通信のエラー ({type(exc).__name__})"
+
+
+def _summarize_checks(checks: Sequence[dict[str, object]], *, error: str | None = None) -> dict[str, object]:
+    """チェック結果一覧から集計（success/failed/pending/total と要約テキスト）を作る。"""
+    if error and not checks:
+        return {
+            "total": 0,
+            "passed": 0,
+            "failed": 0,
+            "pending": 0,
+            "error": error,
+            "summary": "取得不可",
+        }
+    passed = 0
+    failed = 0
+    pending = 0
+    for c in checks:
+        bucket = str(c.get("bucket") or "pending")
+        if bucket == "success":
+            passed += 1
+        elif bucket == "failure":
+            failed += 1
+        else:
+            pending += 1
+    total = len(checks)
+    if total == 0:
+        summary = "なし"
+    elif failed > 0:
+        summary = f"失敗 {failed} / 成功 {passed}" + (f" / 実行中 {pending}" if pending else "") + f" (計 {total})"
+    elif pending > 0:
+        summary = f"実行中 {pending} / 成功 {passed} (計 {total})"
+    else:
+        summary = f"全成功 ({passed}/{total})"
+    if error:
+        summary = f"{summary}（一部取得不可）"
+    return {
+        "total": total,
+        "passed": passed,
+        "failed": failed,
+        "pending": pending,
+        "error": error,
+        "summary": summary,
+    }
+
+
+def _classify_github_check_bucket(status: str, conclusion: str) -> str:
+    st = status.lower()
+    concl = conclusion.lower()
+    if st != "completed":
+        return "pending"
+    if concl in ("success", "neutral", "skipped"):
+        return "success"
+    return "failure"
+
+
+def _classify_commit_status_bucket(state: str) -> str:
+    st = state.lower()
+    if st == "success":
+        return "success"
+    if st in ("pending", "queued", "in_progress", "running", ""):
+        return "pending"
+    return "failure"
+
+
+def _github_fetch_checks(target: RepoTarget, head_sha: str, auth_header: str) -> tuple[list[dict[str, object]], str | None]:
+    """GitHub の check-runs と commit status を統合して返す（重複名は最新/check-runs を優先）。"""
+    if not head_sha:
+        return [], None
+    accept = "application/vnd.github+json"
+    by_name: dict[str, dict[str, object]] = {}
+    errors: list[str] = []
+    sha_enc = urllib.parse.quote(head_sha, safe="")
+    try:
+        cr_data = _http_json(
+            "GET",
+            f"{target.api_base}/repos/{target.full_name}/commits/{sha_enc}/check-runs?per_page=100",
+            auth_header=auth_header,
+            accept=accept,
+        )
+        if isinstance(cr_data, dict):
+            for run in cr_data.get("check_runs") or []:
+                if not isinstance(run, dict):
+                    continue
+                name = str(run.get("name") or "").strip()
+                if not name:
+                    continue
+                status = str(run.get("status") or "")
+                conclusion = str(run.get("conclusion") or "")
+                state_str = conclusion or status or "unknown"
+                by_name[name] = {
+                    "name": name,
+                    "status": status,
+                    "conclusion": conclusion or None,
+                    "state": state_str,
+                    "bucket": _classify_github_check_bucket(status, conclusion),
+                }
+    except AiPrCliError as exc:
+        errors.append(f"check-runs: {exc}")
+
+    try:
+        st_data = _http_json(
+            "GET",
+            f"{target.api_base}/repos/{target.full_name}/commits/{sha_enc}/status",
+            auth_header=auth_header,
+            accept=accept,
+        )
+        if isinstance(st_data, dict):
+            for st in st_data.get("statuses") or []:
+                if not isinstance(st, dict):
+                    continue
+                ctx = str(st.get("context") or "").strip()
+                if not ctx or ctx in by_name:
+                    continue
+                state = str(st.get("state") or "")
+                by_name[ctx] = {
+                    "name": ctx,
+                    "status": "completed" if state != "pending" else "in_progress",
+                    "conclusion": state if state != "pending" else None,
+                    "state": state or "unknown",
+                    "bucket": _classify_commit_status_bucket(state),
+                }
+    except AiPrCliError as exc:
+        errors.append(f"status: {exc}")
+
+    err_msg = "; ".join(errors) if errors else None
+    return sorted(by_name.values(), key=lambda x: str(x["name"]).lower()), err_msg
+
+
+def _gitea_fetch_checks(target: RepoTarget, head_sha: str, auth_header: str) -> tuple[list[dict[str, object]], str | None]:
+    """Gitea の combined commit status を取得してチェック一覧へ正規化する。"""
+    if not head_sha:
+        return [], None
+    sha_enc = urllib.parse.quote(head_sha, safe="")
+    try:
+        st_data = _http_json(
+            "GET",
+            f"{target.api_base}/repos/{target.full_name}/commits/{sha_enc}/status",
+            auth_header=auth_header,
+        )
+    except AiPrCliError as exc:
+        return [], str(exc)
+    if not isinstance(st_data, dict):
+        return [], None
+    by_name: dict[str, dict[str, object]] = {}
+    for st in st_data.get("statuses") or []:
+        if not isinstance(st, dict):
+            continue
+        ctx = str(st.get("context") or "").strip()
+        if not ctx:
+            continue
+        state = str(st.get("status") or st.get("state") or "")
+        by_name[ctx] = {
+            "name": ctx,
+            "status": "completed" if state.lower() != "pending" else "in_progress",
+            "conclusion": state if state.lower() != "pending" else None,
+            "state": state or "unknown",
+            "bucket": _classify_commit_status_bucket(state),
+        }
+    return sorted(by_name.values(), key=lambda x: str(x["name"]).lower()), None
+
+
+def _summarize_reviews(
+    *,
+    mergeable_state: str,
+    requested_reviewers: Sequence[str],
+    reviews: Sequence[dict[str, object]],
+    pr_state: str,
+    draft: bool,
+    reviews_error: str | None = None,
+) -> dict[str, object]:
+    """レビュー一覧と mergeable_state から承認状態を要約する（GitHub の reviewDecision=null に依存しない）。"""
+    latest_by_user: dict[str, str] = {}
+    for rev in reviews:
+        if rev.get("dismissed") or rev.get("stale"):
+            continue
+        user_obj = rev.get("user")
+        login = str(user_obj.get("login") or user_obj.get("username") or "").strip() if isinstance(user_obj, dict) else ""
+        state = str(rev.get("state") or "").upper()
+        # GitHub は COMMENTED / PENDING / DISMISSED、Gitea は COMMENT / REQUEST_REVIEW / PENDING 等を返す
+        if not login or state in ("", "COMMENTED", "COMMENT", "PENDING", "REQUEST_REVIEW", "DISMISSED"):
+            continue
+        latest_by_user[login] = state
+
+    approved_by = sorted(u for u, s in latest_by_user.items() if s == "APPROVED")
+    changes_requested_by = sorted(u for u, s in latest_by_user.items() if s in ("CHANGES_REQUESTED", "REQUEST_CHANGES"))
+    req_list = sorted({str(r).strip() for r in requested_reviewers if str(r).strip()})
+    ms_low = mergeable_state.lower()
+
+    if pr_state == "merged":
+        summary = "マージ済み"
+        approval_waiting = False
+    elif pr_state == "closed":
+        summary = "クローズ済み"
+        approval_waiting = False
+    elif draft:
+        summary = "Draft（レビュー前）"
+        approval_waiting = False
+    elif reviews_error and not reviews:
+        summary = "取得不可"
+        approval_waiting = bool(ms_low == "blocked" or req_list)
+    elif changes_requested_by:
+        summary = f"修正要求あり ({', '.join(changes_requested_by)})"
+        approval_waiting = True
+    elif ms_low == "blocked":
+        if req_list:
+            summary = f"承認待ち (blocked / 依頼先: {', '.join(req_list)})"
+        elif approved_by:
+            summary = f"ブロック中 (blocked / 承認済: {', '.join(approved_by)})"
+        else:
+            summary = "承認または必須ルール待ち (blocked)"
+        approval_waiting = True
+    elif req_list:
+        summary = f"レビュー待ち (依頼先: {', '.join(req_list)})"
+        approval_waiting = True
+    elif approved_by:
+        summary = f"承認済み ({', '.join(approved_by)})"
+        approval_waiting = False
+    else:
+        summary = "レビュー不要 / 承認なし"
+        approval_waiting = False
+
+    return {
+        "approval_waiting": approval_waiting,
+        "approved_by": approved_by,
+        "changes_requested_by": changes_requested_by,
+        "requested_reviewers": req_list,
+        "error": reviews_error,
+        "summary": summary,
+    }
+
+
+def _is_same_repo_head(target: RepoTarget, head_obj: dict[str, object]) -> bool:
+    """PR の head が対象リポジトリ自身（フォークではない）かを判定する。"""
+    repo_obj = head_obj.get("repo")
+    if isinstance(repo_obj, dict):
+        full_name = str(repo_obj.get("full_name") or "").strip()
+        if full_name:
+            return full_name.lower() == target.full_name.lower()
+    label = str(head_obj.get("label") or "").strip()
+    if ":" in label:
+        head_owner = label.split(":", 1)[0].strip()
+        return head_owner.lower() == target.owner.lower()
+    return True
+
+
+def _extract_requested_reviewers(pr: dict[str, object]) -> list[str]:
+    names: list[str] = []
+    for u in pr.get("requested_reviewers") or []:
+        if isinstance(u, dict):
+            login = str(u.get("login") or u.get("username") or "").strip()
+            if login:
+                names.append(login)
+    for t in pr.get("requested_teams") or []:
+        if isinstance(t, dict):
+            slug = str(t.get("slug") or t.get("name") or "").strip()
+            if slug:
+                names.append(f"team:{slug}")
+    return names
+
+
+def _github_pr_detail(target: RepoTarget, pr_number: int, auth_header: str) -> dict[str, object]:
+    """GitHub の単一 PR 詳細（mergeable_state・auto_merge・reviews・checks）を取得する。"""
+    accept = "application/vnd.github+json"
+    detail = _http_json(
+        "GET",
+        f"{target.api_base}/repos/{target.full_name}/pulls/{pr_number}",
+        auth_header=auth_header,
+        accept=accept,
+    )
+    if not isinstance(detail, dict):
+        raise AiPrCliError(f"PR #{pr_number} の詳細を取得できませんでした")
+
+    head_obj = detail.get("head") if isinstance(detail.get("head"), dict) else {}
+    base_obj = detail.get("base") if isinstance(detail.get("base"), dict) else {}
+    head_sha = str(head_obj.get("sha") or "")
+    head_ref = str(head_obj.get("ref") or "")
+    head_label = str(head_obj.get("label") or head_ref)
+    same_repo = _is_same_repo_head(target, head_obj)
+    base_ref = str(base_obj.get("ref") or target.base_branch)
+
+    raw_state = str(detail.get("state") or "open").lower()
+    merged = bool(detail.get("merged") or detail.get("merged_at"))
+    pr_state = "merged" if merged else raw_state
+    draft = bool(detail.get("draft"))
+    mergeable = detail.get("mergeable")
+    if pr_state != "open":
+        mergeable_state = pr_state
+    else:
+        mergeable_state = str(detail.get("mergeable_state") or "unknown").lower()
+    auto_merge_obj = detail.get("auto_merge")
+    auto_merge_enabled = bool(auto_merge_obj)
+    auto_merge_method = str(auto_merge_obj.get("merge_method") or "") if isinstance(auto_merge_obj, dict) else None
+
+    reviews_raw: list[dict[str, object]] = []
+    reviews_error: str | None = None
+    try:
+        revs = _http_json(
+            "GET",
+            f"{target.api_base}/repos/{target.full_name}/pulls/{pr_number}/reviews?per_page=100",
+            auth_header=auth_header,
+            accept=accept,
+        )
+        if isinstance(revs, list):
+            reviews_raw = [r for r in revs if isinstance(r, dict)]
+    except AiPrCliError as exc:
+        reviews_error = str(exc)
+
+    requested = _extract_requested_reviewers(detail)
+    # GraphQL で補完可能な場合（mergeStateStatus が REST で unknown かつ open 等）にのみ軽く参照
+    if pr_state == "open" and mergeable_state == "unknown":
+        gql_url = "https://api.github.com/graphql" if target.host.lower() == "github.com" else f"{target.web_base}/api/graphql"
+        gql_q = """
+        query($owner: String!, $repo: String!, $number: Int!) {
+          repository(owner: $owner, name: $repo) {
+            pullRequest(number: $number) {
+              mergeStateStatus
+              autoMergeRequest { mergeMethod }
+            }
+          }
+        }
+        """
+        try:
+            gql = _http_json(
+                "POST",
+                gql_url,
+                auth_header=auth_header,
+                accept=accept,
+                body={"query": gql_q, "variables": {"owner": target.owner, "repo": target.repo, "number": pr_number}},
+            )
+            if isinstance(gql, dict) and isinstance(gql.get("data"), dict):
+                repo_node = gql["data"].get("repository")
+                pr_node = repo_node.get("pullRequest") if isinstance(repo_node, dict) else None
+                if isinstance(pr_node, dict):
+                    ms = str(pr_node.get("mergeStateStatus") or "").lower()
+                    if ms:
+                        mergeable_state = ms
+                    amr = pr_node.get("autoMergeRequest")
+                    if isinstance(amr, dict) and not auto_merge_enabled:
+                        auto_merge_enabled = True
+                        auto_merge_method = str(amr.get("mergeMethod") or "").lower() or None
+        except AiPrCliError:
+            pass
+
+    checks, checks_error = _github_fetch_checks(target, head_sha, auth_header)
+    checks_summary = _summarize_checks(checks, error=checks_error)
+    review_info = _summarize_reviews(
+        mergeable_state=mergeable_state,
+        requested_reviewers=requested,
+        reviews=reviews_raw,
+        pr_state=pr_state,
+        draft=draft,
+        reviews_error=reviews_error,
+    )
+    return {
+        "number": detail.get("number"),
+        "title": str(detail.get("title") or ""),
+        "url": str(detail.get("html_url") or ""),
+        "state": pr_state,
+        "draft": draft,
+        "head_ref": head_ref,
+        "head_label": head_label,
+        "same_repo": same_repo,
+        "head_sha": head_sha,
+        "base_ref": base_ref,
+        "mergeable": mergeable,
+        "mergeable_state": mergeable_state,
+        "auto_merge": auto_merge_enabled,
+        "auto_merge_method": auto_merge_method,
+        "review": review_info,
+        "checks": checks,
+        "checks_summary": checks_summary,
+    }
+
+
+def _gitea_pr_detail(target: RepoTarget, pr_obj: dict[str, object], auth_header: str) -> dict[str, object]:
+    """Gitea v28.4.0 の PR オブジェクトから詳細（reviews・checks・mergeable 等）を組み立てる。"""
+    pr_number = int(pr_obj["number"])  # type: ignore[arg-type]
+    detail = pr_obj
+    try:
+        fetched = _http_json(
+            "GET",
+            f"{target.api_base}/repos/{target.full_name}/pulls/{pr_number}",
+            auth_header=auth_header,
+        )
+        if isinstance(fetched, dict):
+            detail = fetched
+    except AiPrCliError:
+        pass
+
+    head_obj = detail.get("head") if isinstance(detail.get("head"), dict) else {}
+    base_obj = detail.get("base") if isinstance(detail.get("base"), dict) else {}
+    head_sha = str(head_obj.get("sha") or "")
+    head_ref = str(head_obj.get("ref") or "")
+    head_label = str(head_obj.get("label") or head_ref)
+    same_repo = _is_same_repo_head(target, head_obj)
+    base_ref = str(base_obj.get("ref") or target.base_branch)
+
+    merged = bool(detail.get("merged") or detail.get("merged_at"))
+    raw_state = str(detail.get("state") or "open").lower()
+    pr_state = "merged" if merged else raw_state
+    draft = bool(detail.get("draft"))
+    mergeable = detail.get("mergeable")
+    if pr_state != "open":
+        mergeable_state = pr_state
+    elif draft:
+        mergeable_state = "draft"
+    elif mergeable is False:
+        mergeable_state = "dirty"
+    elif mergeable is True:
+        mergeable_state = "clean"
+    else:
+        mergeable_state = "unknown"
+
+    reviews_raw: list[dict[str, object]] = []
+    reviews_error: str | None = None
+    try:
+        revs = _http_json(
+            "GET",
+            f"{target.api_base}/repos/{target.full_name}/pulls/{pr_number}/reviews",
+            auth_header=auth_header,
+        )
+        if isinstance(revs, list):
+            reviews_raw = [r for r in revs if isinstance(r, dict)]
+    except AiPrCliError as exc:
+        reviews_error = str(exc)
+
+    # Gitea の requested_reviewers / REQUEST_REVIEW レビューから依頼先を抽出
+    requested = _extract_requested_reviewers(detail)
+    for rev in reviews_raw:
+        if rev.get("dismissed") or rev.get("stale"):
+            continue
+        if str(rev.get("state") or "").upper() == "REQUEST_REVIEW":
+            user_obj = rev.get("user")
+            if isinstance(user_obj, dict):
+                login = str(user_obj.get("login") or user_obj.get("username") or "").strip()
+                if login:
+                    requested.append(login)
+
+    # Gitea v28.4.0 では scheduled auto-merge の直接フィールドが無い場合があるため null/bool で安全に扱う
+    auto_merge_val = detail.get("auto_merge")
+    if isinstance(auto_merge_val, dict):
+        auto_merge_enabled: bool | None = True
+        auto_merge_method: str | None = str(auto_merge_val.get("merge_style") or auto_merge_val.get("Do") or "") or None
+    elif isinstance(auto_merge_val, bool):
+        auto_merge_enabled = auto_merge_val
+        auto_merge_method = None
+    else:
+        auto_merge_enabled = None
+        auto_merge_method = None
+
+    checks, checks_error = _gitea_fetch_checks(target, head_sha, auth_header)
+    checks_summary = _summarize_checks(checks, error=checks_error)
+    if pr_state == "open" and mergeable_state == "clean" and checks_summary["failed"]:
+        mergeable_state = "unstable"
+    elif pr_state == "open" and mergeable_state == "clean" and requested:
+        mergeable_state = "blocked"
+
+    review_info = _summarize_reviews(
+        mergeable_state=mergeable_state,
+        requested_reviewers=requested,
+        reviews=reviews_raw,
+        pr_state=pr_state,
+        draft=draft,
+        reviews_error=reviews_error,
+    )
+    return {
+        "number": pr_number,
+        "title": str(detail.get("title") or ""),
+        "url": str(detail.get("html_url") or detail.get("url") or ""),
+        "state": pr_state,
+        "draft": draft,
+        "head_ref": head_ref,
+        "head_label": head_label,
+        "same_repo": same_repo,
+        "head_sha": head_sha,
+        "base_ref": base_ref,
+        "mergeable": mergeable,
+        "mergeable_state": mergeable_state,
+        "auto_merge": auto_merge_enabled,
+        "auto_merge_method": auto_merge_method,
+        "review": review_info,
+        "checks": checks,
+        "checks_summary": checks_summary,
+    }
+
+
+def _fetch_open_prs(target: RepoTarget, auth_header: str, *, include_all: bool) -> list[dict[str, object]]:
+    """リモートの open PR 一覧を取得し、統一形式のリストで返す。"""
+    results: list[dict[str, object]] = []
+    if target.platform == "github":
+        accept = "application/vnd.github+json"
+        raw_prs = _http_json(
+            "GET",
+            f"{target.api_base}/repos/{target.full_name}/pulls?state=open&per_page=100",
+            auth_header=auth_header,
+            accept=accept,
+        )
+        if not isinstance(raw_prs, list):
+            return []
+        for pr in raw_prs:
+            if not isinstance(pr, dict):
+                continue
+            head_obj = pr.get("head") if isinstance(pr.get("head"), dict) else {}
+            head_ref = str(head_obj.get("ref") or "")
+            same_repo = _is_same_repo_head(target, head_obj)
+            if not include_all and not (same_repo and head_ref.startswith("ai/")):
+                continue
+            num = pr.get("number")
+            if isinstance(num, int):
+                try:
+                    results.append(_github_pr_detail(target, num, auth_header))
+                except AiPrCliError as exc:
+                    results.append(
+                        {
+                            "number": num,
+                            "title": str(pr.get("title") or ""),
+                            "url": str(pr.get("html_url") or ""),
+                            "state": str(pr.get("state") or "open").lower(),
+                            "draft": bool(pr.get("draft")),
+                            "head_ref": head_ref,
+                            "head_label": str(head_obj.get("label") or head_ref),
+                            "same_repo": same_repo,
+                            "head_sha": str(head_obj.get("sha") or ""),
+                            "base_ref": str((pr.get("base") or {}).get("ref") or target.base_branch),
+                            "mergeable": None,
+                            "mergeable_state": "unknown",
+                            "auto_merge": bool(pr.get("auto_merge")),
+                            "auto_merge_method": None,
+                            "review": {"approval_waiting": False, "summary": "取得不可", "error": str(exc)},
+                            "checks": [],
+                            "checks_summary": _summarize_checks([], error=str(exc)),
+                        }
+                    )
+        return results
+
+    # Gitea
+    raw_prs = _http_json(
+        "GET",
+        f"{target.api_base}/repos/{target.full_name}/pulls?state=open&limit=50",
+        auth_header=auth_header,
+    )
+    if not isinstance(raw_prs, list):
+        return []
+    for pr in raw_prs:
+        if not isinstance(pr, dict):
+            continue
+        head_obj = pr.get("head") if isinstance(pr.get("head"), dict) else {}
+        head_ref = str(head_obj.get("ref") or "")
+        same_repo = _is_same_repo_head(target, head_obj)
+        if not include_all and not (same_repo and head_ref.startswith("ai/")):
+            continue
+        if isinstance(pr.get("number"), int):
+            results.append(_gitea_pr_detail(target, pr, auth_header))
+    return results
+
+
+def _fetch_pr_for_branch(target: RepoTarget, branch: str, auth_header: str) -> dict[str, object] | None:
+    """指定ブランチに対応するリモート PR（open 優先、無ければ最新の closed/merged）を取得する。"""
+    if target.platform == "github":
+        accept = "application/vnd.github+json"
+        for state in ("open", "closed"):
+            q = urllib.parse.urlencode(
+                {
+                    "state": state,
+                    "head": f"{target.owner}:{branch}",
+                    "sort": "updated",
+                    "direction": "desc",
+                    "per_page": 5,
+                }
+            )
+            prs = _http_json(
+                "GET",
+                f"{target.api_base}/repos/{target.full_name}/pulls?{q}",
+                auth_header=auth_header,
+                accept=accept,
+            )
+            if isinstance(prs, list) and prs:
+                first = prs[0]
+                if isinstance(first, dict) and isinstance(first.get("number"), int):
+                    return _github_pr_detail(target, int(first["number"]), auth_header)
+        return None
+
+    # Gitea
+    for state in ("open", "closed"):
+        prs = _http_json(
+            "GET",
+            f"{target.api_base}/repos/{target.full_name}/pulls?state={state}&limit=50",
+            auth_header=auth_header,
+        )
+        if not isinstance(prs, list):
+            continue
+        for pr in prs:
+            if not isinstance(pr, dict):
+                continue
+            head = pr.get("head") or {}
+            if isinstance(head, dict) and str(head.get("ref") or "") == branch and _is_same_repo_head(target, head):
+                return _gitea_pr_detail(target, pr, auth_header)
+    return None
+
+
+def _short_worktree_label(wt: Path | None, main_root: Path) -> str:
+    if wt is None:
+        return "(なし)"
+    try:
+        rel = wt.resolve().relative_to(main_root.resolve())
+        return "." if str(rel) == "." else rel.as_posix()
+    except ValueError:
+        return str(wt)
+
+
+def _format_list_human(data: dict[str, object]) -> str:
+    lines: list[str] = []
+    repo = data.get("repo")
+    platform = data.get("platform")
+    base_branch = data.get("base_branch")
+    lines.append(f"リポジトリ: {repo} ({platform} / base: {base_branch})")
+    pr_error = data.get("pr_error")
+    if pr_error:
+        lines.append(f"リモート PR: 取得不可 ({_sanitize_terminal_text(str(pr_error))})")
+
+    items = data.get("items")
+    if not isinstance(items, list) or not items:
+        lines.append("対象ブランチ / open PR はありません。")
+        return "\n".join(lines)
+
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        branch = _sanitize_terminal_text(str(item.get("branch") or ""))
+        cur_mark = "* " if item.get("is_current") else "  "
+        local_exists = bool(item.get("local"))
+        wt_label = str(item.get("worktree_short") or "(なし)")
+        dirty_cnt = item.get("dirty_count")
+        track = str(item.get("upstream_track") or "")
+        pr = item.get("pr") if isinstance(item.get("pr"), dict) else None
+
+        state_parts: list[str] = []
+        if not local_exists:
+            state_parts.append("fork" if (pr and not pr.get("same_repo", True)) else "remoteのみ")
+        else:
+            if dirty_cnt is None:
+                state_parts.append("wtなし")
+            elif dirty_cnt == 0:
+                state_parts.append("clean")
+            else:
+                state_parts.append(f"dirty:{dirty_cnt}")
+            if track:
+                state_parts.append(track)
+
+        lines.append(f"{cur_mark}{branch}  [{' / '.join(state_parts)}]")
+        if local_exists and item.get("worktree"):
+            lines.append(f"    wt: {wt_label}")
+        if pr is not None:
+            num = pr.get("number")
+            title = _sanitize_terminal_text(str(pr.get("title") or ""))
+            url = _sanitize_terminal_text(str(pr.get("url") or ""))
+            draft_tag = "draft" if pr.get("draft") else _sanitize_terminal_text(str(pr.get("mergeable_state") or "open"))
+            chk_sum = (pr.get("checks_summary") or {}).get("summary") if isinstance(pr.get("checks_summary"), dict) else "なし"
+            lines.append(f"    pr: #{num} [{draft_tag} / checks: {chk_sum}] {title}")
+            if url:
+                lines.append(f"        {url}")
+        elif pr_error:
+            lines.append("    pr: (取得不可)")
+        else:
+            lines.append("    pr: なし")
+    return "\n".join(lines)
+
+
+def _format_status_human(data: dict[str, object]) -> str:
+    lines: list[str] = []
+    lines.append(f"リポジトリ: {data.get('repo')} ({data.get('platform')})")
+    branch = _sanitize_terminal_text(str(data.get("branch") or ""))
+    base_branch = data.get("base_branch")
+    ahead = data.get("ahead")
+    behind = data.get("behind")
+    ab_str = f"+{ahead} / -{behind}" if (ahead is not None and behind is not None) else "不明"
+    lines.append(f"ブランチ  : {branch} (base: {base_branch}, ahead/behind: {ab_str})")
+
+    wt = data.get("worktree")
+    dirty_cnt = data.get("dirty_count")
+    if wt:
+        if dirty_cnt is None:
+            dirty_str = "状態不明"
+        elif dirty_cnt:
+            dirty_str = f"{dirty_cnt} 件の未コミット変更"
+        else:
+            dirty_str = "clean (0 件)"
+        lines.append(f"worktree  : {wt} [{dirty_str}]")
+    else:
+        lines.append("worktree  : (なし)")
+
+    changed_cnt = data.get("changed_files_count")
+    wf_files = data.get("workflow_files")
+    wf_str = f"あり ({len(wf_files)} 件: {', '.join(wf_files)})" if isinstance(wf_files, list) and wf_files else "なし"
+    lines.append(f"差分      : {changed_cnt if changed_cnt is not None else '不明'} ファイル / workflow変更: {wf_str}")
+
+    pr_error = data.get("pr_error")
+    pr = data.get("pr") if isinstance(data.get("pr"), dict) else None
+    if pr_error:
+        lines.append(f"PR        : (取得不可: {_sanitize_terminal_text(str(pr_error))})")
+        return "\n".join(lines)
+    if pr is None:
+        lines.append("PR        : なし")
+        return "\n".join(lines)
+
+    num = pr.get("number")
+    pr_state = _sanitize_terminal_text(str(pr.get("state") or ""))
+    draft_str = " / draft" if pr.get("draft") else ""
+    ms = _sanitize_terminal_text(str(pr.get("mergeable_state") or ""))
+    if pr_state != "open":
+        lines.append(f"PR        : #{num} ({pr_state}{draft_str})")
+    else:
+        lines.append(f"PR        : #{num} ({pr_state}{draft_str} / mergeable_state: {ms})")
+    if pr.get("title"):
+        lines.append(f"タイトル  : {_sanitize_terminal_text(str(pr.get('title')))}")
+    if pr.get("url"):
+        lines.append(f"URL       : {_sanitize_terminal_text(str(pr.get('url')))}")
+
+    am = pr.get("auto_merge")
+    if am is True:
+        method = _sanitize_terminal_text(str(pr.get("auto_merge_method") or ""))
+        am_str = f"予約済み ({method})" if method else "予約済み"
+    elif am is False:
+        am_str = "未予約"
+    else:
+        am_str = "不明 (API 非公開)"
+    lines.append(f"Auto-Merge: {am_str}")
+
+    review = pr.get("review") if isinstance(pr.get("review"), dict) else None
+    if review:
+        lines.append(f"レビュー  : {_sanitize_terminal_text(str(review.get('summary') or ''))}")
+
+    checks_summary = pr.get("checks_summary") if isinstance(pr.get("checks_summary"), dict) else {}
+    lines.append(f"CI チェック: {checks_summary.get('summary', 'なし')}")
+    checks = pr.get("checks")
+    if isinstance(checks, list):
+        for c in checks:
+            if not isinstance(c, dict):
+                continue
+            bucket = str(c.get("bucket") or "pending")
+            mark = "OK" if bucket == "success" else ("NG" if bucket == "failure" else "..")
+            c_name = _sanitize_terminal_text(str(c.get("name") or ""))
+            c_state = _sanitize_terminal_text(str(c.get("state") or ""))
+            lines.append(f"  [{mark}] {c_name}: {c_state}")
+    return "\n".join(lines)
+
+
+def cmd_list(args: argparse.Namespace) -> int:
+    """リポジトリ内の ai/* 枝・worktree・リモート open PR を読み取り専用で一覧表示する。"""
+    cwd = Path(args.cwd).resolve() if args.cwd else Path.cwd()
+    main_root = _main_worktree_root(cwd)
+    target = detect_repo_target(cwd, platform_hint=args.platform, base_branch=args.base)
+    current_branch = _git(cwd, "branch", "--show-current", check=False).stdout.strip()
+
+    wt_map = _worktree_map(main_root)
+    ref_pattern = "refs/heads/" if args.all else "refs/heads/ai/"
+    br_lines = _git(
+        main_root,
+        "for-each-ref",
+        "--format=%(refname:lstrip=2)\t%(upstream:track)",
+        ref_pattern,
+    ).stdout.splitlines()
+
+    local_branches: dict[str, dict[str, object]] = {}
+    for ln in br_lines:
+        if not ln.strip():
+            continue
+        name, _, track = ln.partition("\t")
+        bname = name.strip()
+        if not bname:
+            continue
+        wt = wt_map.get(bname)
+        local_branches[bname] = {
+            "branch": bname,
+            "local": True,
+            "is_current": bname == current_branch,
+            "worktree": str(wt) if wt is not None else None,
+            "worktree_short": _short_worktree_label(wt, main_root),
+            "dirty_count": _dirty_count(wt),
+            "upstream_track": track.strip(),
+            "pr": None,
+        }
+
+    # リモート open PR を取得（オフライン・認証未設定時はグレースフルに継続）
+    resolved_target, auth_header, pr_error = _try_auth(target, args.profiles)
+    remote_prs: list[dict[str, object]] = []
+    if auth_header is not None:
+        try:
+            remote_prs = _fetch_open_prs(resolved_target, auth_header, include_all=bool(args.all))
+        except AiPrCliError as exc:
+            pr_error = str(exc)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            pr_error = f"リモート PR 取得エラー ({type(exc).__name__})"
+
+    # 同一リポジトリの PR だけローカルブランチへ紐付け、fork PR は独立エントリとして扱う
+    pr_by_branch: dict[str, dict[str, object]] = {}
+    fork_prs: list[dict[str, object]] = []
+    for pr in remote_prs:
+        if not pr.get("same_repo", True):
+            fork_prs.append(pr)
+            continue
+        href = str(pr.get("head_ref") or "")
+        if href and href not in pr_by_branch:
+            pr_by_branch[href] = pr
+
+    items: list[dict[str, object]] = []
+    # 既定ではローカルの ai/* ブランチをすべて表示。--all 時は通常ローカル枝は open PR があるもの、または worktree 付き/ai/* を表示
+    for bname in sorted(local_branches.keys()):
+        entry = local_branches[bname]
+        pr = pr_by_branch.pop(bname, None)
+        entry["pr"] = pr
+        if not args.all or bname.startswith("ai/") or pr is not None or entry["worktree"] is not None:
+            items.append(entry)
+
+    # ローカルに存在しない同一リポジトリの remote open PR を一覧に含める
+    for href in sorted(pr_by_branch.keys()):
+        items.append(
+            {
+                "branch": href,
+                "local": False,
+                "is_current": False,
+                "worktree": None,
+                "worktree_short": "(なし)",
+                "dirty_count": None,
+                "upstream_track": "",
+                "pr": pr_by_branch[href],
+            }
+        )
+
+    # fork 由来の open PR（--all 時のみ到達）は head_label で別表示しローカル枝へ誤結合しない
+    for pr in sorted(fork_prs, key=lambda p: (str(p.get("head_label") or p.get("head_ref") or ""), int(p.get("number") or 0))):
+        items.append(
+            {
+                "branch": str(pr.get("head_label") or pr.get("head_ref") or ""),
+                "local": False,
+                "is_current": False,
+                "worktree": None,
+                "worktree_short": "(なし)",
+                "dirty_count": None,
+                "upstream_track": "",
+                "pr": pr,
+            }
+        )
+
+    out: dict[str, object] = {
+        "platform": resolved_target.platform,
+        "repo": resolved_target.full_name,
+        "base_branch": resolved_target.base_branch,
+        "all": bool(args.all),
+        "pr_error": pr_error,
+        "items": items,
+    }
+    if args.json:
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+    else:
+        print(_format_list_human(out))
+    return 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    """現在（または --branch 指定）ブランチのローカル差分・リモート PR・レビュー・CI を読み取り専用で表示する。"""
+    cwd = Path(args.cwd).resolve() if args.cwd else Path.cwd()
+    main_root = _main_worktree_root(cwd)
+    target = detect_repo_target(cwd, platform_hint=args.platform, base_branch=args.base)
+
+    if args.branch:
+        branch = args.branch.strip()
+        if not SAFE_REF_RE.match(branch) or ".." in branch:
+            raise AiPrCliError(f"--branch の形式が不正です: {branch!r}")
+    else:
+        branch = _git(cwd, "branch", "--show-current").stdout.strip()
+        if not branch:
+            raise AiPrCliError("現在 detached HEAD です。--branch <name> で対象ブランチを指定してください。")
+
+    wt_map = _worktree_map(main_root)
+    wt = wt_map.get(branch)
+    if wt is None and not args.branch:
+        wt = cwd
+
+    local_ref_ok = _git(main_root, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}", check=False).returncode == 0
+    head_ref: str | None = f"refs/heads/{branch}" if local_ref_ok else None
+    remote_ref = f"refs/remotes/origin/{branch}"
+    if head_ref is None and _git(main_root, "show-ref", "--verify", "--quiet", remote_ref, check=False).returncode == 0:
+        head_ref = remote_ref
+
+    base_ref = _resolve_base_ref(main_root, target.base_branch)
+    ahead: int | None = None
+    behind: int | None = None
+    changed_files: list[str] = []
+    changed_files_count: int | None = None
+    workflow_files: list[str] = []
+    if base_ref is not None and head_ref is not None:
+        ahead, behind = _ahead_behind(main_root, base_ref, head_ref)
+        try:
+            changed_files = _changed_files_between(main_root, base_ref, head_ref)
+            changed_files_count = len(changed_files)
+            workflow_files = [p for p in changed_files if WORKFLOW_PATH_RE.match(p)]
+        except AiPrCliError:
+            pass
+
+    if wt is not None and wt.exists():
+        # 未コミット変更に workflow が含まれる場合も検知して警告漏れを防ぐ（-uall で未追跡ディレクトリ内も展開）
+        porcelain = _git(wt, "--no-optional-locks", "status", "--porcelain", "-uall", "-z", check=False)
+        if porcelain.returncode == 0 and porcelain.stdout:
+            tokens = porcelain.stdout.split("\0")
+            idx = 0
+            while idx < len(tokens):
+                entry = tokens[idx]
+                idx += 1
+                if len(entry) < 4:
+                    continue
+                status_xy = entry[:2]
+                path_str = entry[3:]
+                if path_str and WORKFLOW_PATH_RE.match(path_str) and path_str not in workflow_files:
+                    workflow_files.append(path_str)
+                # rename/copy (R/C) は次の NUL トークンが旧パス
+                if (status_xy[0] in ("R", "C") or status_xy[1] in ("R", "C")) and idx < len(tokens):
+                    orig_path = tokens[idx]
+                    idx += 1
+                    if orig_path and WORKFLOW_PATH_RE.match(orig_path) and orig_path not in workflow_files:
+                        workflow_files.append(orig_path)
+
+    dirty_cnt = _dirty_count(wt)
+
+    # リモート PR・レビュー・CI 取得（オフライン・認証未設定でもローカル情報を返す）
+    resolved_target, auth_header, pr_error = _try_auth(target, args.profiles)
+    pr_info: dict[str, object] | None = None
+    if auth_header is not None:
+        try:
+            pr_info = _fetch_pr_for_branch(resolved_target, branch, auth_header)
+        except AiPrCliError as exc:
+            pr_error = str(exc)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            pr_error = f"リモート PR 取得エラー ({type(exc).__name__})"
+
+    out: dict[str, object] = {
+        "platform": resolved_target.platform,
+        "repo": resolved_target.full_name,
+        "base_branch": resolved_target.base_branch,
+        "branch": branch,
+        "local": local_ref_ok,
+        "worktree": str(wt) if wt is not None else None,
+        "ahead": ahead,
+        "behind": behind,
+        "dirty_count": dirty_cnt,
+        "changed_files_count": changed_files_count,
+        "workflow_changed": bool(workflow_files),
+        "workflow_files": workflow_files,
+        "pr_error": pr_error,
+        "pr": pr_info,
+    }
+    if args.json:
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+    else:
+        print(_format_status_human(out))
+    return 0
 
 
 def _run_gitleaks(root: Path, base_branch: str) -> None:
@@ -1257,13 +2293,7 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
     if args.branch:
         targets = [validate_ai_branch(args.branch)]
 
-    wt_map: dict[str, Path] = {}
-    cur_wt: Path | None = None
-    for ln in _git(main_root, "worktree", "list", "--porcelain").stdout.splitlines():
-        if ln.startswith("worktree "):
-            cur_wt = Path(ln[len("worktree ") :]).resolve()
-        elif ln.startswith("branch refs/heads/") and cur_wt is not None:
-            wt_map[ln[len("branch refs/heads/") :]] = cur_wt
+    wt_map = _worktree_map(main_root)
 
     auth_cache: str | None = None
 
@@ -1467,12 +2497,14 @@ def build_parser() -> argparse.ArgumentParser:
     epilog = (
         "よく使う流れ:\n"
         "  1. 作業開始 (AI/人) : tachy start <slug>\n"
-        "  2. PR 提出 (AI/人)  : tachy finish --cwd .tmp/worktrees/<slug> --title \"feat: ...\" --summary \"...\"\n"
-        "  3. 後片付け (AI/人) : tachy cleanup --verify\n"
-        "  4. 新規リポ導入     : tachy init            (安全なローカル生成のみ)\n"
+        "  2. 状態確認 (AI/人) : tachy list              (ai/* 枝・worktree・open PR 一覧)\n"
+        "                        tachy status            (現在枝の差分・PR・レビュー・CI 詳細)\n"
+        "  3. PR 提出 (AI/人)  : tachy finish --cwd .tmp/worktrees/<slug> --title \"feat: ...\" --summary \"...\"\n"
+        "  4. 後片付け (AI/人) : tachy cleanup --verify\n"
+        "  5. 新規リポ導入     : tachy init            (安全なローカル生成のみ)\n"
         "                        tachy init --apply    (人間端末専用: Ruleset/BP も API 適用)\n"
-        "  5. 状態診断         : tachy doctor\n"
-        "  6. main 昇格 (人のみ): tachy promote        (3 OS 隔離スモーク → 承認 → main 更新)\n"
+        "  6. 環境診断         : tachy doctor\n"
+        "  7. main 昇格 (人のみ): tachy promote        (3 OS 隔離スモーク → 承認 → main 更新)\n"
         "                        tachy promote --dry-run\n"
         "\n"
         "各サブコマンドの詳細は `tachy <コマンド> --help` を参照してください。"
@@ -1502,6 +2534,24 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_doc = sub.add_parser("doctor", help="認証・リポ設定・CODEOWNERS・保護ルールを読み取り専用で一括診断する", allow_abbrev=False)
     p_doc.add_argument("--cwd", default=None, help="対象リポジトリのディレクトリ（既定: カレント）")
+
+    p_ls = sub.add_parser(
+        "list",
+        help="ai/* ローカル枝・worktree・リモート open PR を読み取り専用で一覧表示する",
+        allow_abbrev=False,
+    )
+    p_ls.add_argument("--all", action="store_true", help="ai/* 以外の通常ブランチの open PR や worktree 付き枝も含める")
+    p_ls.add_argument("--json", action="store_true", help="構造化 JSON 形式で出力する")
+    p_ls.add_argument("--cwd", default=None, help="対象リポジトリのディレクトリ（既定: カレント）")
+
+    p_stat = sub.add_parser(
+        "status",
+        help="現在（または指定）ブランチの差分・PR・承認待ち・CI チェックを読み取り専用で表示する",
+        allow_abbrev=False,
+    )
+    p_stat.add_argument("--branch", default=None, help="確認するブランチ名（既定: 現在のブランチ）")
+    p_stat.add_argument("--json", action="store_true", help="構造化 JSON 形式で出力する")
+    p_stat.add_argument("--cwd", default=None, help="対象リポジトリのディレクトリ（既定: カレント）")
 
     p_init = sub.add_parser(
         "init",
@@ -1561,6 +2611,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return cmd_check_auth(args)
         if args.cmd == "doctor":
             return cmd_doctor(args)
+        if args.cmd == "list":
+            return cmd_list(args)
+        if args.cmd == "status":
+            return cmd_status(args)
         if args.cmd == "init":
             return cmd_init(args)
         if args.cmd == "start":
