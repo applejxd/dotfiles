@@ -1104,8 +1104,9 @@ def test_linux_parity_functions_are_autoloaded_modules_whose_manifests_list_ever
     関数が呼べない (載せ忘れ) か、補助関数が外へ出る (載せすぎ) ので、一致を固定する。
     """
     assert {
-        "PersonalShell", "ShellArchive", "ShellCpp", "ShellGit", "ShellPi", "ShellPk", "ShellShortcuts", "ShellSnippets",
+        "PersonalShell", "ShellArchive", "ShellCpp", "ShellGit", "ShellPi", "ShellShortcuts", "ShellSnippets",
     } <= set(module_names())
+    assert "ShellPk" not in module_names()
     for name in module_names():
         module = MODULES_DIR / name
         manifest = (module / f"{name}.psd1").read_text(encoding="utf-8-sig")
@@ -1126,7 +1127,7 @@ def test_profile_loads_one_interactive_file_and_no_function_files_at_startup():
 
     # 新しい関数のファイルを増やすと起動が遅くなる。読むのは interactive.ps1 の 1 つだけ
     assert '. "$PSScriptRoot/commands/interactive.ps1"' in tail
-    for name in ("shortcuts", "git", "archive", "cpp", "pi", "pk", "snippets", "completion", "readline", "environment", "personal"):
+    for name in ("shortcuts", "git", "archive", "cpp", "pi", "snippets", "completion", "readline", "environment", "personal"):
         assert f"commands/{name}.ps1" not in profile, name
     interactive = (POWERSHELL_DIR / "commands/interactive.ps1").read_text(encoding="utf-8-sig")
     # PSModulePath に modules/ を足す (自動読み込みの前提)
@@ -1228,10 +1229,15 @@ def test_personal_powershell_functions_are_not_deployed_to_other_machines():
     assert "PersonalShell" not in (POWERSHELL_DIR / "profile.ps1.tmpl").read_text(encoding="utf-8-sig")
 
 
-def test_pk_waits_for_the_child_on_windows():
-    """Windows の os.execvp は、子の終了を待たずに親が終わり、終了コードも失う。"""
-    pk = (ROOT / "home/dot_local/bin/executable_pk").read_text(encoding="utf-8")
+def test_krun_waits_for_the_child_and_ships_windows_cmd_wrapper():
+    """Windows の os.execvp は子の終了を待たず終了コードも失うため subprocess.call を使い、入口は krun.cmd に統一する。"""
+    krun = (ROOT / "home/dot_local/bin/executable_krun").read_text(encoding="utf-8")
+    krun_cmd = (ROOT / "home/dot_local/bin/krun.cmd").read_bytes()
 
-    assert 'if os.name == "nt":' in pk
-    assert 'return subprocess.call(["sh", str(entry), *args[1:]])' in pk
-    assert 'os.execvp("sh"' in pk
+    assert 'if os.name == "nt":' in krun
+    assert "resolve_windows_sh" in krun
+    assert "return subprocess.call(" in krun
+    assert 'os.execvp("sh"' in krun
+    assert b"\r\n" in krun_cmd and b"\n" not in krun_cmd.replace(b"\r\n", b"")
+    assert b"PYTHONUTF8=1" in krun_cmd
+    assert b"exit /b %errorlevel%" in krun_cmd

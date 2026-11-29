@@ -257,6 +257,7 @@ def check_destination(dest: Path, *, min_entries: int = 1) -> list[StepResult]:
                 results.append(StepResult("vim-smoke", "passed", "local + SSH_CONNECTION guard ok"))
 
     # 4. OS 別のシェル・補助コマンド起動スモーク
+    krun_bin = dest / ".local" / "bin" / "krun"
     if os.name == "nt":
         pwsh = shutil.which("pwsh")
         prof = dest / ".config" / "powershell" / "profile.ps1"
@@ -272,10 +273,19 @@ def check_destination(dest: Path, *, min_entries: int = 1) -> list[StepResult]:
                 results.append(StepResult("pwsh-profile", "failed", f"exit {proc.returncode}: {detail}"))
             else:
                 results.append(StepResult("pwsh-profile", "passed", "profile.ps1 loaded"))
+
+        krun_cmd = dest / ".local" / "bin" / "krun.cmd"
+        if not krun_bin.is_file() or not krun_cmd.is_file():
+            results.append(StepResult("krun-cli", "failed", ".local/bin/krun または krun.cmd が存在しません"))
+        else:
+            proc = _run(["cmd.exe", "/c", str(krun_cmd), "--help"], env=_isolated_env(dest), timeout=15)
+            if proc.returncode != 0:
+                results.append(StepResult("krun-cli", "failed", f"exit {proc.returncode}: {proc.stderr.strip()[:240]}"))
+            else:
+                results.append(StepResult("krun-cli", "passed", "krun.cmd --help ok"))
     else:
         shellenv = dest / ".config" / "shell" / "shellenv.sh"
         zshenv = dest / ".zshenv"
-        pk_bin = dest / ".local" / "bin" / "pk"
         env_unix = _isolated_env(dest)
 
         bash_bin = shutil.which("bash")
@@ -310,14 +320,14 @@ def check_destination(dest: Path, *, min_entries: int = 1) -> list[StepResult]:
             else:
                 results.append(StepResult("zsh-startup", "passed", ".zshenv + shellenv.sh loaded"))
 
-        if not pk_bin.is_file():
-            results.append(StepResult("pk-cli", "failed", ".local/bin/pk が存在しません"))
+        if not krun_bin.is_file():
+            results.append(StepResult("krun-cli", "failed", ".local/bin/krun が存在しません"))
         else:
-            proc = _run([sys.executable, str(pk_bin), "--help"], env=env_unix, timeout=15)
+            proc = _run([sys.executable, str(krun_bin), "--help"], env=env_unix, timeout=15)
             if proc.returncode != 0:
-                results.append(StepResult("pk-cli", "failed", f"exit {proc.returncode}: {proc.stderr.strip()[:240]}"))
+                results.append(StepResult("krun-cli", "failed", f"exit {proc.returncode}: {proc.stderr.strip()[:240]}"))
             else:
-                results.append(StepResult("pk-cli", "passed", "pk --help ok"))
+                results.append(StepResult("krun-cli", "passed", "krun --help ok"))
 
     if min_entries > 0:
         # 巨大な実 $HOME でも min_entries 個に到達した時点で即打ち切る

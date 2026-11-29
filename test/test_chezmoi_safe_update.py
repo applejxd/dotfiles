@@ -72,14 +72,18 @@ def _create_mini_dotfiles_repo(repo: Path, *, marker: str = "v1") -> str:
         prof = home / "dot_config" / "powershell" / "profile.ps1"
         prof.parent.mkdir(parents=True, exist_ok=True)
         prof.write_text(f"$global:__marker = '{marker}'\n", encoding="utf-8-sig")
+        krun = home / "dot_local" / "bin" / "executable_krun"
+        krun.parent.mkdir(parents=True, exist_ok=True)
+        krun.write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n", encoding="utf-8")
+        shutil.copy2(ROOT / "home" / "dot_local" / "bin" / "krun.cmd", home / "dot_local" / "bin" / "krun.cmd")
     else:
         shellenv = home / "dot_config" / "shell" / "shellenv.sh"
         shellenv.parent.mkdir(parents=True, exist_ok=True)
         shellenv.write_text(f"#!/bin/sh\nexport __MARKER='{marker}'\n", encoding="utf-8")
         (home / "dot_zshenv").write_text("export __ZSH_OK=1\n", encoding="utf-8")
-        pk = home / "dot_local" / "bin" / "executable_pk"
-        pk.parent.mkdir(parents=True, exist_ok=True)
-        pk.write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n", encoding="utf-8")
+        krun = home / "dot_local" / "bin" / "executable_krun"
+        krun.parent.mkdir(parents=True, exist_ok=True)
+        krun.write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n", encoding="utf-8")
 
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", f"feat: init {marker}")

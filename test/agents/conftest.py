@@ -50,7 +50,7 @@ def neutral_pi_harness_env(monkeypatch: pytest.MonkeyPatch) -> None:
       見る ``test_pi_commit_confirm.py`` が環境しだいで落ちる (実際 23 件落ちた)。
       各テストが必要な値は自分で ``setenv`` する。
 
-    ★作業台帳の旗 (``PI_WORK_TOOL`` など。``pk pi-flags`` が付ける) が残ると、本物の pi を起動する試験で
+    ★作業台帳の旗 (``PI_WORK_TOOL`` など。``krun pi-flags`` が付ける) が残ると、本物の pi を起動する試験で
       ``work`` ツールが加わり、「ガード済みのツールだけ」を見る ``test_pi_settings_launch.py`` などが落ちる。
     """
     prefixes = ("PI_HARNESS_", "ORCA_", "PI_WORK", "PIS_IMAGE_INBOX")
