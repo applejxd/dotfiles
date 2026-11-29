@@ -1879,12 +1879,16 @@ def _github_ruleset_payload(
     *,
     include_admin_bypass: bool = True,
     merge_queue: bool = False,
+    strict_status_checks: bool | None = None,
 ) -> dict[str, object]:
     bypass = (
         [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "pull_request"}]
         if include_admin_bypass
         else []
     )
+    # 既定は Loose（strict=false）: 並列 PR を最新 base 追従のたびに手動 Update branch せず即マージできるようにし、
+    # base 上の push CI と promote-main で統合健全性を担保する（厳格運用は --strict で明示指定）。
+    strict = False if strict_status_checks is None else (False if merge_queue else strict_status_checks)
     rules: list[dict[str, object]] = [
         {"type": "deletion"},
         {"type": "non_fast_forward"},
@@ -1902,8 +1906,7 @@ def _github_ruleset_payload(
         {
             "type": "required_status_checks",
             "parameters": {
-                # Merge Queue 有効時はキュー側が最新 base との合成＋merge_group CI を保証するため strict は不要
-                "strict_required_status_checks_policy": not merge_queue,
+                "strict_required_status_checks_policy": strict,
                 "do_not_enforce_on_create": False,
                 "required_status_checks": [{"context": required_check, "integration_id": 15368}],
             },
@@ -1934,7 +1937,9 @@ def _github_ruleset_payload(
     }
 
 
-def _gitea_branch_protection_payload(base_branch: str, required_check: str) -> dict[str, object]:
+def _gitea_branch_protection_payload(
+    base_branch: str, required_check: str, *, strict_status_checks: bool = False
+) -> dict[str, object]:
     return {
         "branch_name": base_branch,
         "rule_name": base_branch,
@@ -1945,7 +1950,7 @@ def _gitea_branch_protection_payload(base_branch: str, required_check: str) -> d
         "required_approvals": 0,
         "block_on_codeowner_reviews": True,
         "dismiss_stale_approvals": True,
-        "block_on_outdated_branch": True,
+        "block_on_outdated_branch": strict_status_checks,
         "block_admin_merge_override": True,
     }
 
@@ -1970,11 +1975,22 @@ def _require_human_tty(target: RepoTarget, summary_lines: Sequence[str], *, acti
         raise AiPrCliError("確認入力が一致しないためキャンセルされました。")
 
 
-def _apply_github_remote(target: RepoTarget, required_check: str, *, merge_queue: bool = False) -> dict[str, object]:
+def _apply_github_remote(
+    target: RepoTarget,
+    required_check: str,
+    *,
+    merge_queue: bool = False,
+    strict_status_checks: bool = False,
+) -> dict[str, object]:
     gh = shutil.which("gh")
     if not gh:
         raise AiPrCliError("gh CLI が PATH に見つかりません（GitHub の --apply には人間ログイン済みの gh が必要）。")
-    ruleset_payload = _github_ruleset_payload(target.base_branch, required_check, merge_queue=merge_queue)
+    ruleset_payload = _github_ruleset_payload(
+        target.base_branch,
+        required_check,
+        merge_queue=merge_queue,
+        strict_status_checks=strict_status_checks,
+    )
 
     # 1. リポジトリ基本設定（Squash / Auto-Merge / 自動ブランチ削除）
     repo_patch = {
@@ -2035,7 +2051,9 @@ def _apply_github_remote(target: RepoTarget, required_check: str, *, merge_queue
     }
 
 
-def _apply_gitea_remote(target: RepoTarget, required_check: str, bot_user: str) -> dict[str, object]:
+def _apply_gitea_remote(
+    target: RepoTarget, required_check: str, bot_user: str, *, strict_status_checks: bool = False
+) -> dict[str, object]:
     owner_token = os.environ.get("GITEA_OWNER_TOKEN", "").strip()
     if not owner_token:
         raise AiPrCliError(
@@ -2065,7 +2083,9 @@ def _apply_gitea_remote(target: RepoTarget, required_check: str, bot_user: str) 
         body={"permission": "write"},
     )
     # 3. Branch Protection 作成または更新
-    bp_payload = _gitea_branch_protection_payload(target.base_branch, required_check)
+    bp_payload = _gitea_branch_protection_payload(
+        target.base_branch, required_check, strict_status_checks=strict_status_checks
+    )
     existing = _http_json("GET", f"{target.api_base}/repos/{target.full_name}/branch_protections", auth_header=auth)
     has_rule = isinstance(existing, list) and any(
         isinstance(item, dict) and item.get("rule_name") == target.base_branch for item in existing
@@ -2121,11 +2141,18 @@ def cmd_init(args: argparse.Namespace) -> int:
     if args.dry_run and args.apply:
         raise AiPrCliError("--dry-run と --apply は同時に指定できません。")
 
+    use_strict = bool(getattr(args, "strict", False))
+    use_mq = bool(getattr(args, "merge_queue", False))
+    if use_strict and use_mq:
+        raise AiPrCliError("--strict と --merge-queue は併用できません（Merge Queue 利用時は strict=false にしてください）。")
+
     # --apply 時はローカルファイルへ書く前に人間の対話確認を行う（拒否時にゴミを残さない）
     remote_result: dict[str, object] = {"mode": "dry-run" if args.dry_run else ("apply" if args.apply else "local-only")}
+    remote_result["strict_status_checks"] = use_strict
     if target.platform == "github":
-        use_mq = bool(getattr(args, "merge_queue", False))
-        payload = _github_ruleset_payload(target.base_branch, required_check, merge_queue=use_mq)
+        payload = _github_ruleset_payload(
+            target.base_branch, required_check, merge_queue=use_mq, strict_status_checks=use_strict
+        )
         remote_result["merge_queue"] = use_mq
         remote_result["ruleset_payload"] = payload
         manual_steps = [
@@ -2141,17 +2168,20 @@ def cmd_init(args: argparse.Namespace) -> int:
         remote_result["manual_steps"] = manual_steps
         if args.apply:
             mq_desc = " + Merge Queue (SQUASH/ALLGREEN)" if use_mq else ""
+            strict_desc = "strict=true" if use_strict else "strict=false (Loose)"
             _require_human_tty(
                 target,
                 [
                     "リポジトリ設定: allow_squash_merge=true, allow_auto_merge=true, delete_branch_on_merge=true",
                     f"Ruleset '{payload['name']}' を {target.base_branch} へ作成/更新"
-                    f"（0承認 + CODEOWNERS + 必須チェック '{required_check}'{mq_desc}）",
+                    f"（0承認 + CODEOWNERS + 必須チェック '{required_check}' / {strict_desc}{mq_desc}）",
                 ],
             )
-            remote_result["applied"] = _apply_github_remote(target, required_check, merge_queue=use_mq)
+            remote_result["applied"] = _apply_github_remote(
+                target, required_check, merge_queue=use_mq, strict_status_checks=use_strict
+            )
     else:
-        payload = _gitea_branch_protection_payload(target.base_branch, required_check)
+        payload = _gitea_branch_protection_payload(target.base_branch, required_check, strict_status_checks=use_strict)
         remote_result["branch_protection_payload"] = payload
         remote_result["manual_steps"] = [
             "1. サーバ側へ pre-receive hook を配置: "
@@ -2161,16 +2191,19 @@ def cmd_init(args: argparse.Namespace) -> int:
             "3. まだ Branch Protection 未適用なら、人間端末から `GITEA_OWNER_TOKEN=... tachy init --apply` を実行する",
         ]
         if args.apply:
+            strict_desc = "block_on_outdated_branch=true" if use_strict else "block_on_outdated_branch=false (Loose)"
             _require_human_tty(
                 target,
                 [
                     "リポジトリ設定: Squash のみ許可 + default_delete_branch_after_merge=true",
                     f"Write Collaborator 追加: {bot_user}",
                     f"Branch Protection '{target.base_branch}' を作成/更新"
-                    f"（0承認 + block_on_codeowner_reviews + 必須チェック '{required_check}'）",
+                    f"（0承認 + block_on_codeowner_reviews + 必須チェック '{required_check}' / {strict_desc}）",
                 ],
             )
-            remote_result["applied"] = _apply_gitea_remote(target, required_check, bot_user)
+            remote_result["applied"] = _apply_gitea_remote(
+                target, required_check, bot_user, strict_status_checks=use_strict
+            )
 
     # CODEOWNERS の生成（--apply が承認された後、または既定のローカル初期化時のみ書き込む）
     if args.dry_run:
@@ -2770,6 +2803,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--check", default="ci-gate", help="必須ステータスチェック名（既定: ci-gate）")
     p_init.add_argument("--protect", action="append", default=[], help="追加で保護するパス（複数回指定可）")
     p_init.add_argument("--no-agent-docs", action="store_true", help="AGENTS.md / CLAUDE.md を保護テンプレートから外す")
+    p_init.add_argument(
+        "--strict",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="マージ前に最新ベースブランチ追従を必須にする（既定: --no-strict / Loose で並列 PR を即マージ可能にする）",
+    )
     p_init.add_argument(
         "--merge-queue",
         action="store_true",

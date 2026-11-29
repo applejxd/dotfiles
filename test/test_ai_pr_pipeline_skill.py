@@ -905,18 +905,38 @@ def test_list_and_status_resilient_to_corrupt_profile_and_errors(tmp_path, capsy
 
 
 def test_init_merge_queue_flag_rules_and_strict_policy(tmp_path, capsys):
-    """tachy init --merge-queue で merge_queue ルールが付与され strict_required_status_checks_policy が false になること。"""
+    """tachy init の既定は Loose（strict=false）で、--strict / --no-strict / --merge-queue が仕様どおり動くこと。"""
     repo = _init_repo_with_develop(tmp_path)
     _git(repo, "remote", "set-url", "origin", "https://github.com/my-org/sample.git")
 
-    # 既定（OFF）: merge_queue ルール無し、strict=True
+    # 既定（OFF）: merge_queue ルール無し、strict=False（Loose）
     rc_def = cli.main(["init", "--cwd", str(repo), "--owner", "my-org", "--dry-run"])
     assert rc_def == 0
     out_def = json.loads(capsys.readouterr().out)
     assert out_def["remote"]["merge_queue"] is False
+    assert out_def["remote"]["strict_status_checks"] is False
     rules_def = {r["type"]: r for r in out_def["remote"]["ruleset_payload"]["rules"]}
     assert "merge_queue" not in rules_def
-    assert rules_def["required_status_checks"]["parameters"]["strict_required_status_checks_policy"] is True
+    assert rules_def["required_status_checks"]["parameters"]["strict_required_status_checks_policy"] is False
+
+    # --strict ON: strict_required_status_checks_policy=True
+    rc_strict = cli.main(["init", "--cwd", str(repo), "--owner", "my-org", "--strict", "--dry-run"])
+    assert rc_strict == 0
+    out_strict = json.loads(capsys.readouterr().out)
+    assert out_strict["remote"]["strict_status_checks"] is True
+    rules_strict = {r["type"]: r for r in out_strict["remote"]["ruleset_payload"]["rules"]}
+    assert rules_strict["required_status_checks"]["parameters"]["strict_required_status_checks_policy"] is True
+
+    # --no-strict 明示: strict=False
+    rc_ns = cli.main(["init", "--cwd", str(repo), "--owner", "my-org", "--no-strict", "--dry-run"])
+    assert rc_ns == 0
+    out_ns = json.loads(capsys.readouterr().out)
+    assert out_ns["remote"]["strict_status_checks"] is False
+
+    # --strict と --merge-queue の併用は拒否
+    rc_conflict = cli.main(["init", "--cwd", str(repo), "--owner", "my-org", "--strict", "--merge-queue", "--dry-run"])
+    assert rc_conflict == 1
+    assert "併用できません" in capsys.readouterr().err
 
     # --merge-queue ON: merge_queue ルール追加、strict=False、手順に merge_group 案内あり
     rc_mq = cli.main(["init", "--cwd", str(repo), "--owner", "my-org", "--merge-queue", "--dry-run"])
@@ -931,6 +951,18 @@ def test_init_merge_queue_flag_rules_and_strict_policy(tmp_path, capsys):
     assert mq_params["min_entries_to_merge"] == 1
     assert mq_params["max_entries_to_build"] >= 1
     assert any("merge_group" in step for step in out_mq["remote"]["manual_steps"])
+
+    # Gitea でも既定は block_on_outdated_branch=False、--strict で True になること
+    _git(repo, "remote", "set-url", "origin", "https://gitea.example.internal/owner/demo.git")
+    rc_gt_def = cli.main(["init", "--cwd", str(repo), "--owner", "owner", "--dry-run"])
+    assert rc_gt_def == 0
+    out_gt_def = json.loads(capsys.readouterr().out)
+    assert out_gt_def["remote"]["branch_protection_payload"]["block_on_outdated_branch"] is False
+
+    rc_gt_st = cli.main(["init", "--cwd", str(repo), "--owner", "owner", "--strict", "--dry-run"])
+    assert rc_gt_st == 0
+    out_gt_st = json.loads(capsys.readouterr().out)
+    assert out_gt_st["remote"]["branch_protection_payload"]["block_on_outdated_branch"] is True
 
 
 def test_status_and_list_display_merge_queue_entry(tmp_path, capsys, monkeypatch):
