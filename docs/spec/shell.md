@@ -270,7 +270,7 @@ Linux 側の定義（`shellrc.sh`・`fzf/*.sh`・`functions/*.sh`・`.zshrc.d/`�
 | `extract` / `zpack` / `zunpack` | 同名の関数。GNU tar（Git for Windows）と bsdtar（Windows 標準）の両方で動く | `ShellArchive`。zstd は scoop。パイプを使わず tar に圧縮を任せる |
 | `runcpp` | 同名の関数（フラグ・環境変数 `RUNCPP_*` は同じ） | `ShellCpp`。差は下の「差が出るもの」 |
 | `drypi` / `superpi` | 同名の関数。`superpi` は Windows の `sudo` で、ドライブの根から起動 | `ShellPi`（[詳細](#pi-の特殊な起動-drypi-と-superpi)） |
-| `pk` | `pk`（Python の `~/.local/bin/pk` を python で呼び、`sh` は Git for Windows のものを使う） | `ShellPk`。`pk` は `interactive.ps1` が定義する薄い関数 |
+| `krun` | `krun`（`~/.local/bin/krun.cmd` が Python 本体 `~/.local/bin/krun` を呼び、`sh` 未設定時は本体が Git for Windows の `sh.exe` を補完する） | `tachy` と同じ `.cmd` ラッパー配布（PowerShell 専用モジュールは不要） |
 | `code-exam`・`audio-dl`・`video-dl`（個人 PC） | 同名の関数 | モジュール `PersonalShell`（個人 PC だけに配る） |
 | `setopt auto_cd` / `shopt -s autocd`・`cdpath=(.. ~)` | ディレクトリ名だけの入力で cd（カレント → 親 → `~` の順。`..`・`...`・`~`・`./x` も） | `CommandNotFoundAction`（`interactive.ps1`）。**入力された**コマンド（`CommandOrigin` が Runspace）の、**引数なしの 1 語**だけ（`build --help` は移動せず、通常のコマンドの未検出のエラー）。関数・スクリプトの中と、ファイルシステム以外の場所は何もしない |
 | `chpwd()`（cd のたびに `ls`） | cd のたびに一覧（eza の格子、無ければ名前の格子）。標準出力が端末のときだけ | `LocationChangedAction`（PowerShell 6 以降） |
@@ -288,12 +288,12 @@ Linux 側の定義（`shellrc.sh`・`fzf/*.sh`・`functions/*.sh`・`.zshrc.d/`�
 | 領域 | 仕組み・制約の要点 |
 | --- | --- |
 | 起動時間 | `.ps1` 1 本の dot-source に約 16〜20 ms かかるため、関数は `modules/<名前>/` へ分割して自動読み込みにする。起動で読むのは `commands/interactive.ps1` のみ（増加は中央値 約 +40 ms、[内訳](../research/shell/powershell-linux-parity-2026-11.md#起動時間の内訳)）。最上位で `Test-Path` / `Remove-Item` / `GetNewClosure()` を使わない |
-| 外部実行ファイル優先 | 自動読み込みモジュールより PATH の実行ファイル（`cat.exe`・`~/.local/bin/pk`）が先に解決されるため、`interactive.ps1` が薄い関数 `cat` / `pk` を定義してモジュール関数を呼ぶ |
+| 外部実行ファイル優先 | 自動読み込みモジュールより PATH の実行ファイル（`cat.exe`）が先に解決されるため、`interactive.ps1` が薄い関数 `cat` を定義してモジュール関数を呼ぶ |
 | 外部コマンド探索 | 初回 0.25 秒かかる `Get-Command` を使わず、.NET の `Find-Executable` を使う時点でだけ呼ぶ。場所スタックを使う `dirs` は SessionState の都合でグローバル関数にする |
 | 補完スタブの遅延生成 | `Register-ArgumentCompleter -Native` だけ登録し、初回 Tab 時に `Get-CachedInitScript` で `%LOCALAPPDATA%\PowerShellProfileCache\completion-<名前>.ps1` を生成して横取り実行する（cobra 製 `gh`/`chezmoi` 対応） |
 | snippet 生成 | `snippets.json.tmpl` が `home/dot_config/zeno/*.yml` から Windows 対応分を自動生成（二重管理なし）。Space ハンドラは直前の語が `,` 終端のときだけモジュールを読む |
 | リポジトリごとの TEMP | `Update-RepoLocalTemp` が git リポジトリ内のみ `TEMP`/`TMP` を `<repo>\.tmp` へ向ける（`LocationChangedAction` で cd 追従、UNC・reparse point・`<repo>\.tmp\s\` は維持）。mise キャッシュ冷却防止のため未指定時は `MISE_CACHE_DIR` を元の TEMP 下に固定 |
-| クロスプラットフォーム `pk` | Windows の `os.execvp` は子を待たないため、`executable_pk` は Windows 分岐で `subprocess.call` を使う |
+| クロスプラットフォーム `krun` | Windows では `krun.cmd` から `~/.local/bin/krun` を呼び、本体側で `sh.exe` 探索・MSYS パス変換・`subprocess.call` による終了コード待機を行う（`os.execvp` は子を待たないため） |
 
 ### 差が出るもの
 
@@ -319,7 +319,7 @@ Linux 側の定義（`shellrc.sh`・`fzf/*.sh`・`functions/*.sh`・`.zshrc.d/`�
 
 ### 検査
 
-- `test/test_windows_assets.py`: モジュールの manifest と実体の一致、起動で読むファイルが 1 つ、`Get-Command` を起動で呼ばない、`Update-RepoLocalTemp` の位置と形、snippet の生成元、道具の宣言（mise・scoop・PSGallery）、個人用モジュールを他の機へ配らない、`pk` の Windows 分岐。
+- `test/test_windows_assets.py`: モジュールの manifest と実体の一致、起動で読むファイルが 1 つ、`Get-Command` を起動で呼ばない、`Update-RepoLocalTemp` の位置と形、snippet の生成元、道具の宣言（mise・scoop・PSGallery）、個人用モジュールを他の機へ配らない、`krun` の Windows 分岐と `krun.cmd`。
 - `test/test_powershell_functions.py`（新規）: 各関数を、本物と同じ経路（`interactive.ps1` を読み、モジュールを自動読み込み）で実行する。外部の道具（fzf・gwq・pi・sudo・bat・eza）は PATH の先頭に置く偽物で、渡した引数・標準入力・終了コードを確かめる。tar は GNU と bsd の両方。補完のスタブ、`TEMP`、auto_cd（入力された場合と、スクリプトからの場合）。
 - `test/test_powershell_interactive.py`: 実際の対話セッション（ConPTY）で、snippet の展開（`gs,` と `gcim,` に Space）・auto_cd + chpwd・Tab・キー割り当て・履歴・`TEMP`、5.1 では 7 専用の機能を飛ばして起動エラーが無いこと。配備前は、描画した profile を `PWSH_TEST_PROFILE` で渡して試せる。
 
@@ -334,8 +334,8 @@ Linux 側の定義（`shellrc.sh`・`fzf/*.sh`・`functions/*.sh`・`.zshrc.d/`�
 | `home/dot_config/powershell/profile.ps1.tmpl` | PowerShell 7 / 5.1 共通の本体 |
 | `home/dot_config/powershell/cache.ps1` | init 出力のキャッシュ（`Get-CachedInitScript`）。本体がトップレベルで dot-source する |
 | `home/dot_config/powershell/commands/*.ps1` | 用途別の関数（wsl、docker、fzf、pwgen、chocolatey）。fzf と chocolatey は、遅いモジュールを使うときまで読み込まない仮の定義も持つ |
-| `home/dot_config/powershell/commands/interactive.ps1` | 対話だけで読む 1 ファイル。環境変数・履歴・auto_cd・chpwd・snippet のキー・補完のスタブ・`cat` / `pk` / `dirs`・`PSModulePath` への `modules/` の追加（[対応表](#bashzsh-と-powershell-の対応)） |
-| `home/dot_config/powershell/modules/<名前>/` | bash / zsh の関数に相当する小さなモジュール（`ShellShortcuts`・`ShellGit`・`ShellArchive`・`ShellCpp`・`ShellPi`・`ShellPk`・`ShellSnippets`、個人 PC だけ `PersonalShell`）。使うときに自動で読み込まれる |
+| `home/dot_config/powershell/commands/interactive.ps1` | 対話だけで読む 1 ファイル。環境変数・履歴・auto_cd・chpwd・snippet のキー・補完のスタブ・`cat` / `dirs`・`PSModulePath` への `modules/` の追加（[対応表](#bashzsh-と-powershell-の対応)） |
+| `home/dot_config/powershell/modules/<名前>/` | bash / zsh の関数に相当する小さなモジュール（`ShellShortcuts`・`ShellGit`・`ShellArchive`・`ShellCpp`・`ShellPi`・`ShellSnippets`、個人 PC だけ `PersonalShell`）。使うときに自動で読み込まれる |
 | `home/dot_config/powershell/snippets.json.tmpl` | zeno の YAML から生成する snippet の定義 |
 | `home/Documents/*/profile.ps1.tmpl` | `$PROFILE` から本体を呼ぶローダー |
 | `home/.chezmoitemplates/powershell/profile-loader.ps1` | `$PROFILE` ローダーの本文。Documents 配下と `run_after_345` が共有する |

@@ -42,7 +42,7 @@ function Test-ExternalCommand {
 # 関数のモジュール   #
 #--------------------#
 
-# modules/ の ShellShortcuts・ShellGit・ShellArchive・ShellCpp・ShellPi・ShellPk・ShellSnippets (と個人用の PersonalShell) は、
+# modules/ の ShellShortcuts・ShellGit・ShellArchive・ShellCpp・ShellPi・ShellSnippets (と個人用の PersonalShell) は、
 # PSModulePath にあるので、含まれる関数を初めて呼んだときに自動で読み込まれる (manifest の FunctionsToExport が一覧)。
 $modulePath = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($PSScriptRoot, '..', 'modules'))
 if (-not ($env:PSModulePath -split ';' -contains $modulePath)) {
@@ -56,9 +56,6 @@ if (-not ($env:PSModulePath -split ';' -contains $modulePath)) {
 if ($ExecutionContext.InvokeProvider.Item.Exists('Alias:\cat')) {
   $ExecutionContext.InvokeProvider.Item.Remove('Alias:\cat', $false)
 }
-# `pk` (補助スクリプトの短い入口)。~/.local/bin/pk という拡張子の無いファイル (Python) が PATH にあり、自動読み込みの
-# 関数より先に解決される (実行できずに「関連付け」を聞かれる) ので、ここで定義する。実体は ShellPk の Invoke-ShellPk
-function pk { Invoke-ShellPk @args }
 
 function cat {
   if ($MyInvocation.ExpectingInput) {

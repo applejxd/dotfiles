@@ -49,14 +49,18 @@ def _write_minimal_valid_dest(dest: Path) -> None:
         prof = dest / ".config" / "powershell" / "profile.ps1"
         prof.parent.mkdir(parents=True, exist_ok=True)
         prof.write_text("$global:__smoke = 1\n", encoding="utf-8-sig")
+        krun = dest / ".local" / "bin" / "krun"
+        krun.parent.mkdir(parents=True, exist_ok=True)
+        krun.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
+        shutil.copy2(ROOT / "home" / "dot_local" / "bin" / "krun.cmd", dest / ".local" / "bin" / "krun.cmd")
     else:
         shellenv = dest / ".config" / "shell" / "shellenv.sh"
         shellenv.parent.mkdir(parents=True, exist_ok=True)
         shellenv.write_text("#!/bin/sh\nexport __SMOKE_SHELLENV=1\n", encoding="utf-8")
         (dest / ".zshenv").write_text("export __SMOKE_ZSHENV=1\n", encoding="utf-8")
-        pk = dest / ".local" / "bin" / "pk"
-        pk.parent.mkdir(parents=True, exist_ok=True)
-        pk.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
+        krun = dest / ".local" / "bin" / "krun"
+        krun.parent.mkdir(parents=True, exist_ok=True)
+        krun.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
 
 
 def test_check_destination_passes_on_valid_layout_and_detects_corruption(tmp_path):

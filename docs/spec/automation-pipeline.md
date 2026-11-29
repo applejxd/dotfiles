@@ -38,8 +38,8 @@ uv run --no-project python scripts/isolated_smoke.py check-dest "$HOME"
    - Pi 設定 JSON 6 ファイル（`settings.json`・`mcp.json`・`compaction.json`・`pi-plan-mode.json`・`pi-permission-system/config.json`・`subagent/config.json`）が構文正当な JSON オブジェクトであること。
    - `git config --file <dest>/.config/git/config --list` が成功すること。
    - `vim -Nu <dest>/.vimrc -es -c qa!` がローカル環境で成功し、かつ `SSH_CONNECTION` 設定時に `unnamedplus` が無効化されていること。
-   - Windows: `pwsh -NoProfile` で `<dest>/.config/powershell/profile.ps1` がエラーなく読み込めること。
-   - Linux / macOS: `bash --norc` で `shellenv.sh`、`zsh -f` で `.zshenv` + `shellenv.sh` が読み込め、`.local/bin/pk --help` が成功すること。
+   - Windows: `pwsh -NoProfile` で `<dest>/.config/powershell/profile.ps1` がエラーなく読み込め、`.local/bin/krun.cmd --help` が成功すること。
+   - Linux / macOS: `bash --norc` で `shellenv.sh`、`zsh -f` で `.zshenv` + `shellenv.sh` が読み込め、`.local/bin/krun --help` が成功すること。
 
 **見ない範囲**: `.chezmoiscripts/` の実実行（パッケージ導入・レジストリ・sudo）と `.chezmoiexternal` のネットワーク取得は除外している。スクリプト込みの初回導入検証は [Docker での cold start 検証](testing.md#docker-での-cold-start-検証) が担う。
 

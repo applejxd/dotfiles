@@ -98,7 +98,8 @@ def test_protected_paths_are_detected(path: str):
         "home/dot_config/shell/shellrc.sh.tmpl",
         "docs/spec/development.md",
         "docs/adr/0044-github-app-auto-merge-and-3os-ci.md",
-        "home/dot_local/bin/executable_pk",
+        "home/dot_local/bin/executable_krun",
+        "home/dot_local/bin/krun.cmd",
         "home/dot_local/bin/executable_pi-t3",
     ],
 )

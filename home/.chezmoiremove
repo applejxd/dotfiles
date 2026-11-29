@@ -169,3 +169,8 @@
 
 # 2026-11-12: 旧ブローカー用の Envoy (.chezmoiexternal で取得していた。外部の定義を消したので、実体だけが残る)。
 .local/bin/envoy
+
+# 2026-11: 補助スクリプトランナーを pk -> krun へ改名し、PowerShell 専用の ShellPk モジュールを廃止 (krun.cmd に統一)。
+.local/bin/pk
+.local/share/zsh/site-functions/_pk
+.config/powershell/modules/ShellPk

@@ -623,7 +623,7 @@ def test_helpers_snippets_auto_cd_and_completion_in_an_interactive_session(tmp_p
         time.sleep(3)
         # 関数のモジュールは、使うまで読み込まれない (起動を遅らせない)
         reader.send_until(
-            "'MODS0=' + @(Get-Module ShellShortcuts, ShellGit, ShellArchive, ShellCpp, ShellPi, ShellPk, PersonalShell).Count",
+            "'MODS0=' + @(Get-Module ShellShortcuts, ShellGit, ShellArchive, ShellCpp, ShellPi, PersonalShell).Count",
             "MODS0=0",
         )
         output = reader.send_until("'SHA=' + (sha1 abc)", "SHA=a9993e36")
