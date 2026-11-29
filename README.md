@@ -12,7 +12,7 @@ Windows / Ubuntu / WSL / macOS の開発環境と pi 設定を chezmoi で管理
 | ツール管理 | OS パッケージ + mise（`gh`・`uv`・`node` など）+ pi | [CLI の導入と管理](docs/spec/cli-management.md) |
 | 秘密情報 | Bitwarden CLI（初回展開）+ sops (age) | [セキュリティ](docs/spec/security.md) |
 | AI 実行境界 | pi 権限ポリシー（T3 Code MCP 含む）+ Linux/WSL サンドボックス（`pib`） | [pi の設定](docs/spec/agent-config-generation.md)・[pi-sandbox-runner](docs/spec/sandbox/pi-sandbox-runner.md) |
-| 検証・更新 | 3 OS CI（`ci-gate`）+ 隔離スモーク付き安全更新（`mise run safe-update`） | [全体パイプライン仕様](docs/spec/automation-pipeline.md)（[仕様図 HTML](docs/spec/automation-pipeline.html)） |
+| 検証・更新 | 3 OS CI（`ci-gate`）・`CODEOWNERS` 0 承認ゲート・`tachy` CLI・安全更新（`mise run safe-update`） | [全体パイプライン仕様](docs/spec/automation-pipeline.md)（[仕様図 HTML](docs/spec/automation-pipeline.html)） |
 
 ## クイックスタート
 
@@ -80,6 +80,7 @@ chezmoi update --init
 | --- | --- | --- |
 | 管理ファイルだけ安全更新（scripts 除外） | `uv run --no-project python scripts/chezmoi_safe_update.py update --exclude-scripts` | 全 OS |
 | 直前正常世代へ管理ファイルを戻す | `uv run --no-project python scripts/chezmoi_safe_update.py rollback` | 全 OS |
+| `ai/*` PR の起票・提出・片付け / 診断 | `tachy start` / `tachy finish` / `tachy cleanup --verify` / `tachy doctor` | 全 OS |
 | zinit 管理の zsh プラグイン・zeno キャッシュ更新 | `mise run dotfiles-update` | Linux / WSL / macOS のみ |
 | 変更に応じた検証 / 全件検証 | `mise run verify` / `mise run verify:all` | 全 OS |
 
@@ -96,8 +97,9 @@ chezmoi diff             # 変更の確認（囲いの外で実行）
 chezmoi apply            # 適用
 ```
 
-検証・`ai/*` PR の自動統合・`main` 昇格の手順は [開発ガイド](docs/spec/development.md) と
+検証・`tachy` による `ai/*` PR の自動統合（通常変更 0 承認・保護パスは `.github/CODEOWNERS` で通常 PR Approve）・`main` 昇格の手順は [開発ガイド](docs/spec/development.md) と
 [全体パイプライン仕様](docs/spec/automation-pipeline.md)。
+他リポジトリ（GitHub / Gitea）への横展開は `ai-pr-pipeline` スキルと `tachy init` を使う。
 
 ### pi の起動（Ubuntu / WSL）
 

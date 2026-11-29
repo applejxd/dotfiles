@@ -6,7 +6,8 @@
 
 | 操作 | 判定 |
 | --- | --- |
-| `git commit`（feature の worktree でも） | 確認なし |
+| `tachy`（`start` / `finish` / `cleanup` / `doctor`） | 確認なし（`tachy *--apply*` のみ拒否） |
+| `git commit`（`ai/*` の worktree でも） | 確認なし |
 | `git push*`・`sudo *` | 拒否 |
 | `gh` の変更系・`chezmoi apply`・`git flow * finish*` | 確認（誰も答えないと 5 分で拒否される。YOLO を切る運用が前提） |
 | `git config` | 書き込みは拒否。名乗りの鍵（`user.name`・`user.email`）だけ確認。読み取り（`--get`・`--list`）は確認なし |

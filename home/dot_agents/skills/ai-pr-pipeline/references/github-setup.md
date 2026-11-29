@@ -21,7 +21,7 @@ GitHub（個人 Public は Free で可、個人 Private は GitHub Pro 以上が
    ```
 
    - 既に `~/.config/dotfiles-ai/app.json` がある機では `profiles.json` 未作成でも自動フォールバックで読める。
-   - 認証疎通確認: `python3 ~/.agents/skills/ai-pr-pipeline/scripts/ai_pr_cli.py check-auth`
+   - 認証疎通確認: `tachy check-auth`（または `tachy doctor`）
 
 ## 2. リポジトリ別設定（新規リポごと）
 
