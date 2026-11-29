@@ -89,6 +89,28 @@ jobs:
           set -eu
           gitleaks git --log-opts "${BASE_SHA}..${HEAD_SHA}" --redact --verbose
 
+      - name: Reject case-evasion protected paths
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 "$RUNNER_TEMP/trusted_ci_policy.py" check-case --base "$BASE_SHA" --head "$HEAD_SHA"
+
+      - name: Verify CODEOWNERS syntax (zero errors)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -eu
+          if [ -f .github/CODEOWNERS ]; then
+            errs=$(gh api "repos/${GITHUB_REPOSITORY}/codeowners/errors?ref=${HEAD_SHA}" --jq '.errors | length')
+            echo "CODEOWNERS errors: ${errs}"
+            if [ "${errs}" != "0" ]; then
+              gh api "repos/${GITHUB_REPOSITORY}/codeowners/errors?ref=${HEAD_SHA}"
+              exit 1
+            fi
+          fi
+
   static:
     name: static
     runs-on: ubuntu-24.04
@@ -278,33 +300,12 @@ jobs:
             --junitxml="$RUNNER_TEMP/macos-junit.xml" -q -ra -n auto --dist worksteal
           python3 scripts/ci_policy.py check-junit "$RUNNER_TEMP/macos-junit.xml" --min-passed 1200 --max-skipped 120
 
-  # 保護パスの変更を含む PR だけ、通常テスト全通過後にオーナー承認待ちへ入る。
-  # deployment: false でリポジトリの Deployments 履歴を汚さずに Required reviewers だけ効かせる。
-  protected-approval:
-    name: protected-approval
-    needs: [policy, static, linux, windows, macos]
-    if: >-
-      github.event_name == 'pull_request' &&
-      needs.policy.result == 'success' &&
-      needs.policy.outputs.protected == 'true' &&
-      needs.static.result == 'success' &&
-      needs.linux.result == 'success' &&
-      needs.windows.result == 'success' &&
-      needs.macos.result == 'success'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    environment:
-      name: protected-path-approval
-      deployment: false
-    steps:
-      - name: Approved protected path change
-        run: echo "Protected path change approved by reviewer."
-
   # Ruleset が必須チェックとして参照する唯一の集約ジョブ。
+  # 保護パスの人手承認は .github/CODEOWNERS + Ruleset (require_code_owner_review=true) へ統一した。
   # if: always() と base コミット側の check-gate により、PR 側改ざんと skipped 通過を構造的に防ぐ。
   ci-gate:
     name: ci-gate
-    needs: [policy, static, linux, windows, macos, protected-approval]
+    needs: [policy, static, linux, windows, macos]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -321,30 +322,6 @@ jobs:
           RES_LINUX: ${{ needs.linux.result }}
           RES_WINDOWS: ${{ needs.windows.result }}
           RES_MACOS: ${{ needs.macos.result }}
-          IS_PROTECTED: ${{ needs.policy.outputs.protected || 'false' }}
-          RES_APPROVAL: ${{ needs.protected-approval.result }}
         run: |
           set -eu
-          if [ -f scripts/ci_policy.py ]; then
-            python3 scripts/ci_policy.py check-gate \
-              --job "policy=$RES_POLICY" \
-              --job "static=$RES_STATIC" \
-              --job "linux=$RES_LINUX" \
-              --job "windows=$RES_WINDOWS" \
-              --job "macos=$RES_MACOS" \
-              --protected "$IS_PROTECTED" \
-              --approval "$RES_APPROVAL"
-          else
-            # 初回導入 PR（base にまだ ci_policy.py が無い）向けのインライン厳格判定
-            python3 - <<'PY'
-          import os, sys
-          jobs = {k: os.environ[f"RES_{k.upper()}"] for k in ("policy", "static", "linux", "windows", "macos")}
-          bad = [f"{k}={v!r}" for k, v in jobs.items() if v != "success"]
-          if os.environ.get("IS_PROTECTED") == "true" and os.environ.get("RES_APPROVAL") != "success":
-              bad.append(f"protected-approval={os.environ.get('RES_APPROVAL')!r}")
-          if bad:
-              print("ci-gate: FAIL:", ", ".join(bad), file=sys.stderr)
-              sys.exit(1)
-          print("ci-gate: PASS")
-          PY
-          fi
+          python3 scripts/ci_policy.py check-gate             --job "policy=$RES_POLICY"             --job "static=$RES_STATIC"             --job "linux=$RES_LINUX"             --job "windows=$RES_WINDOWS"             --job "macos=$RES_MACOS"             --protected false             --approval skipped
