@@ -181,3 +181,44 @@ pi 1.5.2 の組み込み MCP（`dist/extensions/mcp`・`codemode`・`tool-search
   - 利用者が足した第三者サーバでは、資源のメタデータ（DB のテーブル名など）が確認なしにモデルへ届く。
   - この機が配る検索・取得の MCP（`websearch`・`agentcore-websearch`・`webfetch`）が資源を持つかは**未確認**（機ごとに配るのは、家が `websearch`、会社 PC が `agentcore-websearch` と `webfetch`。1 台に 3 件を配るわけではない）。
 - **別件（未対応）**: pi 1.5.2 は OAuth の token を `~/.pi/agent/mcp-auth.json` に保存する（pi の docs の `mcp.md`）。この方針の `path` の deny と、囲いの `hide`（`runner.toml`）には、このファイルが無い（`oauth.json` はある）。この機の宣言に OAuth のサーバは無いので、ファイルは存在しない見込み（**未確認**）。
+
+## Windows 固有パスの許可と `commandEffects` の追加（2026-11-30）
+
+Windows ネイティブ環境（Git Bash + PowerShell）での一時ファイル操作・スキル実行・mise 導入物参照が毎回 `external_directory` の `ask` で止まる問題を解消するため、以下の 3 点を最小範囲で追加した。現行の仕様は [spec](../../spec/agent-config-generation.md#permission-system-の設定)。参照した判定エンジン実装は `@gotgenes/pi-permission-system@42.0.0`（`src/policy/wildcard-matcher.ts`・`src/path/expand-home.ts`・`src/path/path-normalizer.ts`・`src/path/path-flavor.ts`・`src/policy/normalize.ts`・`src/policy/rule.ts`・`src/access-intent/bash/declared-command-effects.ts`・`src/access-intent/bash/option-guards.ts`）。
+
+### 1. Windows ユーザー Temp（`~/AppData/Local/Temp/*`）の読み書き許可
+
+- **背景と原因**: Git Bash で `mktemp -d`・Python `tempfile`・`/c/Users/<user>/AppData/Local/Temp/...` 等を使うと、`PathNormalizer.forBashToken` が MSYS マウント `/c/...` を Windows パスへ変換し、`win32PathFlavor`（`caseInsensitive: true`・`windowsSeparators: true`）のもとで `c:\users\<user>\appdata\local\temp\...` として評価される。現行方針は Unix の `/tmp/*` のみ許可していたため、並列エージェントが一時ディレクトリを操作するたびに `ask` で停止していた。
+- **許可範囲と根の保護**:
+  - `external_directory` に `"~/AppData/Local/Temp/*": "allow"` を追加し、必ず `"*/../*": "ask"`・`"*/..": "ask"` より前に置く。ユーザー名は `~`（`expandHomePath` が `os.homedir()` へ展開）を使いハードコードしない。既存の WSL 用 `"/mnt/c/Users/applejxd/AppData/Local/Temp/orca-paste-*": "allow"` は別用途のため維持する。
+  - **根 `~/AppData/Local/Temp` 自体は書き込みも読み取りも許可しない**: Windows の `AppData\Local\Temp` は同一ユーザーの他アプリの一時ファイルも同居するため、根そのものの指定（`Temp`・`Temp/`・`Temp/.` に対する `ls`・`grep -r`・`rm -rf %TEMP%` 等）を通さない（Unix の `/tmp` の根読取許可とは対称にせず、安全側を採る）。
+  - **Windows 末尾セパレータの罠への対処**: `AccessPath.forPath`（bash トークン経由）は `[normalizedLowercase, literalExpanded]` の両方を `matchValues()` に入れるため、`~/AppData/Local/Temp/` や `/c/Users/<user>/AppData/Local/Temp/`、`/c/Users/<user>/AppData/Local/Temp/.` のように末尾セパレータや `/.` が付いた綴りは、後者の literal が `~/AppData/Local/Temp/*` に一致してしまう（`wildcard-matcher.ts` の `*` は空文字にも一致するため）。一方、前者の正規化値（`c:\users\<user>\appdata\local\temp`）は末尾セパレータも `/.` も剥がれるため、`external_directory` と `external_directory_read` の両方の `*/../*`・`*/..` より後ろに `"~/AppData/Local/Temp": "ask"` を置くことで、後勝ちの `evaluateAnyValue` により `Temp`・`Temp/`・`Temp//`・`Temp/.` のいずれも確実に `ask` へ落とせることを、単発の Node + `jiti` スクリプト（`win32PathFlavor`）で確認した。なお `expandDirectionalSugar` が `external_directory` の糖衣を `external_directory_read` の先頭へ展開するため、`external_directory_read` 側にも明示的に `"~/AppData/Local/Temp": "ask"` を置いて、後続ルールとの順序を固定している。
+  - **`..` 脱出と秘密ファイル**: `wildcard-matcher.ts` は `windowsSeparators: true` でパターン側・値側の両方の `/` を `\` へ畳み込むため、`"*/../*": "ask"`・`"*/..": "ask"` は Windows の `..\`（例: `C:\Users\<user>\AppData\Local\Temp\..\Roaming\x`）にも一致する。また `~/AppData/Local/Temp/x/.env`・`*.pem`・`*.key` に対する `path` 面の `deny` は独立したゲートで優先適用され、似た名前（`Temp2`）・親（`AppData/Local/other`）・隣接（`AppData/Roaming`）にも誤爆しない。
+- **受容するリスク**:
+  - `~/AppData/Local/Temp/*` 配下には同一ユーザーの他アプリが作成した一時ファイルも同居し、エージェントが配下の具体パスを指定すれば読み書きが確認なしで通る（Unix の `/tmp/*` に他プロセスの一時ファイルが同居するリスクと同質）。
+  - bash の glob トークン `~/AppData/Local/Temp/*`（例: `grep -r x ~/AppData/Local/Temp/*` や `rm -rf ~/AppData/Local/Temp/*`）は文字どおり `Temp/*` の allow に一致しうる（実ゲートにおける glob トークンの特別扱いは未検証であり、根の保護で防げるのは根そのものの指定に限られる点を受容する）。
+  - `Temp/*` 配下の symlink / junction のリンク先が「既定の ask」の場所（`path` deny でない）を指す場合も、他の allow 規則と同じく通過する（既知の限界）。また Windows 固有の 8.3 短縮名や `canonicalizePath`（`realpathSync`）の実機での junction 解決挙動は未検証。
+
+### 2. `commandEffects` への `python` / `python.exe` / `py` / `py.exe` 追加
+
+- **背景と原因**: Windows で `py -3 ~/.agents/skills/friction-review/scripts/friction_scan.py --approvals` や `python ~/.agents/skills/...` を実行すると、`commandEffects` に `"python3"` しか無いためコマンドの向きが `unproven` となり、`~/.agents/skills/*` の `external_directory_read` allow が効かず書き込み側の `ask` へ落ちていた。なお `commandEffects` は全 OS 共通の設定であるため、今回の追加は Linux / WSL 上の `python` 実行にも適用される（`permission_cases.json` の `python $HOME/.agents/skills/x/y.py` も `unproven` から `read` へ更新）。
+- **実コード確認**: `declared-command-effects.ts` の `proveDeclaredEffect` は `Object.hasOwn(declared, headWord)` でコマンド先頭語の**完全一致**を行う（`.exe` の除去や大文字小文字の畳み込みは行わない。`token-collection.ts` の `extractCommandWord` はそのままの先頭語を渡し、`./python` や `/usr/bin/python` のようにパス修飾された形は一致しない）。`config-schema.ts` の `commandKeySchema`（`/^[^/\\\s]+$/`）は `python.exe`・`py.exe` も受理する。
+- **判断とオプション確認**:
+  - `~/.agents/skills/*` に書き込み許可は足さず、安全境界を下げないまま `commandEffects` に `"python"`・`"python.exe"`・`"py"`・`"py.exe"` を `"python3"` と同じ `{ "unlessOption": ["-c", "-m"], "effects": ["read"] }` で追加した。
+  - `py --help`（Python Launcher for Windows 3.12.10）を確認したところ、ランチャー固有オプションは `-2` / `-3` / `-X.Y` / `-32` / `-64` / `-V:<tag>`（バージョン選択）と `-0` / `-0p` / `--list` / `--list-paths`（一覧表示）のみで、任意のモジュール・文字列実行を伴う危険オプションは Python 本体に引き継がれる `-c`・`-m` と同じである。
+- **受容する限界**:
+  - `python3` と同様、起動されたスクリプト自身の内部でファイルへ書き込む挙動や、大文字綴り（`PY.EXE` 等）・パス修飾（`./py`・`C:\...\python.exe`）は `commandEffects` の対象外（後者は安全側の `unproven` になる）。
+  - `option-guards.ts` の `stemGuard` は単一文字オプションをクラスタ一致で検査するため、スクリプト側の引数に `-c` / `-m`（または `-V:MyCompany/...` のように小文字の `c`/`m` を含む単一ハイフン引数）が現れると安全側へ倒れて `retracted`（`unproven` → ask）になることがある（長オプション `--check` や `--model` には反応しない）。
+
+### 3. Windows の mise インストール領域（`~/AppData/Local/mise/installs/*`）の読取許可
+
+- **背景と範囲**: Windows の mise 管理ツールおよび pi 本体の `docs/`・`README.md` は `~/AppData/Local/mise/installs/...` に配置され、参照のたびに `external_directory_read` の `ask` が出ていた。mise のデータディレクトリ（`~/AppData/Local/mise`）には `downloads/`・`shims/`・`plugins/` 等も含まれるため、全体は許可せず、ツール本体とドキュメントのみが入る **`~/AppData/Local/mise/installs/*`** に限定して `external_directory_read` の `allow`（`*/../*`・`*/..` より前）へ追加した。
+- **根の保護と書き込みの扱い**:
+  - 根の `~/AppData/Local/mise`・`~/AppData/Local/mise/installs`（および末尾セパレータ形 `installs/`・`installs/.`）は再帰探索抑止のため `ask` のまま維持する（`external_directory_read` の `*/../*`・`*/..` の後ろに `"~/AppData/Local/mise/installs": "ask"` を配置）。
+  - 書き込み（`external_directory_write`）は `ask` のまま維持する。`path_write` は Linux 向け囲い設定 `runner.toml` の `visible.read` 等と同期する面（`test_pi_sandbox_runner.py` の `test_path_write_denies_what_the_box_keeps_read_only_and_the_control_files` 等）であるため、Windows 固有の `~/AppData/Local/mise/installs` は `path_write` へは追加していない（書き込みは `external_directory_write` の既定 `ask` が効く。ただし承認は防御ではなく YOLO ON 時は通過する点は受容する）。
+  - `~/AppData/Local/Packages/*`・`~/Documents/*`・`~/.npmrc`・`~/.pi/agent/sessions/*` は秘密や個人ファイルを含みうるため除外（ask のまま）。
+
+### 4. 検証範囲と未検証事項（2026-11-30）
+
+- **Windows ネイティブ環境での実測**: `test/test_pi_permission_decisions.py` の実エンジン試験は `pi` 本体の `install/releases/*/node_modules/@earendil-works/pi-coding-agent`（`ALIAS_ROOT`）を前提とするため、mise aqua バイナリ版 pi（`pi.exe`）のみが入る Windows ネイティブ環境では `needs_engine` が skip される。また、コミット済みの駆動 `test/agents/pi_stock/permission_check.mjs` は `posixPathFlavor` 固定のため、`win32PathFlavor` の挙動はリポジトリの常設試験では再現されない。そのため、(1) 単発の Node + `jiti` スクリプトで `@gotgenes/pi-permission-system@42.0.0` の `win32PathFlavor`・`PathNormalizer`・`BashProgram`・`evaluateAnyValue`・`expandDirectionalSugar`・`foldDeclaredCommandEffects`・`unifiedConfigSchema` を直接呼び出し、Windows 固有パス（`/c/Users/...`・`C:\Users\...`・`~/AppData/...`・末尾セパレータ・`..\`・`py -3`・`python`・`.exe`）の実挙動を一度限りで実測し、(2) 同機の WSL2 Ubuntu 環境（`~/.pi/agent/install/releases/1.6.0` を持つ）で `test/test_pi_permission_decisions.py` の全実エンジン試験（POSIX flavor）を実行して全件通過を確認した。
+- **未検証（判定表・常設試験の範囲外）**: `bash` トークンを `path`・`external_directory` ゲートへ投影してツール実行を止める実ゲート全体（`ToolCallGatePipeline` 経由のライブセッション実行）、`win32PathFlavor` の常設自動試験、Windows 実機での 8.3 短縮名・junction の `canonicalizePath` 挙動、および `chezmoi apply` 後に実際の pi セッションで `mktemp -d`・`py -3`・`README.md` 読取を行うエンドツーエンド確認は未実施。

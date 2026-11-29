@@ -56,6 +56,6 @@
 - 既定: `.nu`→`nu`、`.pl`→`perl`、`.py`→`python3`、`.rb`→`ruby`、`.ps1`→下記。追加・上書きは `[interpreters.<拡張子(ドット無し)>]`（`command`・`args`）。
 - `.tmpl` の scripts は `.tmpl` を外した次の拡張子で interpreter を選ぶ（`x.ps1.tmpl` は `.ps1`）。
 - **`.ps1` の既定は版で違う**:
-  - v2.67.0（このリポジトリの版）: Windows は `powershell -NoLogo`（Windows PowerShell）。[src] `v2.67.0/internal/cmd/util_windows.go`
+  - v2.67.0 時点: Windows は `powershell -NoLogo`（Windows PowerShell）。[src] `v2.67.0/internal/cmd/util_windows.go`
   - v2.69.4 以降: `pwsh` を優先し、無ければ Windows では `powershell` へ（`-NoLogo -File`）。unix では `pwsh` が無ければ interpreter 無し。[docs・src]
-  - chezmoi を更新すると、`pwsh` が入っている Windows 機で `.ps1` の実行系が 5.1 から 7 へ**黙って変わる**。BOM・文字コードの前提（このリポジトリは 5.1 向けに BOM を付ける）は、`[interpreters.ps1]` で固定して守る。[推測: 更新後の実機の挙動は未検証。Windows は未確認]
+  - chezmoi の版によって `pwsh` が入っている Windows 機で `.ps1` の実行系が 5.1 から 7 へ**黙って変わる**。BOM・文字コードの前提（このリポジトリは 5.1 向けに BOM を付ける）は、`[interpreters.ps1]` で固定して守る。[推測: 更新後の実機の挙動は未検証。Windows は未確認]

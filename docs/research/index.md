@@ -17,6 +17,7 @@
 
 | 文書 | 日付 | 要点 |
 | --- | --- | --- |
+| [GitHub Merge Queue 制約と並列 PR 向け `strict: false`（Loose）方針](agents/merge-queue-and-strict-policy-2026-11.md) | 2026-11-30 | 個人リポジトリの Merge Queue 制約と無料 Org 移管副作用を比較し、`strict: false` 採用を判断 |
 | [CODEOWNERS 0 承認ゲートと AI PR パイプライン実測](agents/codeowners-ai-pr-pipeline-2026-11.md) | 2026-11-28 | GitHub Ruleset・Gitea v28.4.0 実機検証と先行事例・攻撃対策整理 |
 | [Tailscale 越しの GitHub App Manifest 初回登録手順](agents/github-app-manifest-tailscale-setup-2026-11.md) | 2026-11-27 | `tailscale serve` 経由でモバイルから秘密鍵を直保存した手順と実測 |
 | [pstack 由来の汎用スキル 5 本の初回発火測定](agents/pstack-skill-trigger-2026-11.md) | 2026-11-26 | 候補 5 本で正例 15/15・誤発火 0/6・競合例 3/3 を測定 |

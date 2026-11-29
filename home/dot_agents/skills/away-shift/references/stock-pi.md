@@ -57,7 +57,7 @@
 
 破壊的な形は、確認ではなく**拒否**される（2026-11-10 に `cc-safety-net explain` で確認）: `git reset --hard`・`git checkout -- <path>`・`git restore`・
 `git stash drop`・`git branch -D`・`git clean -f`、`find -delete`、作業ツリーの外・ホーム・`.git` を対象にする `rm -rf`。
-どれも、この skill の「制約」でも禁じている。
+どちらも、この skill の本文（[SKILL.md](../SKILL.md) と [unattended.md](unattended.md)）でも禁じている。
 
 ## 確認が出ない（通る）もの
 

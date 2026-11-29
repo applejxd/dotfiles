@@ -7,7 +7,11 @@
       "unlessOption": ["--output"],
       "subcommands": { "log": "read", "status": "read", "diff": "read", "show": "read" }
     },
-    "python3": { "unlessOption": ["-c", "-m"], "effects": ["read"] }
+    "python3": { "unlessOption": ["-c", "-m"], "effects": ["read"] },
+    "python": { "unlessOption": ["-c", "-m"], "effects": ["read"] },
+    "python.exe": { "unlessOption": ["-c", "-m"], "effects": ["read"] },
+    "py": { "unlessOption": ["-c", "-m"], "effects": ["read"] },
+    "py.exe": { "unlessOption": ["-c", "-m"], "effects": ["read"] }
   },
   "permission": {
     "*": "ask",
@@ -416,7 +420,14 @@
     "goal_complete": "allow",
     "goal_blocked": "allow",
     "goal_wait": "allow",
-    "external_directory": { "*": "ask", "/tmp/*": "allow", "*/../*": "ask", "*/..": "ask" },
+    "external_directory": {
+      "*": "ask",
+      "/tmp/*": "allow",
+      "~/AppData/Local/Temp/*": "allow",
+      "*/../*": "ask",
+      "*/..": "ask",
+      "~/AppData/Local/Temp": "ask"
+    },
     "external_directory_read": {
       "~/.pi/agent/npm/*": "allow",
       "~/.pi/agent/install/*": "allow",
@@ -525,8 +536,11 @@
       "/mnt/c/Users/applejxd/AppData/Local/Temp/orca-paste-*": "allow",
       "~/.orca/agent-session-attachments/*": "allow",
       "~/.t3/userdata/attachments/*": "allow",
+      "~/AppData/Local/mise/installs/*": "allow",
       "*/../*": "ask",
       "*/..": "ask",
+      "~/AppData/Local/Temp": "ask",
+      "~/AppData/Local/mise/installs": "ask",
       "~/.pi/agent": { "action": "deny", "reason": "丸ごとは読まない。許可済みの子パスだけを読む" },
       "~/.pi/agent/pi-permissions.jsonc": { "action": "deny", "reason": "権限の設定そのもの。元データはリポジトリの pi-permission-policy.json" },
       "~/.pi/agent/extensions/*/logs": "ask",

@@ -88,11 +88,12 @@ curl -fsS -X POST "${GITEA_URL}/api/v1/repos/${OWNER}/${REPO}/branch_protections
     "required_approvals": 0,
     "block_on_codeowner_reviews": true,
     "dismiss_stale_approvals": true,
-    "block_on_outdated_branch": true,
+    "block_on_outdated_branch": false,
     "block_admin_merge_override": true
   }'
 ```
 
+- 既定は `block_on_outdated_branch: false`（Loose: 並列 PR を手動更新なしで即マージ）。厳格運用したい場合は `true`（`tachy init --strict`）にする。
 - **注意**: `block_on_official_review_requests` は Approve なしのコメントやリクエスト解除で抜けるため使わず、必ず `block_on_codeowner_reviews`（v28.0.0+）を使う。
 - `Protected file patterns` は `ai/**` に貼ると v28.4.0 ではマージ後の自動ブランチ削除までブロックされるため、workflow 保護には `pre-receive` hook を使う。
 

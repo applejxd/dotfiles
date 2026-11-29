@@ -7,7 +7,7 @@ description: "chezmoi 本体の使い方と落とし穴。source state の編集
 
 chezmoi 本体の知識と落とし穴。**このリポジトリ固有の規約は [dotfiles-conventions](../dotfiles-conventions/SKILL.md)**（番号体系・コメントの書き分け・検証コマンド・docs）。ここは重複させず、chezmoi 一般のことだけを持つ。
 
-確認した版: このリポジトリが使う **v2.67.0**（実測はこの版）。公式の最新は v2.74.1（2026-11-10）。差分は [sources.md](references/sources.md)。
+確認した版: 調査時の基準は **v2.67.0**（実測の基準）〜 **v2.74.1**（公式リリース確認時。環境は `mise` で `chezmoi = "latest"`、現行実機は v2.73.0+）。版ごとの差分は [sources.md](references/sources.md)。
 
 ## 最初に守ること
 
@@ -27,7 +27,7 @@ chezmoi 本体の知識と落とし穴。**このリポジトリ固有の規約�
 | テンプレートの変数・関数・ディレクティブ・検査 | [templates.md](references/templates.md) |
 | コマンドの使い分け・`--dry-run` と `diff` の限界・Windows | [commands.md](references/commands.md) |
 | 事故の型・症状から原因を引く | [pitfalls.md](references/pitfalls.md) |
-| 出典 URL・取得日・版ごとの差分・調査で訂正した点・未確認 | [sources.md](references/sources.md) |
+| 版・版ごとの差分・未確認 | [sources.md](references/sources.md) |
 
 ## 作業の型
 

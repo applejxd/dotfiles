@@ -130,7 +130,7 @@ marimo は各セルの内容をJSONとしてHTMLへ埋め込む。非ASCII文字
 デコードしてから照合する。`scripts/grep-exported-html.py` を使う。
 
 ```shell
-python3 scripts/grep-exported-html.py site/*.html -- 検索文字列
+python3 ~/.agents/skills/ipynb-to-marimo-pages/scripts/grep-exported-html.py site/*.html -- 検索文字列
 ```
 
 ## 5. `--sandbox` は依存を解決できずに失敗する
