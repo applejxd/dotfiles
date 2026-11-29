@@ -52,6 +52,7 @@ dirs = [
   "~/.gnupg",
   "~/.config/gh",
   "~/.config/dotfiles-ai",
+  "~/.config/ai-pr",
   "~/.config/gcloud",
   "~/.docker",
   "~/.kube",

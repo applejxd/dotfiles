@@ -1,0 +1,16 @@
+# Gitea 用 CODEOWNERS（最優先パス ルート CODEOWNERS に配置する）
+# Gitea v28.4.0 の文法は Go 正規表現（ドットは \. とエスケープ）。
+# 末尾に `.*` を書かないこと（通常パスを 0 Approve で自動マージするため）。
+# @OWNER を人間オーナーの Gitea ユーザー名へ置換する。
+
+# 1. CODEOWNERS 自身と全候補パス（優先順逆転による乗っ取り防止）
+(docs/|\.gitea/)?CODEOWNERS @OWNER
+\.(gitea|github)/(workflows|actions)/.* @OWNER
+
+# 2. 公開リポ・外部 PR があるリポでは AI 指示ファイルも保護推奨
+AGENTS\.md @OWNER
+CLAUDE\.md @OWNER
+
+# 3. リポジトリ固有の保護パス（Go 正規表現でここへ追加）
+# infra/.* @OWNER
+# scripts/policy/.* @OWNER
