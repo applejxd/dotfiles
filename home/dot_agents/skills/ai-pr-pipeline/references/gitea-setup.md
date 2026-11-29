@@ -23,6 +23,8 @@
    ```
 
    - `token` を直書きする代わりに `token_file`（mode 600）に置く方式を推奨。
+   - サブパス配置の Gitea（例: `https://host/gitea`）は現在未対応（ホスト直下配置を前提）。
+   - **既知の制約**: 人間が `develop` へ workflow 変更を push したあと、Bot が `develop` を `ai/*` 枝へマージして再 push すると、`oldrev..newrev` 差分に workflow が含まれ hook に拒否される場合がある（その場合は新しい `ai/*` 枝を切り直すか人間が push する）。
    - 複数 Gitea ホストがある場合は `"hosts": { "gitea.example.internal": { ... } }` 形式でホスト別に定義できる。
 4. **サーバ側 `pre-receive` hook テンプレートを準備**:
    - `assets/pre-receive-block-workflows.sh` を Gitea サーバ側へ用意する。

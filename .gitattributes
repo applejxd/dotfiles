@@ -2,4 +2,6 @@
 *.yml text eol=lf
 *.sh text eol=lf
 *.sh.tmpl text eol=lf
+home/dot_local/bin/executable_* text eol=lf
+home/dot_local/bin/*.cmd text eol=crlf
 scripts/windows/wsl-sandbox/guest/* text eol=lf

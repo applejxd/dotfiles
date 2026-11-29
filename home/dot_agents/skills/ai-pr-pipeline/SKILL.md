@@ -13,7 +13,7 @@ GitHub と Gitea（v28.0.0 以上、推奨 v28.4.0+）のリポジトリへ、**
 
 | パス | いつ読む・使うか |
 | --- | --- |
-| `scripts/ai_pr_cli.py` | GitHub / Gitea 両対応の汎用 PR 提出 CLI（`detect` / `check-auth` / `start` / `submit` / `cleanup`）。標準ライブラリのみ（Python 3.11+） |
+| `scripts/ai_pr_cli.py` | GitHub / Gitea 両対応の汎用 CLI（`tachy` の本体：`detect` / `doctor` / `init` / `start` / `submit` (`finish`) / `cleanup`）。標準ライブラリのみ（Python 3.11+） |
 | `references/github-setup.md` | GitHub 向けセットアップ（1 度きり App 準備・Ruleset JSON・`.github/CODEOWNERS`・`codeowners/errors` CI チェック・疎通確認） |
 | `references/gitea-setup.md` | Gitea v28.4.0+ 向けセットアップ（1 度きり Bot 作成・`pre-receive` hook・Branch Protection API・ルート `CODEOWNERS`・Scoped Workflows・疎通確認） |
 | `assets/pre-receive-block-workflows.sh` | Gitea サーバ側 `hooks/pre-receive.d/block-workflows` のテンプレート |
@@ -33,45 +33,43 @@ GitHub と Gitea（v28.0.0 以上、推奨 v28.4.0+）のリポジトリへ、**
 
 ## 進め方（セットアップ手順）
 
-1. **対象リポジトリの自動判別**:
+クロスプラットフォーム入口コマンド **`tachy`**（Unix: `~/.local/bin/tachy`、Windows: `~/.local/bin/tachy.cmd`）が全 OS で使える。
+
+1. **対象リポジトリの判別と現状診断**:
 
    ```bash
-   python3 ~/.agents/skills/ai-pr-pipeline/scripts/ai_pr_cli.py detect
+   tachy detect
+   tachy doctor
    ```
 
-   `platform`（`github` / `gitea`）、`owner/repo`、既定ベースブランチ（`develop` があれば `develop`、無ければリモート HEAD）を確認する。
+   `platform`（`github` / `gitea`）、`owner/repo`、既定ベースブランチ、認証・リポ設定・CODEOWNERS・保護ルールの有無を確認する。
 2. **1 度きり共通設定の確認**:
-   - GitHub なら `references/github-setup.md`、Gitea なら `references/gitea-setup.md` を読み、専用 App / Bot の認証設定（`~/.config/ai-pr/profiles.json` または環境変数）が済んでいるか `check-auth` で確かめる。
-
-   ```bash
-   python3 ~/.agents/skills/ai-pr-pipeline/scripts/ai_pr_cli.py check-auth
-   ```
-
-3. **リポジトリ別設定の適用（すべてリポ固有コードなし）**:
-   - 保護したいパス（権限・認証・デプロイ・設定・公開リポなら `AGENTS.md` 等）を利用者に確認する。
-   - プラットフォームに応じた `assets/codeowners.*.example` から `CODEOWNERS` を作成（**最優先パスに置き、全候補パス自身を保護、末尾 `*` は書かない**）。
-   - リポジトリ設定（Squash 許可・自動ブランチ削除・Auto-Merge）と Ruleset / Branch Protection を、利用者側の手順（`gh api` / `curl` / Web UI）で適用する。AI から Ruleset / Branch Protection の変更コマンドを勝手に実行しない（権限ポリシーに従う）。
-   - CI ワークフローに必須テスト（＋GitHub なら `codeowners/errors` チェック）を配置する（workflow ファイルは人間が push）。
+   - GitHub なら `references/github-setup.md`、Gitea なら `references/gitea-setup.md` を読み、専用 App / Bot の認証設定（`~/.config/ai-pr/profiles.json`）を整える。
+3. **リポジトリ別設定の適用（`tachy init` の 3 モード）**:
+   - **確認のみ**: `tachy init --dry-run`（何も書かず、生成予定の `CODEOWNERS` とリモート設定 payload を表示）
+   - **安全なローカル初期化（既定・AI 可）**: `tachy init [--owner <user>] [--protect <path>...]`（最優先パスへ `CODEOWNERS` を安全生成・既存は保護し、人間が実行する手順を出力）
+   - **リモート設定まで一括適用（人間端末 TTY 専用・AI は deny）**: `tachy init --apply`（人間の対話確認後にリポ基本設定と Ruleset / Branch Protection を API で適用。Gitea は `GITEA_OWNER_TOKEN` を実行時だけ渡す）
+   - CI ワークフロー（＋GitHub の `codeowners/errors` チェック）と Gitea サーバ側 `pre-receive` hook は人間が配置・push する。
 4. **疎通スモーク（導入直後に 1 回だけ必須）**:
    - 通常パス PR（0 Approve で Auto-Merge）、保護パス編集 PR（ブロック → 人間 Approve で Auto-Merge）、保護パス削除 PR（ブロック）、workflow push 拒否の 4 点を確かめる。
    - **注意**: GitHub の `required_approving_review_count: 0` では GraphQL の `reviewDecision` が `null` になるが、実マージ判定（Ruleset）は確実にブロックする。`reviewDecision` でゲート判定しないこと。
 
-## 日常の PR 運用（全リポジトリ共通 CLI）
+## 日常の PR 運用（全リポジトリ共通 `tachy`）
 
-セットアップ済みの任意のリポジトリで以下を使う（Windows は `python3` を `uv run --no-project python` または `py -3` に読み替える）：
+セットアップ済みの任意のリポジトリで、`git flow` と同じ感覚で以下を使う：
 
 ```bash
 # 1. 専用 worktree と ai/<slug> ブランチを作成
-python3 ~/.agents/skills/ai-pr-pipeline/scripts/ai_pr_cli.py start <slug>
+tachy start <slug>
 
 # 2. 実装・テスト・独立レビュー・ローカルコミット後、提出前のドライラン確認
-python3 ~/.agents/skills/ai-pr-pipeline/scripts/ai_pr_cli.py submit --cwd .tmp/worktrees/<slug> --title "feat: ..." --summary "..." --dry-run
+tachy finish --cwd .tmp/worktrees/<slug> --title "feat: ..." --summary "..." --dry-run
 
-# 3. 秘密スキャン + 非強制 push + PR 作成 + Squash Auto-Merge 予約
-python3 ~/.agents/skills/ai-pr-pipeline/scripts/ai_pr_cli.py submit --cwd .tmp/worktrees/<slug> --title "feat: ..." --summary "..."
+# 3. 秘密スキャン + 非強制 push + PR 作成 + Squash Auto-Merge 予約（submit / finish 同義）
+tachy finish --cwd .tmp/worktrees/<slug> --title "feat: ..." --summary "..."
 
 # 4. マージ後の安全な片付け（PR 終端状態と先端 SHA を照合し、ベースブランチを ff-only 同期）
-python3 ~/.agents/skills/ai-pr-pipeline/scripts/ai_pr_cli.py cleanup --verify
+tachy cleanup --verify
 ```
 
 - 既定プロファイルは `~/.config/ai-pr/profiles.json`（GitHub は既存の `~/.config/dotfiles-ai/app.json` にもフォールバック可能）。

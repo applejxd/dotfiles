@@ -1,0 +1,12 @@
+#!/bin/sh
+# GitHub / Gitea 両対応の ai/* PR パイプライン CLI (tachy) の Unix 入口。
+# 本体は ~/.agents/skills/ai-pr-pipeline/scripts/ai_pr_cli.py（単一ソース）。
+set -eu
+
+script="${HOME}/.agents/skills/ai-pr-pipeline/scripts/ai_pr_cli.py"
+if [ ! -f "$script" ]; then
+  echo "tachy: ${script} が見つかりません（chezmoi apply で配備されます）" >&2
+  exit 1
+fi
+
+exec python3 "$script" "$@"

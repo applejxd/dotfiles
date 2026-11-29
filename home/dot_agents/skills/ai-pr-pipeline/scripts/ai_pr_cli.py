@@ -162,6 +162,9 @@ def parse_remote_url(url: str, *, platform_hint: str | None = None) -> tuple[str
         raise AiPrCliError(f"owner/repo を origin URL から取得できません: {sanitize_remote_url(url)!r}")
     owner, repo = parts[-2], parts[-1]
 
+    if host.lower() == "ssh.github.com":
+        host = "github.com"
+
     if platform_hint:
         platform = platform_hint.lower()
     elif host.lower() == "github.com" or host.lower().endswith(".github.com"):
@@ -692,6 +695,443 @@ def cmd_check_auth(args: argparse.Namespace) -> int:
     return 0
 
 
+def _render_codeowners_content(
+    platform: str,
+    owner: str,
+    *,
+    protect_paths: Sequence[str] = (),
+    include_agent_docs: bool = True,
+) -> tuple[str, str]:
+    """(配置相対パス, CODEOWNERS 本文) を返す。"""
+    clean_owner = owner.lstrip("@").strip()
+    if not SAFE_USER_RE.match(clean_owner):
+        raise AiPrCliError(f"--owner の形式が不正です（英数字と ._- のみ許可）: {owner!r}")
+
+    if platform == "github":
+        lines = [
+            "# GitHub 用 CODEOWNERS（最優先パス .github/CODEOWNERS に配置。末尾に * は書かない）",
+            f"/.github/CODEOWNERS @{clean_owner}",
+            f"/CODEOWNERS @{clean_owner}",
+            f"/docs/CODEOWNERS @{clean_owner}",
+            f"/.github/workflows/ @{clean_owner}",
+            f"/.github/actions/ @{clean_owner}",
+        ]
+        if include_agent_docs:
+            lines.extend([f"/AGENTS.md @{clean_owner}", f"/CLAUDE.md @{clean_owner}"])
+        for p in protect_paths:
+            norm = p.strip().lstrip("/")
+            if norm:
+                lines.append(f"/{norm} @{clean_owner}")
+        return ".github/CODEOWNERS", "\n".join(lines) + "\n"
+
+    # Gitea (Go regexp, ルート最優先)
+    lines = [
+        "# Gitea 用 CODEOWNERS（最優先パス ルート CODEOWNERS・Go 正規表現。末尾に .* は書かない）",
+        f"(docs/|\\.gitea/)?CODEOWNERS @{clean_owner}",
+        f"\\.(gitea|github)/(workflows|actions)/.* @{clean_owner}",
+    ]
+    if include_agent_docs:
+        lines.extend([f"AGENTS\\.md @{clean_owner}", f"CLAUDE\\.md @{clean_owner}"])
+    for p in protect_paths:
+        norm = p.strip().lstrip("/")
+        if norm:
+            lines.append(f"{norm} @{clean_owner}")
+    return "CODEOWNERS", "\n".join(lines) + "\n"
+
+
+def _github_ruleset_payload(base_branch: str, required_check: str, *, include_admin_bypass: bool = True) -> dict[str, object]:
+    bypass = (
+        [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "pull_request"}]
+        if include_admin_bypass
+        else []
+    )
+    return {
+        "name": f"protect-{base_branch}-ai-pr",
+        "target": "branch",
+        "enforcement": "active",
+        "conditions": {"ref_name": {"include": [f"refs/heads/{base_branch}"], "exclude": []}},
+        "bypass_actors": bypass,
+        "rules": [
+            {"type": "deletion"},
+            {"type": "non_fast_forward"},
+            {
+                "type": "pull_request",
+                "parameters": {
+                    "required_approving_review_count": 0,
+                    "dismiss_stale_reviews_on_push": True,
+                    "require_code_owner_review": True,
+                    "require_last_push_approval": False,
+                    "required_review_thread_resolution": False,
+                    "allowed_merge_methods": ["squash"],
+                },
+            },
+            {
+                "type": "required_status_checks",
+                "parameters": {
+                    "strict_required_status_checks_policy": True,
+                    "do_not_enforce_on_create": False,
+                    "required_status_checks": [{"context": required_check, "integration_id": 15368}],
+                },
+            },
+        ],
+    }
+
+
+def _gitea_branch_protection_payload(base_branch: str, required_check: str) -> dict[str, object]:
+    return {
+        "branch_name": base_branch,
+        "rule_name": base_branch,
+        "enable_push": False,
+        "enable_push_whitelist": False,
+        "enable_status_check": True,
+        "status_check_contexts": [required_check],
+        "required_approvals": 0,
+        "block_on_codeowner_reviews": True,
+        "dismiss_stale_approvals": True,
+        "block_on_outdated_branch": True,
+        "block_admin_merge_override": True,
+    }
+
+
+def _require_human_tty(target: RepoTarget, summary_lines: Sequence[str]) -> None:
+    """`tachy init --apply` は人間の対話端末（TTY）からの明示確認を必須とする（AI 自動実行を遮断）。"""
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise AiPrCliError(
+            "--apply は人間の対話端末（TTY）からのみ実行できます（エージェントや非対話シェルからは実行禁止）。"
+        )
+    print(
+        f"\n[tachy init --apply] リモート設定を変更します: {target.platform} / {target.full_name} ({target.api_base})",
+        flush=True,
+    )
+    for ln in summary_lines:
+        print(f"  - {ln}", flush=True)
+    try:
+        answer = input(f"続行するには '{target.full_name}' を入力してください: ").strip()
+    except EOFError:
+        answer = ""
+    if answer != target.full_name:
+        raise AiPrCliError("確認入力が一致しないためキャンセルされました。")
+
+
+def _apply_github_remote(target: RepoTarget, required_check: str) -> dict[str, object]:
+    gh = shutil.which("gh")
+    if not gh:
+        raise AiPrCliError("gh CLI が PATH に見つかりません（GitHub の --apply には人間ログイン済みの gh が必要）。")
+    ruleset_payload = _github_ruleset_payload(target.base_branch, required_check)
+
+    # 1. リポジトリ基本設定（Squash / Auto-Merge / 自動ブランチ削除）
+    repo_patch = {
+        "allow_squash_merge": True,
+        "allow_auto_merge": True,
+        "delete_branch_on_merge": True,
+    }
+    p_repo = subprocess.run(
+        [gh, "api", "-X", "PATCH", f"repos/{target.full_name}", "--input", "-"],
+        input=json.dumps(repo_patch),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if p_repo.returncode != 0:
+        raise AiPrCliError(f"gh api PATCH repos/{target.full_name} に失敗しました:\n{p_repo.stderr.strip()[:400]}")
+
+    # 2. 既存同名 Ruleset があれば更新、無ければ作成
+    p_list = subprocess.run(
+        [gh, "api", f"repos/{target.full_name}/rulesets"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    existing_id = None
+    if p_list.returncode == 0 and p_list.stdout.strip():
+        try:
+            for rs in json.loads(p_list.stdout):
+                if isinstance(rs, dict) and rs.get("name") == ruleset_payload["name"]:
+                    existing_id = rs.get("id")
+                    break
+        except json.JSONDecodeError:
+            pass
+
+    method = "PUT" if existing_id else "POST"
+    endpoint = f"repos/{target.full_name}/rulesets/{existing_id}" if existing_id else f"repos/{target.full_name}/rulesets"
+    p_rs = subprocess.run(
+        [gh, "api", "-X", method, endpoint, "--input", "-"],
+        input=json.dumps(ruleset_payload),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if p_rs.returncode != 0:
+        raise AiPrCliError(f"Ruleset の{method}に失敗しました:\n{p_rs.stderr.strip()[:400]}")
+    rs_data = json.loads(p_rs.stdout) if p_rs.stdout.strip() else {}
+    return {
+        "repo_settings": "updated",
+        "ruleset_action": "updated" if existing_id else "created",
+        "ruleset_id": rs_data.get("id"),
+        "ruleset_name": ruleset_payload["name"],
+    }
+
+
+def _apply_gitea_remote(target: RepoTarget, required_check: str, bot_user: str) -> dict[str, object]:
+    owner_token = os.environ.get("GITEA_OWNER_TOKEN", "").strip()
+    if not owner_token:
+        raise AiPrCliError(
+            "Gitea の --apply にはリポジトリ所有者のトークンが必要です。実行時だけ GITEA_OWNER_TOKEN 環境変数を渡してください。"
+        )
+    auth = f"token {owner_token}"
+    # 1. Squash のみ許可 + 自動ブランチ削除
+    _http_json(
+        "PATCH",
+        f"{target.api_base}/repos/{target.full_name}",
+        auth_header=auth,
+        body={
+            "allow_merge_commits": False,
+            "allow_rebase": False,
+            "allow_rebase_explicit": False,
+            "allow_fast_forward_only_merge": False,
+            "allow_squash_merge": True,
+            "default_merge_style": "squash",
+            "default_delete_branch_after_merge": True,
+        },
+    )
+    # 2. Bot を Write Collaborator に追加
+    _http_json(
+        "PUT",
+        f"{target.api_base}/repos/{target.full_name}/collaborators/{urllib.parse.quote(bot_user, safe='')}",
+        auth_header=auth,
+        body={"permission": "write"},
+    )
+    # 3. Branch Protection 作成または更新
+    bp_payload = _gitea_branch_protection_payload(target.base_branch, required_check)
+    existing = _http_json("GET", f"{target.api_base}/repos/{target.full_name}/branch_protections", auth_header=auth)
+    has_rule = isinstance(existing, list) and any(
+        isinstance(item, dict) and item.get("rule_name") == target.base_branch for item in existing
+    )
+    if has_rule:
+        _http_json(
+            "PATCH",
+            f"{target.api_base}/repos/{target.full_name}/branch_protections/{urllib.parse.quote(target.base_branch, safe='')}",
+            auth_header=auth,
+            body=bp_payload,
+        )
+        bp_action = "updated"
+    else:
+        _http_json(
+            "POST",
+            f"{target.api_base}/repos/{target.full_name}/branch_protections",
+            auth_header=auth,
+            body=bp_payload,
+        )
+        bp_action = "created"
+    return {
+        "repo_settings": "updated",
+        "bot_collaborator": bot_user,
+        "branch_protection_action": bp_action,
+        "branch_protection_rule": target.base_branch,
+    }
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    cwd = Path(args.cwd).resolve() if args.cwd else Path.cwd()
+    target = detect_repo_target(cwd, platform_hint=args.platform, base_branch=args.base)
+    profiles = load_profiles(Path(args.profiles) if args.profiles else None)
+    bot_user = "ai-bot"
+    try:
+        profile = resolve_platform_profile(target, profiles)
+        target = apply_profile_base_url(target, profile)
+        if profile.get("bot_user"):
+            bot_user = str(profile["bot_user"]).strip()
+    except AiPrCliError:
+        pass
+
+    owner = args.owner or target.owner
+    required_check = args.check.strip()
+    co_rel, co_content = _render_codeowners_content(
+        target.platform,
+        owner,
+        protect_paths=args.protect or [],
+        include_agent_docs=not args.no_agent_docs,
+    )
+    co_path = cwd / co_rel
+    co_exists = co_path.exists()
+
+    if args.dry_run and args.apply:
+        raise AiPrCliError("--dry-run と --apply は同時に指定できません。")
+
+    # --apply 時はローカルファイルへ書く前に人間の対話確認を行う（拒否時にゴミを残さない）
+    remote_result: dict[str, object] = {"mode": "dry-run" if args.dry_run else ("apply" if args.apply else "local-only")}
+    if target.platform == "github":
+        payload = _github_ruleset_payload(target.base_branch, required_check)
+        remote_result["ruleset_payload"] = payload
+        remote_result["manual_steps"] = [
+            "1. GitHub App のインストール設定に対象リポジトリを追加する（Web UI）",
+            f"2. {co_rel} と CI ワークフロー（codeowners/errors 0件チェック含む）を人間がコミット・push する",
+            "3. まだ Ruleset 未適用なら、人間端末から `tachy init --apply`（または出力 payload を gh api へ投入）を実行する",
+        ]
+        if args.apply:
+            _require_human_tty(
+                target,
+                [
+                    "リポジトリ設定: allow_squash_merge=true, allow_auto_merge=true, delete_branch_on_merge=true",
+                    f"Ruleset '{payload['name']}' を {target.base_branch} へ作成/更新"
+                    f"（0承認 + CODEOWNERS + 必須チェック '{required_check}'）",
+                ],
+            )
+            remote_result["applied"] = _apply_github_remote(target, required_check)
+    else:
+        payload = _gitea_branch_protection_payload(target.base_branch, required_check)
+        remote_result["branch_protection_payload"] = payload
+        remote_result["manual_steps"] = [
+            "1. サーバ側へ pre-receive hook を配置: "
+            "~/.agents/skills/ai-pr-pipeline/assets/pre-receive-block-workflows.sh "
+            "-> <repo>.git/hooks/pre-receive.d/block-workflows (chmod 755)",
+            f"2. {co_rel} と CI ワークフロー（または中央 Scoped Workflows）を人間がコミット・push する",
+            "3. まだ Branch Protection 未適用なら、人間端末から `GITEA_OWNER_TOKEN=... tachy init --apply` を実行する",
+        ]
+        if args.apply:
+            _require_human_tty(
+                target,
+                [
+                    "リポジトリ設定: Squash のみ許可 + default_delete_branch_after_merge=true",
+                    f"Write Collaborator 追加: {bot_user}",
+                    f"Branch Protection '{target.base_branch}' を作成/更新"
+                    f"（0承認 + block_on_codeowner_reviews + 必須チェック '{required_check}'）",
+                ],
+            )
+            remote_result["applied"] = _apply_gitea_remote(target, required_check, bot_user)
+
+    # CODEOWNERS の生成（--apply が承認された後、または既定のローカル初期化時のみ書き込む）
+    if args.dry_run:
+        co_status = "would_skip_existing" if (co_exists and not args.force) else "would_write"
+    elif co_exists and not args.force:
+        co_status = "skipped_existing"
+    else:
+        co_path.parent.mkdir(parents=True, exist_ok=True)
+        co_path.write_text(co_content, encoding="utf-8", newline="\n")
+        co_status = "written"
+
+    out = {
+        "platform": target.platform,
+        "repo": target.full_name,
+        "base_branch": target.base_branch,
+        "codeowners_path": co_rel,
+        "codeowners_status": co_status,
+        "codeowners_preview": co_content if args.dry_run else None,
+        "remote": remote_result,
+    }
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    """対象リポジトリの認証・設定・CODEOWNERS・保護ルールの状態を読み取り専用で一括診断する。"""
+    cwd = Path(args.cwd).resolve() if args.cwd else Path.cwd()
+    target = detect_repo_target(cwd, platform_hint=args.platform, base_branch=args.base)
+    profiles = load_profiles(Path(args.profiles) if args.profiles else None)
+    checks: list[dict[str, object]] = []
+
+    # 1. ローカル CODEOWNERS の配置確認
+    expected_co = ".github/CODEOWNERS" if target.platform == "github" else "CODEOWNERS"
+    checks.append(
+        {
+            "name": "local-codeowners",
+            "ok": (cwd / expected_co).is_file(),
+            "detail": f"{expected_co} {'あり' if (cwd / expected_co).is_file() else '未配置'}",
+        }
+    )
+
+    # 2. プロファイル認証 + リモート読み取り診断
+    try:
+        profile = resolve_platform_profile(target, profiles)
+        target = apply_profile_base_url(target, profile)
+        git_user, _token, auth_header = mint_auth(target, profile)
+        checks.append({"name": "auth", "ok": True, "detail": f"{target.platform} ({git_user})"})
+    except AiPrCliError as exc:
+        checks.append({"name": "auth", "ok": False, "detail": str(exc)})
+        summary = {"ok": False, "platform": target.platform, "repo": target.full_name, "checks": checks}
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        return 1
+
+    accept = "application/vnd.github+json" if target.platform == "github" else "application/json"
+    repo_info = _http_json("GET", f"{target.api_base}/repos/{target.full_name}", auth_header=auth_header, accept=accept)
+    if isinstance(repo_info, dict):
+        squash_ok = bool(repo_info.get("allow_squash_merge"))
+        checks.append({"name": "allow-squash-merge", "ok": squash_ok, "detail": str(squash_ok)})
+        if target.platform == "github":
+            am_ok = bool(repo_info.get("allow_auto_merge"))
+            del_ok = bool(repo_info.get("delete_branch_on_merge"))
+            checks.append({"name": "allow-auto-merge", "ok": am_ok, "detail": str(am_ok)})
+            checks.append({"name": "delete-branch-on-merge", "ok": del_ok, "detail": str(del_ok)})
+            try:
+                co_err = _http_json(
+                    "GET",
+                    f"{target.api_base}/repos/{target.full_name}/codeowners/errors?ref={urllib.parse.quote(target.base_branch, safe='')}",
+                    auth_header=auth_header,
+                    accept=accept,
+                )
+                errs = co_err.get("errors", []) if isinstance(co_err, dict) else []
+                checks.append({"name": "codeowners-errors", "ok": len(errs) == 0, "detail": f"{len(errs)} errors"})
+            except AiPrCliError as exc:
+                checks.append({"name": "codeowners-errors", "ok": False, "detail": str(exc)})
+            try:
+                rulesets = _http_json(
+                    "GET",
+                    f"{target.api_base}/repos/{target.full_name}/rulesets",
+                    auth_header=auth_header,
+                    accept=accept,
+                )
+                active_rs = (
+                    [r.get("name") for r in rulesets if isinstance(r, dict) and r.get("enforcement") == "active"]
+                    if isinstance(rulesets, list)
+                    else []
+                )
+                rs_detail = ", ".join(str(x) for x in active_rs) or "none"
+                checks.append({"name": "active-rulesets", "ok": len(active_rs) > 0, "detail": rs_detail})
+            except AiPrCliError as exc:
+                checks.append({"name": "active-rulesets", "ok": False, "detail": str(exc)})
+        else:
+            del_ok = bool(repo_info.get("default_delete_branch_after_merge"))
+            checks.append({"name": "delete-branch-after-merge", "ok": del_ok, "detail": str(del_ok)})
+            try:
+                bps = _http_json(
+                    "GET",
+                    f"{target.api_base}/repos/{target.full_name}/branch_protections",
+                    auth_header=auth_header,
+                )
+                matched = (
+                    [b for b in bps if isinstance(b, dict) and b.get("rule_name") == target.base_branch]
+                    if isinstance(bps, list)
+                    else []
+                )
+                co_req = bool(matched and matched[0].get("block_on_codeowner_reviews"))
+                bp_detail = f"rule={target.base_branch}, codeowner_reviews={co_req}"
+                checks.append({"name": "branch-protection", "ok": bool(matched), "detail": bp_detail})
+            except AiPrCliError as exc:
+                checks.append({"name": "branch-protection", "ok": False, "detail": str(exc)})
+
+    all_ok = all(bool(c.get("ok")) for c in checks)
+    print(
+        json.dumps(
+            {
+                "ok": all_ok,
+                "platform": target.platform,
+                "repo": target.full_name,
+                "base_branch": target.base_branch,
+                "checks": checks,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    return 0 if all_ok else 1
+
+
 def cmd_start(args: argparse.Namespace) -> int:
     cwd = Path(args.cwd).resolve() if args.cwd else Path.cwd()
     target = detect_repo_target(cwd, platform_hint=args.platform, base_branch=args.base)
@@ -905,30 +1345,57 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="GitHub / Gitea 両対応の汎用 ai/* PR パイプライン CLI")
+    # --app などの短縮表記で権限ポリシーの --apply deny をすり抜けないよう全パーサで allow_abbrev=False を強制する
+    p = argparse.ArgumentParser(
+        prog="tachy",
+        description="GitHub / Gitea 両対応の汎用 ai/* PR パイプライン CLI (tachy)",
+        allow_abbrev=False,
+    )
     p.add_argument("--profiles", default=None, help=f"プロファイル JSON パス（既定: {DEFAULT_PROFILE_PATH}）")
     p.add_argument("--platform", choices=["github", "gitea"], default=None, help="プラットフォームを明示指定")
     p.add_argument("--base", default=None, help="PR ベースブランチを明示指定（既定: develop があれば develop、無ければ origin/HEAD）")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    p_det = sub.add_parser("detect", help="対象リポジトリの platform / owner / repo / base を判別する")
+    p_det = sub.add_parser("detect", help="対象リポジトリの platform / owner / repo / base を判別する", allow_abbrev=False)
     p_det.add_argument("--cwd", default=None)
 
-    p_chk = sub.add_parser("check-auth", help="プロファイル認証と対象リポジトリへの疎通を確認する")
+    p_chk = sub.add_parser("check-auth", help="プロファイル認証と対象リポジトリへの疎通を確認する", allow_abbrev=False)
     p_chk.add_argument("--cwd", default=None)
 
-    p_st = sub.add_parser("start", help="ai/<slug> 枝と .tmp/worktrees/<slug> を作成する")
+    p_doc = sub.add_parser("doctor", help="認証・リポ設定・CODEOWNERS・保護ルールを読み取り専用で一括診断する", allow_abbrev=False)
+    p_doc.add_argument("--cwd", default=None)
+
+    p_init = sub.add_parser(
+        "init",
+        help="CODEOWNERS 生成とセットアップ手順出力（--apply は人間端末専用でリモート設定まで適用）",
+        allow_abbrev=False,
+    )
+    p_init.add_argument("--owner", default=None, help="CODEOWNERS に記載する人間オーナー名（既定: origin の owner）")
+    p_init.add_argument("--check", default="ci-gate", help="必須ステータスチェック名（既定: ci-gate）")
+    p_init.add_argument("--protect", action="append", default=[], help="追加で保護するパス（複数指定可）")
+    p_init.add_argument("--no-agent-docs", action="store_true", help="AGENTS.md / CLAUDE.md を保護テンプレートから外す")
+    p_init.add_argument("--force", action="store_true", help="既存の CODEOWNERS を上書きする")
+    p_init.add_argument("--dry-run", action="store_true", help="ファイルを変更せず生成予定内容のみ表示する")
+    p_init.add_argument("--apply", action="store_true", help="【人間 TTY 専用】リポ設定と Ruleset/BP も API で適用する")
+    p_init.add_argument("--cwd", default=None)
+
+    p_st = sub.add_parser("start", help="ai/<slug> 枝と .tmp/worktrees/<slug> を作成する", allow_abbrev=False)
     p_st.add_argument("slug")
     p_st.add_argument("--from-ref", default=None)
     p_st.add_argument("--cwd", default=None)
 
-    p_sub = sub.add_parser("submit", help="現在の ai/* 枝を非強制 push し PR 作成＋Squash Auto-Merge を予約する")
+    p_sub = sub.add_parser(
+        "submit",
+        aliases=["finish"],
+        help="現在の ai/* 枝を非強制 push し PR 作成＋Squash Auto-Merge を予約する",
+        allow_abbrev=False,
+    )
     p_sub.add_argument("--title", required=True)
     p_sub.add_argument("--summary", required=True)
     p_sub.add_argument("--cwd", default=None)
     p_sub.add_argument("--dry-run", action="store_true")
 
-    p_cl = sub.add_parser("cleanup", help="完了済み ai/* の worktree・ローカル枝を安全に片付けベース枝を同期する")
+    p_cl = sub.add_parser("cleanup", help="完了済み ai/* の worktree・ローカル枝を安全に片付けベース枝を同期する", allow_abbrev=False)
     p_cl.add_argument("--branch", default=None)
     p_cl.add_argument("--verify", action="store_true", help="API で PR の merged 状態と先端 SHA 一致を照合して削除する")
     p_cl.add_argument("--allow-squashed", action="store_true")
@@ -944,9 +1411,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             return cmd_detect(args)
         if args.cmd == "check-auth":
             return cmd_check_auth(args)
+        if args.cmd == "doctor":
+            return cmd_doctor(args)
+        if args.cmd == "init":
+            return cmd_init(args)
         if args.cmd == "start":
             return cmd_start(args)
-        if args.cmd == "submit":
+        if args.cmd in ("submit", "finish"):
             return cmd_submit(args)
         if args.cmd == "cleanup":
             return cmd_cleanup(args)

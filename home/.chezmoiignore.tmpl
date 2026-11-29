@@ -41,12 +41,15 @@
 # pi 本体と設定は Windows にも配る。prompts (/fleet など) は Windows では配らない
 .pi/agent/prompts/
 .pi/agent/prompts/**
+# tachy の Unix 用入口は Windows で外す（Windows は tachy.cmd を使う）
+.local/bin/tachy
 {{- else }}
 # windows のみで導入
 .chezmoiscripts/300_windows/
 .chezmoiscripts/300_windows/**
 .config/powershell/
 .config/powershell/**
+.local/bin/tachy.cmd
 .wslconfig
 AppData/
 AppData/**
