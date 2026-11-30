@@ -26,6 +26,7 @@
 /home/dot_config/dotfiles-ai/ @applejxd
 
 # 4. Pi 権限ポリシー・ガード・サンドボックス・拡張・agent 定義・tachy 入口
+/.pi/extensions/pi-permission-system/ @applejxd
 /home/.chezmoitemplates/modify_pi_permission_config.py.tmpl @applejxd
 /home/.chezmoitemplates/modify_pi_stock_settings.py.tmpl @applejxd
 /home/.chezmoitemplates/pi-mcp-servers.toml @applejxd

@@ -1,0 +1,43 @@
+{
+  "$schema": "https://raw.githubusercontent.com/gotgenes/pi-packages/main/packages/pi-permission-system/schemas/permissions.schema.json",
+  "permission": {
+    "bash": {
+      "git flow integrate*": {
+        "action": "deny",
+        "reason": "このリポジトリは git flow を廃止済み。PR 提出・統合は tachy start / tachy finish を使う"
+      },
+      "git -C * flow integrate*": {
+        "action": "deny",
+        "reason": "このリポジトリは git flow を廃止済み。PR 提出・統合は tachy start / tachy finish を使う"
+      },
+      "git flow finish*": {
+        "action": "deny",
+        "reason": "このリポジトリは git flow を廃止済み。PR 提出・統合は tachy start / tachy finish を使う"
+      },
+      "git flow * finish*": {
+        "action": "deny",
+        "reason": "このリポジトリは git flow を廃止済み。PR 提出・統合は tachy start / tachy finish を使う"
+      },
+      "git -C * flow finish*": {
+        "action": "deny",
+        "reason": "このリポジトリは git flow を廃止済み。PR 提出・統合は tachy start / tachy finish を使う"
+      },
+      "git -C * flow * finish*": {
+        "action": "deny",
+        "reason": "このリポジトリは git flow を廃止済み。PR 提出・統合は tachy start / tachy finish を使う"
+      },
+      "git-flow integrate*": {
+        "action": "deny",
+        "reason": "このリポジトリは git flow を廃止済み。PR 提出・統合は tachy start / tachy finish を使う"
+      },
+      "git-flow finish*": {
+        "action": "deny",
+        "reason": "このリポジトリは git flow を廃止済み。PR 提出・統合は tachy start / tachy finish を使う"
+      },
+      "git-flow * finish*": {
+        "action": "deny",
+        "reason": "このリポジトリは git flow を廃止済み。PR 提出・統合は tachy start / tachy finish を使う"
+      }
+    }
+  }
+}

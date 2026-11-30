@@ -23,6 +23,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 POLICY = ROOT / "home" / ".chezmoitemplates" / "pi-permission-policy.json"
+PROJECT_POLICY = ROOT / ".pi" / "extensions" / "pi-permission-system" / "config.json"
 CSN_RULES = ROOT / "home" / "dot_cc-safety-net" / "rules"
 DRIVER = ROOT / "test" / "agents" / "pi_stock" / "permission_check.mjs"
 CASES = json.loads((ROOT / "test" / "agents" / "pi_stock" / "permission_cases.json").read_text(encoding="utf-8"))
@@ -146,16 +147,39 @@ def test_every_bash_rule_is_exercised_by_the_table(engine_result):
 def test_external_directory_read_keeps_denies_and_asks_after_every_allow():
     """同じ面では最後に一致した規則が勝ち、値は symlink の実体・``..`` を含む綴りのどれかに一致すればよい。
 
-    deny・ask が allow より前にあると、symlink や ``..`` を含む綴りが、allow に一致して deny・ask を上書きする。
-    方針は「allow が前、``..`` を含む綴りの ask が次、deny・ask が最後」を守る (判定表の ``alias`` が実ゲートと同じ評価で確かめる)。
+    ``external_directory_read`` は、``*/../*``・``*/..`` より後ろに allow を一切置かない（後ろの allow が
+    ``..`` や末尾 deny/ask を上書きするのを防ぐ）。
+    唯一の例外として ``*/../*`` より前に ``~/.pi/agent/sessions`` / ``sessions/*`` の deny を置き、
+    その直後（かつ ``*/../*`` より前）に ``subagent-artifacts`` 出力 2 パターンの allow を置くことで、
+    生セッション読取の deny と subagent 出力の allow・``..`` 脱出の ask を両立する。
     ``external_directory`` (読み書き) も同じく、先頭の既定 ``*`` の後に allow、その後に ``*/../*``・``*/..`` と末尾の根 ask を並べる。
     """
     policy = json.loads(POLICY.read_text(encoding="utf-8"))["permission"]
     rules = policy["external_directory_read"]
+    keys = list(rules)
     actions = [(v["action"] if isinstance(v, dict) else v) for v in rules.values()]
-    first_non_allow = next(i for i, a in enumerate(actions) if a != "allow")
-    assert all(a != "allow" for a in actions[first_non_allow:]), "allow が、deny・ask の後ろにある"
-    assert list(rules)[first_non_allow : first_non_allow + 2] == ["*/../*", "*/.."], "`..` の ask は、deny・ask の前に置く"
+    dotdot_idx = keys.index("*/../*")
+    assert keys[dotdot_idx : dotdot_idx + 2] == ["*/../*", "*/.."], "`..` の ask は連続して並べる"
+    assert all(a != "allow" for a in actions[dotdot_idx:]), "`..` の ask より後ろに allow がある"
+    # `..` より前の非 allow は ~/.pi/agent/sessions と ~/.pi/agent/sessions/* の deny だけ
+    sessions_denies = {"~/.pi/agent/sessions", "~/.pi/agent/sessions/*"}
+    pre_non_allow = {k for k, a in zip(keys[:dotdot_idx], actions[:dotdot_idx], strict=True) if a != "allow"}
+    assert pre_non_allow == sessions_denies, f"`..` より前に予期しない非 allow がある: {sorted(pre_non_allow)}"
+    for k in sessions_denies:
+        assert actions[keys.index(k)] == "deny", k
+    # subagent 出力の 2 パターンは sessions deny より後ろ、かつ `..` の ask より前
+    for sub_allow in (
+        "~/.pi/agent/sessions/*/subagent-artifacts/*_output.md",
+        "~/.pi/agent/sessions/*/subagent-artifacts/outputs/*",
+    ):
+        idx = keys.index(sub_allow)
+        assert actions[idx] == "allow"
+        assert idx > max(keys.index(k) for k in sessions_denies), f"{sub_allow} が sessions deny より前にある"
+        assert idx < dotdot_idx, f"{sub_allow} が `..` の ask より後ろにある"
+    # extensions/*/logs は extensions/* の allow より後ろで deny
+    for logs in ("~/.pi/agent/extensions/*/logs", "~/.pi/agent/extensions/*/logs/*"):
+        idx = keys.index(logs)
+        assert actions[idx] == "deny" and idx > dotdot_idx, logs
     bare = policy["external_directory"]
     bare_keys = list(bare)
     bare_actions = [(v["action"] if isinstance(v, dict) else v) for v in bare.values()]
@@ -169,6 +193,31 @@ def test_external_directory_read_keeps_denies_and_asks_after_every_allow():
     assert bare["*/../*"] == "ask" and bare["*/.."] == "ask"
     assert bare["~/AppData/Local/Temp"] == "ask", "Temp 根の末尾セパレータ形 (Temp/) を塞ぐため、allow より後ろに根 ask を置く"
     assert rules["~/AppData/Local/Temp"] == "ask" and rules["~/AppData/Local/mise/installs"] == "ask"
+
+
+def test_repo_project_permission_config_denies_git_flow_finish_and_integrate():
+    """この dotfiles リポジトリ限定のプロジェクト権限設定は git flow finish/integrate 系の deny を持ち、
+    グローバルの bash ルールを上書きするワイルドカード（* など）を含まないことを静的に保証する。
+    """
+    cfg = json.loads(PROJECT_POLICY.read_text(encoding="utf-8"))
+    assert set(cfg) <= {"$schema", "permission"}
+    perm = cfg["permission"]
+    assert "bash" in perm and "*" not in perm["bash"]
+    expected_patterns = {
+        "git flow integrate*",
+        "git -C * flow integrate*",
+        "git flow finish*",
+        "git flow * finish*",
+        "git -C * flow finish*",
+        "git -C * flow * finish*",
+        "git-flow integrate*",
+        "git-flow finish*",
+        "git-flow * finish*",
+    }
+    assert set(perm["bash"]) == expected_patterns
+    for pat, rule in perm["bash"].items():
+        assert isinstance(rule, dict) and rule.get("action") == "deny", pat
+        assert "tachy" in rule.get("reason", ""), pat
 
 
 def test_t3_mcp_allow_list_matches_the_policy():
@@ -365,6 +414,39 @@ def test_project_config_recipe(tmp_path):
             name="local_scopes",
         )
         assert [g["action"] for g in got["surface"]] == ["allow", "allow", "allow"]
+
+        # dotfiles リポジトリの実プロジェクト設定を重ねたとき、git flow finish/integrate 系のみ deny になり、
+        # グローバルの bash ルール（*: allow・git push deny・gh pr create ask 等）は壊れないこと
+        repo_project = json.loads(PROJECT_POLICY.read_text(encoding="utf-8"))
+        bash_checks = [
+            ("git status", "allow"),
+            ("git push origin develop", "deny"),
+            ("sudo ls", "deny"),
+            ("gh pr create --title x", "ask"),
+            ("git flow feature start foo", "allow"),
+            ("git flow feature finish foo", "deny"),
+            ("git flow finish", "deny"),
+            ("git -C /x flow feature finish foo", "deny"),
+            ("git -C /x flow finish", "deny"),
+            ("git flow integrate develop", "deny"),
+            ("git -C /x flow integrate develop", "deny"),
+            ("git-flow feature finish foo", "deny"),
+            ("git-flow finish", "deny"),
+            ("git-flow integrate develop", "deny"),
+            ("git flow feature publish foo", "deny"),
+        ]
+        bash_got = run_engine(
+            tmp_path,
+            bash=[cmd for cmd, _ in bash_checks],
+            project=repo_project,
+            name="repo_project_git_flow",
+        )["bash"]
+        bad_bash = [
+            f"project {cmd!r}: 期待 {want} / 実際 {got_b['state']} ({got_b['pattern']})"
+            for (cmd, want), got_b in zip(bash_checks, bash_got, strict=True)
+            if got_b["state"] != want
+        ]
+        assert not bad_bash, "\n".join(bad_bash)
 
 
 def _explain(home: Path, workdir: Path, cmd: str) -> tuple[str, str]:
