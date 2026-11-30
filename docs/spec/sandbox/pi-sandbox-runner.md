@@ -146,59 +146,54 @@ protect = true
 
 ## 実行中の切り替え
 
-> **注記（2026-12-01）**: `@gotgenes/pi-permission-system` `45.0.0`（`#1118`）でファイル設定 `yoloMode` が廃止され、セッション単位の `auto-approve`（メモリ内のみ）へ移行したため、本拡張の `config.json` への `yoloMode` 書き換え連動は `45.0.0` 以降効かなくなる（起動時に `no longer read` 警告も出る）。囲いの切替（`PIB_SANDBOX`）自体は影響しないが、`yoloMode` 連動部分の整理・移行は別タスクで追従が必要。
+`/sandbox`（ローカルの pi の package `pi-sandbox-toggle`。Linux だけ。判断は [ADR-0040](../../adr/0040-pi-sandbox-session-toggle.md)）で、セッションの途中でコマンド実行の囲い（`PIB_SANDBOX`）を切り替える。
 
-`/sandbox`（ローカルの pi の package `pi-sandbox-toggle`。Linux だけ。判断は [ADR-0040](../../adr/0040-pi-sandbox-session-toggle.md)）で、セッションの途中で囲いと YOLO を切り替える。
+`@gotgenes/pi-permission-system` `45.0.0`（`#1118`）でファイル設定 `yoloMode` が廃止され、セッション単位・メモリ内のみの `auto-approve` へ移行したため、`/sandbox` は自動承認とは連動せず囲いの切替・検証・表示に専念する。確認の自動承認が必要なときは `/permission-system:auto-approve on|off`（または `/permission-system` モーダル、起動時は `pib --auto-approve`）を手動で切り替える。
 
 | 入力 | 動き |
 | --- | --- |
 | `/sandbox` | 囲いなし → `on`、囲いあり（`on`・`offline`）→ `off` のトグル |
-| `/sandbox on` | 囲いあり（通信は開いている）。YOLO を入れる |
-| `/sandbox offline` | 囲いあり（通信を遮断）。YOLO を入れる |
-| `/sandbox off` | 確認を出し、YOLO を切ってから囲いを外す。すでに囲いなしなら、残っている YOLO だけを切る |
-| `/sandbox status` | いまの状態と、囲いが実際に効いているか（試し実行）、設定ファイルの YOLO |
+| `/sandbox on` | 囲いあり（通信は開いている） |
+| `/sandbox offline` | 囲いあり（通信を遮断） |
+| `/sandbox off` | 確認を出し、ターンの切れ目を待ってから囲いを外す |
+| `/sandbox status` | いまの状態と、囲いが実際に効いているか（試し実行）の確認 |
 
-フッターに `sandbox: on` / `offline` / `off` を常に出す。
+フッターに `sandbox: on` / `offline` / `off` を常に出す（起動時に囲いが効いていると確かめられなかったときは `（効いていない）` を併記する）。
 
 ### 仕組み
 
 - pi は、コマンドを起動するたびに、pi プロセスの環境変数を読む（bash ツール: `dist/core/tools/bash.js` の `env ?? getShellEnv()`、`bg_run`: `pi-background` の `{...process.env}`。pi 1.5.0）。`pib-shell` は `PIB_SANDBOX` が立っているときだけ囲う。拡張は、pi プロセスの `process.env.PIB_SANDBOX` を書き換えるだけで、囲い自体は変えない（`bg_run`・`!`・子の bash も一緒に切り替わる）。
-- **一度に 1 つ**: 切り替えの途中（確認・idle 待ち・試し実行）に、別の `/sandbox` が割り込むと、「`off` のあとに YOLO が入る」などの食い違いが出る。実行中は、次の `/sandbox`（`status` を含む）を断る。**起動時の確認（下の「起動時」）も同じ枠を使う**: pi は、起動の途中（`session_start` の完了前）から入力を受け付けるので、確認の最中に `/sandbox off` が通ると、囲いを外したあとに起動時の処理が YOLO を入れてしまう。起動時の確認の間の `/sandbox` は断る。先に始まった `/sandbox` があれば、起動時の確認は**捨てずに、その終了を待ってから**行う（捨てると、先行の `on` が失敗して囲いなしに戻ったとき、前回の YOLO が残る）。
-- 囲いを入れるとき: ① `settings.json` の実効の `shellPath` が `pib-shell` の絶対パスそのもの（`~/` の略記は可）で、`HOME` が正規の絶対パスであること（`pib` と同じ規則）を確かめる。② 環境変数を書き換える。③ pi の bash と同じ経路で試し実行し、囲いの内側の印（runner が内側だけに設定する `MISE_STATE_DIR=/tmp/pib-mise-state`）が見えることを確かめる。見えなければ（runner・bwrap・設定が使えない、作業ディレクトリが広すぎる、など）環境変数を元に戻し、YOLO も触らない。④ YOLO を入れる（下の条件を満たすときだけ。満たさなくても、囲いは入ったまま、YOLO を入れなかったと知らせる）。
-- 囲いを外すとき: 確認を出し、**ターンの切れ目まで待ち**（実行中のターンは YOLO が入ったまま続くため）、**YOLO を先に切ってから**囲いを外す。YOLO を切れなければ囲いを外さない（設定ファイルが壊れている、**信頼済みのプロジェクトの設定が `yoloMode` を on にしている**、など）。UI が無ければ外さない。
-- **YOLO 連動の安全条件**: `pi-permission-system` の設定ファイル（`~/.pi/agent/extensions/pi-permission-system/config.json`）の `yoloMode` だけを一時ファイル＋rename で更新し、次のターンから反映する。
-  - **入れる条件**: 囲い・権限設定を守る制御ファイル 9 パス（`PROTECTED_PATHS`）すべてについて、permission-system の公開判定 API（`checkPermission("path_write", <パス>)`）が明示規則一致の `deny`（`matchedPattern` あり。既定 deny は除外）を返したときだけ YOLO を有効化する。確かめられないときは囲いだけ入れ、残っている YOLO も切る。起動順序で判定 API が未公開のときは `permissions:ready` で再確認する（9 パスの明示 deny は `test_sandbox_toggle_protected_paths_are_denied_by_an_explicit_rule` で固定）。
-  - **切る条件**: `yoloMode: false` を明示書き込みする（旧設定ファイルに勝つため）。信頼済みプロジェクト設定（`.pi/extensions/pi-permission-system/config.json`・`.pi/agent/pi-permissions.jsonc`）で `yoloMode: true` または読取不能な場合は YOLO を切れないとみなし、囲いを外さない。
-  - **起動時同期**: 初回起動時（`/new`・`/resume`・`/reload` 除く）にも囲いの実効状態へ揃える。囲いが確認できた `pib` のみ YOLO on、素の `pi` は YOLO off で始める。
+- **一度に 1 つ**: 切り替えの途中（確認・idle 待ち・試し実行）に別の `/sandbox` が割り込むと状態と表示が食い違うため、実行中は次の `/sandbox`（`status` を含む）を断る。**起動時の確認も同じ枠を使う**: `session_start`（`reason === "startup"`）の確認中は `/sandbox` を断り、先に始まった `/sandbox` があれば終了を待ってから起動時確認を行う。
+- 囲いを入れるとき: ① `settings.json` の実効の `shellPath` が `pib-shell` の絶対パスそのもの（`~/` の略記は可）で、`HOME` が正規の絶対パスであること（`pib` と同じ規則）を確かめる。② 環境変数を書き換える。③ pi の bash と同じ経路で試し実行し、囲いの内側の印（runner が内側だけに設定する `MISE_STATE_DIR=/tmp/pib-mise-state`）が見えることを確かめる。見えなければ（runner・bwrap・設定が使えない、作業ディレクトリが広すぎる、など）環境変数を元に戻す。
+- 囲いを外すとき: 確認を出し（UI が無ければ外さない）、**ターンの切れ目まで待ってから** `PIB_SANDBOX` を消す。`auto-approve` を有効にしていた場合は別途 `/permission-system:auto-approve off` で手動解除する旨を通知する。
+- **起動時の確認**: 初回起動時（`reason === "startup"`）に `PIB_SANDBOX` が立っていれば、実効の `shellPath` と試し実行で囲いが効いているかを確認する。確かめられなければエラーを通知し、フッターに `（効いていない）` を残す。`/new`・`/resume`・`/reload` では再検証せず現在の状態表示だけを更新する。
+- **`pi-permission-system` の設定ファイルは触らない**: `config.json` / `config.local.json` の読み書きは一切行わない（`chezmoi apply` や `/permission-system` と競合せず、`yoloMode` の `no longer read` 警告も生じない）。
 - `pib-shell` は、囲いなしのとき `PIB_ORIG_PATH`（`pib` が保存した元の PATH）を渡す。`pib` で起動して囲いを外しても、venv の `bin` が見える（囲いの中と同じ）。
 
 ### 安全上の扱い
 
 - **切り替えは、利用者が打った `/sandbox` だけ。** モデルが呼べる道具は登録しない（試験で固定）。pi プロセスの環境変数は、囲いの内側のコマンドから触れない。
-- **拡張のファイルは `path_write` で拒否する**（`~/.pi/agent/local-packages`）。囲いの外の pi 本体で実行されるコードなので、ファイルの道具で書き換えられると、切り替えを含む任意のコードを仕込める。
-- **YOLO が入ると、強制 ask が自動承認になる**（`deny` は残る）。外部への投稿・変更の確認（`gh` の変更系など）は働かない。囲いの内側の `gh` は認証が無く失敗するが、MCP・ファイルの道具・pi 本体の操作は囲いの外にある。YOLO だけを切りたいときは `/permission-system`（次の起動までその値が保たれる）。
+- **拡張のファイルと制御ファイルは `path_write` で拒否する**（`~/.pi/agent/local-packages`・`~/.pi/agent/extensions` 配下の `config.json` / `config.local.json`・`~/.config/pi-sandbox`・`~/.local/bin`・`~/.pi/agent/settings.json`）。囲いの外の pi 本体で実行されるコードや設定なので、ファイルの道具で書き換えられると囲いや権限を緩められる。これら 10 パスの明示 `path_write` deny は `test_sandbox_control_paths_are_denied_by_an_explicit_rule` で固定している。
+- **自動承認（`auto-approve`）は手動管理**: `auto-approve` が ON のまま `/sandbox off` を実行しても、`auto-approve` は自動解除されない（`pi-permission-system` 46.1.0 に外部から操作する公開 API が無い）。囲いを外す前に `/permission-system:auto-approve off` で切るか、確認ダイアログ・完了通知の案内に従って手動解除する。なお `pib` 自身も `--auto-approve` を自動付与しない（同理由）。
 
 ### 限界
 
 - **素の `pi` から入れた囲いは、`pib` より弱い。** `pib` の起動時の検査（`--no-approve`・`PATH` の整理・`HOME` と制御ファイルの検査）を通らない。プロジェクトの `.pi/settings.json` が `shellPath` を書き換えても、切り替えの時点の確認だけで、その後は検知しない。確実に守る作業は `pib` で起動する。
 - 切り替えは**次のコマンドから**。すでに動いている背景ジョブ・子エージェントは、起動時の状態のまま（子は起動時の環境変数を引き継ぐ）。
 - 状態は pi プロセス単位で、保存しない。`/new`・`/resume`・`/reload` でも引き継がれ、pi を終えると、起動時の状態に戻る。
-- **YOLO は設定ファイル 1 つを共有する。** 複数の pi を同時に動かすと、一方の切り替え・起動が、他方の次のターンから効く（囲いなしの pi が YOLO になりうる）。同時に使うときは、囲いを切り替えない・`/sandbox status` で確かめる。
-- **保護の確認は、YOLO を入れる時点のもの。** その後に方針が変わっても追わない。特に、信頼済みのプロジェクトの設定（`<作業ディレクトリ>/.pi/extensions/pi-permission-system/config.json`）は作業ツリーの中にあり、エージェントの `write` で書き換えられる。YOLO が入っているあいだに `path_write` を緩める設定を足されると、次のターンの設定の読み直しで、保護が外れうる。`pib` は `--no-approve` でプロジェクトの設定を読まないので、この経路は無い。素の `pi` で入れた囲いは、この点でも `pib` より弱い。判定は agent 名なし（本体のエージェント）の方針に対するもので、agent ごとの方針や子エージェントの方針までは見ない。
-- **YOLO を切る側の検査は、global の設定ファイルと、プロジェクトの 2 か所だけ。** 旧い置き場（`~/.pi/agent/pi-permissions.jsonc`、permission-system の install 先の `config.json`）は、global より前に重なるので、global の明示の `false` が勝つ。永続する別の設定の仕組みが増えたら、見落とす（permission-system の更新で、設定の重なり方が変わったときも同じ）。
-- 設定ファイルの読み取り・書き換えは、協調しない他の書き手（`chezmoi apply`・`/permission-system`・他の pi）と、更新を取り合う。一意な一時ファイルと rename で、ファイルが壊れることは避けるが、同時に起きた別の項目の更新を、古い値で戻すことはありうる。
-- `/sandbox status` の YOLO は、設定ファイルの値（と、プロジェクトの設定の検出）。permission-system が実際に使っている値（読み直しは次のターン）を直接は見られない（外から呼べる API が無い）。
-- 試験（`test/test_pi_sandbox_toggle.py`）は、node と、pi 本体の代役で行う（試験の範囲: 切り替えの順序・試し実行の失敗・YOLO の連動・起動時の同期・`shellPath` と `HOME` の検査）。実際の pi・TUI・bwrap は通っていない。
+- `auto-approve` の現在の状態は `/sandbox status` には表示されない（外部拡張から参照する公開 API が無いため）。確認には `/permission-system:auto-approve status` またはステータスバーの `auto-approve` 表示を使う。
+- 試験（`test/test_pi_sandbox_toggle.py`）は、node と、pi 本体の代役で行う（試験の範囲: 切り替えの順序・試し実行の失敗・起動時の確認・排他制御・`shellPath` と `HOME` の検査・権限設定ファイル非変更）。実際の pi・TUI・bwrap は通っていない。
 
 ### 実機で確かめる項目（未確認）
 
 `chezmoi apply` のあと:
 
-1. `pib` で起動し、`/sandbox status`（`sandbox: on`・内側で動く・YOLO on）。
-2. `/sandbox`（確認 → `sandbox: off`・YOLO off）。そのあと、`!echo $MISE_STATE_DIR` が空、`bg_run` も囲いなし。
+1. `pib` で起動し、`/sandbox status`（`sandbox: on`・内側で動く確認・`auto-approve` 案内）。起動時に `yoloMode` の `no longer read` 警告が出ないこと。
+2. `/sandbox`（確認 → `sandbox: off`）。そのあと、`!echo $MISE_STATE_DIR` が空、`bg_run` も囲いなし。
 3. もう一度 `/sandbox`（`on`）。`!echo $MISE_STATE_DIR` が `/tmp/pib-mise-state`、`bg_run` も内側。
-4. 素の `pi` で起動し、`/sandbox status`（`off`・YOLO off）。`/sandbox on` のあと、`pib` と同じく囲いの内側になる。
+4. 素の `pi` で起動し、`/sandbox status`（`off`）。`/sandbox on` のあと、`pib` と同じく囲いの内側になる。
 5. `/sandbox offline` で、通信が遮断される。
+6. 自動承認が必要な場面で `/permission-system:auto-approve on` → `/permission-system:auto-approve off` が独立して機能すること。
 
 ## 導入と確認
 

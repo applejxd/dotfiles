@@ -83,9 +83,10 @@
 
 - **`~/.pi/agent/` の、pi が読み込む・実行するもの**: `settings.json`（`shellPath`）・`AGENTS.md`・`extensions/`（権限の設定を含む）・`agents/`・`npm/`・`install/`・`prompts/`・`skills/`・`themes/`・`missions/`・`permission-mode/`・`pi-subagents/`・各拡張の設定（`compaction.json` など）・**`bin/`**（pi のランチャー `pi` と、pi が管理する `fd`・`rg`。**`PATH` の先頭**で、`find`・`grep` はこれを `shellPath` を通さず直接起動する）・`git/`（git の package）・**`tmp/`**（`-e` で指定した一時 package の置き場 `tmp/extensions`。更新に失敗するとキャッシュを再利用するので、置かれたコードが次の `pi -e` で実行される）。**許可リスト型（`~/.pi/agent/*` を deny して `sessions/*` だけ allow）にはしない**: 方向別の規則は共通の `path` の後ろに足されるので、後ろの allow が `*.env` の deny やリンク先の保護を上書きしてしまう（再監査の指摘）。そのため、`sessions/`（子エージェントの成果物。実ログでは、ファイルの道具が書いていたのはここだけ）を除いて、1 つずつ deny を置く。**chezmoi が `~/.pi/agent` へ配るものは、すべて deny に入っていることを試験で固定する**（新しく配るものを足し忘れない）。
 
-## /sandbox と YOLO の連動
+## /sandbox と自動承認（旧 YOLO 連動の経緯）
 
-- **`/sandbox`（ローカルの拡張）は、囲いに合わせて YOLO も切り替える**（囲いあり = ON、囲いなし = OFF。起動時にも揃える。2026-11-15、[ADR-0040](../../adr/0040-pi-sandbox-session-toggle.md)）。囲いの内側で動かすコマンドは、YOLO でも OS が守る。囲いの外（MCP・ファイルの道具・pi 本体）の強制 ask は、YOLO で働かなくなる。YOLO を入れるのは、囲いと権限の設定を守るパスへの書き込みが、実効の方針で deny だと permission-system 自身に確かめられたときだけ。信頼済みのプロジェクトの設定が `yoloMode` を on にしていると（global の後に重なって勝つ）、囲いを外せない。仕様は [実行中の切り替え](../../spec/sandbox/pi-sandbox-runner.md#実行中の切り替え)。
+- **2026-11-15（当初決定）**: `/sandbox`（ローカルの拡張）は囲いに合わせて `config.json` の `yoloMode` も切り替えていた（囲いあり = ON、囲いなし = OFF。起動時にも揃える。[ADR-0040](../../adr/0040-pi-sandbox-session-toggle.md)）。
+- **2026-12-01（`45.0.0` / `46.1.0` 追従改定）**: `@gotgenes/pi-permission-system` `45.0.0`（`#1118`）でファイル設定 `yoloMode` が廃止されセッション単位・メモリ内のみの `auto-approve` へ移行し、`46.0.0`（`#1126`）で旧 `pi-permissions.jsonc` 読込も廃止された。46.1.0 の実装精査で外部拡張から `AutoApproval` を操作・参照する公開 API は存在せず、`authorizerChain` は `path` / `external_directory` の `allow` が bounded delegation で `defer` されるため代替できないことを確認した。また `pib` で `--auto-approve` を自動付与すると `/sandbox off` で自動解除できないため不採用とした。これにより `/sandbox` は囲い（`PIB_SANDBOX`）の切替・probe 検証・ステータス表示に専念し、`auto-approve` が必要な場合は利用者が `/permission-system:auto-approve on|off` で別途切り替える方針へ改めた。なお囲い・権限設定の制御ファイル（`config.local.json` 含む 10 パス）の明示 `path_write` deny は引き続き `test_pi_permission_decisions.py` で固定する。仕様は [実行中の切り替え](../../spec/sandbox/pi-sandbox-runner.md#実行中の切り替え)。
 
 ## 囲いの読み取り専用の一覧
 
@@ -222,3 +223,14 @@ Windows ネイティブ環境（Git Bash + PowerShell）での一時ファイル
 
 - **Windows ネイティブ環境での実測**: `test/test_pi_permission_decisions.py` の実エンジン試験は `pi` 本体の `install/releases/*/node_modules/@earendil-works/pi-coding-agent`（`ALIAS_ROOT`）を前提とするため、mise aqua バイナリ版 pi（`pi.exe`）のみが入る Windows ネイティブ環境では `needs_engine` が skip される。また、コミット済みの駆動 `test/agents/pi_stock/permission_check.mjs` は `posixPathFlavor` 固定のため、`win32PathFlavor` の挙動はリポジトリの常設試験では再現されない。そのため、(1) 単発の Node + `jiti` スクリプトで `@gotgenes/pi-permission-system@42.0.0` の `win32PathFlavor`・`PathNormalizer`・`BashProgram`・`evaluateAnyValue`・`expandDirectionalSugar`・`foldDeclaredCommandEffects`・`unifiedConfigSchema` を直接呼び出し、Windows 固有パス（`/c/Users/...`・`C:\Users\...`・`~/AppData/...`・末尾セパレータ・`..\`・`py -3`・`python`・`.exe`）の実挙動を一度限りで実測し、(2) 同機の WSL2 Ubuntu 環境（`~/.pi/agent/install/releases/1.6.0` を持つ）で `test/test_pi_permission_decisions.py` の全実エンジン試験（POSIX flavor）を実行して全件通過を確認した。
 - **未検証（判定表・常設試験の範囲外）**: `bash` トークンを `path`・`external_directory` ゲートへ投影してツール実行を止める実ゲート全体（`ToolCallGatePipeline` 経由のライブセッション実行）、`win32PathFlavor` の常設自動試験、Windows 実機での 8.3 短縮名・junction の `canonicalizePath` 挙動、および `chezmoi apply` 後に実際の pi セッションで `mktemp -d`・`py -3`・`README.md` 読取を行うエンドツーエンド確認は未実施。
+
+## 回避誘導付き deny 強化と `external_directory_read` 親ディレクトリ補完（2026-12-01）
+
+Windows + WSL 合計 242 セッションの摩擦・審査ログ分析に基づき、`pi-permission-policy.json`・`modify_pi_permission_config.py.tmpl`・`.pi/extensions/pi-permission-system/config.json` を更新した。現行の仕様は [spec](../../spec/agent-config-generation.md#permission-system-の設定)。
+
+- **`~/.pi/agent/{agents,skills,local-packages}` 親ディレクトリの `allow` 補完（2026-11-11 の「ディレクトリ自体は追加しない」判断の部分見直し）**:
+  - 2026-11-11 時点では `agents`・`skills` 等のディレクトリ自体の `allow` を避けていたが、WSL 実ログで親ディレクトリへの `ls` が繰り返し `ask` になっていたため、秘密ファイルやログを置かない 3 ディレクトリ（`agents`・`skills`・`local-packages`）に限りディレクトリ自体の `allow` を追加した（`local-packages/*` の漏れも併せて補完）。
+  - **受容するリスク**: これら 3 ディレクトリ直下を起点にした再帰探索（`grep -r` / `find`）は親の `allow` だけを見て配下 `.env` の `path` deny をすり抜け得る（これら 3 箇所には秘密ファイルを置かない前提を受容）。
+  - **維持する制約**: `~/.pi/agent/extensions` は配下に `extensions/*/logs` を含むため親ディレクトリの `allow` は追加せず `ask` を維持する（`grep -r ~/.pi/agent/extensions` による `logs` deny すり抜け防止）。`~/.pi/agent` 自体は `deny` のまま、`~/.pi/agent/bin/*` は実行バイナリのみでテキスト読取用途が無いため追加しない。
+- **直接読取の回避誘導付き `deny`**: `~/.pi/agent/sessions`・`sessions/*`（`subagent-artifacts/*_output.md` と `outputs/*` を後ろに配置して例外維持）と `~/.pi/agent/extensions/*/logs`・`logs/*` を `deny` 化し、それぞれ `session-recall` / `friction-review` スキルへ誘導する。
+- **`chezmoi apply` / `update` と `git -C * config *` の厳格化**: `chezmoi` は完全一致の安全な `--dry-run` / `-n` 12 パターンのみ `allow` とし、短縮フラグ結合（`-vn=false`・`-vo FILE`）や生 `--destination` apply をすべて `deny` して `mise run smoke:isolated` へ誘導。`git -C * config *` 群は他の `git -C *` ルールより前に配置し、`-C ' config --get '` によるディレクトリ名迂回と、後続 `worktree remove .tmp/worktrees/` による上書き（`config` 先行・`worktree remove` 先行の両語順）を明示 `deny` で塞いだ。`git -C . diff HEAD -- config` のように末尾引数が `config` 単体の誤爆、および `-C` のディレクトリ名へ別サブコマンド語（`remote add` 等）を含めた場合に `ask` へ落ちる既存 glob 限界は受容する。

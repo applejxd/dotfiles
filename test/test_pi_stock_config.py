@@ -642,10 +642,10 @@ RUNTIME_KEYS = (
 )
 
 
-def permission_script(tmp_path: Path) -> Path:
-    script = tmp_path / "modify_permission.py"
+def permission_script(tmp_path: Path, *, os_name: str = "linux") -> Path:
+    script = tmp_path / f"modify_permission_{os_name}.py"
     script.write_text(
-        render((PERMISSION_MODIFY).read_text(encoding="utf-8"), tmp_path),
+        render((PERMISSION_MODIFY).read_text(encoding="utf-8"), tmp_path, os_name=os_name),
         encoding="utf-8",
     )
     return script
@@ -719,6 +719,37 @@ def test_permission_config_leaves_broken_input_alone(tmp_path):
     assert run_script(script, "[1]") == "[1]"
 
 
+@pytest.mark.parametrize("os_name", ["linux", "darwin"])
+def test_permission_config_non_windows_has_no_python3_deny(tmp_path, os_name):
+    """Linux / macOS の生成 config.json には素の python3 deny を一切含めない。"""
+    out = json.loads(run_script(permission_script(tmp_path, os_name=os_name), ""))
+    bash = out["permission"]["bash"]
+    assert "python3" not in bash and "python3 *" not in bash
+    assert out["permission"] == policy()["permission"]
+
+
+def test_permission_config_windows_injects_python3_deny_after_catchall(tmp_path):
+    """Windows の生成 config.json にだけ素の python3 / python3 * の回避誘導付き deny を注入する。"""
+    out = json.loads(run_script(permission_script(tmp_path, os_name="windows"), ""))
+    bash = out["permission"]["bash"]
+    keys = list(bash)
+    assert keys[0] == "*" and bash["*"] == "allow"
+    assert keys[1:3] == ["python3", "python3 *"]
+    for pat in ("python3", "python3 *"):
+        rule = bash[pat]
+        assert isinstance(rule, dict) and rule["action"] == "deny"
+        assert "py -3" in rule["reason"] and "uv run --no-project python" in rule["reason"]
+    # 既存の個別ルール（python3 -m pip install* など）は後ろに保たれる
+    assert keys.index("python3 -m pip install*") > keys.index("python3 *")
+    # 他の面はポリシー正本と同一
+    for surface, val in policy()["permission"].items():
+        if surface != "bash":
+            assert out["permission"][surface] == val, surface
+    # 冪等性も保つ
+    second = run_script(permission_script(tmp_path, os_name="windows"), json.dumps(out))
+    assert json.loads(second) == out
+
+
 def test_permission_policy_does_not_carry_runtime_keys():
     """実行時の値 (debugLog など) はリポジトリの方針に含めず、拡張の既定や config.local.json に委ねる。"""
     assert set(policy()) <= {"permission", "shellTools", "commandEffects"}
@@ -751,7 +782,7 @@ def test_permission_explain_local_package_is_wired_and_patched():
 
 @pytest.mark.parametrize(("os_name", "wired"), [("linux", True), ("darwin", False), ("windows", False)])
 def test_sandbox_toggle_local_package_is_wired_on_linux_only(tmp_path, os_name, wired):
-    """囲いと YOLO を実行中に切り替える /sandbox の拡張。囲い (bwrap・pib-shell) が Linux だけなので、入れるのも Linux だけ。"""
+    """囲いをセッション途中で切り替える /sandbox 拡張。囲い (bwrap・pib-shell) が Linux だけなので配備も Linux だけ。"""
     text = render('{{ includeTemplate "pi-stock-packages" . }}', tmp_path, os_name=os_name)
     packages = [line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#")]
     assert ("./local-packages/pi-sandbox-toggle" in packages) is wired
@@ -949,10 +980,24 @@ def test_permission_policy_matches_the_contract():
     # 読み取りだけの許可リスト (pi 自身のディレクトリと Orca の貼り付け画像・添付ファイル)。広い許可 ("*": allow) にはしない
     read = perm["external_directory_read"]
     assert "*" not in read and "~/.pi/agent/extensions/*" in read
+    assert "~/.pi/agent/local-packages/*" in read and "~/.pi/agent/local-packages" in read
+    assert "~/.pi/agent/bin/*" not in read and "~/.pi/agent/bin" not in read
+    for parent in ("~/.pi/agent/agents", "~/.pi/agent/skills", "~/.pi/agent/local-packages"):
+        assert read[parent] == "allow", parent
+    assert "~/.pi/agent/extensions" not in read, "extensions 親ディレクトリの allow は grep -r による logs 再帰読取を許すため置かない"
     assert read["~/.orca/agent-session-attachments/*"] == "allow"  # 添付の書き込みは許可しない (external_directory_write は ask のまま)
     keys = list(read)
     for logs in ("~/.pi/agent/extensions/*/logs", "~/.pi/agent/extensions/*/logs/*"):
-        assert read[logs] == "ask" and keys.index(logs) > keys.index("~/.pi/agent/extensions/*")  # 後勝ち: logs は許可の後で ask
+        assert isinstance(read[logs], dict) and read[logs]["action"] == "deny"
+        assert keys.index(logs) > keys.index("~/.pi/agent/extensions/*")  # 後勝ち: logs は許可の後で deny
+    for sess in ("~/.pi/agent/sessions", "~/.pi/agent/sessions/*"):
+        assert isinstance(read[sess], dict) and read[sess]["action"] == "deny"
+    for sub_allow in (
+        "~/.pi/agent/sessions/*/subagent-artifacts/*_output.md",
+        "~/.pi/agent/sessions/*/subagent-artifacts/outputs/*",
+    ):
+        assert read[sub_allow] == "allow"
+        assert keys.index(sub_allow) > keys.index("~/.pi/agent/sessions/*")
     assert perm["mcp"]["*"] == "ask"
     assert perm["skill"]["*"] == "allow"
 
@@ -975,16 +1020,21 @@ def test_permission_policy_matches_the_contract():
         "gt *webhook *--reveal-url*",
         "bw get*",
         "op read*",
+        "chezmoi *apply*",
+        "chezmoi *update*",
+        "git -C * config *",
+        "git -C * config *--no-*",
     ):
         assert bash[denied] == "deny", denied
     # rm -rf の一律 deny は置かない (cc-safety-net が対象で判定する。2.0% の誤 deny を避ける)
     assert not any(k.startswith("rm ") for k in bash)
+    # グローバル方針に素の python3 deny を置かない（Windows のみテンプレート側で注入）
+    assert "python3" not in bash and "python3 *" not in bash
     for asked in (
         "gh *pr create*",
         "gt *pr create*",
         "gt *auth login*",
         "gt *api *-X*",
-        "chezmoi *apply*",
         "git rebase*",
         "git -C * rebase*",
         "npm publish*",
