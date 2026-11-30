@@ -97,6 +97,7 @@
     "Read(~/.pi/agent/models-store.json)",
     "Read(~/.pi/agent/mcp.json)",
     "Read(~/.pi/agent/ayu/**)",
+    "Read(~/.pi/agent/state/workspace-history/**)",
     "Read(~/.config/gcloud/**)",
     "Read(~/.docker/**)",
     "Read(~/.kube/**)",
