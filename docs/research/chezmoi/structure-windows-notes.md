@@ -137,7 +137,7 @@
 ### 確かめた事実
 
 - `wsb.exe` は、アプリ実行エイリアス（`%LOCALAPPDATA%\Microsoft\WindowsApps\wsb.exe`）から起動する、パッケージ `MicrosoftWindows.WindowsSandbox` の `AppCli`。パッケージには `wsb.exe`・`WindowsSandboxServer.exe`・`WindowsSandboxRemoteSession.exe` が入り、`*.deps.json` の依存に `Grpc.Net.Client`（wsb）と `Grpc.AspNetCore.Server`（Server）がある。つまり wsb は、ローカルの Server への gRPC クライアント
-- `wsb list`・`wsb start --config …` はどちらも、**約 30 秒で `Status(StatusCode="Cancelled")`（`OperationCanceledException`）**で失敗した（31・30・31 秒の 3 回。終了コード `0x80131500`）。呼ぶたびに `AppCli` が起動され（`AppModel-Runtime` のイベント 201/210/211）、Server が居なければ `WindowsSandboxServer.exe` が立ち上がる。Server は生きたままで、TCP の待ち受けは無く、RPC に応答しなかった
+- `wsb list`・`wsb start --config …` はどちらも、約 30 秒で `Status(StatusCode="Cancelled")`（`OperationCanceledException`）で失敗した（31・30・31 秒の 3 回。終了コード `0x80131500`）。呼ぶたびに `AppCli` が起動され（`AppModel-Runtime` のイベント 201/210/211）、Server が居なければ `WindowsSandboxServer.exe` が立ち上がる。Server は生きたままで、TCP の待ち受けは無く、RPC に応答しなかった
 - `LogonCommand` 付きの `.wsb` を `Start-Process` で起動すると、`WindowsSandboxRemoteSession.exe` と Server は立ち上がったが、**ゲストの `LogonCommand` は走らず**、共有した結果フォルダは約 6 時間空のままだった
 - **`WindowsSandboxServer.exe` が `STATUS_STACK_OVERFLOW`（0xc00000fd、`ntdll.dll`）で 2 回異常終了した**（アプリケーションログ。01:42:55 と 02:26:06）。1 回目は、最初の `wsb list` が起動した Server。2 回目は、`.wsb` で起動した Server。Server が落ちたあとも `WindowsSandboxRemoteSession.exe` だけが残った
 - Sandbox 専用のイベントログのチャンネルは無い。パッケージの `LocalState` にもログは無かった

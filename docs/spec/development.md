@@ -69,7 +69,7 @@ Raspberry Pi 4 ではメモリが尽きて SSH も応答しなくなる
 
 ### 検証の方針と選択実行
 
-方針: 日常は変更に応じた選択実行、全件はコミット前に 1 回。全件は段に分けて回す（[CHG-0051](../change/0051-verification-tiers.md)）。
+方針: 日常は変更に応じた選択実行、全件はコミット前に 1 回。全件は段に分けて回す（[CHG-0051](../change/closed/0051-verification-tiers.md)）。
 
 - **T0**（数秒〜数十秒の安い検査）: pre-commit の全件（commit 段と pre-push 段）、shellcheck、試験の登録ずれの検査（`test/test_verify.py`）
 - **T1**: 変更に当たる試験（規則・試験が読むファイル・試験ファイル自身。`verify:all` でも先に回す）
@@ -308,8 +308,10 @@ sudo のパスワードはどこにも保存せず、スクリプトが実行時
 
 | OS | 取り方 |
 | --- | --- |
-| macOS（`200_mac/` の 202 / 205 / 210 / 250） | 共有テンプレート `sudo-keepalive.sh.tmpl` の `start_sudo_keepalive` が `sudo -v` で 1 回尋ね、スクリプトが終わるまで裏で認証を延長する（macOS の既定の期限は 5 分）。205 は Homebrew を入れるときだけ呼ぶ。**ただし brew は起動のたびに sudo の認証キャッシュを消す**（`brew` 本体の `sudo --reset-timestamp`。セキュリティ監査を受けた意図的な仕様で、無効化する手段は無い。[Homebrew/brew#17905](https://github.com/Homebrew/brew/issues/17905)、2024-07-30）。sudo が要る cask は、`brew` の起動ごと（`brew bundle` は cask ごとの子の `brew`。未確認）に尋ね直される。keepalive の延長ループも、キャッシュが消えると `sudo -n true` の失敗で終わる。そこで 202 が `/etc/pam.d/sudo_local` に `pam_tid.so` を足し、sudo を Touch ID で通す（macOS 14 以降。`sudo_local.template` が無ければ飛ばす）。パスワードは保存しない。SSH や tmux の中では Touch ID が出ず、パスワードのままになる |
-| Linux（`111` / `120` / `121` / `123` / `125`） | 同じ `start_sudo_keepalive`。長い `apt-get upgrade` の途中で、既定の期限（約 15 分）が切れて尋ね直さない。`125` は sudo 無しモードでは呼ばない。`130`（短い）は、先頭の `sudo -v` のまま |
+| macOS（`200_mac/` の 202 / 205 / 210 / 250） | 共有テンプレート `sudo-keepalive.sh.tmpl` の `start_sudo_keepalive` で `sudo -v` を延長する。202 で Touch ID（`pam_tid.so`）も有効化する（詳細は表の下） |
+| Linux（`111` / `120` / `121` / `123` / `125`） | 同じ `start_sudo_keepalive` で長い `apt-get upgrade` 中の期限切れを防ぐ。`125` は sudo 無しモード時スキップ、`130` は先頭 `sudo -v` のみ |
+
+- **macOS の Homebrew と Touch ID**: `brew` は起動のたびに `sudo --reset-timestamp` で認証キャッシュを消す仕様であり（[Homebrew/brew#17905](https://github.com/Homebrew/brew/issues/17905)、2024-07-30）、sudo が要る cask ごとに再認証が走り keepalive も止まる。そのため `202` が `/etc/pam.d/sudo_local` へ `pam_tid.so` を追加し Touch ID で通せるようにする（macOS 14 以降、`sudo_local.template` 不在時はスキップ、SSH/tmux 下はパスワードのまま）。
 
 どちらも、パスワードは sudo 自身が尋ね、スクリプトの変数には持たない。Homebrew は
 公式の無人導入（`NONINTERACTIVE=1`）で入れ、パスワードを送り込まない。
@@ -368,7 +370,7 @@ chezmoi apply --exclude=scripts
 ### `main` への昇格と旧 `git flow` について
 
 - **`main` 昇格**: 手動起動の `.github/workflows/promote-main.yml` で 3 OS 隔離スモーク（`scripts/isolated_smoke.py`）を通し、オーナー承認を経て更新する（[ADR-0045](../adr/0045-stage3-smoke-promotion-and-safe-update.md)）。各端末の反映は `mise run safe-update` を使う。
-- **旧 `git flow` の扱い**: ローカルの `git flow feature finish` による `develop` 直統合は廃止（誤実行防止の `ask` ガードは維持）。旧 `feature/*` 枝から移行する場合は `ai_pr.py start` で作った `ai/*` 枝へ `git cherry-pick` して PR 化する。共有 `.gitflow` と `home/dot_config/git/config.tmpl` の `[gitflow] worktreePath = .tmp/worktrees/{{ branch }}` は他リポジトリ互換・作業ツリー外出力防止のため維持する。
+- **旧 `git flow` の扱い**: ローカルの `git flow feature finish` による `develop` 直統合は廃止（誤実行防止の `ask` ガードは維持）。旧 `feature/*` 枝から移行する場合は `tachy start <slug>` で作った `ai/*` 枝へ `git cherry-pick` して PR 化する。共有 `.gitflow` と `home/dot_config/git/config.tmpl` の `[gitflow] worktreePath = .tmp/worktrees/{{ branch }}` は他リポジトリ互換・作業ツリー外出力防止のため維持する。
 - **worktree 運用上の制約**: linked worktree 内から操作すると本体は作業ツリー外になるため、worktree 内で完結させ本体参照は `git show develop:<パス>` を使う。検証スタンプは worktree ごとに独立する。
 
 ## 作業ツリーの一時領域（`.tmp/`）

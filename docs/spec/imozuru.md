@@ -1,9 +1,8 @@
 # imozuru（調べものスキル）
 
-知らない分野を、用語・人・場から引用と著者を芋づる式にたどり、**原文を要約せずに保存**して、要る主張ごとに原文の行番号を付けるスキル。
+知らない分野を用語・人・場から引用と著者で芋づる式にたどり、原文を要約せず保存して主張ごとに原文の行番号を付けるスキル。
 上流は [MaryCache/imozuru](https://github.com/MaryCache/imozuru)（MIT）で、`home/dot_agents/skills/imozuru/` に vendor して調整した。
-検索は、使える検索ツールで行う（pi は自作の MCP `websearch` の `web_search` / `search_papers` / `fetch_page`。[Web 検索](web-search.md)）。スキル `web-search`（`websearch.py`）は 2026-11-09 に廃止した。検索役のサブエージェントは使わない。
-入口を skill + CLI にした理由は 入口の選び方、拡張でなくスキルで足りる判断は [ADR-0031](../adr/0031-evaluate-existing-extensions-first.md)（旧 ADR-0016 を置き換え）。
+検索は自作 MCP `websearch`（`web_search` / `search_papers` / `fetch_page`。[Web 検索](web-search.md)）を使い、検索役サブエージェントは使わない。拡張ではなくスキルで足りる判断は [ADR-0031](../adr/0031-evaluate-existing-extensions-first.md)。
 
 - 取り込んだ版: 上流 `ecb82c71b611872a0f49e783eda3bec987c80d91`。取得物の sha256 と原本のハッシュは、スキル内の `references/upstream.md`
 - 調査の日付・確認の範囲（コードは読んだだけで、実際の通信・実機の囲い（`pib`）では未確認）は [記録](../research/agents/imozuru-spec-notes.md)
@@ -98,9 +97,11 @@
 
 ## 上流との差分
 
-上流への変更は最小にした（`chain.py` +6 行、`fetch.py` +21、`report.py` +6、`watch.py` +17 の見積もり。2026-11-12 に、`pis` 専用のプロキシ越しの取得の差分を外したので、実際の行数は上流の原本との差分で確かめる）。置換は `scripts/vendor/imozuru_patch.py` で、上流の原本に何度でも当て直せる（置換元が 1 つでなければ止まる）。編集ツールの後処理の整形が差分を膨らますので、置換は編集ツールでなくこのスクリプトで行う。**`fetch.py` / `watch.py` を編集ツールで直接直すと、整形が走って差分が 300 行規模になり、上流の文字列を壊す**（失敗談は [記録](../research/agents/imozuru-spec-notes.md)）。このファイルを直すときは、編集ツールを通さない置換スクリプトを `python3` で実行する。`pyproject.toml` の `extend-exclude` に、上流の 4 本を載せてある（整形・lint の対象外）。
+上流への変更は最小に抑えている（`chain.py` +6 行、`fetch.py` +21、`report.py` +6、`watch.py` +17 目安。2026-11-12 に旧 `pis` プロキシ差分を撤去）。
 
-**上流を更新する手順**: 新しい版を取得して原本と比べ（`references/upstream.md` の sha256）、差分を取り込んでから `imozuru_patch.py` を当て直し、`test/test_imozuru.py` と `review` で確かめる。
+- **置換方法**: `scripts/vendor/imozuru_patch.py` を `python3` で実行し、上流の原本へ何度でも当て直せる形を保つ（置換元が一意でなければ停止）。
+- **直接編集の禁止**: 編集ツールの後処理整形が走ると差分が 300 行規模に膨らみ上流文字列を壊すため、対象 4 本は編集ツールで直接直さない（`pyproject.toml` の `extend-exclude` で lint 対象外）。
+- **上流更新手順**: 新版を取得して `references/upstream.md` の sha256 と原本を比較し、取り込み後に `imozuru_patch.py` を再適用して `test/test_imozuru.py` と `reviewer` で検証する。
 
 ## 未確認・未決
 

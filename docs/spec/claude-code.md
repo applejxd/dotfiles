@@ -1,8 +1,8 @@
 # Claude Code（予備のハーネス）の設定
 
-pi が主で、Claude Code は予備のハーネスです（[ADR-0041](../adr/0041-claude-code-spare-harness-static-config.md)）。**導入は自動化せず**（[ADR-0037](../adr/0037-retire-custom-profile-and-other-harnesses.md)）、すでに入っている機に、標準の設定だけを配ります。**会社 PC で使う前提**で、家の機だけの設定（Tailscale の指示など）は置きません。
-pi の設定とは**共有しません**。pi の指示・権限の方針・プロンプト・スキルから、反映できるものを手で写した静的なスナップショットで、pi 側を直しても追随しません。
-**試験の対象外**です（[下](#試験の対象外)）。
+pi が主で、Claude Code は予備のハーネスとする（[ADR-0037](../adr/0037-retire-custom-profile-and-other-harnesses.md)）。導入は自動化せず、すでに導入済みの機に標準設定だけを配る。会社 PC で使う前提とし、家の機だけの設定（Tailscale の指示など）は置かない。
+pi の設定とは共有しない。pi の指示・権限方針・プロンプト・スキルから反映できるものを手で写した静的なスナップショットであり、pi 側を直しても追随しない。
+試験の対象外とする（[試験の対象外](#試験の対象外)）。
 
 [ドキュメント一覧へ戻る](../index.md)
 
@@ -73,18 +73,20 @@ pi の版（`home/dot_agents/skills/`）を複製し、Claude Code 向けに次�
 
 | 写し元（pi） | 写し先（Claude Code） | 件数 | 扱い |
 | --- | --- | --- | --- |
-| `bash` の deny（51） | `permissions.deny` の `Bash(...)` | 53 | 規則をそのまま写し（上の違いを除く）、2 件を除き、末尾の `*` と直前の空白を除いた形を 4 件足した。除いた 2 件: `nohup *`（Claude Code が wrapper として剥がしてから照合するので当たらず、理由も pi の `bg_run` への誘導）、`git config*--no-*`（次の広い deny に覆われる）。`git config*` は、広い deny をそのまま写す（**読み取りも止まる**。`git remote get-url`・`git var -l` などで代える。書き込みの形の列挙は、alias・大文字のキー・否定オプションが抜けるので置かない） |
-| `bash` の ask（114） | `permissions.ask` の `Bash(...)` | 114 | 規則をそのまま写し、`git config*user.name*`・`git config*user.email*`（広い deny に覆われる）の 2 件を除き、末尾の `*` と直前の空白を除いた形を 2 件足した（`gh` の変更系・`gh api` の書き込み・公開・統合・履歴の書き換え・外部送信・永続化。`git -C * config*` を含む） |
-| cc-safety-net（pi の `cc-safety-net` が、破壊的なコマンドを解析して止める層） | `permissions.deny` の `Bash(...)` 22（git の破壊的な形 17・ディスク・デバイスの破壊 5）と、`permissions.ask` の 19（`git -C * …` の 17・`git restore` の 2） | 41 | Claude Code には対応する層が無いので、glob で最小限を足した。git: `reset --hard`・`reset --merge`・`clean -f`・`branch -D`・`stash drop`・`stash clear`・`checkout --`・`checkout -f`・`checkout .`・`rm -f`・`tag -d`・`reflog delete`（先頭が固定の形は deny）。ディスク・デバイス: `mkfs`・`mke2fs`・`wipefs`・`sgdisk`・`shred`。**`git -C <dir> …` の形は ask**（AI が常用するが、`*` が引用符の中まで当たり、コミットメッセージの語で誤検知するため）。`git restore` は `--staged`（無害）も当たるので ask。`rm -rf` の危険な対象・`find -delete` は、文法で表せない（`rm -rf` の一律 deny は誤って止める）ので足さない。Claude Code の承認の流れ（`find -delete` は確認が出る）に任せる |
-| `bash` の allow の例外（8） | 写さない | – | 上のとおり、例外を作れない |
-| `path` の deny（秘密） | `permissions.deny` の `Read(...)` | 35 | gitignore の書式に直した（`**/*.env.*`・`**/*id_ed25519*`・`~/.ssh/**` など）。`Read` の deny は Edit・Write も止める。Claude Code 自身の認証（`~/.claude.json`・`~/.claude/.credentials.json`）を足した（pi の `auth.json` の対応物） |
-| `path_write` の deny | `permissions.deny` の `Edit(...)` | 19 | 道具・設定の置き場（`~/.local/bin`・mise・uv・cargo・git の設定など）。pi の置き場は `Edit(~/.pi/agent/**)` の 1 本にまとめた。Claude Code の設定（`settings.json`・`CLAUDE.md`・`commands/`）を足した（変えるのは利用者＝chezmoi） |
-| `mcp`（`websearch`・`agentcore-websearch`・`webfetch` を allow） | `permissions.allow` の `mcp__<名前>`（会社 PC の 2 サーバだけ） | 2 | 検索・取得は読み取り（pi と同じ）。`websearch` は家の機の自作で、写さない |
-| `external_directory`・`skill`・子の道具 など | 写さない | – | Claude Code に対応物が無い、または pi 固有 |
-| `AGENTS.md`（委譲の節・`cd` は絶対パス・pi の確認の節） | 写さない | – | pi-subagents・pi の権限の拡張が前提 |
-| `AGENTS.md`（応答・検証・書式・安全・作業場所） | `CLAUDE.md` | – | 手で写した。拒否への対処は、Claude Code の拒否（コメント付き）の言い方に直した |
+| `bash` の deny（51） | `permissions.deny` の `Bash(...)` | 53 | 2 件除外、末尾 `*` 除去 4 件追加。`git config*` は読み取りも停止 |
+| `bash` の ask（114） | `permissions.ask` の `Bash(...)` | 114 | 重複 2 件除外、末尾 `*` 除去 2 件追加（`gh` 変更系・外部送信等） |
+| `cc-safety-net` 相当 | `deny` 22 + `ask` 19 | 41 | git 破壊操作 17・ディスク破壊 5 を deny、`git -C * …` と `git restore` を ask |
+| `bash` の allow 例外（8） | 写さない | なし | Claude Code では allow で ask/deny の例外を作れない |
+| `path` の deny（秘密） | `permissions.deny` の `Read(...)` | 35 | gitignore 書式へ変換し `~/.claude.json` 等を追加（Edit/Write も停止） |
+| `path_write` の deny | `permissions.deny` の `Edit(...)` | 19 | ツール・設定領域を保護。pi 領域は `Edit(~/.pi/agent/**)` に集約 |
+| `mcp` の allow | `permissions.allow` の `mcp__<名前>` | 2 | 会社 PC の 2 サーバのみ。家の `websearch` は写さない |
+| `external_directory`・`skill` 等 | 写さない | なし | Claude Code に対応物が無い、または pi 固有 |
+| `AGENTS.md`（共通規則） | `~/.claude/CLAUDE.md` | なし | 応答・検証・書式・安全のみを手で写し、pi 固有節は除外 |
 
-deny は合計 129（Bash 75・Read 35・Edit 19）、ask は 133。deny と ask に同じ規則は無い（deny が先に当たる）。
+deny は合計 129（Bash 75・Read 35・Edit 19）、ask は 133。deny と ask に重複は無い。
+
+- **除外した `bash` deny 2 件**: `nohup *`（Claude Code が wrapper を剥がして照合するため機能せず、理由も pi 向け `bg_run` 誘導）、`git config*--no-*`（より広い `git config*` に包含）。
+- **`cc-safety-net` 代替の限界**: `rm -rf` や `find -delete` は glob で安全対象を区別できないため含めず、Claude Code 標準の確認に委ねる。`git -C <dir> …` はコミットメッセージ語での誤検知を避けるため ask に留める。
 
 ## 変更のしかた
 

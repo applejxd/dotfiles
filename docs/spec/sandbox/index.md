@@ -20,6 +20,6 @@ pi の実行を**何を・どこまで・何で守るか**の入口。個々の�
 
 - [pi-sandbox-runner](pi-sandbox-runner.md): pi の `shellPath` に差す囲い（`pib`・`pib-shell`・runner）。bwrap の引数・設定（`runner.toml`・`runner.local.toml`）・導入と確認・限界。
 - [隔離 GPU サンドボックス（WSL2）](wsl-sandbox.md): 専用の WSL2 ディストロ + Docker + Tailscale SSH の作成スクリプト（`scripts/windows/wsl-sandbox/`、手動実行）。
-- 経緯: [ADR-0036](../../adr/0036-pi-sandbox-shell-wrap-and-tool-policy.md)（シェルの囲いと道具の方針）・[CHG-0066](../../change/0066-pi-sandbox-boundary.md)。
+- 経緯: [ADR-0036](../../adr/0036-pi-sandbox-shell-wrap-and-tool-policy.md)（シェルの囲いと道具の方針）・[CHG-0066](../../change/closed/0066-pi-sandbox-boundary.md)。
 
 [仕様一覧へ戻る](../index.md)

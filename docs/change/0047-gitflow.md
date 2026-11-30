@@ -1,9 +1,9 @@
-# CHG-0047: gitflow ブランチモデルへ切り替える（feature の起票・クローズの AI 化は撤去。CHG-0050）
+# CHG-0047: gitflow ブランチモデルへ切り替える（旧方針・ADR-0044 へ移行済み）
 
-> **2026-11-12**: AI の操作（`gitflow_*`・`guarded_action`）・`common.toml.tmpl` の git 規則・PR ビューアでの統合は、撤去した基盤（[ADR-0037](../adr/0037-retire-custom-profile-and-other-harnesses.md)）の記録。現行の運用は [開発ガイドのブランチモデル](../spec/development.md#ブランチモデルai-pr--develop-auto-merge)。
+> **この文書は当時の記録。** 現行のブランチ運用と自動統合は [開発ガイドのブランチモデル](../spec/development.md#ブランチモデルai-pr--develop-auto-merge)・[全体パイプライン仕様](../spec/automation-pipeline.md)・[ADR-0044](../adr/0044-github-app-auto-merge-and-3os-ci.md) が正本。外部設定コメントからの固定参照を保つため `docs/change/` に残置している（最終結果は末尾の「終了結果」を参照）。
 
-- **状態**: In progress
-- **更新日**: 2026-10-31
+- **状態**: Done
+- **更新日**: 2026-11-29（終了）
 - **基準**: コミット 8ec840a 以降、git-flow-next（2026-10-28 に公式の資料で確認）
 
 ## 目的と非目的
@@ -241,5 +241,32 @@
 | 2026-10-28 | **段 2 の設計の `review`（`gpt-6.1-sol`）を反映**（BLOCKER 1・MAJOR 6）。実効設定（`finish.push` など）で固定の引数の意味が変わる点を、公式の資料で確認し、`--no-push --no-pushtag` の固定と、実効設定の安全プロファイル・`git flow` の書き込みの直接実行の拒否・「`finish` の記録」に基づく片付け・`finish` 専用の preview・確認の省略をコードの許可リストに限る、を追加。WIP コミットは利用者が (b) を選択（条件が実装できるまでは (a)） | 上の「許可の形の設計の修正」 |
 | 2026-10-28 | **段 1 の実測（主な項目）**。git-flow-next v2.1.0 を `$TMPDIR` に入れて、使い捨てのリポジトリで確認。squash・worktree（相対パス）・integrate・ネットワークなし（`--no-fetch`）は期待どおり。**`start` が `.git/config` を書くので、サンドボックスの内側では警告つきで動き、`finish` の後に worktree が detached で残る**。設定は利用者が外で行う、残る worktree を固定の操作で片付ける、を設計に反映 | 上の「実装・検証」 |
 | 2026-10-28 | **モデルをリポジトリごとの設定にした**。共通は「許可の仕組み」（操作の種類と危険な引数の除外）、モデルは `.gitflow`、設定が無ければ AI はブランチを切らない。素の `git` の branch 等は、全リポジトリでの deny をやめ、既定の ask のまま指示で誘導する（利用者の選択） | 利用者の指摘（プロジェクトによってブランチモデルが違う。GitHub を使うとは限らない） |
-| 2026-10-28 | **広いネット調査を行い、モデルを決めた**。ブランチモデル（gitflow・GitHub flow・trunk-based）の比較と、AI の並列実行向けの worktree の管理ツール（Worktrunk・git-worktree-runner など）、スタック型ツール（jujutsu・git-branchless・Graphite・git-spice）を調べた。利用者が **gitflow-lite（main / develop / feature。release・hotfix なし。feature は squash）**を選択。GitHub flow は縮小先として残す（git-flow-next の preset と設定で移れるので、許可の形の設計は、どちらでも変わらない） | 出典（2026-10-28 に検索）: <https://trunkbaseddevelopment.com/alternative-branching-models/>・<https://gitkraken.com/blog/how-to-choose-gitflow-vs-trunk-based-in-7-steps-2026>・<https://nx.dev/blog/git-worktrees-ai-agents>・<https://zylos.ai/research/2026-02-22-git-worktree-parallel-ai-development/>。一般に、頻繁にリリースする・人が少ない場合は GitHub flow や trunk-based が勧められ、gitflow は複数のリリースを並行して保守する場合に向くとされる。ただし利用者の動機（統合先の安定・粒度）は、develop を挟む形で直接満たせる |
+| 2026-10-28 | 広いネット調査を行い、モデルを決めた。ブランチモデル（gitflow・GitHub flow・trunk-based）の比較と、AI の並列実行向けの worktree の管理ツール（Worktrunk・git-worktree-runner など）、スタック型ツール（jujutsu・git-branchless・Graphite・git-spice）を調べた。利用者が gitflow-lite（main / develop / feature。release・hotfix なし。feature は squash）を選択。GitHub flow は縮小先として残す（git-flow-next の preset と設定で移れるので、許可の形の設計は、どちらでも変わらない） | 出典（2026-10-28 に検索）: <https://trunkbaseddevelopment.com/alternative-branching-models/>・<https://gitkraken.com/blog/how-to-choose-gitflow-vs-trunk-based-in-7-steps-2026>・<https://nx.dev/blog/git-worktrees-ai-agents>・<https://zylos.ai/research/2026-02-22-git-worktree-parallel-ai-development/>。一般に、頻繁にリリースする・人が少ない場合は GitHub flow や trunk-based が勧められ、gitflow は複数のリリースを並行して保守する場合に向くとされる。ただし利用者の動機（統合先の安定・粒度）は、develop を挟む形で直接満たせる |
 | 2026-10-28 | 案件を起票 | 利用者の方針（コミット粒度が細かすぎる・main が不安定・並列開発の改善のために、gitflow へ。feature と worktree の起票・クローズは AI の自動。AI には `git flow` だけを許可）。ネットで git-flow-next を確認、`explore` の調査で現状を確認 |
+
+## 終了結果
+
+`main` / `develop` / 機能ブランチの 3 層ブランチモデル自体は定着し、その後 `develop` 統合と `main` 昇格は [CHG-0067](closed/0067-github-app-auto-merge-and-3os-ci.md)（[ADR-0044](../adr/0044-github-app-auto-merge-and-3os-ci.md)・[ADR-0045](../adr/0045-stage3-smoke-promotion-and-safe-update.md)）の `ai/*` PR + 3 OS `ci-gate` + Squash Auto-Merge へ完全に移行したため本案件を終了する。
+
+### 採用したもの
+
+- `main`（安定・他端末の更新先）と `develop`（日常統合）を分けるブランチ階層、および `.tmp/worktrees/` を使う worktree 並列開発。
+- `git-flow-next` の導入と `[gitflow] worktreePath = .tmp/worktrees/{{ branch }}`（他リポジトリ互換・作業ツリー外出力防止）。
+
+### 撤回・見送ったもの
+
+| 項目 | いつ | 理由 |
+| --- | --- | --- |
+| AI による `gitflow_*` 自動操作（`start`/`commit`/`finish`/`discard`） | 2026-10-31 | 副作用と過剰な実装量のため CHG-0050 で撤去（基盤ごと ADR-0037 で撤去） |
+| ローカル `git flow feature finish` による `develop` 直統合 | 2026-11-27 | 3 OS CI とサーバ側権限境界を強制できる `tachy` + `ai/*` PR へ移行（ADR-0044） |
+
+### 反映先
+
+- 仕様: [開発ガイドのブランチモデル](../spec/development.md#ブランチモデルai-pr--develop-auto-merge)・[全体パイプライン仕様](../spec/automation-pipeline.md)
+- ADR: [ADR-0044](../adr/0044-github-app-auto-merge-and-3os-ci.md)・[ADR-0045](../adr/0045-stage3-smoke-promotion-and-safe-update.md)
+
+### 移管した未完事項
+
+| 内容 | 移管先 |
+| --- | --- |
+| 3 OS CI・自動統合・`main` 昇格・worktree 片付け | [CHG-0067](closed/0067-github-app-auto-merge-and-3os-ci.md)（完了済み） |

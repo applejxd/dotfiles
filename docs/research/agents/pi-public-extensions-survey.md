@@ -348,7 +348,7 @@ Conductor・vibe-kanban・claude-squad は、解説記事の断片（各 worktre
 4. **filter driver の確認**（Claude Code が作成を拒む）。clean filter は `git add -A` の間に任意のコマンドを実行しうる → 起動前の確認に足す案として取り入れた
 5. **状態を検証できないときは自動で削除しない**（Claude Code）→ 取り入れた
 6. **`.worktreeinclude` 相当**（ignored のファイルを選んでコピー）は、Claude Code と Cursor（セットアップのスクリプト）にある → W2 以降の候補
-7. **Codex の「削除の前にスナップショット」**は、今回の「未取り込みの成果物は消さない」で足りるため、取り入れない
+7. Codex の「削除の前にスナップショット」は、今回の「未取り込みの成果物は消さない」で足りるため、取り入れない
 
 ### 未確認
 

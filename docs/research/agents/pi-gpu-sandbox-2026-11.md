@@ -2,7 +2,7 @@
 
 - **観測日**: 2026-11-11〜12
 - **問い**: GPU を使う作業を、秘密を守りながら、pi の sandbox の中でできるか。どの方式が手軽か。
-- **結論**: 調べた拡張のどれも、設定だけでは GPU を通せない。`@yuru7/pi-sandbox` の `runnerCommand` に小さなラッパーを差すと、GPU・docker の遮断・worktree の commit・hooks の保護が揃う。採用の判断は [ADR-0035](../../adr/0035-pi-sandbox-gpu-runner.md)、仕様は [pi-sandbox-runner](../../spec/sandbox/pi-sandbox-runner.md)。
+- **結論**: 調べた拡張のどれも、設定だけでは GPU を通せない。`@yuru7/pi-sandbox` の `runnerCommand` に小さなラッパーを差すと、GPU・docker の遮断・worktree の commit・hooks の保護が揃う（旧 ADR-0035）。その後、拡張を外し `shellPath` に素の `bwrap` を差す現行方式（[ADR-0036](../../adr/0036-pi-sandbox-shell-wrap-and-tool-policy.md)）へ置き換えた。仕様は [pi-sandbox-runner](../../spec/sandbox/pi-sandbox-runner.md)。
 
 ## 環境と方法
 
