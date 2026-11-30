@@ -36,6 +36,8 @@ _spec.loader.exec_module(policy)
         "home/.chezmoiexternal.toml.tmpl",
         "home/.chezmoiignore.tmpl",
         "home/.chezmoitemplates/modify_pi_permission_config.py.tmpl",
+        ".pi/extensions/pi-permission-system/config.json",
+        ".pi/extensions/pi-permission-system/config.local.json",
         "home/.chezmoitemplates/modify_pi_stock_settings.py.tmpl",
         "home/.chezmoitemplates/pi-mcp-servers.toml",
         "home/.chezmoitemplates/pi-permission-policy.json",

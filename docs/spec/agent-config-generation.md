@@ -253,7 +253,8 @@ T3 Code 内で pi を起動すると、T3 の MCP ツール（91 本、`mcp__t3-
   - `t3_thread_read`（他スレッドの子の結果を「配信済み」にし得る）・`t3_environment_read`・`send_to_user`（外部画像取得の有無）。
   - 会社方針が T3 のブラウザ・描画ツールを禁じていないか、サーバ側ブラウザのプロファイルにログイン情報があるかは未確認。
 - **囲いの外で動く**: T3 のツールは `pib` サンドボックスの外で動くため、`pib --offline` では止まらない。完全オフラインが要る作業では T3 ツールを使わない（または deny にする。deny にした MCP ツールはモデルから隠れる）。
-- **検証**: `test/agents/pi_stock/permission_cases.json` の `t3_mcp`（91 本）を実判定エンジンで検査する。T3 ツールが増減したら表と方針を揃える。
+- **`dotfiles` リポジトリ限定の `ci_rerun` 許可**: プライベートリポジトリでの GitHub Actions 課金を防ぐため、グローバルの `pi-permission-policy.json` では `t3-code:ci_rerun` を `ask` のまま維持する。公開リポジトリであるこの `dotfiles`（および worktree）内でのみ、プロジェクトスコープ設定 `.pi/extensions/pi-permission-system/config.json` で `permission.mcp["t3-code:ci_rerun"] = "allow"` を有効化する（`@gotgenes/pi-permission-system` `44.0.0` `#1108` のスコープ合成規則によりグローバルの `"*": "ask"` や他の `t3-code:*`（`pull_request_merge`・`pull_request_review`・`pull_request_create` 等）の `ask` は緩まないことを `46.1.0` の実エンジンで確認済み。プロジェクト信頼済みのディレクトリでのみ読まれる）。運用上、インフラ障害・flaky が明らかな場合の `ci_rerun` は最大 1 回までとする（`.agents/skills/feature-orchestration/SKILL.md`）。
+- **検証**: `test/agents/pi_stock/permission_cases.json` の `t3_mcp`（91 本）およびプロジェクト設定の合成を実判定エンジンで検査する。T3 ツールが増減したら表と方針を揃える。
 
 ### 追加の 4 つの package（background・plan mode・goal・rewind）
 
@@ -261,10 +262,10 @@ T3 Code 内で pi を起動すると、T3 の MCP ツール（91 本、`mcp__t3-
 
 | package | 役割 | 設定・permission |
 | --- | --- | --- |
-| `pi-background@0.4.2` | 背景シェル実行。`bg_run`・`bg_status`・`bg_kill`・`/bg`。bash が 120 秒を超えると自動で背景化し、終了で親を起こす | 設定項目は無い。`shellTools` に `bg_run`、`bg_status`・`bg_kill` は allow |
-| `@narumitw/pi-plan-mode@0.60.0` | `/plan`。`tool_call` の block で読み取り専用にし、計画を保存・承認・実装する | `~/.pi/agent/pi-plan-mode.json`（下。stock だけ）。`plan_mode_question`・`plan_mode_complete` は allow |
-| `@narumitw/pi-goal@0.55.0` | `/goal`。目的を自走で続ける。token 予算・自動応答数・無進捗の上限 | 既定のまま（`pi-goal.json` は配らない）。`goal_complete`・`goal_blocked`・`goal_wait` は allow |
-| `@narumitw/pi-btw@0.63.5` | `/btw <質問>`。本体と別のスレッドで質問する（モデル・思考レベルは別に指定可）。ツールは登録せず、モデル呼び出しもツールなし。本体へは明示したときだけ戻せる | 既定のまま（`pi-btw.json` は配らない）。ツールを足さないので permission は不要 |
+| `pi-background@0.4.8` | 背景シェル実行。`bg_run`・`bg_status`・`bg_kill`・`/bg`。bash が 120 秒を超えると自動で背景化し、終了で親を起こす | 設定項目は任意（`PI_BACKGROUND_SETTLE_WAIT` は未設定・既定 OFF を維持）。`shellTools` に `bg_run`、`bg_status`・`bg_kill` は allow |
+| `@narumitw/pi-plan-mode@0.63.4` | `/plan`。`tool_call` の block で読み取り専用にし、計画を保存・承認・実装する | `~/.pi/agent/pi-plan-mode.json`（下。stock だけ）。`plan_mode_question`・`plan_mode_complete` は allow |
+| `@narumitw/pi-goal@0.55.11` | `/goal`。目的を自走で続ける。token 予算・自動応答数・無進捗の上限 | 既定のまま（`pi-goal.json` は配らない）。`goal_complete`・`goal_blocked`・`goal_wait` は allow |
+| `@narumitw/pi-btw@0.65.0` | `/btw <質問>`。本体と別のスレッドで質問する（モデル・思考レベルは別に指定可）。ツールは登録せず、モデル呼び出しもツールなし。本体へは明示したときだけ戻せる | 既定のまま（`pi-btw.json` は配らない）。ツールを足さないので permission は不要 |
 | `pi-show-token-rate@0.3.0` | ステータス行に TPS（ストリーム中は直近の窓の値）と TTFT を出す。コマンド `/token-rate` で表示を切り替える。ツールは登録しない。ファイル・ネットワーク・子プロセスを使わない | 設定ファイルは配らない（既定のまま）。permission は不要。自作の `speed` は stock では配らないので、ステータスの競合は無い |
 | `pi-workspace-history@0.5.3` | `/undo`・`/redo`・`/diff`・`/checkpoint`・`/history-status`（組み込み `/tree` にファイル復元を連動）。操作前後の作業ツリーを `~/.pi/agent/state/workspace-history` の別 bare repo に非同期で保存する（利用者の `.git` には書かない） | 既定のまま（`settings.json` の `workspaceHistory` は配らない）。ツールは足さない。保管先 `~/.pi/agent/state/workspace-history`（および旧 `~/.pi/agent/ayu`）は `path` deny ＋ `runner.toml` の `hide.dirs` ＋ Claude `Read` deny で保護する |
 
