@@ -39,6 +39,7 @@ flowchart TD
 - WSL の待ち受けは `127.0.0.1` に限る。LAN には出さない
 - **Windows 版は LAN からも直接届く。** Network access が ON のため `0.0.0.0:3773` で待ち受ける。守っているのはペアリングコードだけである（[限界](#限界)）
 - WSL の `127.0.0.1:3776` は、`.wslconfig` の `networkingMode=mirrored` で Windows から同じアドレスで届く
+- **WSL の常駐**: 全 Windows 機で `.wslconfig` の `instanceIdleTimeout=-1` / `vmIdleTimeout=-1` とログオン時自動起動タスク `DotfilesWslAutostart` を設定しているため、Windows ログオン後に既定の WSL ディストロと `t3code.service` が自動で立ち上がり常駐する（[WSL の永続化とログオン時自動起動](platform-wsl.md#wsl-の永続化とログオン時自動起動)）
 - Tailscale を WSL 側にも入れると、MTU やトンネルの二重化で通信が不安定になる。Windows 側だけにする（[Tailscale の WSL 2 の文書](https://tailscale.com/docs/install/windows/wsl2)）
 
 ## chezmoi が整えるもの
@@ -142,7 +143,7 @@ systemctl is-active tailscaled             # inactive（WSL には Tailscale を
 | `8443` の警告が出る | 別の転送先が先に `8443` を使っている | `tailscale serve status` で転送先を確かめ、不要なら警告のコマンドで置き換える |
 | WSL の URL が 503 | サービスの起動直後 | 数秒後にやり直す。続くなら `~/.t3/userdata/logs/boot-service.log` を見る |
 | WSL のポートが変わらない | `service.env` を変えただけで、サービスが古い設定のまま | `t3 service restart` |
-| `127.0.0.1:3776` が Windows から届かない | WSL が止まっている、または mirrored でない | `wsl.exe -l -v` と `.wslconfig` を確かめる。常駐は `sandbox-keepalive`（[WSL](platform-wsl.md#リモートから-wsl-へ-ssh-する)） |
+| `127.0.0.1:3776` が Windows から届かない | WSL が止まっている、または mirrored でない | `wsl.exe -l -v` と `.wslconfig` を確かめる。常駐・ログオン自動起動は `.wslconfig`（`instanceIdleTimeout=-1` / `vmIdleTimeout=-1`）と `DotfilesWslAutostart` タスク（[WSL の永続化とログオン時自動起動](platform-wsl.md#wsl-の永続化とログオン時自動起動)） |
 | WSL backend が `Connecting to WSL` のまま | 上流で報告された原因候補 #13738（[会社 PC](#会社-pctailscale-なし)。この repo の実機では未確認） | WSL backend を切り、`http://127.0.0.1:3776/` を `Add environment` に登録する |
 | Windows の認証が通らない | Windows と WSL が同じポートを使い、WSL の localhost 転送と競合した（上流 #16826 の報告） | ポートを分ける（この構成の理由）。WSL backend も切る |
 

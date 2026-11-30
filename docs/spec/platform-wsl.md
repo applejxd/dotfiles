@@ -1,8 +1,23 @@
-# WSL（時刻同期・リモートからの SSH）
+# WSL（永続化・自動起動・時刻同期・リモートからの SSH）
 
-WSL（Windows Subsystem for Linux）に関する仕様: 時刻同期、リモートからの SSH（Tailscale）。専用の WSL2 で GPU を隔離する環境は [隔離 GPU サンドボックス](sandbox/wsl-sandbox.md)。全体の構成は [プロジェクト構造](structure.md)。
+WSL（Windows Subsystem for Linux）に関する仕様: `.wslconfig` の常駐設定と Windows ログオン時自動起動、時刻同期、リモートからの SSH（Tailscale）。専用の WSL2 で GPU を隔離する環境は [隔離 GPU サンドボックス](sandbox/wsl-sandbox.md)。全体の構成は [プロジェクト構造](structure.md)。
 
-## WSL
+## WSL の永続化とログオン時自動起動
+
+全 Windows 機（`applejxd` 限定ではない）で、WSL をアイドル停止させず、Windows ログオン後に自動で立ち上げる。
+
+- **`.wslconfig`（`home/dot_wslconfig.tmpl`）**: 全 Windows 機向けに以下をセットで設定する（WSL 2.5.4+ で有効、古い WSL では未知キーとして無視される。全ディストロに適用。反映には `wsl --shutdown` が 1 回必要）
+  - `[general] instanceIdleTimeout=-1`: ディストロインスタンスのアイドル停止を無効化
+  - `[wsl2] vmIdleTimeout=-1`: WSL2 VM 本体のアイドル停止を無効化
+  - 既存の `[wsl2] networkingMode=mirrored`・`applejxd` 限定の `memory=48GB`・`[experimental] autoMemoryReclaim=gradual` はそのまま維持する。ファイルは ASCII のみ・コメントは独立行
+- **ログオン時自動起動タスク（`300_windows/run_after_355_wsl_autostart.ps1`）**: `.wslconfig` の設定は「起動済み WSL をアイドル停止させない」だけで、Windows 再起動・ログオン直後に WSL を自動起動しない。そこで chezmoi が管理者権限不要のユーザーログオンタスク `DotfilesWslAutostart` を冪等に登録する
+  - 実行コマンド: `conhost.exe --headless wsl.exe -- true`（ウィンドウを出さずに既定ディストロを 1 回起動して終了する。`instanceIdleTimeout=-1` により systemd の `sshd`・`t3code.service` 等ごと常駐し続けるため、`sleep infinity` を抱え続ける必要がない）
+  - トリガ・設定: 現在ユーザーのログオン時（`Delay=PT15S` でログオン直後のネットワーク・WSL サービス初期化との競合を避ける）、`Interactive` / `Limited`（管理者不要）、バッテリー駆動時でも起動・維持（`-AllowStartIfOnBatteries`・`-DontStopIfGoingOnBatteries`）、`MultipleInstances=IgnoreNew`、`ExecutionTimeLimit=PT5M`、`StartWhenAvailable`
+  - 冪等性と安全動作: 同じ定義で有効登録済みなら変更せずスキップし、差異または無効化（`Disabled`）があれば更新する。`wsl.exe` が無い・WSL の状態確認に失敗・導入済みディストロが 0 件のときは警告を出して exit 0 で終える（`chezmoi apply` を止めない）。`DOTFILES_WSL_EXE` と `-DryRun` / 差し替え可能なコールバックで実機のタスクスケジューラを汚さず試験できる
+  - 戻し方: `Unregister-ScheduledTask -TaskName DotfilesWslAutostart -Confirm:$false`（ただし次回の `chezmoi apply` で再登録される）
+- これにより、リモート SSH や T3 Code のための WSL 常駐が `sandbox-keepalive` タスクへ間接依存する状態は解消された。個別のディストロだけを止めたいときは `wsl --terminate <ディストロ名>` を使う
+
+## WSL（`/etc/wsl.conf`）
 
 `/etc/wsl.conf` は `100_linux/run_once_after_120_wsl.sh.tmpl` が丸ごと書き出します
 （内容を変えると次の `apply` で再実行され、sudo を求めます）。既存の内容が違うときは
@@ -99,9 +114,11 @@ Windows の Tailscale が tailnet の 50022 を受けて、`localhost:50022`（m
 入れ直した機器が同じ名前・アドレスで復帰するかは未確認。
 
 **WSL が止まっていないこと**: WSL の VM が止まっていると、`serve` が `localhost:50022` に届かず
-タイムアウトする（Windows の sshd（22）は WSL と関係なく届く）。この機では `sandbox-keepalive` タスクが
-実行中で VM を常駐させている（`Ubuntu` と `sandbox` が 1 つの VM を共有する）。`sandbox` を削除する、または
-タスクを止めると止まる可能性がある（`.wslconfig` に `vmIdleTimeout` の指定は無い。止まったときの挙動は未実測）。
+タイムアウトする（Windows の sshd（22）は WSL と関係なく届く）。全 Windows 機で `.wslconfig` の
+`instanceIdleTimeout=-1` / `vmIdleTimeout=-1` とログオン時自動起動タスク `DotfilesWslAutostart` を
+設定しているため（[WSL の永続化とログオン時自動起動](#wsl-の永続化とログオン時自動起動)）、
+従来の `sandbox-keepalive` への間接依存は解消された。Windows 再起動直後のログオン前や、
+手動で `wsl --shutdown` した直後は WSL が止まっている。
 
 ### 接続できないときの切り分け
 

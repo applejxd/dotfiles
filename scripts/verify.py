@@ -343,11 +343,17 @@ RULES: tuple[Rule, ...] = (
         (
             "home/.chezmoiscripts/300_windows/**",
             "home/dot_config/powershell/**",
+            "home/dot_wslconfig.tmpl",
             "scripts/windows/**",
             "*.ps1",
             "*.ps1.tmpl",
         ),
-        ("test_windows_assets", "test_powershell_functions", "test_powershell_interactive"),
+        (
+            "test_windows_assets",
+            "test_powershell_functions",
+            "test_powershell_interactive",
+            "test_wsl_persistence",
+        ),
         windows=True,
     ),
     Rule(
