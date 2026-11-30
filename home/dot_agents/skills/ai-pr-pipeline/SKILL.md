@@ -80,6 +80,11 @@ tachy promote          # テストのみなら tachy promote --dry-run
 ```
 
 - 既定プロファイルは `~/.config/ai-pr/profiles.json`（GitHub は既存の `~/.config/dotfiles-ai/app.json` にもフォールバック可能）。
+- **PR 作成後の監視（T3 Code 環境）**: `tachy finish` 後に `link_pull_request`、続けてトップレベルスレッドから `watch_pull_request(url: <PR URL>, until: "merged")` を呼んでターンを終える（各 wake 後も継続するため再呼び出し不要。子エージェントからは呼ばない）。非 T3 環境は PR URL を報告し、必要なら `tachy status` で確認する。
+  - **CI 失敗の wake**: `ci_logs` で原因特定して自動修正（下の 2 ラウンド上限に従う）。
+  - **保護パスで CI 通過・Approve 待ちの wake**: PR URL を報告し、watch を維持したまま待機する。
+  - **Approve 後・競合発生の wake**: 自動再開し、コンフリクト解消や再チェック対応が必要なら自動追従して再 `tachy finish`、問題なければマージ完了まで見届ける。
+  - **マージ完了の wake**: 必要なら `tachy cleanup --verify` で後始末して完了報告する。
 - CI が落ちたときの自動修正は **最大 2 ラウンド** で止め、原因が絞れない・workflow 変更が必要・仕様判断が必要なら人間に返す。
 - PR 本文には「変更の意図・検証コマンドと結果・未確認事項」を簡潔に含める。
 
