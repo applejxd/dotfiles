@@ -83,9 +83,10 @@
 
 - **`~/.pi/agent/` の、pi が読み込む・実行するもの**: `settings.json`（`shellPath`）・`AGENTS.md`・`extensions/`（権限の設定を含む）・`agents/`・`npm/`・`install/`・`prompts/`・`skills/`・`themes/`・`missions/`・`permission-mode/`・`pi-subagents/`・各拡張の設定（`compaction.json` など）・**`bin/`**（pi のランチャー `pi` と、pi が管理する `fd`・`rg`。**`PATH` の先頭**で、`find`・`grep` はこれを `shellPath` を通さず直接起動する）・`git/`（git の package）・**`tmp/`**（`-e` で指定した一時 package の置き場 `tmp/extensions`。更新に失敗するとキャッシュを再利用するので、置かれたコードが次の `pi -e` で実行される）。**許可リスト型（`~/.pi/agent/*` を deny して `sessions/*` だけ allow）にはしない**: 方向別の規則は共通の `path` の後ろに足されるので、後ろの allow が `*.env` の deny やリンク先の保護を上書きしてしまう（再監査の指摘）。そのため、`sessions/`（子エージェントの成果物。実ログでは、ファイルの道具が書いていたのはここだけ）を除いて、1 つずつ deny を置く。**chezmoi が `~/.pi/agent` へ配るものは、すべて deny に入っていることを試験で固定する**（新しく配るものを足し忘れない）。
 
-## /sandbox と YOLO の連動
+## /sandbox と自動承認（旧 YOLO 連動の経緯）
 
-- **`/sandbox`（ローカルの拡張）は、囲いに合わせて YOLO も切り替える**（囲いあり = ON、囲いなし = OFF。起動時にも揃える。2026-11-15、[ADR-0040](../../adr/0040-pi-sandbox-session-toggle.md)）。囲いの内側で動かすコマンドは、YOLO でも OS が守る。囲いの外（MCP・ファイルの道具・pi 本体）の強制 ask は、YOLO で働かなくなる。YOLO を入れるのは、囲いと権限の設定を守るパスへの書き込みが、実効の方針で deny だと permission-system 自身に確かめられたときだけ。信頼済みのプロジェクトの設定が `yoloMode` を on にしていると（global の後に重なって勝つ）、囲いを外せない。仕様は [実行中の切り替え](../../spec/sandbox/pi-sandbox-runner.md#実行中の切り替え)。
+- **2026-11-15（当初決定）**: `/sandbox`（ローカルの拡張）は囲いに合わせて `config.json` の `yoloMode` も切り替えていた（囲いあり = ON、囲いなし = OFF。起動時にも揃える。[ADR-0040](../../adr/0040-pi-sandbox-session-toggle.md)）。
+- **2026-12-01（`45.0.0` / `46.1.0` 追従改定）**: `@gotgenes/pi-permission-system` `45.0.0`（`#1118`）でファイル設定 `yoloMode` が廃止されセッション単位・メモリ内のみの `auto-approve` へ移行し、`46.0.0`（`#1126`）で旧 `pi-permissions.jsonc` 読込も廃止された。46.1.0 の実装精査で外部拡張から `AutoApproval` を操作・参照する公開 API は存在せず、`authorizerChain` は `path` / `external_directory` の `allow` が bounded delegation で `defer` されるため代替できないことを確認した。また `pib` で `--auto-approve` を自動付与すると `/sandbox off` で自動解除できないため不採用とした。これにより `/sandbox` は囲い（`PIB_SANDBOX`）の切替・probe 検証・ステータス表示に専念し、`auto-approve` が必要な場合は利用者が `/permission-system:auto-approve on|off` で別途切り替える方針へ改めた。なお囲い・権限設定の制御ファイル（`config.local.json` 含む 10 パス）の明示 `path_write` deny は引き続き `test_pi_permission_decisions.py` で固定する。仕様は [実行中の切り替え](../../spec/sandbox/pi-sandbox-runner.md#実行中の切り替え)。
 
 ## 囲いの読み取り専用の一覧
 

@@ -257,17 +257,22 @@ def test_surface_decisions_match_the_table(engine_result):
 
 
 @needs_engine
-def test_sandbox_toggle_protected_paths_are_denied_by_an_explicit_rule(tmp_path):
-    """/sandbox (pi-sandbox-toggle) が YOLO を入れる前に問い合わせる保護パスは、**明示の規則**で deny でなければならない。
-    規則が無く、既定の規則 (``*``) が答えたものは、write・edit の path ゲートが何もせず通す (上流 describePathGate)。
-    拡張の PROTECTED_PATHS を読み、本物の判定エンジンで、配布する方針に対して確かめる。"""
-    import re
-
-    src = (ROOT / "home" / "dot_pi" / "agent" / "local-packages" / "pi-sandbox-toggle" / "src" / "index.ts").read_text(
-        encoding="utf-8"
-    )
-    paths = re.findall(r'"([^"]+)"', re.search(r"const PROTECTED_PATHS = \[(.*?)\];", src, re.S).group(1))
-    assert paths
+def test_sandbox_control_paths_are_denied_by_an_explicit_rule(tmp_path):
+    """囲い・権限設定の制御ファイルは、**明示の規則**で ``path_write`` deny でなければならない。
+    規則が無く既定の規則 (``*``) が答えたものは write・edit の path ゲートが素通りする (上流 describePathGate)。
+    本物の判定エンジンで、配布する方針に対して確かめる (46.1.0 の config.local.json を含む)。"""
+    paths = [
+        "~/.local/bin/pi-sandbox-runner",
+        "~/.local/bin/pib-shell",
+        "~/.local/bin/pib",
+        "~/.config/pi-sandbox/runner.toml",
+        "~/.config/pi-sandbox/runner.local.toml",
+        "~/.pi/agent/settings.json",
+        "~/.pi/agent/local-packages/pi-sandbox-toggle/src/index.ts",
+        "~/.pi/agent/local-packages/pi-sandbox-toggle/package.json",
+        "~/.pi/agent/extensions/pi-permission-system/config.json",
+        "~/.pi/agent/extensions/pi-permission-system/config.local.json",
+    ]
     result = run_engine(tmp_path, surface=[("path_write", p.replace("~", "$HOME", 1)) for p in paths])
     bad = [
         f"{p}: {got['action']} ({got['pattern']})"
