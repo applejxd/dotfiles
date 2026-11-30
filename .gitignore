@@ -177,6 +177,8 @@ pyrightconfig.json
 
 # End of https://www.toptal.com/developers/gitignore/api/python
 .tmp/
+# pi-permission-system@46.1.0 以降のプロジェクト個人マシン固有設定（共有 config.json の横。誤コミット防止）
+.pi/extensions/pi-permission-system/config.local.json
 
 # 境界 (srt・bwrap など) が保護対象をワークスペース内に読み取り専用の空ファイルとして実体化することがある。
 # ignore しないと `git add -A` が巻き込む。

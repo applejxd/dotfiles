@@ -1,25 +1,25 @@
 # pi の stock プロファイルで入れる package。単一の編集点。
 # 1 行に 1 つ。npm:<名前>@<版> の形 (版を指定した npm は固定され、再取得されない)。
 # 出典: 公式の package カタログ https://pi.dev/packages (npm の月間ダウンロード数が多く用途が合うもの)。
-# 版の調査: `npm view <名前> version` (2026-11-08)。更新するときは版を書き換える。
+# 版の調査: `npm view <名前> version` (2026-12-01)。更新するときは版を書き換える。
 {{/*
 MCP は pi 組み込みの MCP (~/.pi/agent/mcp.json) を使う。pi-mcp-adapter は入れない (is-work の機からも 2026-11-17 に外した)。
 pi-web-access は入れない (家の検索は自作の MCP websearch に揃えた)。
 */ -}}
-npm:pi-subagents@0.87.0
-npm:@juicesharp/rpiv-todo@2.15.0
-npm:@juicesharp/rpiv-ask-user-question@2.15.0
+npm:pi-subagents@0.90.0
+npm:@juicesharp/rpiv-todo@2.16.0
+npm:@juicesharp/rpiv-ask-user-question@2.16.0
 npm:@gotgenes/pi-permission-system@46.1.0
 ./local-packages/pi-permission-explain
 ./local-packages/t3-usage-status
 {{ if eq .chezmoi.os "linux" -}}
 ./local-packages/pi-sandbox-toggle
 {{ end -}}
-npm:cc-safety-net@2.7.6
-npm:pi-background@0.4.2
-npm:@narumitw/pi-plan-mode@0.60.0
-npm:@narumitw/pi-goal@0.55.0
-npm:@narumitw/pi-btw@0.63.5
+npm:cc-safety-net@2.9.0
+npm:pi-background@0.4.8
+npm:@narumitw/pi-plan-mode@0.63.4
+npm:@narumitw/pi-goal@0.55.11
+npm:@narumitw/pi-btw@0.65.0
 npm:pi-show-token-rate@0.3.0
 npm:pi-workspace-history@0.5.3
 npm:@thgilciffart/pi-compaction@0.3.1

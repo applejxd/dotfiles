@@ -23,6 +23,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 POLICY = ROOT / "home" / ".chezmoitemplates" / "pi-permission-policy.json"
+PROJECT_POLICY = ROOT / ".pi" / "extensions" / "pi-permission-system" / "config.json"
 CSN_RULES = ROOT / "home" / "dot_cc-safety-net" / "rules"
 DRIVER = ROOT / "test" / "agents" / "pi_stock" / "permission_check.mjs"
 CASES = json.loads((ROOT / "test" / "agents" / "pi_stock" / "permission_cases.json").read_text(encoding="utf-8"))
@@ -185,6 +186,18 @@ def test_t3_mcp_allow_list_matches_the_policy():
     assert set(t3.values()) == {"allow"}, "T3 のツールは、allow だけを足す (ask は既定、deny は理由つきで別に決める)"
     assert set(t3) == set(table["allow"]), "方針の allow と、判定表の allow が食い違っている"
     assert not set(table["allow"]) & set(table["ask"]), "判定表で、同じツールが allow と ask の両方にある"
+    assert "t3-code:ci_rerun" not in mcp, "グローバル方針では ci_rerun を ask のまま維持する（dotfiles 限定 allow はプロジェクト設定）"
+
+
+def test_repo_project_permission_config_only_allows_t3_ci_rerun():
+    """この dotfiles リポジトリ限定のプロジェクト権限設定は t3-code:ci_rerun の allow のみを含む。
+
+    グローバルの mcp ルール（``*``: ask や pull_request_merge / review / create 等）を上書きする
+    ワイルドカードや他ツールの許可が入っていないことを、実エンジン不在環境でも静的に保証する。
+    """
+    cfg = json.loads(PROJECT_POLICY.read_text(encoding="utf-8"))
+    assert set(cfg) <= {"$schema", "permission"}
+    assert cfg["permission"] == {"mcp": {"t3-code:ci_rerun": "allow"}}
 
 
 # pi 組み込みの MCP の資源・スクリプトのツール (拡張の分類は ``mcp`` ではなく「その他の拡張ツール」)。(ツール名, 期待)
@@ -365,6 +378,29 @@ def test_project_config_recipe(tmp_path):
             name="local_scopes",
         )
         assert [g["action"] for g in got["surface"]] == ["allow", "allow", "allow"]
+
+        # dotfiles リポジトリの実プロジェクト設定を重ねたとき、t3-code:ci_rerun のみが allow になり、
+        # グローバルの "*: ask" や他の t3-code:*（pull_request_merge / review / create 等）は ask のまま維持されること
+        repo_project = json.loads(PROJECT_POLICY.read_text(encoding="utf-8"))
+        mcp_got = run_engine(
+            tmp_path,
+            mcp_tools=[f"mcp__t3-code__{tool}" for tool, _ in T3_TOOLS]
+            + ["mcp__unknown-server__dangerous_tool"],
+            project=repo_project,
+            name="repo_project_ci_rerun",
+        )["mcpTools"]
+        bad_mcp = []
+        for (tool, global_want), got_tool in zip(T3_TOOLS, mcp_got[:-1], strict=True):
+            want = "allow" if tool == "ci_rerun" else global_want
+            pattern = f"t3-code:{tool}" if want == "allow" else "*"
+            if (got_tool["action"], got_tool["pattern"]) != (want, pattern):
+                bad_mcp.append(
+                    f"project {tool}: 期待 {want} ({pattern}) / 実際 {got_tool['action']} ({got_tool['pattern']})"
+                )
+        unknown = mcp_got[-1]
+        if (unknown["action"], unknown["pattern"]) != ("ask", "*"):
+            bad_mcp.append(f"unknown MCP: 期待 ask (*) / 実際 {unknown['action']} ({unknown['pattern']})")
+        assert not bad_mcp, "\n".join(bad_mcp)
 
 
 def _explain(home: Path, workdir: Path, cmd: str) -> tuple[str, str]:
