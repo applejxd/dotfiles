@@ -20,7 +20,7 @@ description: "ai/* worktree を起票して worker に実装を切り出し、�
    - **通常 PR（CODEOWNERS 非一致）**: `ci-gate` 通過後に 0 Approve で自動 Squash Merge。マージ完了の wake で工程 6 の後始末と完了報告を行う。
    - **保護パス PR（CODEOWNERS 一致）**: `ci-gate` 通過後に Ruleset がブロックし `@applejxd` へレビュー要求。PR URL を報告して待機する（T3 環境では watch を維持したまま待機）。
    - **Approve 後・競合発生の wake**: 自動再開し、コンフリクト解消や再チェック対応が必要なら自動追従して再 `tachy finish`、問題なければマージ完了まで見届ける。
-   - **CI 失敗時の自動修正**: `ci_logs`（または `gh run view --log-failed`）で原因特定し、同一 `ai/*` 枝で修正 → 検査 → 独立レビュー → 再 `tachy finish`。自動修正は **最大 2 ラウンド** まで。
+   - **CI 失敗時の自動修正**: `ci_logs`（または `gh run view --log-failed`）で原因特定し、同一 `ai/*` 枝で修正 → 検査 → 独立レビュー → 再 `tachy finish`。自動修正は **最大 2 ラウンド** まで。インフラ障害・flaky が明らかな場合の `ci_rerun` は **最大 1 回** まで（本物の失敗は原因修正）。
    - **`.github/workflows/**` 変更**: 入口と App 権限の両方で拒否されるため人手 push を案内する。
    - **`main` 昇格・実機反映**: `tachy promote`・`chezmoi apply`・`mise run safe-update` は利用者の明示指示があるまで実行しない。
 6. **後始末**: worktree 削除前に `git -C <worktree 絶対パス> clean -ndX` を確認し、残したい資料があれば `.tmp/keep/` から本体へ写す。マージ後に `tachy cleanup --verify` を実行する（未マージ close 枝を手動確認後に消すときは `--branch ai/<slug> --allow-squashed`）。PR 提出や承認待ち報告まで済めば（T3 環境では watch を張ってターンを終えた後）、別件の独立作業へ進んでよい。

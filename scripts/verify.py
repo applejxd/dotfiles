@@ -154,6 +154,7 @@ RULES: tuple[Rule, ...] = (
             "home/.chezmoitemplates/pi-permission-policy.json",
             "home/.chezmoitemplates/modify_pi_permission_config.py.tmpl",
             "home/dot_pi/agent/extensions/pi-permission-system/*",
+            ".pi/extensions/pi-permission-system/*",
             "home/.chezmoitemplates/modify_pi_stock_settings.py.tmpl",
             "home/.chezmoitemplates/agent-instructions-stock.md",
             "home/.chezmoitemplates/agent-instructions-home.md",

@@ -16,12 +16,12 @@
 | # | package（版） | 月間 DL | 役割 | 決定 |
 | --- | --- | --- | --- | --- |
 | 1 | `@gotgenes/pi-permission-system`（42.0.0 → 46.1.0 に更新） | 4.5 万 | 権限の判定（allow / ask / deny）と承認画面。auto-approve（`--auto-approve`・`/permission-system:auto-approve`・`/permission-system`。45.0.0 でファイル設定の `yoloMode` を廃止しセッション単位へ移行。明示の deny は効く）、機械固有の `config.local.json`（46.1.0） | 残す。方針 A（読み取り系は許可・危険なものと秘密は deny・それ以外は ask）を設定で配る。設定が無いと全部 ask になる |
-| 2 | `cc-safety-net`（2.7.6） | 13.6 万 | 破壊的コマンドと秘密へのアクセスを、実行前に解析して拒否（聞かない固定の網）。sandbox ではない | 残す。standard（既定。設定不要） |
-| 3 | `pi-subagents`（nicobailon。0.87.0） | 79.9 万 | 子エージェント（組み込みの scout・reviewer・worker・oracle など）・背景実行・ワークフロー | 入れる。permission-system との連携（前景の子の ask の転送）は未確認。もう 1 つの候補 `@gotgenes/pi-subagents`（1.7 万。連携が文書化）は見送り |
+| 2 | `cc-safety-net`（2.7.6 → 2.9.0 に更新） | 13.6 万 | 破壊的コマンドと秘密へのアクセスを、実行前に解析して拒否（聞かない固定の網）。sandbox ではない | 残す。standard（既定。設定不要） |
+| 3 | `pi-subagents`（nicobailon。0.87.0 → 0.90.0 に更新） | 79.9 万 | 子エージェント（組み込みの scout・reviewer・worker・oracle など）・背景実行・ワークフロー | 入れる。permission-system との連携（前景の子の ask の転送）は未確認。もう 1 つの候補 `@gotgenes/pi-subagents`（1.7 万。連携が文書化）は見送り |
 | 4 | `pi-mcp-adapter`（7.0.1） | 153.8 万 | MCP の接続（遅延起動・MCP UI・OAuth をキーチェーンへ・他の CLI の設定の取り込み）。入れると pi 組み込みの MCP を自動で OFF にする | 検索の送り先が限られる環境の機だけ入れる（利用者の選択）。pi 1.5.0 は組み込みの MCP を持つので、他の機は組み込みで足りる |
 | 5 | `pi-web-access`（0.47.0） | 123.4 万 | Web 検索・ページ取得・GitHub の clone・動画の解析。鍵なしでは第三者（Exa）へクエリが出る | **入れない**（一覧から削除。2026-11-09）。家の検索は、自作の MCP `websearch`（下）に揃える |
-| 6 | `@juicesharp/rpiv-todo`（2.15.0） | 9.6 万 | `todo` ツール・`/todos`・エディタ上のパネル。状態は会話から再構築 | 入れる |
-| 7 | `@juicesharp/rpiv-ask-user-question`（2.15.0） | 17 万 | `ask_user_question`（最大 4 問・選択肢・メモ・プレビュー） | 入れる |
+| 6 | `@juicesharp/rpiv-todo`（2.15.0 → 2.16.0 に更新） | 9.6 万 | `todo` ツール・`/todos`・エディタ上のパネル。状態は会話から再構築 | 入れる |
+| 7 | `@juicesharp/rpiv-ask-user-question`（2.15.0 → 2.16.0 に更新） | 17 万 | `ask_user_question`（最大 4 問・選択肢・メモ・プレビュー） | 入れる |
 
 - 3・4・5 は作者が同じ（nicobailon）で、1 人の保守者への依存が増える。版を固定する。
 - 6・7 は作者が別（juicesharp）。日本語の UI 翻訳は無い（英語）。
@@ -32,9 +32,9 @@
 
 | # | package（版） | 月間 DL | 役割 | 権限の範囲（ソースの読み） | 決定 |
 | --- | --- | --- | --- | --- | --- |
-| 8 | `pi-background`（0.4.2。MIT） | 3,050 | 背景シェル実行。`bg_run`・`bg_status`・`bg_kill`。bash が 120 秒を超えると自動で背景化。終了で親を起こす | 子プロセスのみ。ネットワーク送信なし。ログは `/tmp/pi-bg/` | 入れる。`shellTools` に `bg_run` を足し、bash と同じ判定に通す |
-| 9 | `@narumitw/pi-plan-mode`（0.60.0。MIT） | 27,893 | `/plan`。`tool_call` の block だけで読み取り専用（`setActiveTools` を呼ばない）。計画の保存・承認・実装 | ネットワーク・子プロセス・環境変数の読みなし。書くのは設定 JSON と export 先の md | 入れる。`defaultPlanTools`・`defaultPlanExportPath` を設定で配る |
-| 10 | `@narumitw/pi-goal`（0.55.0。MIT） | 24,636 | `/goal`。token 予算・自動応答数の上限（25）・無進捗 3 回で停止・`goal_wait` | ネットワーク・子プロセス・環境変数の読みなし。書くのは session と設定 JSON | 入れる。設定は既定のまま。`--tokens` つきで使う運用 |
+| 8 | `pi-background`（0.4.2 → 0.4.8 に更新。MIT） | 3,050 | 背景シェル実行。`bg_run`・`bg_status`・`bg_kill`。bash が 120 秒を超えると自動で背景化。終了で親を起こす | 子プロセスのみ。ネットワーク送信なし。ログは `/tmp/pi-bg/` | 入れる。`shellTools` に `bg_run` を足し、bash と同じ判定に通す |
+| 9 | `@narumitw/pi-plan-mode`（0.60.0 → 0.63.4 に更新。MIT） | 27,893 | `/plan`。`tool_call` の block だけで読み取り専用（`setActiveTools` を呼ばない）。計画の保存・承認・実装 | ネットワーク・子プロセス・環境変数の読みなし。書くのは設定 JSON と管理下ドラフト・export 先の md | 入れる。`defaultPlanTools`・`defaultPlanExportPath` を設定で配る |
+| 10 | `@narumitw/pi-goal`（0.55.0 → 0.55.11 に更新。MIT） | 24,636 | `/goal`。token 予算・自動応答数の上限（25）・無進捗 3 回で停止・`goal_wait` | ネットワーク・子プロセス・環境変数の読みなし。書くのは session と設定 JSON | 入れる。設定は既定のまま。`--tokens` つきで使う運用 |
 | 11 | `@ayulab/pi-rewind`（0.4.6。**GPL-3.0**） | 4,467 | `/rewind`・`/checkpoint`。別の bare repo に外部 index でスナップショットを取り、利用者の `.git` に書かない | ネットワークなし。子プロセスは `git` のみ。復元時に作業ツリーへ `reset --hard`・`clean -fd` | 入れる（npm の参照のみで、コードは取り込まない）。実機の確認が導入の条件 |
 
 - 取り込む版は、tarball（`npm pack` で展開して読むだけ。実行なし）で、ツール名・引数名・設定のキーを確かめた: `bg_run({command, cwd?, wake_on?})`・`bg_status`・`bg_kill`・コマンド `/bg`。`plan_mode_question`・`plan_mode_complete`・コマンド `/plan`。`goal_complete`・`goal_blocked`・`goal_wait`。`/rewind`・`/checkpoint`（ツールは足さない）。`pi-plan-mode.json` のキー `defaultPlanTools`・`defaultPlanExportPath`。`pi-goal.json` の既定（`automaticTurns: 25`・`noProgressTurns: 3`・`rpc.enabled: false`・`retryUsageLimits: false`）。
@@ -219,3 +219,34 @@
   - worktree 内で `/undo`・`/redo`・`/diff` を実行して `git status`・`git reflog`・`git stash list` が変化しないこと。
   - 既存拡張（`pi-permission-system`・`pi-plan-mode`・`pi-goal`・`pi-background`・`pi-subagents`・`pi-show-token-rate`）との同時起動時のフッター表示（`⟲ history`）および `tool_call` 待機レイテンシの実測。
   - `test/test_pi_permission_decisions.py` の判定エンジン経由テストおよび `test/test_pi_commands_doc.py` の実パッケージ照合は、Windows 実機への `pi-workspace-history@0.5.3` 未反映・`~/.pi/agent/install/releases` 不在により一部 skip（Linux CI または反映後の実機で最終確認）。
+
+## stock パッケージ一括アップグレード精査と `dotfiles` 限定 `ci_rerun` 許可（2026-12-01）
+
+出典は 2026-12-01 に `npm pack` で `.tmp/eval/` へ取得・展開した各 tarball（`npm install` なし）の `package.json`・`CHANGELOG.md`・`README.md`・ソースコード精査結果。
+
+### 1. 優先 5 パッケージの更新精査
+
+| パッケージ | 版の更新 | ライセンス / 依存変化 | 精査結果・互換確認 |
+| --- | --- | --- | --- |
+| `cc-safety-net` | `2.7.6` → `2.9.0` | MIT / 依存なし・`node >= 22` | Pi 拡張入口は `./dist/pi/index.js`・登録コマンドは `/cc-safety-net` のまま不変。tarball 同梱 CLI でリポジトリの `home/dot_cc-safety-net/rules` を `rule verify` 通過、かつ `permission_cases.json` の bash 361 件すべて `explain --json` 一致（0 件不一致）。破壊的変更なし |
+| `pi-background` | `0.4.2` → `0.4.8` | MIT / 依存なし・peer `*` | `extensions/background.ts` で T3 Code パッチ依存契約をすべて不変と確認: (1) `bg_run` の `details.id` が `bg\d+`（`const id = \`bg${next++}\``、`details: { id, log }`）、(2) `bash` 自動移管文言 `Still running after ${duration(...)}, so it moved to the background as ${id}.`、(3) `customType: "background-job"` の `details.headline` が `${id} ${job.status === "exited" ? \`exited ${job.exitCode}\` : job.status} · ${elapsed(job)}`（`bg\d+ (exited\|failed\|killed)`）。`PI_BACKGROUND_SETTLE_WAIT` は `=== "1"` 時のみ RPC 待機するため未設定（既定 OFF）を維持。登録コマンドは `/bg` のまま |
+| `pi-subagents` | `0.87.0` → `0.90.0` | MIT / peer `@earendil-works/pi-ai >= 1.2.0` 他 `*`、`undici 8.12.4` へ更新（セキュリティ修正 `#3242`） | Windows の `status.json` `EPERM` クラッシュ修正（`#3325`）・完了 workflow のディスク掃除（`#3326`）・Pi 1.6 型追従（`#3322`）を含む。既存の `subagent/config.json` キーと `settings.json` の `agentOverrides` / `agentOverridesByProvider`（`src/agents/agents.js`）は互換維持。同梱 6 agent（`worker`・`reviewer`・`scout`・`oracle`・`researcher`・`evidence-auditor`）の本体・frontmatter は `home/dot_pi/agent/agents/*.md` と完全一致（`permission` 除く）、登録コマンド 18 件＋内部 2 件および同梱 prompt 6 件も不変 |
+| `@juicesharp/rpiv-todo` | `2.15.0` → `2.16.0` | MIT / `@juicesharp/rpiv-config ^2.16.0`・peer `*` | 登録ツール `todo`・コマンド `/todos` 不変。ネットワーク送信・不要な子プロセスなし（`index.ts` の `spawn` はコメント語のみ） |
+| `@juicesharp/rpiv-ask-user-question` | `2.15.0` → `2.16.0` | MIT / `@juicesharp/rpiv-config ^2.16.0`・peer `*` | 登録ツール `ask_user_question`・コマンド 0 件不変。`state/external-editor.ts` の `spawn` / `writeFileSync` は `Ctrl+G` で Pi の外部エディタを開く正規機能のみ |
+
+### 2. `@narumitw/*` 3 パッケージの Pi `1.6.1` 互換確認と同時更新
+
+npm レジストリ最新版の公開時刻・`package.json`・`dist/` の実行時 import・イベント購読を精査した結果、いずれも Pi `1.7.0` 必須 API に依存せず Pi `1.6.1` で動作互換を確認したため同時更新した（`peerDependencies` はいずれも `*`、実依存 `@narumitw/pi-tui-kit@^0.75.0`・最新 `0.75.1` の `devDependencies` も Pi `1.6.1`）。
+
+| パッケージ | 版の更新 | `devDependencies` の Pi 版 | 互換確認の根拠 |
+| --- | --- | --- | --- |
+| `@narumitw/pi-plan-mode` | `0.60.0` → `0.63.4` | `1.6.1` | 11/30 公開 `0.63.4` は `context_with_system`（Pi `0.87.0`+・`1.6.1` に実装済み、`context-boundary.ts` でバージョン判定付き）での保持履歴復元修正のみ。ツール名 `plan_mode_question`・`plan_mode_complete`・コマンド `/plan`・設定キー `defaultPlanTools` / `defaultPlanExportPath` は不変。`0.61.0` の管理下ドラフト（`~/.pi/agent/pi-plan-mode/drafts/<uuid>/plan.md`）は自動ツール選択＋`read/write/edit` 有効時のみ発動し、既存の `defaultPlanTools` 固定運用とは競合しない |
+| `@narumitw/pi-goal` | `0.55.0` → `0.55.11` | `1.6.0` | 登録ツール `goal_complete`・`goal_blocked`・`goal_wait`・コマンド `/goal` 不変。Pi `1.6.1` に存在する API のみ利用 |
+| `@narumitw/pi-btw` | `0.63.5` → `0.65.0` | `1.6.0` | コマンド `/btw` のみ・ツール登録なし不変。Pi `1.6.1` に存在する API のみ利用 |
+
+### 3. `dotfiles` リポジトリ限定の `t3-code:ci_rerun: "allow"` 検証（`@gotgenes/pi-permission-system@46.1.0`）
+
+- **配置パス**: `<repo>/.pi/extensions/pi-permission-system/config.json`（`src/config/config-paths.ts` の `getProjectConfigPath(cwd)` で確認。プロジェクト信頼済み時のみ読み込み）。
+- **スコープ合成規則の確認**: `44.0.0`（`#1108`）・`46.1.0` の `src/policy/scope-composition.ts`（`composeScopes` / `redefine`）および `src/policy/permission-manager.ts` を確認。`global` の `permission.mcp` 規則列の末尾に `project` の `t3-code:ci_rerun: "allow"` だけが追加される。
+- **実エンジン検証**: `.tmp/eval/pi-permission-system-46.1.0/package` の `PermissionManager`・`normalizeInput`・`evaluateAnyValue` を `jiti` 経由で直接実行し、グローバル `pi-permission-policy.json` と `.pi/extensions/pi-permission-system/config.json` の合成を 96 ケース（T3 MCP 91 本＋未知 T3 ツール 1 本＋未知 MCP サーバ＋`websearch`＋組み込み資源ツール）で検証した。結果: `Policy issues: []`、プロジェクト適用時の `t3-code:ci_rerun` のみ `allow`（`origin: "project"`）、グローバル単体では `ask`、他の `t3-code:*`（`pull_request_merge`・`pull_request_create`・`pull_request_review` 等 38 本）および未知 MCP はすべてグローバルの `"*": "ask"` のまま維持（不一致 0 件）。
+- **未確認（実機反映後）**: 実機 `~/.pi/agent/npm` への反映後の起動・表示確認（`mise run safe-update` 後に実施）。

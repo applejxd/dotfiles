@@ -339,7 +339,7 @@ def test_stock_packages_pi_btw_is_pinned_once_on_every_machine(tmp_path):
     """pi-btw は版固定で 1 回だけ入る。is-work の真偽（tester=会社 PC・applejxd=家の機）に依らない。"""
     for user in ("applejxd", "tester"):
         hits = [p for p in stock_packages(tmp_path, user) if "pi-btw" in p]
-        assert hits == ["npm:@narumitw/pi-btw@0.63.5"], (user, hits)
+        assert hits == ["npm:@narumitw/pi-btw@0.65.0"], (user, hits)
 
 
 def test_stock_packages_pi_show_token_rate_is_pinned_once_on_every_machine(tmp_path):

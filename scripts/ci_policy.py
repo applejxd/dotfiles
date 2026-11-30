@@ -64,6 +64,7 @@ PROTECTED_EXACT: frozenset[str] = frozenset(p.lower() for p in PROTECTED_EXACT_C
 
 PROTECTED_PREFIXES_CASED: tuple[str, ...] = (
     ".github/workflows/",
+    ".pi/extensions/pi-permission-system/",
     "home/.chezmoiscripts/",
     "home/dot_cc-safety-net/",
     "home/dot_config/dotfiles-ai/",
