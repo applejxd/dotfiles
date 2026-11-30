@@ -83,9 +83,9 @@ uv run --no-project python scripts/chezmoi_safe_update.py rollback --to <commit-
 1. **クリーン確認**: source リポジトリに未コミット変更がある場合は何もせず中止する。
 2. **第 1 段（実機無傷の隔離プレフライト）**: 更新先 SHA（および `last_good_sha` 未記録の初回実行時は切り戻し候補の現在 HEAD）を一時 detached worktree で `isolated_smoke.py` に通す。不合格なら**実機 `$HOME` と source ブランチに一切触れず**終了コード 1 で止まる（注: プレフライトは `BW_SESSION` を遮断して走るため、Bitwarden テンプレート固有の展開は本番段でのみ評価される）。
 3. **予定スクリプトの採取**: `chezmoi status --include scripts` から今回走る `run_` / `run_once_` / `run_onchange_` の一覧を控える（取得失敗時は `<unknown>` として安全側に警告する）。
-4. **恒久 source からの本番適用**: `.chezmoi.workingTree` や `.chezmoi.sourceDir` を使うテンプレート（`ccd`・`chezmoi.toml` hooks 等）に使い捨てパスを焼き込まないよう、**本体 `source` ディレクトリ自身**を更新先 SHA に向けて `chezmoi init --force` → `chezmoi apply --no-tty --force`（注意: `--force` のため実機 `$HOME` 側の未 `re-add` 手動編集は上書きされる）を実行し、直後に実機 `$HOME` へ `check-dest` スモークを走らせる。
-5. **成功時**: `last_good_sha` をアトミック更新して終了コード 0 で完了する。
-6. **第 2 段（失敗時の自動ファイル切り戻し）**: 本番 `apply`（タイムアウト・中断を含む）または実機 `check-dest` が失敗した場合、本体 `source` を直前の正常 SHA（`last_good_sha`、未記録なら事前検証済みの更新前 `HEAD`）へ戻し、本体 `source` から `--exclude scripts,externals` で管理ファイル群を自動復元して終了コード 1 を返す。
+4. **既存 `chezmoi.toml` の退避と恒久 source からの本番適用**: 本番 `chezmoi init` 実行前に既存の `chezmoi.toml` が存在すれば、`~/.local/state/dotfiles-safe-update/last_chezmoi.toml.bak` へ原子的にバックアップを退避する（さらに `home/.chezmoi.toml.tmpl` 側でも既存 `[data]` を自動温存する）。また、`.chezmoi.workingTree` や `.chezmoi.sourceDir` を使うテンプレート（`ccd`・`chezmoi.toml` hooks 等）に使い捨てパスを焼き込まないよう、**本体 `source` ディレクトリ自身**を更新先 SHA に向けて `chezmoi init --force` → `chezmoi apply --no-tty --force`（注意: `--force` のため実機 `$HOME` 側の未 `re-add` 手動編集は上書きされる）を実行し、直後に実機 `$HOME` へ `check-dest` スモークを走らせる。
+5. **成功時**: `last_good_sha`（および退避した場合は `last_chezmoi_config_backup`）をアトミック更新して終了コード 0 で完了する。
+6. **第 2 段（失敗時の自動ファイル切り戻し）**: 本番 `apply`（タイムアウト・中断を含む）または実機 `check-dest` が失敗した場合、退避済みの `last_chezmoi.toml.bak` が構文正当な TOML であれば `chezmoi.toml` を原子的に復元した上で、本体 `source` を直前の正常 SHA（`last_good_sha`、未記録なら事前検証済みの更新前 `HEAD`）へ戻し、本体 `source` から `--exclude scripts,externals` で管理ファイル群を自動復元して終了コード 1 を返す（退避済み `chezmoi.toml` を復元できた場合は旧世代の `init` 再実行を省略して手動 `[data]` の上書きを防ぐ。退避ファイルが破損していた場合や復元に失敗した場合は例外でロールバック全体を中断せず、旧世代の `init` へフォールバックする）。手動 `rollback` 実行時も適用前に `last_chezmoi.toml.bak` を退避し、有効な既存 `chezmoi.toml` がある場合は旧世代 `init` による手動 `[data]` 消失を避けるため `init` を省略する（適用・スモーク失敗時は退避バックアップから復元する）。
 
 ### 自動では戻らない境界（chezmoi scripts・新規追加ファイル）
 

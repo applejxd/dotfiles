@@ -10,10 +10,14 @@
    `.chezmoi.workingTree` を埋め込むテンプレート（`ccd`・`chezmoi.toml` hooks・`run_once_` ハッシュ）に
    使い捨てパスが焼き込まれる事故（P0）を構造的に防ぐ。
 3. 本番適用（タイムアウト例外含む）または実機スモークが失敗した場合は、source を直前の正常 SHA へ
-   安全に戻した上で、本体 `source` から `--exclude scripts,externals` で管理ファイルを自動復元する。
+   安全に戻した上で、退避しておいた既存 `chezmoi.toml`（あれば）と本体 `source` から
+   `--exclude scripts,externals` で管理ファイルを自動復元する。
 4. `run_` / `run_once_` / `run_onchange_` が走る適用で失敗した場合は、ファイル復元に加えて
    「外部副作用（パッケージ・レジストリ・OS 設定・scriptState）は自動では戻らない」旨と
    該当スクリプト一覧を明示警告する。
+5. 本番 `chezmoi init` 実行前に既存の `chezmoi.toml` が存在する場合は、`state_dir/last_chezmoi.toml.bak`
+   へ原子的にバックアップを退避する。旧世代へのロールバック時や `init` 失敗時は退避バックアップから
+   `chezmoi.toml` を復元し、手動設定の `[data]` が消失しないよう二重に保護する。
 
 see docs/adr/0045-stage3-smoke-promotion-and-safe-update.md
 """
@@ -28,6 +32,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -40,6 +45,7 @@ import isolated_smoke  # noqa: E402
 
 ROOT = SCRIPT_DIR.parent
 DEFAULT_STATE_DIR = Path.home() / ".local" / "state" / "dotfiles-safe-update"
+CHEZMOI_CONFIG_BACKUP_NAME = "last_chezmoi.toml.bak"
 
 
 class SafeUpdateError(RuntimeError):
@@ -151,6 +157,110 @@ def save_state(state_dir: Path, state: dict[str, object]) -> None:
                 os.unlink(tmp_name)
 
 
+def _atomic_write_bytes(path: Path, data: bytes, *, mode: int | None = None) -> None:
+    """一時ファイル + `os.replace` でバイト列を原子的に書き込む。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f"{path.name}-", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        if mode is not None:
+            with contextlib.suppress(OSError):
+                os.chmod(tmp_name, mode)
+        os.replace(tmp_name, path)
+    finally:
+        if os.path.exists(tmp_name):
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_name)
+
+
+def _is_valid_toml_bytes(data: bytes) -> bool:
+    """バイト列が構文正当な UTF-8 TOML かを検証する。"""
+    try:
+        tomllib.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return False
+    return True
+
+
+def _resolve_chezmoi_config_path(
+    chezmoi: str,
+    repo_root: Path,
+    dest_dir: Path,
+    config_file: Path | None,
+) -> Path | None:
+    """本番実行対象となる `chezmoi.toml` の実パスを特定する。"""
+    if config_file is not None:
+        return config_file
+    proc = _run(
+        [
+            chezmoi,
+            "-S",
+            str(repo_root),
+            "--working-tree",
+            str(repo_root),
+            "-D",
+            str(dest_dir),
+            "execute-template",
+            "{{ .chezmoi.configFile }}",
+        ],
+        timeout=30,
+    )
+    if proc.returncode == 0:
+        resolved = proc.stdout.strip()
+        if resolved:
+            return Path(resolved)
+    xdg_cfg = os.environ.get("XDG_CONFIG_HOME")
+    if xdg_cfg:
+        return Path(xdg_cfg) / "chezmoi" / "chezmoi.toml"
+    return dest_dir / ".config" / "chezmoi" / "chezmoi.toml"
+
+
+def backup_chezmoi_config(config_path: Path | None, state_dir: Path) -> Path | None:
+    """既存の `chezmoi.toml` が存在すれば `state_dir/last_chezmoi.toml.bak` へ原子的に退避する。
+
+    読み書きで `OSError` が発生した場合は警告を標準エラーへ出して `None` を返す。
+    """
+    if config_path is None or not config_path.is_file():
+        return None
+    backup_path = state_dir / CHEZMOI_CONFIG_BACKUP_NAME
+    try:
+        _atomic_write_bytes(backup_path, config_path.read_bytes())
+    except OSError as exc:
+        print(f"warning: chezmoi.toml の退避に失敗しました ({config_path}): {exc}", file=sys.stderr)
+        return None
+    return backup_path
+
+
+def restore_chezmoi_config(backup_path: Path | None, config_path: Path | None) -> bool:
+    """退避済み `last_chezmoi.toml.bak` が構文正当な TOML なら `config_path` へ原子的に復元する。
+
+    `OSError` 発生時や退避ファイルが破損している場合は例外を投げずに `False` を返す
+    （ロールバック本体の中断や壊れた設定での上書きを防ぐ）。
+    """
+    if backup_path is None or config_path is None or not backup_path.is_file():
+        return False
+    try:
+        data = backup_path.read_bytes()
+    except OSError as exc:
+        print(f"warning: 退避済み chezmoi.toml の読込に失敗しました ({backup_path}): {exc}", file=sys.stderr)
+        return False
+    if not _is_valid_toml_bytes(data):
+        print(f"warning: 退避済み chezmoi.toml が不正な TOML のため復元をスキップします ({backup_path})", file=sys.stderr)
+        return False
+    # シンボリックリンクだった場合はリンク先の通常ファイルを保って上書きし、既存パーミッションも維持する
+    target_path = config_path.resolve() if config_path.is_symlink() else config_path
+    orig_mode: int | None = None
+    with contextlib.suppress(OSError):
+        orig_mode = target_path.stat().st_mode & 0o777
+    try:
+        _atomic_write_bytes(target_path, data, mode=orig_mode)
+    except OSError as exc:
+        print(f"warning: chezmoi.toml の復元に失敗しました ({target_path}): {exc}", file=sys.stderr)
+        return False
+    return True
+
+
 @contextlib.contextmanager
 def _detached_worktree(repo: Path, commit_sha: str, work_parent: Path) -> Iterator[Path]:
     """プレフライト専用の一時 detached worktree を作って後始末する。本番 apply には使わない。"""
@@ -259,6 +369,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
         "state_dir": str(state_dir),
         "last_good_sha": st.get("last_good_sha"),
         "last_good_at": st.get("last_good_at"),
+        "last_chezmoi_config_backup": st.get("last_chezmoi_config_backup"),
         "last_attempt": st.get("last_attempt"),
     }
     print(json.dumps(out, ensure_ascii=False, indent=2))
@@ -372,7 +483,11 @@ def _cmd_update(args: argparse.Namespace) -> int:
             )
             return 0
 
-        # 3. 本体 source を target_sha へ向け、恒久パス（repo）から本番 init/apply を実行する
+        # 3. 本番 init 前に既存の chezmoi.toml を state_dir へ原子的に退避する
+        effective_cfg_path = _resolve_chezmoi_config_path(chezmoi, repo, dest, cfg_file)
+        cfg_backup_path = backup_chezmoi_config(effective_cfg_path, state_dir)
+
+        # 4. 本体 source を target_sha へ向け、恒久パス（repo）から本番 init/apply を実行する
         target_branch_for_apply = cur_branch if can_ff_branch else ""
         if can_ff_branch and from_sha != target_sha:
             _git(repo, "merge", "--ff-only", target_sha)
@@ -405,13 +520,15 @@ def _cmd_update(args: argparse.Namespace) -> int:
             apply_ok = False
             apply_detail = "interrupted by user (KeyboardInterrupt)"
 
-        # 4a. 成功: target_branch で無かった場合（--target 指定）は元のブランチ位置へ戻すか detached を整理し、last_good_sha を記録
+        # 5a. 成功: target_branch で無かった場合（--target 指定）は元のブランチ位置へ戻すか detached を整理し、last_good_sha を記録
         if apply_ok and not post_failed:
             if not target_branch_for_apply and cur_branch:
                 _checkout_repo_at(repo, from_sha, branch=cur_branch)
             now = _now_iso()
             st["last_good_sha"] = target_sha
             st["last_good_at"] = now
+            if cfg_backup_path is not None:
+                st["last_chezmoi_config_backup"] = str(cfg_backup_path)
             st["last_attempt"] = {
                 "at": now,
                 "from_sha": from_sha,
@@ -436,9 +553,10 @@ def _cmd_update(args: argparse.Namespace) -> int:
             )
             return 0
 
-        # 4b. 失敗: 本体 source を切り戻し先へ戻し、恒久パス（repo）から管理ファイルを自動復元する
+        # 5b. 失敗: 本体 source を切り戻し先へ戻し、退避済み chezmoi.toml と管理ファイルを自動復元する
         failure_reason = apply_detail if not apply_ok else f"post-smoke failed: {'; '.join(post_failed)}"
         rb_sha = fallback_good_sha
+        config_restored = restore_chezmoi_config(cfg_backup_path, effective_cfg_path)
 
         if not fallback_preflight_ok:
             # 初回実行で元の from_sha 自体が壊れていた場合は壊れた元世代を上書きせず停止する
@@ -449,13 +567,15 @@ def _cmd_update(args: argparse.Namespace) -> int:
         else:
             rb_branch = cur_branch if (cur_branch and rb_sha == from_sha) else ""
             _checkout_repo_at(repo, rb_sha, branch=rb_branch)
+            # 退避済み chezmoi.toml を復元できた場合、旧世代で init を再実行すると
+            # 旧テンプレートが手動 [data] を上書きする恐れがあるため init をスキップしてそのまま適用する。
             rb_ok, rb_detail = _apply_from_real_repo(
                 chezmoi=chezmoi,
                 repo=repo,
                 dest_dir=dest,
                 config_file=cfg_file,
                 state_db=state_db,
-                run_init=not args.no_init,
+                run_init=(not args.no_init) and (not config_restored),
                 exclude_scripts=True,
                 apply_timeout=300,
             )
@@ -485,6 +605,8 @@ def _cmd_update(args: argparse.Namespace) -> int:
             "reason": failure_reason,
             "rolled_back_to": rb_sha,
             "rollback_detail": rb_detail if not rb_ok else "; ".join(rb_smoke_failed) or "ok",
+            "config_restored": config_restored,
+            "config_backup": str(cfg_backup_path) if cfg_backup_path is not None else None,
             "pending_scripts": pending_scripts if status_ok else ["<unknown: chezmoi status failed>"],
             "side_effect_warning": side_effect_warning,
         }
@@ -499,6 +621,8 @@ def _cmd_update(args: argparse.Namespace) -> int:
                     "rolled_back": rollback_clean,
                     "rolled_back_to": rb_sha,
                     "rollback_detail": st["last_attempt"]["rollback_detail"],
+                    "config_restored": config_restored,
+                    "config_backup": str(cfg_backup_path) if cfg_backup_path is not None else None,
                     "pending_scripts": st["last_attempt"]["pending_scripts"],
                     "side_effect_warning": side_effect_warning,
                 },
@@ -548,6 +672,16 @@ def _cmd_rollback(args: argparse.Namespace) -> int:
             )
             return 0
 
+        # 既存の chezmoi.toml を state_dir へ退避しておく（失敗時に手動設定を失わないため）
+        effective_cfg_path = _resolve_chezmoi_config_path(chezmoi, repo, dest, cfg_file)
+        cfg_backup_path = backup_chezmoi_config(effective_cfg_path, state_dir)
+        # 有効な既存 chezmoi.toml がある場合は旧世代テンプレートの `init` で手動 `[data]` を
+        # 上書き消失させないよう `init` をスキップする（未作成または破損時は `init` で再生成する）。
+        has_valid_existing_cfg = False
+        if cfg_backup_path is not None:
+            with contextlib.suppress(OSError):
+                has_valid_existing_cfg = _is_valid_toml_bytes(cfg_backup_path.read_bytes())
+
         # 恒久の本体 repo を一時的に target_sha（detached）へ切り替えて適用し、
         # 終了後に元のブランチへ戻す（--keep-checkout 指定時は target_sha に留める）
         _checkout_repo_at(repo, target_sha, branch="")
@@ -558,7 +692,7 @@ def _cmd_rollback(args: argparse.Namespace) -> int:
                 dest_dir=dest,
                 config_file=cfg_file,
                 state_db=state_db,
-                run_init=not args.no_init,
+                run_init=(not args.no_init) and (not has_valid_existing_cfg),
                 exclude_scripts=True,
                 apply_timeout=300,
             )
@@ -567,16 +701,20 @@ def _cmd_rollback(args: argparse.Namespace) -> int:
                 _checkout_repo_at(repo, orig_head, branch=orig_branch)
 
         if not ok:
+            restore_chezmoi_config(cfg_backup_path, effective_cfg_path)
             raise SafeUpdateError(f"ロールバック適用に失敗しました: {detail}")
 
         steps = isolated_smoke.check_destination(dest, min_entries=args.min_entries)
         failed = [f"{s.name}: {s.detail}" for s in steps if s.status == "failed"]
         if failed:
+            restore_chezmoi_config(cfg_backup_path, effective_cfg_path)
             raise SafeUpdateError(f"ロールバック後の起動スモークに失敗しました: {'; '.join(failed)}")
 
         now = _now_iso()
         st["last_good_sha"] = target_sha
         st["last_good_at"] = now
+        if cfg_backup_path is not None:
+            st["last_chezmoi_config_backup"] = str(cfg_backup_path)
         st["last_attempt"] = {
             "at": now,
             "from_sha": orig_head,
@@ -590,6 +728,7 @@ def _cmd_rollback(args: argparse.Namespace) -> int:
                 {
                     "ok": True,
                     "rolled_back_to": target_sha,
+                    "config_backup": str(cfg_backup_path) if cfg_backup_path is not None else None,
                     "note": "管理ファイルを復元しました（chezmoi scripts の外部副作用と新規追加専用ファイルは対象外です）。",
                 },
                 ensure_ascii=False,

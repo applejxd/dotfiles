@@ -357,25 +357,29 @@ def test_shell_rc_does_not_clone(rc_file):
     assert "git clone" not in (ROOT / rc_file).read_text(encoding="utf-8")
 
 
-def render_config(*, path_dir: Path | None = None) -> str:
+def render_config(*, path_dir: Path | None = None, existing_config: str | None = None) -> str:
     """`.chezmoi.toml.tmpl` を --init で描画する。
 
     ``path_dir`` を渡すと PATH をそのディレクトリだけに差し替えるので、
     ``lookPath`` が何を見つけるかをテスト側で決められる。
 
-    実機の chezmoi 設定は読ませない（空の設定を ``--config`` で渡す）。実機の設定には
-    ``[hooks.read-source-state.pre]``（``sh`` を呼ぶ）があり、PATH を差し替えると ``sh`` が
-    見つからず落ちる。設定のある機械でだけ落ちる（CI では設定が無いので通る）のを防ぐ。
+    実機の chezmoi 設定は読ませない（空の設定、または ``existing_config`` の内容を
+    ``--config`` で渡す）。実機の設定には ``[hooks.read-source-state.pre]``（``sh`` を呼ぶ）が
+    あり、PATH を差し替えると ``sh`` が見つからず落ちる。設定のある機械でだけ落ちる
+    （CI では設定が無いので通る）のを防ぐ。
     """
     chezmoi = chezmoi_bin()
     env = dict(os.environ)
     if path_dir is not None:
         env["PATH"] = str(path_dir)
     with tempfile.TemporaryDirectory() as config_dir:
-        empty_config = Path(config_dir) / "chezmoi.toml"
-        empty_config.write_text("", encoding="utf-8")
+        cfg_path = Path(config_dir) / "chezmoi.toml"
+        if existing_config is not None:
+            cfg_path.write_text(existing_config, encoding="utf-8")
+        else:
+            cfg_path.write_text("", encoding="utf-8")
         result = subprocess.run(
-            [chezmoi, "--source", str(ROOT), "--config", str(empty_config), "execute-template", "--init"],
+            [chezmoi, "--source", str(ROOT), "--config", str(cfg_path), "execute-template", "--init"],
             input=CONFIG_TEMPLATE.read_text(encoding="utf-8"),
             capture_output=True,
             text=True,
@@ -453,6 +457,143 @@ def test_config_does_not_persist_proxy_credentials(monkeypatch):
     assert "s3cret" not in rendered
     assert "http_proxy =" not in rendered and "https_proxy =" not in rendered
     assert "no_proxy =" in rendered
+
+
+DEFAULT_NO_PROXY = "localhost,127.0.0.1,::1,.local,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+
+
+def test_config_preserves_existing_data_with_types_on_init(tmp_path, monkeypatch):
+    """既存 chezmoi.toml の [data] に手動設定したキーが、型を保ったまま chezmoi init で温存される。"""
+    monkeypatch.delenv("no_proxy", raising=False)
+    chezmoi = chezmoi_bin()
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    cfg = tmp_path / "chezmoi.toml"
+    state = tmp_path / "state.boltdb"
+    cfg.write_text(
+        """[data]
+work = true
+is_raspi = false
+no_sudo = true
+custom_str = "hello \\"world\\""
+custom_int = 42
+custom_list = ["alpha", "beta"]
+
+[data.nested]
+enabled = true
+label = "lab"
+""",
+        encoding="utf-8",
+    )
+
+    result = subprocess.run(
+        [
+            chezmoi,
+            "--source",
+            str(ROOT),
+            "--destination",
+            str(dest),
+            "--config",
+            str(cfg),
+            "--persistent-state",
+            str(state),
+            "init",
+            "--force",
+            "--no-tty",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    parsed = tomllib.loads(cfg.read_text(encoding="utf-8"))
+    data = parsed["data"]
+    assert data["work"] is True
+    assert data["is_raspi"] is False
+    assert data["no_sudo"] is True
+    assert data["custom_str"] == 'hello "world"'
+    assert data["custom_int"] == 42
+    assert data["custom_list"] == ["alpha", "beta"]
+    assert data["nested"] == {"enabled": True, "label": "lab"}
+    assert data["no_proxy"] == DEFAULT_NO_PROXY
+
+
+def test_config_no_proxy_precedence_env_over_existing_over_default(monkeypatch):
+    """no_proxy は 環境変数 > 既存 [data] > 既定値 の 3 段階で解決される。"""
+    # 1. 既定値（環境変数なし・既存 [data] なし）
+    monkeypatch.delenv("no_proxy", raising=False)
+    parsed_default = tomllib.loads(render_config())
+    assert parsed_default["data"]["no_proxy"] == DEFAULT_NO_PROXY
+
+    # 2. 既存 [data] を温存（環境変数なし・既存 [data] あり）
+    existing = '[data]\nno_proxy = "localhost,custom.internal"\nwork = true\n'
+    parsed_existing = tomllib.loads(render_config(existing_config=existing))
+    assert parsed_existing["data"]["no_proxy"] == "localhost,custom.internal"
+    assert parsed_existing["data"]["work"] is True
+
+    # 3. 環境変数が最優先（環境変数あり・既存 [data] あり）
+    monkeypatch.setenv("no_proxy", "localhost,from-env.local")
+    parsed_env = tomllib.loads(render_config(existing_config=existing))
+    assert parsed_env["data"]["no_proxy"] == "localhost,from-env.local"
+    assert parsed_env["data"]["work"] is True
+
+
+def test_config_strips_legacy_proxy_keys_from_existing_data(monkeypatch):
+    """既存 [data] に古い http_proxy / https_proxy（大文字小文字問わず）が残っていても平文出力せず除去する。"""
+    monkeypatch.delenv("no_proxy", raising=False)
+    existing = """[data]
+work = true
+http_proxy = "http://user:legacy_secret_1@proxy.example:8080"
+https_proxy = "https://user:legacy_secret_2@proxy.example:8080"
+HTTP_PROXY = "http://user:legacy_secret_3@proxy.example:8080"
+HTTPS_PROXY = "https://user:legacy_secret_4@proxy.example:8080"
+ALL_PROXY = "socks5://user:legacy_secret_5@proxy.example:1080"
+"""
+    rendered = render_config(existing_config=existing)
+    for token in ("legacy_secret_1", "legacy_secret_2", "legacy_secret_3", "legacy_secret_4", "legacy_secret_5"):
+        assert token not in rendered
+    parsed = tomllib.loads(rendered)
+    data = parsed["data"]
+    assert data["work"] is True
+    for key in data:
+        assert key.lower() not in {"http_proxy", "https_proxy", "all_proxy"}
+
+
+def test_config_fresh_init_without_existing_file_produces_valid_toml(tmp_path, monkeypatch):
+    """既存の chezmoi.toml が全く無いまっさらな環境（初回 init）でも正常に描画でき tomllib.loads が通る。"""
+    monkeypatch.delenv("no_proxy", raising=False)
+    chezmoi = chezmoi_bin()
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    cfg = tmp_path / "nonexistent-dir" / "chezmoi.toml"
+    state = tmp_path / "state.boltdb"
+    assert not cfg.exists()
+
+    result = subprocess.run(
+        [
+            chezmoi,
+            "--source",
+            str(ROOT),
+            "--destination",
+            str(dest),
+            "--config",
+            str(cfg),
+            "--persistent-state",
+            str(state),
+            "init",
+            "--force",
+            "--no-tty",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert cfg.is_file()
+    parsed = tomllib.loads(cfg.read_text(encoding="utf-8"))
+    assert parsed["data"] == {"no_proxy": DEFAULT_NO_PROXY}
 
 
 @pytest.mark.parametrize(
