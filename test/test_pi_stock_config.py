@@ -751,7 +751,7 @@ def test_permission_explain_local_package_is_wired_and_patched():
 
 @pytest.mark.parametrize(("os_name", "wired"), [("linux", True), ("darwin", False), ("windows", False)])
 def test_sandbox_toggle_local_package_is_wired_on_linux_only(tmp_path, os_name, wired):
-    """囲いと YOLO を実行中に切り替える /sandbox の拡張。囲い (bwrap・pib-shell) が Linux だけなので、入れるのも Linux だけ。"""
+    """囲いをセッション途中で切り替える /sandbox 拡張。囲い (bwrap・pib-shell) が Linux だけなので配備も Linux だけ。"""
     text = render('{{ includeTemplate "pi-stock-packages" . }}', tmp_path, os_name=os_name)
     packages = [line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#")]
     assert ("./local-packages/pi-sandbox-toggle" in packages) is wired
