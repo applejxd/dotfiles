@@ -17,6 +17,23 @@ import sys
 
 POLICY = json.loads({{ .policy | toJson }})
 
+{{- if eq (default "" .os) "windows" }}
+# Windows 限定: 素の python3 は Microsoft Store スタブへ飛んで失敗するため回避誘導付き deny を注入する。
+# wsl.exe / ssh 経由の python3 に誤爆しない先頭一致とし、"*" の直後へ挿入して既存の個別 deny（pip 等）を優先させる。
+WINDOWS_BASH_RULES: dict[str, object] = {
+    "python3": {
+        "action": "deny",
+        "reason": "Windows では python3 が Microsoft Store スタブへ飛ぶため使わない。py -3 または uv run --no-project python を使う",
+    },
+    "python3 *": {
+        "action": "deny",
+        "reason": "Windows では python3 が Microsoft Store スタブへ飛ぶため使わない。py -3 または uv run --no-project python を使う",
+    },
+}
+{{- else }}
+WINDOWS_BASH_RULES: dict[str, object] = {}
+{{- end }}
+
 # 拡張の既定 (docs/configuration.md の Runtime Knobs)。既存のファイルに無いときだけ補う
 # yoloMode は 45.0.0 (#1118) で廃止され per-session の auto-approve に置き換わったため設定しない
 RUNTIME_DEFAULTS = {
@@ -60,6 +77,22 @@ def main() -> int:
     for key, value in RUNTIME_DEFAULTS.items():
         data.setdefault(key, value)
     policy = dict(POLICY)
+    if WINDOWS_BASH_RULES:
+        permission = dict(policy.get("permission", {}))
+        bash = permission.get("bash")
+        if isinstance(bash, dict):
+            # 既定の "*" を先頭に保ち、その直後に Windows 専用ルールを挿入する（後続の具体的な deny を上書きしない）
+            merged_bash: dict[str, object] = {}
+            inserted = False
+            for k, v in bash.items():
+                merged_bash[k] = v
+                if k == "*" and not inserted:
+                    merged_bash.update(WINDOWS_BASH_RULES)
+                    inserted = True
+            if not inserted:
+                merged_bash.update(WINDOWS_BASH_RULES)
+            permission["bash"] = merged_bash
+            policy["permission"] = permission
     shell_tools = policy.pop("shellTools", {})
     data.update(policy)  # permission・commandEffects はリポジトリの値で置き換える
     if shell_tools:

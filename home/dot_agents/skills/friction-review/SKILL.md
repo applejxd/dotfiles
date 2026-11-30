@@ -21,7 +21,7 @@ description: "これまでのセッションログから、利用者の不満・
 python3 ~/.agents/skills/friction-review/scripts/friction_scan.py --approvals [--json] [--since 2026-10-01]
 ```
 
-- **このスクリプトは確認なしで動く**（`python3 <スクリプト>` 内の読み取りは権限判定対象外）。一方、親が `read` / `grep` / `bash` で `~/.pi/agent/sessions/` や `extensions/*/logs` を直接読むと ask になるため必ずスクリプトを通す。
+- **このスクリプトは確認なしで動く**（`python3 <スクリプト>` / Windows は `py -3 <スクリプト>` 内の読み取りは権限判定対象外）。一方、親が `read` / `grep` / `bash` で `~/.pi/agent/sessions/` や `extensions/*/logs` を直接読むと回避誘導付き `deny` になるため必ずスクリプトを通す。
 - 既定で審査ログ（`~/.pi/agent/extensions/pi-permission-system/logs/pi-permission-system-permission-review.jsonl`）を読む（`--review-log <パス>`、`none` で無効）。規則単位は `<surface>:<matchedPattern>` で、`<surface>:*` が既定の ask に落ちた項目。
 - **承認の件数・割合を許可追加の根拠にしない**（内容未確認で押されることがあるため、摩擦の大きさ把握に限る）。許可追加の判断は dotfiles リポジトリの `dotfiles-conventions`（「権限ポリシーを変えるとき」）と `docs/spec/agent-config-generation.md` に照合する。
 - 規則あたり 20 件未満は統計判断には不足だが、1 日のログで「何が ask になったか」を見る用途には使える。報告には件数のみ載せ、コマンド文面は載せない。
