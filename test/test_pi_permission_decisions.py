@@ -234,6 +234,21 @@ def test_t3_mcp_allow_list_matches_the_policy():
     assert set(t3.values()) == {"allow"}, "T3 のツールは、allow だけを足す (ask は既定、deny は理由つきで別に決める)"
     assert set(t3) == set(table["allow"]), "方針の allow と、判定表の allow が食い違っている"
     assert not set(table["allow"]) & set(table["ask"]), "判定表で、同じツールが allow と ask の両方にある"
+    assert "t3-code:ci_rerun" not in mcp, "グローバル方針では ci_rerun を ask のまま維持する（dotfiles 限定 allow はプロジェクト設定）"
+
+
+def test_repo_project_permission_config_only_allows_t3_ci_rerun():
+    """この dotfiles リポジトリ限定のプロジェクト権限設定は mcp の t3-code:ci_rerun allow と
+    bash の git flow finish/integrate 系 deny のみを含む。
+
+    グローバルの mcp ルール（``*``: ask や pull_request_merge / review / create 等）や
+    グローバルの bash ルールを上書きするワイルドカードや他ツールの許可が入っていないことを、
+    実エンジン不在環境でも静的に保証する。
+    """
+    cfg = json.loads(PROJECT_POLICY.read_text(encoding="utf-8"))
+    assert set(cfg) <= {"$schema", "permission"}
+    assert set(cfg["permission"]) == {"mcp", "bash"}
+    assert cfg["permission"]["mcp"] == {"t3-code:ci_rerun": "allow"}
 
 
 # pi 組み込みの MCP の資源・スクリプトのツール (拡張の分類は ``mcp`` ではなく「その他の拡張ツール」)。(ツール名, 期待)
@@ -306,17 +321,22 @@ def test_surface_decisions_match_the_table(engine_result):
 
 
 @needs_engine
-def test_sandbox_toggle_protected_paths_are_denied_by_an_explicit_rule(tmp_path):
-    """/sandbox (pi-sandbox-toggle) が YOLO を入れる前に問い合わせる保護パスは、**明示の規則**で deny でなければならない。
-    規則が無く、既定の規則 (``*``) が答えたものは、write・edit の path ゲートが何もせず通す (上流 describePathGate)。
-    拡張の PROTECTED_PATHS を読み、本物の判定エンジンで、配布する方針に対して確かめる。"""
-    import re
-
-    src = (ROOT / "home" / "dot_pi" / "agent" / "local-packages" / "pi-sandbox-toggle" / "src" / "index.ts").read_text(
-        encoding="utf-8"
-    )
-    paths = re.findall(r'"([^"]+)"', re.search(r"const PROTECTED_PATHS = \[(.*?)\];", src, re.S).group(1))
-    assert paths
+def test_sandbox_control_paths_are_denied_by_an_explicit_rule(tmp_path):
+    """囲い・権限設定の制御ファイルは、**明示の規則**で ``path_write`` deny でなければならない。
+    規則が無く既定の規則 (``*``) が答えたものは write・edit の path ゲートが素通りする (上流 describePathGate)。
+    本物の判定エンジンで、配布する方針に対して確かめる (46.1.0 の config.local.json を含む)。"""
+    paths = [
+        "~/.local/bin/pi-sandbox-runner",
+        "~/.local/bin/pib-shell",
+        "~/.local/bin/pib",
+        "~/.config/pi-sandbox/runner.toml",
+        "~/.config/pi-sandbox/runner.local.toml",
+        "~/.pi/agent/settings.json",
+        "~/.pi/agent/local-packages/pi-sandbox-toggle/src/index.ts",
+        "~/.pi/agent/local-packages/pi-sandbox-toggle/package.json",
+        "~/.pi/agent/extensions/pi-permission-system/config.json",
+        "~/.pi/agent/extensions/pi-permission-system/config.local.json",
+    ]
     result = run_engine(tmp_path, surface=[("path_write", p.replace("~", "$HOME", 1)) for p in paths])
     bad = [
         f"{p}: {got['action']} ({got['pattern']})"
@@ -415,8 +435,9 @@ def test_project_config_recipe(tmp_path):
         )
         assert [g["action"] for g in got["surface"]] == ["allow", "allow", "allow"]
 
-        # dotfiles リポジトリの実プロジェクト設定を重ねたとき、git flow finish/integrate 系のみ deny になり、
-        # グローバルの bash ルール（*: allow・git push deny・gh pr create ask 等）は壊れないこと
+        # dotfiles リポジトリの実プロジェクト設定を重ねたとき、t3-code:ci_rerun のみが allow になり、
+        # グローバルの "*: ask" や他の t3-code:*（pull_request_merge / review / create 等）は ask のまま維持されること、
+        # かつ git flow finish/integrate 系のみ deny になりグローバルの bash ルールは壊れないこと
         repo_project = json.loads(PROJECT_POLICY.read_text(encoding="utf-8"))
         bash_checks = [
             ("git status", "allow"),
@@ -435,18 +456,33 @@ def test_project_config_recipe(tmp_path):
             ("git-flow integrate develop", "deny"),
             ("git flow feature publish foo", "deny"),
         ]
-        bash_got = run_engine(
+        proj_got = run_engine(
             tmp_path,
             bash=[cmd for cmd, _ in bash_checks],
+            mcp_tools=[f"mcp__t3-code__{tool}" for tool, _ in T3_TOOLS]
+            + ["mcp__unknown-server__dangerous_tool"],
             project=repo_project,
-            name="repo_project_git_flow",
-        )["bash"]
+            name="repo_project_combined",
+        )
         bad_bash = [
             f"project {cmd!r}: 期待 {want} / 実際 {got_b['state']} ({got_b['pattern']})"
-            for (cmd, want), got_b in zip(bash_checks, bash_got, strict=True)
+            for (cmd, want), got_b in zip(bash_checks, proj_got["bash"], strict=True)
             if got_b["state"] != want
         ]
         assert not bad_bash, "\n".join(bad_bash)
+        mcp_got = proj_got["mcpTools"]
+        bad_mcp = []
+        for (tool, global_want), got_tool in zip(T3_TOOLS, mcp_got[:-1], strict=True):
+            want = "allow" if tool == "ci_rerun" else global_want
+            pattern = f"t3-code:{tool}" if want == "allow" else "*"
+            if (got_tool["action"], got_tool["pattern"]) != (want, pattern):
+                bad_mcp.append(
+                    f"project {tool}: 期待 {want} ({pattern}) / 実際 {got_tool['action']} ({got_tool['pattern']})"
+                )
+        unknown = mcp_got[-1]
+        if (unknown["action"], unknown["pattern"]) != ("ask", "*"):
+            bad_mcp.append(f"unknown MCP: 期待 ask (*) / 実際 {unknown['action']} ({unknown['pattern']})")
+        assert not bad_mcp, "\n".join(bad_mcp)
 
 
 def _explain(home: Path, workdir: Path, cmd: str) -> tuple[str, str]:

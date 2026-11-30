@@ -339,7 +339,7 @@ def test_stock_packages_pi_btw_is_pinned_once_on_every_machine(tmp_path):
     """pi-btw は版固定で 1 回だけ入る。is-work の真偽（tester=会社 PC・applejxd=家の機）に依らない。"""
     for user in ("applejxd", "tester"):
         hits = [p for p in stock_packages(tmp_path, user) if "pi-btw" in p]
-        assert hits == ["npm:@narumitw/pi-btw@0.63.5"], (user, hits)
+        assert hits == ["npm:@narumitw/pi-btw@0.65.0"], (user, hits)
 
 
 def test_stock_packages_pi_show_token_rate_is_pinned_once_on_every_machine(tmp_path):
@@ -782,7 +782,7 @@ def test_permission_explain_local_package_is_wired_and_patched():
 
 @pytest.mark.parametrize(("os_name", "wired"), [("linux", True), ("darwin", False), ("windows", False)])
 def test_sandbox_toggle_local_package_is_wired_on_linux_only(tmp_path, os_name, wired):
-    """囲いと YOLO を実行中に切り替える /sandbox の拡張。囲い (bwrap・pib-shell) が Linux だけなので、入れるのも Linux だけ。"""
+    """囲いをセッション途中で切り替える /sandbox 拡張。囲い (bwrap・pib-shell) が Linux だけなので配備も Linux だけ。"""
     text = render('{{ includeTemplate "pi-stock-packages" . }}', tmp_path, os_name=os_name)
     packages = [line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#")]
     assert ("./local-packages/pi-sandbox-toggle" in packages) is wired

@@ -67,7 +67,7 @@
 | --- | --- | --- | --- | --- |
 | 家の検索 MCP（`home/dot_config/agents/websearch/`） | 無料枠フォールバック・秘匿検査・SSRF 対策を揃えた既製 MCP が無い | 核＋MCP 層 約 1,655 行・試験 914 行 | 同等要件の既製 MCP が現れたとき | 2026-11-08 |
 | pi 実行囲い（`pib`・`pib-shell`・`pi-sandbox-runner`、[ADR-0036](0036-pi-sandbox-shell-wrap-and-tool-policy.md)） | 拡張型は `bg_run`・`!` が抜け、既存 CLI は WSL で遅い | 3 スクリプト 約 1,043 行・試験 2,603 行。追従は `shellPath` 1 点 | pi 本体が同等 sandbox を標準搭載したとき | 2026-11-12 |
-| 実行中切替 `/sandbox`（`local-packages/pi-sandbox-toggle`、[ADR-0040](0040-pi-sandbox-session-toggle.md)） | 公開拡張は bash ツール限定で GPU 非対応。標準切替が無い | 拡張 約 545 行・試験 711 行。追従は上流 4 点 | pi 本体が実行中切替の sandbox を持ったとき | 2026-11-15 |
+| 実行中切替 `/sandbox`（`local-packages/pi-sandbox-toggle`、[ADR-0040](0040-pi-sandbox-session-toggle.md)） | 公開拡張は bash ツール限定で GPU 非対応。標準切替が無い | 拡張 約 270 行・試験 約 460 行。追従は `shellPath`・`createLocalBashOperations` の 2 点 | pi 本体が実行中切替の sandbox を持ったとき | 2026-11-15（2026-12-01 簡素化） |
 | `pi-permission-explain` フォーク（`local-packages/pi-permission-explain`） | `Ctrl+E` で説明表示時に未回答タイマーを止めたい | 約 443 行（上流 0.1.1 への改変 3 点） | 上流が同等修正を取り込んだとき | 2026-11-15 |
 | `t3-usage-status`（`local-packages/t3-usage-status`） | T3 Code 入力欄バナーに費用・CH%・使用率を出す既製品が無い | 拡張 約 100 行・試験 約 300 行 | T3 Code 本体が費用・CH%・使用率を表示したとき | 2026-11-19 |
 | `pi-copilot-image-guard`（`local-packages/pi-copilot-image-guard`） | Pi 設定だけでは枚数制限できず既製拡張は現在画像も省く | 拡張 1 ファイル・依存なし・単体/模擬試験 | Pi と Copilot 経路に同等対策が入ったとき | 2026-11-27 |

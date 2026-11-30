@@ -1,6 +1,9 @@
 {
   "$schema": "https://raw.githubusercontent.com/gotgenes/pi-packages/main/packages/pi-permission-system/schemas/permissions.schema.json",
   "permission": {
+    "mcp": {
+      "t3-code:ci_rerun": "allow"
+    },
     "bash": {
       "git flow integrate*": {
         "action": "deny",
