@@ -1,6 +1,6 @@
 # pi の囲いと YOLO をセッション途中で `/sandbox` で切り替える
 
-- **ステータス**: Accepted
+- **ステータス**: Accepted（要改定: `@gotgenes/pi-permission-system` `45.0.0` でファイル設定 `yoloMode` が廃止されたため、YOLO 連動部は別タスクで追従予定。2026-12-01 追記）
 - **日付**: 2026-11-15
 - **決定者**: applejxd
 - **結論**: Linux/WSL 専用ローカル拡張 `pi-sandbox-toggle` で `/sandbox [on|offline|off|status]` を提供し、利用者の明示コマンドだけで囲いと `yoloMode` を連動切替する。モデルから呼べるツールは登録しない。

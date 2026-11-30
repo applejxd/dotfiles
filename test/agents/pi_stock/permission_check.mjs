@@ -3,8 +3,10 @@
 //   pkg        @gotgenes/pi-permission-system のディレクトリ
 //   jiti       jiti のディレクトリ (拡張の TypeScript を読む)
 //   aliasRoot  @earendil-works/* を含む node_modules (pi 本体の install)
-//   policy     config.json の中身 (permission / commandEffects / shellTools)。yoloMode は常に false で評価する
+//   policy     config.json の中身 (permission / commandEffects / shellTools)。45.0.0 以降は auto-approve がセッション単位 (既定 off) のため yoloMode は書かない
 //   project    作業ツリーの .pi/extensions/pi-permission-system/config.json の中身 (任意)
+//   globalLocal  ~/.pi/agent/extensions/pi-permission-system/config.local.json の中身 (任意。46.1.0 の global-local スコープ)
+//   projectLocal 作業ツリーの .pi/extensions/pi-permission-system/config.local.json の中身 (任意。46.1.0 の project-local スコープ)
 //   alias      [[surface, [別名, 実体, ...]]...]。symlink の別名と解決後の実体を合わせた判定 (任意)
 //   agents     { <agent 名>: <~/.pi/agent/agents/<名>.md の中身> } (任意)。agent の frontmatter の permission は、グローバルより後に重なって勝つ
 //   agentBash  [[agent 名, cmd]...]。その agent として bash を判定する (任意)
@@ -42,19 +44,28 @@ const { foldDeclaredCommandEffects } = await load("src/config/command-effects-co
 
 const agentDir = mkdtempSync(join(tmpdir(), "perm-agent-"));
 mkdirSync(join(agentDir, "extensions/pi-permission-system"), { recursive: true });
-writeFileSync(join(agentDir, "extensions/pi-permission-system/config.json"), JSON.stringify({ ...input.policy, yoloMode: false }));
+writeFileSync(join(agentDir, "extensions/pi-permission-system/config.json"), JSON.stringify(input.policy));
+if (input.globalLocal) {
+  writeFileSync(join(agentDir, "extensions/pi-permission-system/config.local.json"), JSON.stringify(input.globalLocal));
+}
 mkdirSync(join(agentDir, "agents"), { recursive: true });
 for (const [name, body] of Object.entries(input.agents ?? {})) writeFileSync(join(agentDir, "agents", `${name}.md`), body);
 const cwd = mkdtempSync(join(tmpdir(), "perm-proj-"));
-if (input.project) {
+if (input.project || input.projectLocal) {
   mkdirSync(join(cwd, ".pi/extensions/pi-permission-system"), { recursive: true });
+}
+if (input.project) {
   writeFileSync(join(cwd, ".pi/extensions/pi-permission-system/config.json"), JSON.stringify(input.project));
+}
+if (input.projectLocal) {
+  writeFileSync(join(cwd, ".pi/extensions/pi-permission-system/config.local.json"), JSON.stringify(input.projectLocal));
 }
 const cleanup = () => {
   for (const d of [agentDir, cwd]) rmSync(d, { recursive: true, force: true });
 };
 process.on("exit", cleanup);
-const manager = new PermissionManager({ agentDir, isYoloEnabled: () => false, flavor: posixPathFlavor });
+// 42.0.0 の PermissionManager は isYoloEnabled を受け取る（省略時デフォルト false）。46.1.0 では削除されたが余分プロパティは無視されるため省略で両版互換。
+const manager = new PermissionManager({ agentDir, flavor: posixPathFlavor });
 manager.configureForCwd(cwd);
 const resolver = new PermissionResolver(manager, { getRuleset: () => [] });
 const normalizer = new PathNormalizer(posixPathFlavor, cwd);

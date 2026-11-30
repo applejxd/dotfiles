@@ -146,6 +146,8 @@ protect = true
 
 ## 実行中の切り替え
 
+> **注記（2026-12-01）**: `@gotgenes/pi-permission-system` `45.0.0`（`#1118`）でファイル設定 `yoloMode` が廃止され、セッション単位の `auto-approve`（メモリ内のみ）へ移行したため、本拡張の `config.json` への `yoloMode` 書き換え連動は `45.0.0` 以降効かなくなる（起動時に `no longer read` 警告も出る）。囲いの切替（`PIB_SANDBOX`）自体は影響しないが、`yoloMode` 連動部分の整理・移行は別タスクで追従が必要。
+
 `/sandbox`（ローカルの pi の package `pi-sandbox-toggle`。Linux だけ。判断は [ADR-0040](../../adr/0040-pi-sandbox-session-toggle.md)）で、セッションの途中で囲いと YOLO を切り替える。
 
 | 入力 | 動き |

@@ -40,7 +40,7 @@ Zed などは完全に再起動します。既に落ちる PC では、`powershe
 
 ## pi-permission-system の cd 先の誤判定
 
-`@gotgenes/pi-permission-system` 42.0.0 は、`cd` の行き先を `~`（`cd ~/…`）や変数（`cd "$DIR"`・`cd $W`）で書くと、
+`@gotgenes/pi-permission-system` 42.0.0（および 46.1.0 時点でも未修正を確認）は、`cd` の行き先を `~`（`cd ~/…`）や変数（`cd "$DIR"`・`cd $W`）で書くと、
 行き先を「不明」として扱い、後続の相対パスをセッションの cwd に結合して判定します。結果は 2 つです。
 
 - **誤った確認（ask）**: cwd に結合した実在しないパスが、作業ツリーの外と判定される。
@@ -61,7 +61,16 @@ Zed などは完全に再起動します。既に落ちる PC では、`powershe
   [#1083](https://github.com/gotgenes/pi-packages/issues/1083)（2026-10-24 起票、11/1 に `bug`、open）、
   [PR #1084](https://github.com/gotgenes/pi-packages/pull/1084)（open・未マージ。コメント 0 件）、
   同じ症状の報告 [perrin4869/dotfiles#6857](https://github.com/perrin4869/dotfiles/issues/6857)、
-  拡張の docs の configuration.md の「What it deliberately does not resolve」。npm の最新は 42.0.0（2026-10-28 公開）で、手元と同じ
+  拡張の docs の configuration.md の「What it deliberately does not resolve」。2026-10-28 時点の npm 最新は 42.0.0。2026-12-01 に `46.1.0` の tarball でも未修正を確認
+- 実測（2026-12-01、`46.1.0` tarball の `BashProgram.parseSync` によるオフライン実測。`posixPathFlavor` / `win32PathFlavor`）:
+
+  | コマンド | `posixPathFlavor` (`cwd=/home/user/repo`) | `win32PathFlavor` (`cwd=C:\Users\user\repo`) | 判定 |
+  | --- | --- | --- | --- |
+  | `cd ~/.local/share/chezmoi/docs && ls ../README.md` | `/home/user/README.md` (`read`, `unlocated: "unknown-base"`) | `c:\users\...\docs` (`not-verbatim`) + `c:\users\user\readme.md` (`read`, `unlocated: "unknown-base"`) | **未修正**（#1083 / PR #1084 未取り込み。`cd ~/.pi/agent && cat auth.json` でも `pathRuleCandidates()` は `['~/.pi/agent']` のみで `auth.json` が落ちる） |
+  | `cd /tmp/uvp && echo hi > pyproject.toml` | `/tmp/uvp` (`read`) + `/tmp/uvp/pyproject.toml` (`write`, `not-verbatim`) | `/tmp/uvp` (`read`) + `c:\users\user\repo\pyproject.toml` (`write`, `unlocated: "unknown-base"`) | **Windows で継続**（`win32PathFlavor` では MSYS 非マウント `/tmp/...` が `unknown-base` 扱いになり後続相対パスが cwd 結合される） |
+  | `cd docs && ls ../README.md` | `externalAccesses: []` | `externalAccesses: []` | 正常（作業ツリー内として外部アクセスなし） |
+  | `cd sub && npm test` | `externalAccesses: []`, `suggestBashPattern`: `cd sub*` / `npm test*` | `externalAccesses: []`, `suggestBashPattern`: `cd sub*` / `npm test*` | 正常（42.1.0 #1095 の `cd` arity=2 修正が効き、`cd *` ではなく `cd sub*` を提案） |
+
 - 実測（2026-11-14、YOLO を切った実際のゲート。cwd はプロジェクトの根）:
 
   | 条件 | コマンド（要点） | 結果 |

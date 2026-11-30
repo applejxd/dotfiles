@@ -13,7 +13,7 @@
 
 | # | package（版） | 月間 DL | 役割 | 決定 |
 | --- | --- | --- | --- | --- |
-| 1 | `@gotgenes/pi-permission-system`（42.0.0） | 4.5 万 | 権限の判定（allow / ask / deny）と承認画面。YOLO mode（`/permission-system`。ask の自動承認で、明示の deny は効く） | 残す。方針 A（読み取り系は許可・危険なものと秘密は deny・それ以外は ask）を設定で配る。設定が無いと全部 ask になる |
+| 1 | `@gotgenes/pi-permission-system`（42.0.0 → 46.1.0 に更新） | 4.5 万 | 権限の判定（allow / ask / deny）と承認画面。auto-approve（`--auto-approve`・`/permission-system:auto-approve`・`/permission-system`。45.0.0 でファイル設定の `yoloMode` を廃止しセッション単位へ移行。明示の deny は効く）、機械固有の `config.local.json`（46.1.0） | 残す。方針 A（読み取り系は許可・危険なものと秘密は deny・それ以外は ask）を設定で配る。設定が無いと全部 ask になる |
 | 2 | `cc-safety-net`（2.7.6） | 13.6 万 | 破壊的コマンドと秘密へのアクセスを、実行前に解析して拒否（聞かない固定の網）。sandbox ではない | 残す。standard（既定。設定不要） |
 | 3 | `pi-subagents`（nicobailon。0.87.0） | 79.9 万 | 子エージェント（組み込みの scout・reviewer・worker・oracle など）・背景実行・ワークフロー | 入れる。permission-system との連携（前景の子の ask の転送）は未確認。もう 1 つの候補 `@gotgenes/pi-subagents`（1.7 万。連携が文書化）は見送り |
 | 4 | `pi-mcp-adapter`（7.0.1） | 153.8 万 | MCP の接続（遅延起動・MCP UI・OAuth をキーチェーンへ・他の CLI の設定の取り込み）。入れると pi 組み込みの MCP を自動で OFF にする | 検索の送り先が限られる環境の機だけ入れる（利用者の選択）。pi 1.5.0 は組み込みの MCP を持つので、他の機は組み込みで足りる |
@@ -88,6 +88,15 @@
 
 - `@thgilciffart/pi-compaction@0.3.1` を、**要約の指示（brief）の恒久設定だけ**に使う（`auto` のしきい値は使わない）。しきい値は本体の `compaction.modelOverrides` の `reserveTokens = 300000`（窓 100 万のモデル。70 万で発動）。自作は足さない。
 - 根拠と集計は [長い文脈は要らない（論文）と圧縮の方針](long-context-compaction-paper-2026-11.md)。
+
+## `@gotgenes/pi-permission-system` 42.0.0 → 46.1.0 のアップグレード評価（2026-12-01）
+
+出典は `npm pack @gotgenes/pi-permission-system@46.1.0` で取得した tarball（`CHANGELOG.md`・`docs/`・`src/`）のオフライン精査結果。
+
+- **43.0.0 / 44.0.0（スコープ順序・`config.resolved`）**: `config.resolved` のログ出力が優先順配列（`scopes`）へ変更され、`composeScopes` で後続スコープの規則が先行スコープの後ろへ並ぶようになった（`#1108`・`#1134`）。当リポジトリの `pi-permission-policy.json`・`pi-permission-explain` への破壊的影響はなし。`permission_check.mjs` は `PermissionManager` のコンストラクタから削除された `isYoloEnabled` を除いて 46.1.0 準拠に更新した。
+- **45.0.0（`#1118` `yoloMode` 廃止 → `auto-approve`）**: 設定ファイルの `yoloMode` キーは読まれなくなり、残っていると `no longer read` 警告が出る。`modify_pi_permission_config.py.tmpl` から `yoloMode` 既定値を削除し、既存 `config.json` に残る `yoloMode` を `pop("yoloMode", None)` で自動掃除するよう変更した。イベント `permissions:ui_prompt` / `permissions:decision` の既存フィールドは後方互換で、`pi-permission-explain` の変更は不要（`auto_approved` は UI プロンプトを出さないため購読対象外）。なお Linux 専用ローカル拡張 `pi-sandbox-toggle` の `yoloMode` 書換え連動は 45.0.0 で効かなくなるため別タスクで追従が必要。
+- **46.0.0 / 46.1.0（`#1126` legacy config 廃止・`#1122` `config.local.json`）**: `~/.pi/agent/extensions/pi-permission-system/config.json` パスは引き続き有効。`/permission-system` のトグル保存先が同ディレクトリの `config.local.json` に分離され、優先順は `global < global-local < project < project-local < agent < project-agent`。`pi-permission-policy.json` の既存 `path_write` deny（`~/.pi/agent/extensions/*`）が `config.local.json` もカバーすることを 46.1.0 の判定エンジンで実測確認した。
+- **`cd` 系 false positive（`#1083`）**: 46.1.0 の `BashProgram.parseSync` で再検証した結果、`cd ~/…`（POSIX/Windows 両方）および `cd /tmp/…`（Windows の `win32PathFlavor`）の `unknown-base` 誤判定は未修正のため、[temporary-workarounds.md](../../spec/temporary-workarounds.md#pi-permission-system-の-cd-先の誤判定) の一時対処を継続する。42.1.0（`#1095`）の `cd sub && npm test` に対する `suggestBashPattern`（`cd sub*`）は修正済みを確認した。
 
 ## 未確認
 

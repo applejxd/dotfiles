@@ -2,7 +2,7 @@
 
 ## 「承認が要るか」を判断基準にしない
 
-1. **無人では `ask` が確認にならない**: pi の TUI・背景の子（親画面へ転送）は `promptTimeoutMs`（5 分）で自動拒否されサイクルが無駄になる。YOLO mode では `ask` が自動承認される（`deny` のみ有効）。
+1. **無人では `ask` が確認にならない**: pi の TUI・背景の子（親画面へ転送）は `promptTimeoutMs`（5 分）で自動拒否されサイクルが無駄になる。`auto-approve`（旧 `yoloMode`、`45.0.0` で `--auto-approve` / `/permission-system:auto-approve` に移行）では `ask` が自動承認される（`deny` のみ有効）。
 2. **`ask` / `deny` に載っていない破壊的操作がある**: `docker run -v /:/host`、`uv tool install`、`mise use -g` など、権限ポリシーに無くても環境を変える操作は実在する。**止められていない = やってよい、ではない。**
 
 ## 3 つの禁止基準（該当すればやらない）

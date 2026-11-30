@@ -29,7 +29,7 @@ spec・索引・README で使う用語をそろえる。1 つのものを 1 つ�
 
 - **読み取りの許可**: 囲いの内側からパスを読めるようにすること（`runner.local.toml` の `[visible]`・permission-system の `path_read`）
 - **書き込みの許可**: 同じく書けるようにすること
-- **自動承認**: 確認画面を出さずに実行させること（permission の `allow`。YOLO mode は ask を全部自動承認する）
+- **自動承認**: 確認画面を出さずに実行させること（permission の `allow`。セッション単位の `auto-approve`（旧称: YOLO mode、`45.0.0` でファイル設定から移行）は ask を自動承認する）
 - **通信の許可**: 接続してよいドメイン
 
 ## 秘密情報
