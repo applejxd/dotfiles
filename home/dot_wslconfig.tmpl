@@ -1,6 +1,17 @@
 # WSL2 global settings. Run `wsl --shutdown` to apply changes.
 # Keep comments on their own lines, and keep this file ASCII-only (encoding safety).
+# Persistence settings below apply to all WSL distros on this host.
+
+[general]
+# Keep WSL distro instances running when idle (effective on WSL 2.5.4+;
+# ignored as an unknown key on older WSL). Requires `wsl --shutdown` to apply.
+instanceIdleTimeout=-1
+
 [wsl2]
+# Keep the WSL2 VM running when idle (paired with instanceIdleTimeout=-1;
+# applies to all distros). Requires `wsl --shutdown` to apply.
+vmIdleTimeout=-1
+
 # Share IP and loopback with the Windows host (localhost reaches both ways).
 networkingMode=mirrored
 

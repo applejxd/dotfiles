@@ -69,7 +69,7 @@ pwsh scripts/windows/wsl-sandbox/create.ps1
 - `sbx` は docker グループなので事実上 root と同等。`sbx-run` は付け忘れを防ぐ仕組みで、強制ではない。
 - 隔離ディストロの中で `chezmoi apply` を実行しない。`100_linux/run_once_after_120_wsl.sh.tmpl` は `[automount] enabled=false` を見つけると
   `/etc/wsl.conf` の書き換えを飛ばして警告するが、ほかのスクリプトも走るので、引き続き実行しない。
-- `.wslconfig` の `vmIdleTimeout` は全ディストロの VM に効くので、常駐化には使わない。
+- `.wslconfig` は全 Windows 機で `instanceIdleTimeout=-1` と `vmIdleTimeout=-1` を有効にしているため（[WSL の永続化とログオン時自動起動](../platform-wsl.md#wsl-の永続化とログオン時自動起動)）、1 回起動したディストロと VM はアイドルで自動停止しない。sandbox だけを個別に止めたいときは `wsl --terminate sandbox` を使う。`<Name>-keepalive` タスクは、ログオン時に sandbox ディストロ自体を自動起動する用途で残っている（`-NoKeepalive` で省略可）。
 
 ## 時刻同期
 
