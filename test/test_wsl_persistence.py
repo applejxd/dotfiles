@@ -188,9 +188,10 @@ def fake_wsl(tmp_path_factory) -> Path:
     return exe
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell 専用試験")
 @pytest.mark.parametrize("shell", _powershells() or ["powershell"])
 def test_autostart_script_parses_cleanly_in_powershell(shell):
-    if os.name != "nt" or not shutil.which(shell):
+    if not shutil.which(shell):
         pytest.skip(f"{shell} is not available on this platform")
     harness = (
         "$errors = $null; "
@@ -310,80 +311,90 @@ $payload = [pscustomobject]@{
 $payload | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $env:RESULT_JSON -Encoding UTF8
 """
 
+MOCK_SCHEDULER_CASES = [
+    ("missing", "none", False, "skipped-no-wsl", 0),
+    ("empty", "none", False, "skipped-no-distro", 0),
+    ("fail", "none", False, "skipped-wsl-error", 0),
+    ("ubuntu", "none", False, "created", 1),
+    ("utf16", "none", False, "created", 1),
+    ("ubuntu", "same", False, "unchanged", 0),
+    ("ubuntu", "diff-arg", False, "updated", 1),
+    ("ubuntu", "diff-delay", False, "updated", 1),
+    ("ubuntu", "diff-bat", False, "updated", 1),
+    ("ubuntu", "disabled", False, "updated", 1),
+    ("ubuntu", "diff-user", False, "updated", 1),
+    ("ubuntu", "none", True, "error", 0),
+]
 
+
+# Linux CI の max-skipped 予算 (120) を膨らませないよう、12 ケースをテスト内で反復する
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell 専用試験")
 @pytest.mark.parametrize("shell", _powershells() or ["powershell"])
-@pytest.mark.parametrize(
-    ("wsl_mode", "existing", "throws", "expected_outcome", "expected_count"),
-    [
-        ("missing", "none", False, "skipped-no-wsl", 0),
-        ("empty", "none", False, "skipped-no-distro", 0),
-        ("fail", "none", False, "skipped-wsl-error", 0),
-        ("ubuntu", "none", False, "created", 1),
-        ("utf16", "none", False, "created", 1),
-        ("ubuntu", "same", False, "unchanged", 0),
-        ("ubuntu", "diff-arg", False, "updated", 1),
-        ("ubuntu", "diff-delay", False, "updated", 1),
-        ("ubuntu", "diff-bat", False, "updated", 1),
-        ("ubuntu", "disabled", False, "updated", 1),
-        ("ubuntu", "diff-user", False, "updated", 1),
-        ("ubuntu", "none", True, "error", 0),
-    ],
-)
-def test_autostart_script_behaviors_with_mocked_scheduler(
-    tmp_path, fake_wsl, shell, wsl_mode, existing, throws, expected_outcome, expected_count
-):
-    if os.name != "nt" or not shutil.which(shell):
+def test_autostart_script_behaviors_with_mocked_scheduler(tmp_path, fake_wsl, shell):
+    if not shutil.which(shell):
         pytest.skip(f"{shell} is not available on this platform")
 
     harness_path = tmp_path / "harness.ps1"
     harness_path.write_bytes(b"\xef\xbb\xbf" + MOCK_HARNESS.encode("utf-8"))
-    result_json = tmp_path / "result.json"
 
-    env = dict(os.environ)
-    env["AUTOSTART_SCRIPT"] = str(AUTOSTART)
-    env["RESULT_JSON"] = str(result_json)
-    env["MOCK_EXISTING"] = existing
-    env["MOCK_REGISTER_THROWS"] = "1" if throws else "0"
-    if wsl_mode == "missing":
-        env["DOTFILES_WSL_EXE"] = str(tmp_path / "nonexistent-wsl.exe")
-    else:
-        env["DOTFILES_WSL_EXE"] = str(fake_wsl)
-        env["FAKE_WSL_MODE"] = wsl_mode
+    for idx, (wsl_mode, existing, throws, expected_outcome, expected_count) in enumerate(
+        MOCK_SCHEDULER_CASES
+    ):
+        case_label = f"{wsl_mode}/{existing}/throws={throws}"
+        result_json = tmp_path / f"result-{idx}.json"
 
-    proc = subprocess.run(
-        [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(harness_path)],
-        capture_output=True,
-        env=env,
-        check=False,
-        timeout=120,
-    )
-    assert proc.returncode == 0, (proc.stdout + proc.stderr).decode("utf-8", errors="replace")
-    assert result_json.exists()
-    data = json.loads(result_json.read_text(encoding="utf-8-sig"))
-    assert data["Outcome"] == expected_outcome
-    assert data["RegisteredCount"] == expected_count
+        env = dict(os.environ)
+        env["AUTOSTART_SCRIPT"] = str(AUTOSTART)
+        env["RESULT_JSON"] = str(result_json)
+        env["MOCK_EXISTING"] = existing
+        env["MOCK_REGISTER_THROWS"] = "1" if throws else "0"
+        if wsl_mode == "missing":
+            env["DOTFILES_WSL_EXE"] = str(tmp_path / "nonexistent-wsl.exe")
+        else:
+            env["DOTFILES_WSL_EXE"] = str(fake_wsl)
+            env["FAKE_WSL_MODE"] = wsl_mode
 
-    if expected_count == 1:
-        reg = data["Registered"][0] if isinstance(data["Registered"], list) else data["Registered"]
-        assert reg["TaskName"] == "DotfilesWslAutostart"
-        assert reg["Execute"] == "conhost.exe"
-        assert reg["Arguments"] == "--headless wsl.exe -- true"
-        assert reg["TriggerDelay"] == "PT15S"
-        assert reg["TriggerUser"] == data["ExpectedUser"]
-        assert reg["PrincipalUser"] == data["ExpectedUser"]
-        assert reg["LogonType"] == "Interactive"
-        assert reg["RunLevel"] == "Limited"
-        assert reg["DisallowStartIfOnBatteries"] is False
-        assert reg["StopIfGoingOnBatteries"] is False
-        assert reg["MultipleInstances"] == "IgnoreNew"
-        assert reg["ExecutionTimeLimit"] == "PT5M"
-        assert reg["StartWhenAvailable"] is True
-        assert "chezmoi" in reg["Description"]
+        proc = subprocess.run(
+            [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(harness_path)],
+            capture_output=True,
+            env=env,
+            check=False,
+            timeout=120,
+        )
+        assert proc.returncode == 0, (
+            f"[{case_label}] " + (proc.stdout + proc.stderr).decode("utf-8", errors="replace")
+        )
+        assert result_json.exists(), case_label
+        data = json.loads(result_json.read_text(encoding="utf-8-sig"))
+        assert data["Outcome"] == expected_outcome, case_label
+        assert data["RegisteredCount"] == expected_count, case_label
+
+        if expected_count == 1:
+            reg = (
+                data["Registered"][0]
+                if isinstance(data["Registered"], list)
+                else data["Registered"]
+            )
+            assert reg["TaskName"] == "DotfilesWslAutostart", case_label
+            assert reg["Execute"] == "conhost.exe", case_label
+            assert reg["Arguments"] == "--headless wsl.exe -- true", case_label
+            assert reg["TriggerDelay"] == "PT15S", case_label
+            assert reg["TriggerUser"] == data["ExpectedUser"], case_label
+            assert reg["PrincipalUser"] == data["ExpectedUser"], case_label
+            assert reg["LogonType"] == "Interactive", case_label
+            assert reg["RunLevel"] == "Limited", case_label
+            assert reg["DisallowStartIfOnBatteries"] is False, case_label
+            assert reg["StopIfGoingOnBatteries"] is False, case_label
+            assert reg["MultipleInstances"] == "IgnoreNew", case_label
+            assert reg["ExecutionTimeLimit"] == "PT5M", case_label
+            assert reg["StartWhenAvailable"] is True, case_label
+            assert "chezmoi" in reg["Description"], case_label
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell 専用試験")
 @pytest.mark.parametrize("shell", _powershells() or ["powershell"])
 def test_autostart_script_direct_invocation_exits_0_when_wsl_missing(tmp_path, shell):
-    if os.name != "nt" or not shutil.which(shell):
+    if not shutil.which(shell):
         pytest.skip(f"{shell} is not available on this platform")
     env = dict(os.environ)
     env["DOTFILES_WSL_EXE"] = str(tmp_path / "no-such-wsl.exe")
