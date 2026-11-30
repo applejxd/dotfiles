@@ -49,6 +49,14 @@ class AiPrCliError(RuntimeError):
     """ai_pr_cli のユーザー向けエラー。"""
 
 
+class AiPrHttpError(AiPrCliError):
+    """HTTP ステータスコードを保持する API エラー。"""
+
+    def __init__(self, status_code: int, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
 @dataclass(frozen=True)
 class RepoTarget:
     platform: str  # "github" | "gitea"
@@ -355,7 +363,7 @@ def _http_json(
             return json.loads(raw) if raw.strip() else {}
     except urllib.error.HTTPError as exc:
         err_body = exc.read().decode("utf-8", errors="replace")[:400]
-        raise AiPrCliError(f"API {method} {url} が失敗しました (HTTP {exc.code}): {err_body}") from None
+        raise AiPrHttpError(exc.code, f"API {method} {url} が失敗しました (HTTP {exc.code}): {err_body}") from None
     except urllib.error.URLError as exc:
         raise AiPrCliError(f"API {method} {url} への接続に失敗しました: {exc.reason}") from None
     except (TimeoutError, OSError, http.client.HTTPException) as exc:
@@ -739,6 +747,28 @@ def _is_same_repo_head(target: RepoTarget, head_obj: dict[str, object]) -> bool:
     return True
 
 
+def _gitea_head_matches_branch(target: RepoTarget, head_obj: dict[str, object], branch: str) -> bool:
+    """Gitea PR の head が対象リポジトリの指定ブランチと一致するかを判定する。
+
+    Gitea 28.4.0 ではマージ後のリモート枝自動削除により `head.ref` が `"refs/pull/<N>/head"` に
+    書き換わり、元のブランチ名が `head.label`（例: `"ai/foo"` または `"<owner>:ai/foo"`）にのみ残る。
+    他リポ（フォーク）との誤一致を防ぐため `_is_same_repo_head` を必ず併用する。
+    """
+    if not _is_same_repo_head(target, head_obj):
+        return False
+    head_ref = str(head_obj.get("ref") or "").strip()
+    if head_ref == branch:
+        return True
+    head_label = str(head_obj.get("label") or "").strip()
+    if head_label == branch:
+        return True
+    if ":" in head_label:
+        label_owner, label_branch = head_label.split(":", 1)
+        if label_owner.strip().lower() == target.owner.lower() and label_branch.strip() == branch:
+            return True
+    return False
+
+
 def _extract_requested_reviewers(pr: dict[str, object]) -> list[str]:
     names: list[str] = []
     for u in pr.get("requested_reviewers") or []:
@@ -1108,7 +1138,7 @@ def _fetch_pr_for_branch(target: RepoTarget, branch: str, auth_header: str) -> d
             if not isinstance(pr, dict):
                 continue
             head = pr.get("head") or {}
-            if isinstance(head, dict) and str(head.get("ref") or "") == branch and _is_same_repo_head(target, head):
+            if isinstance(head, dict) and _gitea_head_matches_branch(target, head, branch):
                 return _gitea_pr_detail(target, pr, auth_header)
     return None
 
@@ -1487,12 +1517,32 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+_GITLEAKS_LEAK_EXIT_CODE = 2
+_GITLEAKS_STARTUP_ERROR_PATTERNS = (
+    "mise error",
+    "no version is set for shim",
+    "command not found",
+    "not recognized as an internal or external command",
+    "is not recognized",
+    "unknown flag",
+    "unknown command",
+)
+
+
 def _run_gitleaks(root: Path, base_branch: str) -> None:
     gitleaks = shutil.which("gitleaks")
     if not gitleaks:
         return
     proc = subprocess.run(
-        [gitleaks, "git", "--log-opts", f"origin/{base_branch}..HEAD", "--redact"],
+        [
+            gitleaks,
+            "git",
+            "--log-opts",
+            f"origin/{base_branch}..HEAD",
+            "--redact",
+            "--exit-code",
+            str(_GITLEAKS_LEAK_EXIT_CODE),
+        ],
         cwd=root,
         capture_output=True,
         text=True,
@@ -1500,8 +1550,19 @@ def _run_gitleaks(root: Path, base_branch: str) -> None:
         errors="replace",
         check=False,
     )
-    if proc.returncode != 0:
-        raise AiPrCliError(f"gitleaks が秘密候補を検出しました（push 中止）:\n{proc.stderr.strip()[:400]}")
+    if proc.returncode == 0:
+        return
+    combined = "\n".join(part for part in (proc.stderr.strip(), proc.stdout.strip()) if part)
+    snippet = combined[:400]
+    lowered = combined.lower()
+    if proc.returncode == _GITLEAKS_LEAK_EXIT_CODE and not any(
+        pat in lowered for pat in _GITLEAKS_STARTUP_ERROR_PATTERNS
+    ):
+        raise AiPrCliError(f"gitleaks が秘密候補を検出しました（push 中止）:\n{snippet}")
+    raise AiPrCliError(
+        f"gitleaks の実行に失敗しました（push 中止・exit {proc.returncode}）。"
+        f"ツールのインストール・バージョン設定（mise shim 等）を確認してください:\n{snippet}"
+    )
 
 
 def _push_with_askpass(root: Path, target: RepoTarget, branch: str, git_user: str, token: str) -> None:
@@ -1773,9 +1834,16 @@ def _verify_pr_merged_on_remote(target: RepoTarget, branch: str, local_sha: str,
         if not isinstance(prs, list):
             continue
         for pr in prs:
-            head = pr.get("head") or {}
-            if head.get("ref") != branch:
+            if not isinstance(pr, dict):
                 continue
+            head = pr.get("head")
+            if not isinstance(head, dict) or not _gitea_head_matches_branch(target, head, branch):
+                continue
+            base = pr.get("base")
+            if isinstance(base, dict):
+                base_ref = str(base.get("ref") or "").strip()
+                if base_ref and base_ref != target.base_branch:
+                    continue
             if state == "open":
                 return False, f"open PR #{pr.get('number')} が存在"
             if str(head.get("sha") or "") == local_sha:
@@ -1841,35 +1909,49 @@ def _render_codeowners_content(
     if not SAFE_USER_RE.match(clean_owner):
         raise AiPrCliError(f"--owner の形式が不正です（英数字と ._- のみ許可）: {owner!r}")
 
+    def _dedupe_patterns(defaults: Sequence[str], extras: Sequence[str], *, prefix_slash: bool) -> list[str]:
+        seen: set[str] = set()
+        result: list[str] = []
+        for raw in (*defaults, *extras):
+            norm = raw.strip().lstrip("/")
+            if not norm:
+                continue
+            entry = f"/{norm}" if prefix_slash else norm
+            if entry in seen:
+                continue
+            seen.add(entry)
+            result.append(entry)
+        return result
+
     if platform == "github":
-        lines = [
-            "# GitHub 用 CODEOWNERS（最優先パス .github/CODEOWNERS に配置。末尾に * は書かない）",
-            f"/.github/CODEOWNERS @{clean_owner}",
-            f"/CODEOWNERS @{clean_owner}",
-            f"/docs/CODEOWNERS @{clean_owner}",
-            f"/.github/workflows/ @{clean_owner}",
-            f"/.github/actions/ @{clean_owner}",
+        defaults = [
+            ".github/CODEOWNERS",
+            "CODEOWNERS",
+            "docs/CODEOWNERS",
+            ".github/workflows/",
+            ".github/actions/",
         ]
         if include_agent_docs:
-            lines.extend([f"/AGENTS.md @{clean_owner}", f"/CLAUDE.md @{clean_owner}"])
-        for p in protect_paths:
-            norm = p.strip().lstrip("/")
-            if norm:
-                lines.append(f"/{norm} @{clean_owner}")
+            defaults.extend(["AGENTS.md", "CLAUDE.md"])
+        patterns = _dedupe_patterns(defaults, protect_paths, prefix_slash=True)
+        lines = [
+            "# GitHub 用 CODEOWNERS（最優先パス .github/CODEOWNERS に配置。末尾に * は書かない）",
+            *(f"{pat} @{clean_owner}" for pat in patterns),
+        ]
         return ".github/CODEOWNERS", "\n".join(lines) + "\n"
 
     # Gitea (Go regexp, ルート最優先)
-    lines = [
-        "# Gitea 用 CODEOWNERS（最優先パス ルート CODEOWNERS・Go 正規表現。末尾に .* は書かない）",
-        f"(docs/|\\.gitea/)?CODEOWNERS @{clean_owner}",
-        f"\\.(gitea|github)/(workflows|actions)/.* @{clean_owner}",
+    defaults = [
+        "(docs/|\\.gitea/)?CODEOWNERS",
+        "\\.(gitea|github)/(workflows|actions)/.*",
     ]
     if include_agent_docs:
-        lines.extend([f"AGENTS\\.md @{clean_owner}", f"CLAUDE\\.md @{clean_owner}"])
-    for p in protect_paths:
-        norm = p.strip().lstrip("/")
-        if norm:
-            lines.append(f"{norm} @{clean_owner}")
+        defaults.extend(["AGENTS\\.md", "CLAUDE\\.md"])
+    patterns = _dedupe_patterns(defaults, protect_paths, prefix_slash=False)
+    lines = [
+        "# Gitea 用 CODEOWNERS（最優先パス ルート CODEOWNERS・Go 正規表現。末尾に .* は書かない）",
+        *(f"{pat} @{clean_owner}" for pat in patterns),
+    ]
     return "CODEOWNERS", "\n".join(lines) + "\n"
 
 
@@ -1935,6 +2017,19 @@ def _github_ruleset_payload(
         "bypass_actors": bypass,
         "rules": rules,
     }
+
+
+def _gitea_check_context_warning(required_check: str) -> str | None:
+    """Gitea Actions の commit_status.context 形式と食い違いそうな単純チェック名に対し注意文を返す。"""
+    if "/" not in required_check and "(" not in required_check and "*" not in required_check:
+        return (
+            f"Gitea Actions（v28.4.0+ / gitea-runner v5.x）が発行する必須ステータスチェック名は "
+            f"'<workflow名> / <job名> (<event名>)' 形式（例: 'CI Gate / {required_check} (pull_request)'）になります。"
+            f"単純な '{required_check}' のままでは一致せず Auto-Merge が発動しない場合があるため、"
+            f"初回 CI の commit_status.context を確認のうえ --check で指定してください"
+            f"（ワイルドカードパターン例: '* / {required_check} (pull_request)' も利用可）。"
+        )
+    return None
 
 
 def _gitea_branch_protection_payload(
@@ -2183,15 +2278,22 @@ def cmd_init(args: argparse.Namespace) -> int:
     else:
         payload = _gitea_branch_protection_payload(target.base_branch, required_check, strict_status_checks=use_strict)
         remote_result["branch_protection_payload"] = payload
+        check_warning = _gitea_check_context_warning(required_check)
+        if check_warning:
+            remote_result["warnings"] = [check_warning]
         remote_result["manual_steps"] = [
             "1. サーバ側へ pre-receive hook を配置: "
             "~/.agents/skills/ai-pr-pipeline/assets/pre-receive-block-workflows.sh "
             "-> <repo>.git/hooks/pre-receive.d/block-workflows (chmod 755)",
-            f"2. {co_rel} と CI ワークフロー（または中央 Scoped Workflows）を人間がコミット・push する",
-            "3. まだ Branch Protection 未適用なら、人間端末から `GITEA_OWNER_TOKEN=... tachy init --apply` を実行する",
+            f"2. 先に {co_rel} と .gitea/workflows/（または中央 Scoped Workflows）を人間がコミット・push し、"
+            "初回 CI が緑になることと commit_status.context（'<workflow名> / <job名> (<event名>)' 形式）を確認する",
+            "3. 初回 CI 確認後に、人間端末から "
+            "`GITEA_OWNER_TOKEN=... tachy init --check '<workflow名> / <job名> (pull_request)' --apply` を実行する",
         ]
         if args.apply:
             strict_desc = "block_on_outdated_branch=true" if use_strict else "block_on_outdated_branch=false (Loose)"
+            if check_warning:
+                print(f"WARNING: {check_warning}", file=sys.stderr, flush=True)
             _require_human_tty(
                 target,
                 [
@@ -2375,11 +2477,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         else:
             del_ok = bool(repo_info.get("default_delete_branch_after_merge"))
             checks.append({"name": "delete-branch-after-merge", "ok": del_ok, "detail": str(del_ok)})
+            owner_token = os.environ.get("GITEA_OWNER_TOKEN", "").strip()
+            bp_auth = f"token {owner_token}" if owner_token else auth_header
             try:
                 bps = _http_json(
                     "GET",
                     f"{target.api_base}/repos/{target.full_name}/branch_protections",
-                    auth_header=auth_header,
+                    auth_header=bp_auth,
                 )
                 matched = (
                     [b for b in bps if isinstance(b, dict) and b.get("rule_name") == target.base_branch]
@@ -2390,7 +2494,30 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 bp_detail = f"rule={target.base_branch}, codeowner_reviews={co_req}"
                 checks.append({"name": "branch-protection", "ok": bool(matched), "detail": bp_detail})
             except AiPrCliError as exc:
-                checks.append({"name": "branch-protection", "ok": False, "detail": str(exc)})
+                is_403 = (isinstance(exc, AiPrHttpError) and exc.status_code == 403) or ("HTTP 403" in str(exc))
+                if is_403 and not owner_token:
+                    checks.append(
+                        {
+                            "name": "branch-protection",
+                            "ok": True,
+                            "skipped": True,
+                            "warning": True,
+                            "detail": (
+                                "Bot が非 Admin（権限分離正常）のため読み取りスキップ。"
+                                "保護ルールを検証するには GITEA_OWNER_TOKEN を設定して再実行してください"
+                            ),
+                        }
+                    )
+                elif is_403 and owner_token:
+                    checks.append(
+                        {
+                            "name": "branch-protection",
+                            "ok": False,
+                            "detail": f"GITEA_OWNER_TOKEN の権限不足で保護ルールを取得できません (HTTP 403): {exc}",
+                        }
+                    )
+                else:
+                    checks.append({"name": "branch-protection", "ok": False, "detail": str(exc)})
 
     all_ok = all(bool(c.get("ok")) for c in checks)
     print(
@@ -2800,7 +2927,14 @@ def build_parser() -> argparse.ArgumentParser:
         allow_abbrev=False,
     )
     p_init.add_argument("--owner", default=None, help="CODEOWNERS に記載する人間オーナー名（既定: origin の owner）")
-    p_init.add_argument("--check", default="ci-gate", help="必須ステータスチェック名（既定: ci-gate）")
+    p_init.add_argument(
+        "--check",
+        default="ci-gate",
+        help=(
+            "必須ステータスチェック名（既定: ci-gate。"
+            "Gitea Actions は '<workflow名> / <job名> (<event名>)' 形式、例: 'CI Gate / ci-gate (pull_request)'）"
+        ),
+    )
     p_init.add_argument("--protect", action="append", default=[], help="追加で保護するパス（複数回指定可）")
     p_init.add_argument("--no-agent-docs", action="store_true", help="AGENTS.md / CLAUDE.md を保護テンプレートから外す")
     p_init.add_argument(

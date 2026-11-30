@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import importlib.util
 import json
 import os
@@ -274,6 +275,310 @@ def test_verify_pr_merged_on_gitea(monkeypatch):
     ok2, msg2 = cli._verify_pr_merged_on_remote(target, "ai/x", "different000", "token xxx")
     assert ok2 is False
     assert "見つからない" in msg2
+
+
+def test_verify_pr_merged_on_gitea_28_4_deleted_head_ref_and_guards(monkeypatch):
+    """Gitea 28.4.0 で自動削除後の head.ref=refs/pull/N/head を head.label で照合し、他リポ・他ベースを誤一致しないこと。"""
+    target = cli.RepoTarget(
+        platform="gitea",
+        host="gitea.example.internal",
+        scheme="https",
+        owner="owner",
+        repo="demo",
+        base_branch="develop",
+        remote_url="https://gitea.example.internal/owner/demo.git",
+    )
+
+    # 1. head.ref が refs/pull/3/head に書き換わり head.label が ai/foo のみ残る実機応答
+    def fake_http_label_plain(method, url, *, auth_header, accept="application/json", body=None):
+        if "state=open" in url:
+            return []
+        return [
+            {
+                "number": 3,
+                "merged": True,
+                "head": {
+                    "ref": "refs/pull/3/head",
+                    "label": "ai/foo",
+                    "sha": "111122223333",
+                    "repo": {"full_name": "owner/demo"},
+                },
+                "base": {"ref": "develop"},
+            }
+        ]
+
+    monkeypatch.setattr(cli, "_http_json", fake_http_label_plain)
+    ok, msg = cli._verify_pr_merged_on_remote(target, "ai/foo", "111122223333", "token xxx")
+    assert ok is True
+    assert "PR #3 merged" in msg
+
+    # 2. head.label が "<owner>:<branch>" 形式でも照合できる
+    def fake_http_label_owner(method, url, *, auth_header, accept="application/json", body=None):
+        if "state=open" in url:
+            return []
+        return [
+            {
+                "number": 4,
+                "merged": True,
+                "head": {
+                    "ref": "refs/pull/4/head",
+                    "label": "owner:ai/foo",
+                    "sha": "444455556666",
+                },
+                "base": {"ref": "develop"},
+            }
+        ]
+
+    monkeypatch.setattr(cli, "_http_json", fake_http_label_owner)
+    ok_owner, msg_owner = cli._verify_pr_merged_on_remote(target, "ai/foo", "444455556666", "token xxx")
+    assert ok_owner is True
+    assert "PR #4 merged" in msg_owner
+
+    # 3. 別オーナー（フォーク）の PR や別 base ブランチ宛 PR は誤一致しない
+    def fake_http_mismatch(method, url, *, auth_header, accept="application/json", body=None):
+        if "state=open" in url:
+            return []
+        return [
+            {
+                "number": 5,
+                "merged": True,
+                "head": {
+                    "ref": "refs/pull/5/head",
+                    "label": "otheruser:ai/foo",
+                    "sha": "777788889999",
+                    "repo": {"full_name": "otheruser/demo"},
+                },
+                "base": {"ref": "develop"},
+            },
+            {
+                "number": 6,
+                "merged": True,
+                "head": {
+                    "ref": "refs/pull/6/head",
+                    "label": "ai/foo",
+                    "sha": "777788889999",
+                    "repo": {"full_name": "owner/demo"},
+                },
+                "base": {"ref": "main"},
+            },
+        ]
+
+    monkeypatch.setattr(cli, "_http_json", fake_http_mismatch)
+    ok_mis, _ = cli._verify_pr_merged_on_remote(target, "ai/foo", "777788889999", "token xxx")
+    assert ok_mis is False
+
+    # 4. _fetch_pr_for_branch も同様に削除後 head.label のマージ済み PR を拾える
+    monkeypatch.setattr(cli, "_http_json", fake_http_label_plain)
+    detail_calls = []
+
+    def fake_detail(t, pr, auth):
+        detail_calls.append(pr["number"])
+        return {"number": pr["number"], "state": "merged"}
+
+    monkeypatch.setattr(cli, "_gitea_pr_detail", fake_detail)
+    pr_res = cli._fetch_pr_for_branch(target, "ai/foo", "token xxx")
+    assert pr_res is not None and pr_res["number"] == 3
+    assert detail_calls == [3]
+
+
+def test_init_gitea_check_context_warning_and_apply_notice(tmp_path, capsys, monkeypatch):
+    """Gitea の init で単純な --check 値に注意喚起を出し、フル形式なら警告なしになること。"""
+    repo = _init_repo_with_develop(tmp_path)
+
+    # 1. 既定（ci-gate）の dry-run で warnings と案内が含まれる（ワイルドカード例が実発行名に一致すること）
+    rc1 = cli.main(["init", "--cwd", str(repo), "--owner", "owner", "--dry-run"])
+    assert rc1 == 0
+    out1 = json.loads(capsys.readouterr().out)
+    assert out1["remote"]["warnings"]
+    assert "<workflow名> / <job名> (<event名>)" in out1["remote"]["warnings"][0]
+    wildcard_example = "* / ci-gate (pull_request)"
+    assert wildcard_example in out1["remote"]["warnings"][0]
+    assert fnmatch.fnmatchcase("CI Gate / ci-gate (pull_request)", wildcard_example)
+    assert any("<workflow名> / <job名> (<event名>)" in s for s in out1["remote"]["manual_steps"])
+
+    # 2. フル形式・ワイルドカード形式の --check なら warnings なし・payload へそのまま反映
+    full_ctx = "CI Gate / ci-gate (pull_request)"
+    rc2 = cli.main(["init", "--cwd", str(repo), "--owner", "owner", "--check", full_ctx, "--dry-run"])
+    assert rc2 == 0
+    out2 = json.loads(capsys.readouterr().out)
+    assert "warnings" not in out2["remote"]
+    assert out2["remote"]["branch_protection_payload"]["status_check_contexts"] == [full_ctx]
+
+    rc2_wc = cli.main(["init", "--cwd", str(repo), "--owner", "owner", "--check", "*ci-gate*", "--dry-run"])
+    assert rc2_wc == 0
+    out2_wc = json.loads(capsys.readouterr().out)
+    assert "warnings" not in out2_wc["remote"]
+
+    # 3. --apply で単純な ci-gate を渡した場合は stderr に WARNING を表示する
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "owner/demo")
+    monkeypatch.setattr(cli, "_apply_gitea_remote", lambda *_a, **_kw: {"branch_protection_action": "created"})
+    rc3 = cli.main(["init", "--cwd", str(repo), "--owner", "owner", "--apply"])
+    assert rc3 == 0
+    captured = capsys.readouterr()
+    assert "WARNING:" in captured.err
+    assert "ci-gate" in captured.err
+
+
+def test_init_protect_deduplicates_patterns_github_and_gitea(tmp_path, capsys):
+    """tachy init --protect で既定パターンや重複指定を渡しても順序維持で重複排除されること。"""
+    # Gitea
+    _, gt_content = cli._render_codeowners_content(
+        "gitea",
+        "owner",
+        protect_paths=["AGENTS\\.md", "/CLAUDE\\.md", "secret/.*", "secret/.*"],
+    )
+    gt_lines = [ln for ln in gt_content.splitlines() if ln and not ln.startswith("#")]
+    assert gt_lines.count("AGENTS\\.md @owner") == 1
+    assert gt_lines.count("CLAUDE\\.md @owner") == 1
+    assert gt_lines.count("secret/.* @owner") == 1
+    assert gt_lines[-1] == "secret/.* @owner"
+
+    # GitHub
+    _, gh_content = cli._render_codeowners_content(
+        "github",
+        "owner",
+        protect_paths=["AGENTS.md", "/CLAUDE.md", ".github/workflows/", "infra/", "/infra/"],
+    )
+    gh_lines = [ln for ln in gh_content.splitlines() if ln and not ln.startswith("#")]
+    assert gh_lines.count("/AGENTS.md @owner") == 1
+    assert gh_lines.count("/CLAUDE.md @owner") == 1
+    assert gh_lines.count("/.github/workflows/ @owner") == 1
+    assert gh_lines.count("/infra/ @owner") == 1
+    assert gh_lines[-1] == "/infra/ @owner"
+
+
+def test_doctor_gitea_branch_protection_403_handling(tmp_path, capsys, monkeypatch):
+    """Gitea doctor で Bot トークン 403 は権限分離正常として警告スキップ、GITEA_OWNER_TOKEN 403 は失敗扱い。"""
+    repo = _init_repo_with_develop(tmp_path)
+    (repo / "CODEOWNERS").write_text("AGENTS\\.md @owner\n", encoding="utf-8")
+
+    monkeypatch.setattr(cli, "load_profiles", lambda _p=None: {"gitea": {"bot_user": "ai-bot", "token": "bot-tok"}})
+    monkeypatch.setattr(cli, "mint_auth", lambda _t, _p: ("ai-bot", "bot-tok", "token bot-tok"))
+
+    seen_bp_auth: list[str] = []
+
+    def fake_http_403(method, url, *, auth_header, accept="application/json", body=None):
+        if url.endswith("/repos/owner/demo"):
+            return {"allow_squash_merge": True, "default_delete_branch_after_merge": True}
+        if url.endswith("/branch_protections"):
+            seen_bp_auth.append(auth_header)
+            raise cli.AiPrHttpError(
+                403,
+                f"API GET {url} が失敗しました (HTTP 403): user should be an owner or have admin permission",
+            )
+        raise AssertionError(f"unexpected URL: {method} {url}")
+
+    monkeypatch.setattr(cli, "_http_json", fake_http_403)
+
+    # 1. GITEA_OWNER_TOKEN 未指定で 403 → doctor 全体は ok（警告・スキップ表示）
+    monkeypatch.delenv("GITEA_OWNER_TOKEN", raising=False)
+    rc_bot = cli.main(["doctor", "--cwd", str(repo)])
+    assert rc_bot == 0
+    out_bot = json.loads(capsys.readouterr().out)
+    assert out_bot["ok"] is True
+    bp_bot = next(c for c in out_bot["checks"] if c["name"] == "branch-protection")
+    assert bp_bot["ok"] is True
+    assert bp_bot["skipped"] is True
+    assert bp_bot["warning"] is True
+    assert "GITEA_OWNER_TOKEN" in bp_bot["detail"]
+    assert seen_bp_auth[-1] == "token bot-tok"
+
+    # 2. GITEA_OWNER_TOKEN 指定時に 403 → 権限不足エラーとして doctor 失敗
+    monkeypatch.setenv("GITEA_OWNER_TOKEN", "owner-weak-tok")
+    rc_owner_403 = cli.main(["doctor", "--cwd", str(repo)])
+    assert rc_owner_403 == 1
+    out_owner_403 = json.loads(capsys.readouterr().out)
+    assert out_owner_403["ok"] is False
+    bp_owner_403 = next(c for c in out_owner_403["checks"] if c["name"] == "branch-protection")
+    assert bp_owner_403["ok"] is False
+    assert "GITEA_OWNER_TOKEN" in bp_owner_403["detail"]
+    assert seen_bp_auth[-1] == "token owner-weak-tok"
+
+    # 3. GITEA_OWNER_TOKEN 指定時に 200 で保護ルール検証成功
+    def fake_http_ok(method, url, *, auth_header, accept="application/json", body=None):
+        if url.endswith("/repos/owner/demo"):
+            return {"allow_squash_merge": True, "default_delete_branch_after_merge": True}
+        if url.endswith("/branch_protections"):
+            assert auth_header == "token owner-strong-tok"
+            return [{"rule_name": "develop", "block_on_codeowner_reviews": True}]
+        raise AssertionError(f"unexpected URL: {method} {url}")
+
+    monkeypatch.setenv("GITEA_OWNER_TOKEN", "owner-strong-tok")
+    monkeypatch.setattr(cli, "_http_json", fake_http_ok)
+    rc_ok = cli.main(["doctor", "--cwd", str(repo)])
+    assert rc_ok == 0
+    out_ok = json.loads(capsys.readouterr().out)
+    bp_ok = next(c for c in out_ok["checks"] if c["name"] == "branch-protection")
+    assert bp_ok["ok"] is True
+    assert "codeowner_reviews=True" in bp_ok["detail"]
+
+
+def test_run_gitleaks_distinguishes_startup_error_from_secret_leak(tmp_path, monkeypatch):
+    """_run_gitleaks は mise shim 起動失敗等を秘密検出と誤認せず、秘密検出（--exit-code 2）だけ秘密検出として報告する。"""
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "/usr/bin/gitleaks" if name == "gitleaks" else None)
+
+    captured_cmds: list[list[str]] = []
+
+    def make_runner(returncode: int, stderr: str = "", stdout: str = ""):
+        def _fake_run(cmd, **_kwargs):
+            captured_cmds.append(list(cmd))
+            return subprocess.CompletedProcess(cmd, returncode, stdout=stdout, stderr=stderr)
+
+        return _fake_run
+
+    # 1. 正常終了 (exit 0)
+    monkeypatch.setattr(cli.subprocess, "run", make_runner(0))
+    cli._run_gitleaks(tmp_path, "develop")
+    assert "--exit-code" in captured_cmds[-1]
+    assert str(cli._GITLEAKS_LEAK_EXIT_CODE) in captured_cmds[-1]
+
+    # 2. mise shim 未設定（exit 1 + mise ERROR）は秘密検出ではなく実行失敗エラー
+    monkeypatch.setattr(
+        cli.subprocess,
+        "run",
+        make_runner(1, stderr="mise ERROR No version is set for shim: gitleaks"),
+    )
+    with pytest.raises(cli.AiPrCliError) as exc_mise:
+        cli._run_gitleaks(tmp_path, "develop")
+    assert "gitleaks の実行に失敗しました" in str(exc_mise.value)
+    assert "秘密候補" not in str(exc_mise.value)
+
+    # 3. 秘密検出（--exit-code 2）は秘密検出エラー
+    monkeypatch.setattr(
+        cli.subprocess,
+        "run",
+        make_runner(cli._GITLEAKS_LEAK_EXIT_CODE, stderr="WRN leaks found: 1"),
+    )
+    with pytest.raises(cli.AiPrCliError) as exc_leak:
+        cli._run_gitleaks(tmp_path, "develop")
+    assert "秘密候補を検出しました" in str(exc_leak.value)
+
+    # 4. 仮に exit 2 でも mise ERROR のような起動エラーなら実行失敗扱い
+    monkeypatch.setattr(
+        cli.subprocess,
+        "run",
+        make_runner(cli._GITLEAKS_LEAK_EXIT_CODE, stderr="mise ERROR No version is set for shim: gitleaks"),
+    )
+    with pytest.raises(cli.AiPrCliError) as exc_mise2:
+        cli._run_gitleaks(tmp_path, "develop")
+    assert "gitleaks の実行に失敗しました" in str(exc_mise2.value)
+
+
+def test_gitea_setup_doc_has_28_4_guidance_and_no_private_host():
+    """gitea-setup.md に Gitea 28.4.0 実機知見が汎用表現で含まれ、固有ローカルホスト名を含まないこと。"""
+    doc = (SKILL_DIR / "references" / "gitea-setup.md").read_text(encoding="utf-8")
+    assert "--user-type Bot" in doc
+    assert "ai-bot@example.invalid" in doc
+    assert "--random-password" in doc
+    assert "generate-access-token" in doc
+    assert "<workflow名> / <job名> (<event名>)" in doc
+    assert "CI Gate / ci-gate (pull_request)" in doc
+    assert "* / ci-gate (pull_request)" in doc
+    assert "デッドロック" in doc
+    assert "GITEA_OWNER_TOKEN" in doc
+    assert "nas.local" not in doc
 
 
 def test_skill_assets_and_references_exist():
