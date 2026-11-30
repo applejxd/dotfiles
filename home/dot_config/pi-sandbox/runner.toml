@@ -59,6 +59,7 @@ dirs = [
   "~/.azure",
   "~/.password-store",
   "~/.pi/agent/ayu",
+  "~/.pi/agent/state/workspace-history",
   "~/.config/sops/age",
   "~/.config/Bitwarden CLI",
 ]

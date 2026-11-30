@@ -2,7 +2,7 @@
 
 pi で、**いま実在する**スラッシュコマンドの早見。撤去した自作ハーネス（`pis`）だけにあったコマンド（`/agents`・`/bypass`・`/orchestrate`・`/pending`・`/board`・`/worktrees`・`/work`・`/delegate-stats`）は、無い。
 
-- 確認の日と版: 2026-11-15。pi 1.5.2（`test/test_pi_commands_doc.py` の 6 件が、この版で全て通った。skip なし）、package の版は `home/.chezmoitemplates/pi-stock-packages`。
+- 確認の日と版: 2026-11-15。pi 1.5.2（`test/test_pi_commands_doc.py` の 6 件が、この版で全て通った。skip なし）、package の版は `home/.chezmoitemplates/pi-stock-packages`（2026-11-30 に差し替えた `pi-workspace-history@0.5.3` 分は tarball 精査で確認済み、実機導入後のテスト照合は未確認）。
 - 実機で見るには、pi の入力欄で `/` を打つ（補完に出る）。
 - **この表は試験で実物と突き合わせる**（`test/test_pi_commands_doc.py`。pi と package が入った機でだけ回る）。pi か package を更新して
   コマンドが増減すると試験が落ちるので、この表を直す。
@@ -66,7 +66,7 @@ pi 本体が組み込みで読み込む拡張（`dist/extensions/`）が登録�
 | `@narumitw/pi-goal` | `/goal` | 目的を、完了まで自走で続ける（`/goal [--tokens 100k] <目的>`） |
 | `@narumitw/pi-btw` | `/btw` | 本体の会話に足さず、別のスレッドで質問する |
 | `pi-show-token-rate` | `/token-rate` | ステータス行の TPS・TTFT を出す・隠す |
-| `@ayulab/pi-rewind` | `/rewind`・`/checkpoint` | 作業ツリーを前のスナップショットへ戻す・スナップショットの保管先を管理する |
+| `pi-workspace-history` | `/undo`・`/redo`・`/diff`・`/checkpoint`・`/history-status` | 直前の操作のファイルと会話を戻す・やり直す・変更差分を見る・手動スナップショットを保存する・履歴の状態を見る（組み込み `/tree` にもファイル復元を連動させる） |
 | `@thgilciffart/pi-compaction` | `/compaction-settings` | 圧縮の設定メニューを開く（`show` で有効な方針を見る） |
 | `@gotgenes/pi-permission-system` | `/permission-system` | 確認（YOLO など）の切り替え・設定 |
 | `@juicesharp/rpiv-todo` | `/todos` | 今のブランチの todo を、状態ごとに見る |

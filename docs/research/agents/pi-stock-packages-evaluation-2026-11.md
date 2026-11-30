@@ -3,6 +3,8 @@
 > **後続の観測**: 2026-11-17 に、`pi-mcp-adapter`（表の 4）を会社 PC からも外し、MCP を pi 組み込みに一本化した。adapter の登録名は permission-system の MCP 規則に効かず、設定・名前の二重管理の費用が実際に出たため。表の 4 の決定（「検索の送り先が限られる環境の機だけ入れる」）は当時のもの。
 >
 > **現行の仕様**: [pi-mcp-adapter を使わない理由](../../spec/mcp-servers.md#pi-mcp-adapter-を使わない理由2026-11-17)
+>
+> **後続の観測（2026-11-30）**: 表の 11 `@ayulab/pi-rewind@0.4.6`（上流 2026-07-28 アーカイブ済み・Windows で `Checkpoint failed` 発生）を外し、`pi-workspace-history@0.5.3`（MIT）へ乗り換えた。詳細は末尾の [pi-workspace-history への乗り換え評価と決定（2026-11-30）](#pi-workspace-history-への乗り換え評価と決定2026-11-30) を参照。
 
 - **日付**: 2026-11-08〜09（月間ダウンロード数は 2026-11-07 時点。npm の公開 API）
 - **目的**: ADR-0030 で pi を公式の既定＋人気の package へ戻すにあたり、入れる package を 1 つずつ評価して決めた記録。方針は [ADR-0031](../../adr/0031-evaluate-existing-extensions-first.md)。
@@ -179,3 +181,32 @@
 - **理由**: [ADR-0031](../../adr/0031-evaluate-existing-extensions-first.md)（既存の拡張で足りるかを先に確認する）。ステータス行だけを触り、ファイル・ネットワーク・子プロセスを使わない最小の候補。日本語の文字数の推定が考慮されている。導入は 1 行の版固定で済む。
 - **代替に切り替える条件・撤去**: 実機で数値が極端に外れる（Copilot 経由で reasoning がストリームに出ないときの過小など）、他のステータス表示と競合する、更新が止まる、のいずれかなら、`@nbafrank/pi-tks` か自作 `speed` の復活を評価する。撤去は `pi-stock-packages` の 1 行を消すだけ。
 - **未確認**: 実機の TUI・Orca での見え方、Copilot 経由の数値の精度、pi 1.5.0 との実際の互換（peer は `*`）、長期の保守（作者 1 人・公開から約 5 週間）、配布物が GitHub のソースと一致するか（検証していない）。Windows 実機は未検証。
+
+## pi-workspace-history への乗り換え評価と決定（2026-11-30）
+
+出典は、npm レジストリ（`npm view pi-workspace-history@0.5.3`）・npm のダウンロード数 API（last-month）・`npm pack pi-workspace-history@0.5.3` の tarball 展開（`.tmp/eval/pi-workspace-history/` に展開して読むだけ、`npm install` や実行はなし）。すべて 2026-11-30 に確認した。
+
+- **結論: `@ayulab/pi-rewind@0.4.6` を外し、`pi-workspace-history@0.5.3`（MIT）へ乗り換える**（[ADR-0031](../../adr/0031-evaluate-existing-extensions-first.md) に従い既存の公開 package を評価・採用）。`home/.chezmoitemplates/pi-stock-packages` で版固定し、保管先 `~/.pi/agent/state/workspace-history` を権限ポリシー・サンドボックス `hide.dirs`・Claude `Read` deny へ追加する。
+- **乗り換え理由**:
+  - `@ayulab/pi-rewind@0.4.6`（GPL-3.0）は上流リポジトリが 2026-07-28 にアーカイブ済みで保守が終了しており、Windows 環境で `Checkpoint failed` が発生しても修正の見込みが無い。
+  - `pi-workspace-history@0.5.3` は活発に保守されており（最終公開 2026-11-26）、Windows 11 ネイティブ対応（予約デバイス名除外・ファイルロック再試行・Git タイムアウト時の多重書き込み防止・pack 一括書き込み）と非同期スナップショットに対応している。
+- **事実（レジストリ・tarball 精査）**:
+  - 版 `0.5.3`・ライセンス **MIT**（`package.json`・同梱 `LICENSE` 双方で確認）・作者 `wcldyx`・リポジトリ `https://github.com/wcldyx/pi-workspace-history`。月間 DL 2,358（2026-10-31〜2026-11-29）。
+  - tarball は 52.0 kB（展開後 213.0 kB、7 ファイル。本体は単一 TypeScript ファイル `.pi/extensions/workspace-history.ts` 178.2 kB）。shasum `8fae68e8433aa316d12dbe6dc8eb701cba744e39`。
+  - 実行時依存は `ignore ^7.0.5`（MIT・依存ゼロ）の 1 件のみ。`peerDependencies` は `@earendil-works/pi-coding-agent: *`・`@earendil-works/pi-tui: *`（0.5.3 では `@earendil-works/pi-tui` の import 自体を削除済み）。`engines.node >= 22.19.0`（実機 Node `v26.11.1`・Pi `1.6.1` で条件を満たす）。
+- **権限の範囲・安全性（ソース `.pi/extensions/workspace-history.ts` の精査）**:
+  - **外部ネットワーク送信**: ゼロ（`fetch`・`http`/`https`・`net`・`tls`・`dgram`・`WebSocket`・`dns` は 0 件。`eval`・`Function`・`child_process` の直接 import も 0 件）。
+  - **子プロセス**: `pi.exec("git", args, { cwd: ctx.cwd })` のみ（`git` コマンドのみ。`commit-tree` 時に署名を無効化し利用者の `.git` は触らない）。
+  - **環境変数・ファイル読み取り**: 参照する環境変数は `PI_CODING_AGENT_DIR`（既定 `~/.pi/agent`）と `PI_WORKSPACE_HISTORY_LOG`（診断ログ有効化フラグ）の 2 つだけ。読み取るファイルは `~/.pi/agent/settings.json`・ trusted 時の `.pi/settings.json`・`.gitignore`・自身の保管先メタデータのみ。`.env` / `.env.*` / `.git` / `.jj` / `node_modules` 等はハード除外（`.gitignore` の否定規則でも再追加されない）。
+  - **ストレージ先**: 既定 `~/.pi/agent/state/workspace-history`（`workspaces/<sha256先頭24桁>/sessions/<sessionId>/{repo.git,redo.json,meta.json,active-session.json}` と `logs/timemachine.log`）。保管先が作業ツリー内にある場合は自動で無効化する安全弁あり。
+  - **設定キー**: `settings.json` の `workspaceHistory` 配下。既定値（`enabled: "auto"`・`requireProjectMarker: true`・`allowHomeDirectory: false`・`showStatus: true`・`maxSessionsPerWorkspace: 3`・`maxWorkspaces: 10`・`maxUntrackedFileSizeMB: 10`・`gitTimeoutMs: 60000`）でホームディレクトリやマルチルートを避けて安全に動作するため、追加の設定ファイルは配らない。
+  - **登録コマンド・既存拡張との衝突確認**: `registerCommand` は `/undo`・`/redo`・`/checkpoint`・`/diff`・`/history-status` の 5 件（`/tree` は Pi 組み込みの `session_before_tree` / `session_tree` フックに連動、`registerTool` は 0 件）。既存の stock package（`pi-subagents`・`pi-permission-system`・`pi-background`・`pi-plan-mode`・`pi-goal`・`pi-compaction`・`pi-btw`・`pi-show-token-rate`・`rpiv-todo`・`cc-safety-net`）およびローカル package とコマンド名の衝突は無い。
+  - **`tool_call` フックの干渉確認**: `pi.on("tool_call", async (_event, ctx) => { await waitForBeforeSnapshot(getState(ctx)); })` のみで、戻り値は `undefined`（block や引数書き換えを一切行わない）。`pi-permission-system` や `pi-plan-mode` の判定を阻害しない。
+- **権限境界の同期**:
+  - `home/.chezmoitemplates/pi-permission-policy.json` の `path` に `~/.pi/agent/state/workspace-history` と `~/.pi/agent/state/workspace-history/*` の deny（read/write 両方を禁止）を追加し、あわせて `home/dot_config/pi-sandbox/runner.toml` の `[hide] dirs`（`test_pi_sandbox_runner.py` の集合一致不変条件）および `home/.chezmoitemplates/claude-permissions.json` の `Read` deny へ同期した。
+  - 旧 `~/.pi/agent/ayu`・`~/.pi/agent/ayu/*` は既存端末に残骸が残る間の情報漏えい・誤参照を防ぐため deny・`hide.dirs` に維持した（全端末で旧ディレクトリを削除した後に撤去できる）。
+- **未確認（実機反映後に確認する事項）**:
+  - Windows 11 + Pi 1.6.1 実機で `mise run safe-update` 後に `pi-workspace-history@0.5.3` が問題なくロードされ、`/history-status` が `active` を返すこと。
+  - worktree 内で `/undo`・`/redo`・`/diff` を実行して `git status`・`git reflog`・`git stash list` が変化しないこと。
+  - 既存拡張（`pi-permission-system`・`pi-plan-mode`・`pi-goal`・`pi-background`・`pi-subagents`・`pi-show-token-rate`）との同時起動時のフッター表示（`⟲ history`）および `tool_call` 待機レイテンシの実測。
+  - `test/test_pi_permission_decisions.py` の判定エンジン経由テストおよび `test/test_pi_commands_doc.py` の実パッケージ照合は、Windows 実機への `pi-workspace-history@0.5.3` 未反映・`~/.pi/agent/install/releases` 不在により一部 skip（Linux CI または反映後の実機で最終確認）。

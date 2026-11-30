@@ -36,7 +36,7 @@ NEW_PACKAGES = (
     "npm:@narumitw/pi-goal@",
     "npm:@narumitw/pi-btw@",
     "npm:pi-show-token-rate@",
-    "npm:@ayulab/pi-rewind@",
+    "npm:pi-workspace-history@",
 )
 # stock の AGENTS.md に出さない語。旧ハーネスの feature の置き場 (.tmp/worktrees) は出さない。
 # 一般の git worktree の指示は、全リポジトリへ効かせるので載せてよい。
@@ -320,10 +320,19 @@ def test_stock_packages_are_pinned_npm(tmp_path):
         assert re.fullmatch(r"npm:(@[a-z0-9._-]+/)?[a-z0-9._-]+@\d+\.\d+\.\d+", pkg), pkg
 
 
-def test_stock_packages_include_background_plan_goal_btw_rewind(tmp_path):
+def test_stock_packages_include_background_plan_goal_btw_workspace_history(tmp_path):
     pkgs = stock_packages(tmp_path)
     for prefix in NEW_PACKAGES:
         assert any(p.startswith(prefix) for p in pkgs), prefix
+
+
+def test_stock_packages_pi_workspace_history_replaces_pi_rewind_everywhere(tmp_path):
+    """pi-workspace-history は版固定で 1 回だけ入り、アーカイブ済みの @ayulab/pi-rewind は入れない。"""
+    for user in ("applejxd", "tester"):
+        pkgs = stock_packages(tmp_path, user)
+        hits = [p for p in pkgs if "pi-workspace-history" in p]
+        assert hits == ["npm:pi-workspace-history@0.5.3"], (user, hits)
+        assert not any("pi-rewind" in p for p in pkgs), (user, pkgs)
 
 
 def test_stock_packages_pi_btw_is_pinned_once_on_every_machine(tmp_path):

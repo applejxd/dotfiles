@@ -264,7 +264,7 @@ T3 Code 内で pi を起動すると、T3 の MCP ツール（91 本、`mcp__t3-
 | `@narumitw/pi-goal@0.55.0` | `/goal`。目的を自走で続ける。token 予算・自動応答数・無進捗の上限 | 既定のまま（`pi-goal.json` は配らない）。`goal_complete`・`goal_blocked`・`goal_wait` は allow |
 | `@narumitw/pi-btw@0.63.5` | `/btw <質問>`。本体と別のスレッドで質問する（モデル・思考レベルは別に指定可）。ツールは登録せず、モデル呼び出しもツールなし。本体へは明示したときだけ戻せる | 既定のまま（`pi-btw.json` は配らない）。ツールを足さないので permission は不要 |
 | `pi-show-token-rate@0.3.0` | ステータス行に TPS（ストリーム中は直近の窓の値）と TTFT を出す。コマンド `/token-rate` で表示を切り替える。ツールは登録しない。ファイル・ネットワーク・子プロセスを使わない | 設定ファイルは配らない（既定のまま）。permission は不要。自作の `speed` は stock では配らないので、ステータスの競合は無い |
-| `@ayulab/pi-rewind@0.4.6` | `/rewind`・`/checkpoint`。ターンごとの作業ツリーのスナップショットを、別の bare repo に保存する（利用者の `.git` には書かない） | ツールを足さないので permission は不要 |
+| `pi-workspace-history@0.5.3` | `/undo`・`/redo`・`/diff`・`/checkpoint`・`/history-status`（組み込み `/tree` にファイル復元を連動）。操作前後の作業ツリーを `~/.pi/agent/state/workspace-history` の別 bare repo に非同期で保存する（利用者の `.git` には書かない） | 既定のまま（`settings.json` の `workspaceHistory` は配らない）。ツールは足さない。保管先 `~/.pi/agent/state/workspace-history`（および旧 `~/.pi/agent/ayu`）は `path` deny ＋ `runner.toml` の `hide.dirs` ＋ Claude `Read` deny で保護する |
 
 - **plan mode の設定**: `home/dot_pi/agent/modify_pi-plan-mode.json.py.tmpl` が `~/.pi/agent/pi-plan-mode.json` を配る。拡張が `/plan settings` で書き換えるので、既存のキーはすべて保ち、次の 2 つだけ無いときに補う。`defaultPlanTools` = `["read","bash","grep","find","ls","ask_user_question"]` に検索・取得 MCP の完全名 5 つ（`mcp__websearch__web_search`・`mcp__websearch__fetch_page`・`mcp__websearch__search_papers`・`mcp__agentcore_websearch__web_search_tool__WebSearch`・`mcp__webfetch__fetch`）を足したもの（許可リストは完全一致の名前だけ。この 5 つは [MCP の `pi_exposure = "direct"`](mcp-servers.md#pi_exposurepi-への見せ方) でモデルへ直接見せている。**既存の `defaultPlanTools` を持つファイルにも**、無い名前だけ末尾へ追記する（和集合。順序・利用者の名前は保つ。リストでない値は触らない）。`subagent` は入れない。子は別プロセスで plan mode の block が及ばないため）、`defaultPlanExportPath` = `.tmp/keep/plan/`（既定の `PLAN.md` で作業ツリーを汚さない）。拡張の側で `grep`・`find`・`ls` を使うには pi 本体の settings での有効化が要る（未実施）。
 - **goal の運用**: 設定は拡張の既定（`continuationLimits.automaticTurns` = 25・`noProgressTurns` = 3・`rpc.enabled` = false・`retryUsageLimits` = false）。**`/goal` は必ず `--tokens` つきで使う**（例: `/goal --tokens 500k <目的>`）。**時間の上限は無い**ので、離席中は外側の `timeout` と合わせる。
@@ -272,12 +272,12 @@ T3 Code 内で pi を起動すると、T3 の MCP ツール（91 本、`mcp__t3-
   - `bg_run` は、`cc-safety-net` の tool 名の既定（`bash`・`powershell` だけ）には入っていないが、`rule.json` の `command_tools` で宣言すれば解析される（[cc-safety-net の規則](#cc-safety-net-の規則)。宣言した状態で、`bg_run` 経由の `git reset --hard` が block されることを実機で確かめた）。`pi-permission-system` の deny・ask は `shellTools` 経由で効く。
   - pi-background の自動背景化は、pi 組み込みの bash のときだけ効く。**bash を置き換える拡張（サンドボックス系・`pi-patty-bg-tasks` など）を入れない**。入れると無効になる。pi を閉じると実行中の job は死ぬ。
   - `/goal` の完了は同じエージェントの**自己申告**（`goal_complete`）。独立した検証ではない。独立性が要るときは review の子を手順に入れる。
-  - `pi-rewind` は **GPL-3.0**。npm で参照するだけで、このリポジトリにコードを取り込まない。戻せるのは作業ツリーのファイルだけ（`git commit`・ブランチ操作・push は戻らない）。
-  - **`pi-rewind` の警告「Checkpoint failed: Command failed with exit code 1」（2026-11-10 に確認）**: `/reload` の直後のターンで出る。警告が出たターンは巻き戻しの地点にならないが、データは失われない。上流はアーカイブ済みで直る見込みはない。利用者が `/rewind` を使う予定なので拡張は残し、毎ターン出るようなら（変更の有無に依らず）外すか代わりを探す。 経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#pi-rewind-の警告の調査)。
-  - **`pi-rewind` が戻せるのは、pi を起動した作業ツリーだけ**（README の「Nested repositories」）: 入れ子の git リポジトリは、外側のスナップショットから除外され、戻されない。
-    このリポジトリの実装は `.tmp/worktrees/<名前>/`（入れ子の worktree）で行い、`.tmp/` は `.gitignore` の対象でもある。**本体（`develop`）から起動した pi の `/rewind` は、worktree の中の編集を戻さない**。worktree の編集を戻したいときは、その worktree のルートで pi を起動するか、git（細かいコミット）で戻す。
+  - `pi-workspace-history`（MIT）へは 2026-11-30 に、アーカイブ済み（2026-07-28 保守終了）かつ Windows で `Checkpoint failed` が起きていた `@ayulab/pi-rewind@0.4.6`（GPL-3.0）から乗り換えた（評価は [pi-workspace-history 乗り換え評価](../research/agents/pi-stock-packages-evaluation-2026-11.md#pi-workspace-history-への乗り換え評価と決定2026-11-30)）。戻せるのは作業ツリーの管理対象ファイルだけ（`git commit`・ブランチ操作・push、および `.env` / `.env.*` / `node_modules/` / 10 MB 超の新規ファイルは対象外）。
+  - **`pi-workspace-history` が戻せるのは、pi を起動した作業ツリーだけ**（README の「What Undo Covers」）: 入れ子の git リポジトリ（worktree を含む）は外側のスナップショットから除外され、初回のみ警告を出して戻さない。
+    このリポジトリの実装は `.tmp/worktrees/<名前>/`（入れ子の worktree）で行い、`.tmp/` は `.gitignore` の対象でもある。**本体（`develop`）から起動した pi の `/undo` は、worktree の中の編集を戻さない**。worktree の編集を戻したいときは、その worktree のルートで pi を起動するか、git（細かいコミット）で戻す。
+  - **旧 `~/.pi/agent/ayu` の扱い**: 既存端末に残った旧 `pi-rewind` のスナップショットがエージェントに読まれないよう、`pi-permission-policy.json` の `path` deny・`runner.toml` の `hide.dirs`・`claude-permissions.json` の `Read` deny に残している（全端末の残骸を手動削除した後に撤去可能）。
 - **導入の条件（実機での確認。すべて未確認）**:
-  - pi-rewind: worktree の中で `/rewind` して、`git status`・`git reflog`・`git stash list` が変わらないこと。
+  - pi-workspace-history: 実機反映（`mise run safe-update`）後に `/history-status` で `active` になること、worktree の中で `/undo`・`/redo`・`/diff` して `git status`・`git reflog`・`git stash list` が汚染されないこと、Pi 1.6.1 の Windows 実機で非同期スナップショットが失敗しないこと。
   - pi-background: 12 分のコマンドで、終了時に親が起きること。
   - pi-btw: `chezmoi apply` 後に pi 1.5.0 が package を取得して `/btw` が動くこと。Orca の端末での表示。`/plan`・`/goal` との共存。**質問と選んだ文脈は、選んだモデルの提供元へ送られる**（README の記述。未検証）。
   - pi-show-token-rate: `chezmoi apply` 後に pi 1.5.0 が package を取得してステータス行に出ること。Copilot 経由（reasoning がストリームに出ない場合）で数値が極端に過小にならないこと。Orca の端末での表示。他のステータス表示と競合しないこと。（すべて未確認）
