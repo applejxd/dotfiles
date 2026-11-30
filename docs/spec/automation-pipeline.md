@@ -98,4 +98,42 @@ uv run --no-project python scripts/chezmoi_safe_update.py rollback --to <commit-
 
 本番適用時に `run_*` スクリプトが予定されていた状態で失敗・切り戻しが起きた場合、CLI は JSON 出力の `side_effect_warning` と `pending_scripts` に該当スクリプト一覧を必ず明示する。
 
+## 複数端末の一括安全更新と idle セッション再読込（`scripts/fleet_update.py`）
+
+T3 Code にリンク済みの全環境を二重管理せずに自動発見し、各端末で `scripts/chezmoi_safe_update.py update` を並列実行した上で、更新成功端末の idle エージェントセッションだけを安全に再読込する**人間実行向け CLI**。AI エージェントの `chezmoi` / `~/.pi/agent/**` 権限境界は一切変更しない。
+
+```bash
+# 対象ホスト一覧の事前確認（無破壊）
+uv run --no-project python scripts/fleet_update.py discover
+
+# 全ホストへ --dry-run（隔離プレフライトと pending_scripts 確認のみ）
+uv run --no-project python scripts/fleet_update.py update --dry-run
+
+# 全ホストを並列安全更新＋成功ホストの idle セッションを再読込
+mise run fleet-update
+
+# 特定ホストのみ／ブランチ一時指定／スクリプト込み／recycle 抑止
+uv run --no-project python scripts/fleet_update.py update --host <name> --branch main --include-scripts --no-recycle
+```
+
+### ホスト自動発見と `hosts.toml` による上書き
+
+1. **自機（`local`）**: 常に既定で含める（`--no-local` で除外可能）。
+2. **T3 Code 自動発見（秘密ファイル非接触）**:
+   - 第一候補: `t3 environment list --json`
+   - フォールバック: `T3CODE_HOME/userdata/statev2.sqlite`（既定 `~/.t3/userdata/statev2.sqlite`）の `peer_environment_links` テーブルを **read-only（`mode=ro`）** で参照する（`secrets/` 配下には触れない）。
+   - URL のホスト部から、Windows 上のループバック（`127.0.0.1` / `localhost` / `::1`）またはラベルに `WSL` を含むリンクは `wsl`（`wsl.exe -l -q` からディストロを自動解決）、通常のホスト名・IP は `ssh` として分類する。リレー URL 等で接続先を自動導出できないリンクは `skipped_unresolved` とし、`hosts.toml` での補完を案内する。
+3. **任意設定ファイル（`~/.config/dotfiles-fleet/hosts.toml`、無くても動作）**:
+   - `[defaults]` で `default_branch`・`exclude_scripts`・`recycle_idle`・`timeout`・`max_workers`・`repo_path` の既定値を指定できる。
+   - `[[overrides]]` で `environment_id` / `label` / `match_name` 一致による接続先補完（`ssh_target` / `distro`）・無効化（`enabled = false`）・ブランチや `recycle_idle` の個別上書きができる。
+   - `[[hosts]]` で T3 未導入の端末（Raspberry Pi 等）を静的に追加できる。
+
+### 実行と `t3 environment recycle-idle` 連携
+
+- リモート（`ssh` / `wsl`）では既定で `--exclude-scripts` を付与して管理ファイルのみを安全更新する（`--include-scripts` で解除、ローカルは既定で通常更新し `--exclude-scripts` で除外可能）。`ssh` には `-n`・`BatchMode=yes`・`ConnectTimeout=10` を付与し、ホスト名・ディストロ名・ブランチ・リポジトリパスは先頭ハイフンとシェルメタ文字を拒否する。
+- 内側の `chezmoi_safe_update.py` には `--timeout` より短い `--apply-timeout`（自動ロールバック用の余裕を引いた値）を明示して渡す。万が一外側タイムアウト（終了コード `124`）で強制中断された場合は状態不明として表示するため、対象ホストで `chezmoi_safe_update.py status` を確認する。`--include-scripts` で長時間スクリプトを走らせる場合は `--timeout` を十分に広げる。
+- `ssh` / `wsl` のリモート実行は POSIX シェル（`bash`）を前提とする。Windows ホストを SSH ピアとして自動発見した場合は `hosts.toml` の `[[overrides]]` で `enabled = false` または `wsl` へ上書きする。
+- 更新成功ホスト（`--dry-run` / `--no-recycle` 以外）では、そのホスト自身で `t3 environment recycle-idle --json` を実行する。`t3` 未導入・旧版で未対応・サーバ未起動の場合も更新自体は失敗にせず、サマリに `unsupported` / `not_running` / `failed` として表示する。
+- オフラインや失敗ホストがあっても他ホストは完走させ、1 台でも更新失敗があれば終了コード `1` を返す。
+
 [仕様一覧へ戻る](index.md)
