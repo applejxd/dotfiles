@@ -76,6 +76,8 @@ def run_engine(
     alias=(),
     mcp_tools=(),
     project=None,
+    global_local=None,
+    project_local=None,
     agents=None,
     agent_bash=(),
     name="in",
@@ -94,6 +96,10 @@ def run_engine(
     }
     if project is not None:
         payload["project"] = project
+    if global_local is not None:
+        payload["globalLocal"] = global_local
+    if project_local is not None:
+        payload["projectLocal"] = project_local
     if agents:
         payload["agents"] = agents
         payload["agentBash"] = [list(c) for c in agent_bash]
@@ -321,17 +327,44 @@ def _short(path: str) -> str:
 
 
 @needs_engine
-@pytest.mark.parametrize("variant", ["project", "project_deny_write"])
-def test_project_config_recipe(tmp_path, variant):
-    """docs の「プロジェクト単位でデータセットを読み取り専用にする」の設定が、グローバルの方針と合成されること。"""
-    case = CASES[variant]
-    got = run_engine(tmp_path, surface=case["surface"], project=case["config"], name=variant)
-    bad = [
-        f"{s[0]} {s[1]!r}: 期待 {s[2]} / 実際 {g['action']} ({g['pattern']})"
-        for s, g in zip(case["surface"], got["surface"], strict=True)
-        if g["action"] != s[2]
-    ]
-    assert not bad, "\n".join(bad)
+def test_project_config_recipe(tmp_path):
+    """docs の「プロジェクト単位でデータセットを読み取り専用にする」と 46.1.0 (#1122) の config.local.json スコープ優先順を確かめる。
+
+    Linux CI の max-skipped 予算 (120) を膨らませないよう、1 つのテスト関数内でまとめて検証する。
+    """
+    for variant in ("project", "project_deny_write"):
+        case = CASES[variant]
+        got = run_engine(tmp_path, surface=case["surface"], project=case["config"], name=variant)
+        bad = [
+            f"{variant}: {s[0]} {s[1]!r}: 期待 {s[2]} / 実際 {g['action']} ({g['pattern']})"
+            for s, g in zip(case["surface"], got["surface"], strict=True)
+            if g["action"] != s[2]
+        ]
+        assert not bad, "\n".join(bad)
+
+    pkg_json = json.loads((PERMISSION_PKG / "package.json").read_text(encoding="utf-8"))
+    major = int(pkg_json["version"].split(".", 1)[0])
+    if major >= 46:
+        got = run_engine(
+            tmp_path,
+            surface=[
+                ["external_directory_read", "/data/only-global-local/a.csv"],
+                ["external_directory_read", "/data/override/a.csv"],
+                ["external_directory_read", "/tmp/a.txt"],
+            ],
+            global_local={
+                "permission": {
+                    "external_directory_read": {
+                        "/data/only-global-local/*": "allow",
+                        "/data/override/*": "allow",
+                    }
+                }
+            },
+            project={"permission": {"external_directory_read": {"/data/override/*": "deny"}}},
+            project_local={"permission": {"external_directory_read": {"/data/override/*": "allow"}}},
+            name="local_scopes",
+        )
+        assert [g["action"] for g in got["surface"]] == ["allow", "allow", "allow"]
 
 
 def _explain(home: Path, workdir: Path, cmd: str) -> tuple[str, str]:

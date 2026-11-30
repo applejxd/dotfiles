@@ -68,7 +68,7 @@ pi 本体が組み込みで読み込む拡張（`dist/extensions/`）が登録�
 | `pi-show-token-rate` | `/token-rate` | ステータス行の TPS・TTFT を出す・隠す |
 | `pi-workspace-history` | `/undo`・`/redo`・`/diff`・`/checkpoint`・`/history-status` | 直前の操作のファイルと会話を戻す・やり直す・変更差分を見る・手動スナップショットを保存する・履歴の状態を見る（組み込み `/tree` にもファイル復元を連動させる） |
 | `@thgilciffart/pi-compaction` | `/compaction-settings` | 圧縮の設定メニューを開く（`show` で有効な方針を見る） |
-| `@gotgenes/pi-permission-system` | `/permission-system` | 確認（YOLO など）の切り替え・設定 |
+| `@gotgenes/pi-permission-system` | `/permission-system` | 確認・ログ設定と auto-approve（セッション単位）の切り替え（`45.0.0` で `/permission-system:auto-approve` を追加、`46.1.0` でトグル保存先を `config.local.json` へ分離） |
 | `@juicesharp/rpiv-todo` | `/todos` | 今のブランチの todo を、状態ごとに見る |
 | `cc-safety-net` | `/cc-safety-net` | CC Safety Net の操作（ブロックの説明・規則・統合・診断） |
 

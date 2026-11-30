@@ -637,7 +637,6 @@ PERMISSION_MODIFY = (
 RUNTIME_KEYS = (
     "debugLog",
     "permissionReviewLog",
-    "yoloMode",
     "doublePressToConfirm",
     "promptNotifications",
 )
@@ -660,7 +659,7 @@ def test_permission_config_from_empty_input_has_policy_and_runtime_defaults(tmp_
     out = json.loads(run_script(permission_script(tmp_path), ""))
     assert out["permission"] == policy()["permission"]
     assert out["commandEffects"] == policy()["commandEffects"]
-    assert out["yoloMode"] is False
+    assert "yoloMode" not in out  # 45.0.0 (#1118) で廃止。auto-approve はセッション単位のため設定ファイルに書かない
     assert out["debugLog"] is False
     assert out["permissionReviewLog"] is True
     assert out["doublePressToConfirm"] is True
@@ -681,11 +680,19 @@ def test_permission_config_keeps_runtime_values_and_replaces_policy(tmp_path):
         "permission": {"*": "allow", "bash": "allow"},
     }
     out = json.loads(run_script(script, json.dumps(existing)))
+    assert "yoloMode" not in out  # 既存ファイルに残っていた廃止キーは警告防止のため自動除去する
     for key in (*RUNTIME_KEYS, "promptTimeoutMs"):
         assert out[key] == existing[key], key
     # shellTools はマージ: 利用者が足した項目を保ち、リポジトリの bg_run を入れる
     assert out["shellTools"] == {**existing["shellTools"], **policy()["shellTools"]}
     assert out["permission"] == policy()["permission"]  # 手で緩めた値は戻る
+
+
+def test_permission_config_strips_retired_yolo_mode_false(tmp_path):
+    """45.0.0 以前の既定で書かれていた yoloMode: false も、no longer read 警告を防ぐため除去する。"""
+    out = json.loads(run_script(permission_script(tmp_path), json.dumps({"yoloMode": False, "debugLog": True})))
+    assert "yoloMode" not in out
+    assert out["debugLog"] is True
 
 
 def test_permission_config_shell_tools_bg_run_replaces_hand_edit(tmp_path):
@@ -713,7 +720,7 @@ def test_permission_config_leaves_broken_input_alone(tmp_path):
 
 
 def test_permission_policy_does_not_carry_runtime_keys():
-    """実行時の値 (yoloMode など) は拡張が書き換える。リポジトリは方針だけを持つ。"""
+    """実行時の値 (debugLog など) はリポジトリの方針に含めず、拡張の既定や config.local.json に委ねる。"""
     assert set(policy()) <= {"permission", "shellTools", "commandEffects"}
 
 

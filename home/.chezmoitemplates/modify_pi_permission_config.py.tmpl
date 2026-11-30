@@ -3,8 +3,9 @@
 
 @gotgenes/pi-permission-system (確認画面の役) の設定。リポジトリが持つのは方針
 (permission・commandEffects) と shellTools の自分の項目 (bg_run) で、permission・commandEffects は毎回この値で置き換える。
-shellTools は利用者が足した他の項目を保ち、リポジトリが持つ項目だけをこの値にする (マージ)。yoloMode など実行時の値
-(拡張が /permission-system で書き換える) は、既存のファイルの値を保つ。無いものは拡張の既定で補う。
+shellTools は利用者が足した他の項目を保ち、リポジトリが持つ項目だけをこの値にする (マージ)。debugLog など実行時の値
+(拡張の /permission-system は config.local.json へ書き出す) は、既存のファイルの値を保つ。無いものは拡張の既定で補う。
+45.0.0 で廃止された yoloMode が既存の config.json に残っている場合は、no longer read 警告を防ぐため自動で除去する。
 壊れた入力は触らない。何度流しても同じ結果になる。
 方針の元データは home/.chezmoitemplates/pi-permission-policy.json (単一の編集点)。
 see docs/spec/agent-config-generation.md#pi-の設定
@@ -17,10 +18,10 @@ import sys
 POLICY = json.loads({{ .policy | toJson }})
 
 # 拡張の既定 (docs/configuration.md の Runtime Knobs)。既存のファイルに無いときだけ補う
+# yoloMode は 45.0.0 (#1118) で廃止され per-session の auto-approve に置き換わったため設定しない
 RUNTIME_DEFAULTS = {
     "debugLog": False,
     "permissionReviewLog": True,
-    "yoloMode": False,
     "doublePressToConfirm": True,
     # 承認待ちのダイアログが開くときに端末の BEL を鳴らす (Zed・Orca がフォーカス外の端末の BEL を通知にする)。利用者が変えた値は保つ
     "promptNotifications": ["bell"],
@@ -55,6 +56,7 @@ def main() -> int:
     if not isinstance(data, dict):
         sys.stdout.write(raw)
         return 0
+    data.pop("yoloMode", None)  # 45.0.0 (#1118) で廃止済み。残っていると起動時に no longer read 警告が出る
     for key, value in RUNTIME_DEFAULTS.items():
         data.setdefault(key, value)
     policy = dict(POLICY)

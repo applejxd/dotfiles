@@ -129,12 +129,13 @@ stock の確認画面は package `@gotgenes/pi-permission-system` を使用す�
 | --- | --- |
 | `permission`・`commandEffects` | リポジトリ定義で毎回置き換える |
 | `shellTools` | リポジトリ管理キー（`bg_run`）のみマージし、利用者追加キーは保持する |
-| `yoloMode`・`debugLog`・`permissionReviewLog`・`doublePressToConfirm`・`promptTimeoutMs` | 既存ファイルの値を保持する（無ければ拡張の既定値） |
+| `debugLog`・`permissionReviewLog`・`doublePressToConfirm`・`promptNotifications`・`promptTimeoutMs` | 既存ファイルの値を保持する（無ければ拡張の既定値）。なお `46.1.0` 以降は `/permission-system` のトグル保存先が管理外の `~/.pi/agent/extensions/pi-permission-system/config.local.json` に分離された |
+| `yoloMode`（`45.0.0` で廃止） | 既存の `config.json` に残っている場合は `no longer read` 警告を防ぐため自動除去する（後継はセッション単位の `auto-approve`） |
 | 壊れた JSON / `.pi/agent/extensions` の他ファイル | 壊れた JSON は無変更で返す。撤去済み自作拡張のみ `.chezmoiremove` で消す |
 
 #### 基本原則
 
-- **運用は YOLO OFF 前提**: YOLO ON では ask が全自動承認され強制 ask が効かない（deny だけは効く）。機械ごとに `/permission-system` で切り替える（`chezmoi apply` では戻らない）。`/sandbox` は囲い ON/OFF と YOLO を連動させる（[ADR-0040](../adr/0040-pi-sandbox-session-toggle.md)・[実行中の切り替え](sandbox/pi-sandbox-runner.md#実行中の切り替え)）。
+- **運用は auto-approve OFF 前提**: `@gotgenes/pi-permission-system` `45.0.0`（`#1118`）でファイル設定の `yoloMode` が廃止され、セッション単位の **auto-approve**（メモリ内のみ、設定ファイルへは書かない）に置き換わった。有効化は起動フラグ `pi --auto-approve`・コマンド `/permission-system:auto-approve [on|off] [own|forwarded|agent <name>]`・`/permission-system` モーダルで行う。auto-approve ON では authorizer chain が defer した ask が自動承認される（deny だけは効く）。また `46.1.0`（`#1122`）では各スコープに機械固有の `config.local.json` が導入され、優先順は `global` → `global-local` → `project` → `project-local` → `agent` → `project-agent` となった（`~/.pi/agent/extensions/*` の `path_write` deny が `config.local.json` への書き込みも防ぐ）。旧 `/sandbox` 拡張（`pi-sandbox-toggle`）の `yoloMode` 書換え連動は `45.0.0` で効かなくなるため別案件で追従する（[ADR-0040](../adr/0040-pi-sandbox-session-toggle.md)・[実行中の切り替え](sandbox/pi-sandbox-runner.md#実行中の切り替え)）。
 - **承認は防御に数えない**: ask は摩擦であって防御ではない。守る対象（秘密の流出・囲い外での破壊）は理由付き deny にする。許可の追加は承認件数ではなくパスの危険度で決める（2026-11-11）。
 - **全 deny に理由を付ける**: deny のみ理由文をエージェントへ返せる（ask は理由不可）。全件に理由があることは `test_every_deny_rule_carries_a_reason` で検査する。
 - **deny は開発に支障が出ない範囲で最大限まで**: 広すぎる deny は作業を止めて手作業を増やすため、害を生む操作だけを特定して deny にする（2026-11-15。変更手順は [dotfiles-conventions](../../.agents/skills/dotfiles-conventions/SKILL.md#権限ポリシーを変えるとき)）。
@@ -177,7 +178,7 @@ package `cc-safety-net` は、破壊的なコマンド（`git reset --hard`・`r
 
 `test/test_pi_permission_decisions.py` が、方針を**実際の判定エンジンに通して**、表 `test/agents/pi_stock/permission_cases.json`（コマンド → 判定）と照合する。規則の書き間違い・通常の作業を止める誤判定・危険な形の見逃しを、開発の段階で見つけるため。
 
-- `pi-permission-system` の判定エンジンを、YOLO を切った状態で直接呼ぶ（`test/agents/pi_stock/permission_check.mjs`）。bash は複合コマンドの分解とラッパーの床（`<opaque-bash-wrapper>` など）を含む。`cc-safety-net` は `explain` に、リポジトリの規則を `CC_SAFETY_NET_HOME` で渡して通す。
+- `pi-permission-system` の判定エンジンを、auto-approve なし（既定）の状態で直接呼ぶ（`test/agents/pi_stock/permission_check.mjs`）。bash は複合コマンドの分解とラッパーの床（`<opaque-bash-wrapper>` など）を含む。`cc-safety-net` は `explain` に、リポジトリの規則を `CC_SAFETY_NET_HOME` で渡して通す。
 - 方針の bash の規則は、表のどれかの例が当たること（当たらない規則は書き間違いか、表の不足）を検査する。
 - プロジェクト単位の設定（下の節）が、グローバルの方針と合成されることも確かめる。
 - **範囲外**: bash のトークンを `path` と `external_directory` へ投影するゲート（`cat <秘密のパス>` など。規則の評価だけは surface の表で見る）。エンジンの内部 API を直接呼ぶので、package の版を上げたときに壊れることがある（版は `pi-stock-packages` で固定）。pi の package が無い環境では skip する（skip は通過ではない）。
@@ -185,7 +186,8 @@ package `cc-safety-net` は、破壊的なコマンド（`git reset --hard`・`r
 
 ### プロジェクト単位でデータセットを読み取り専用にする
 
-作業ツリーの外にあるデータセット（例: `/data/datasets`）を、**そのプロジェクトでだけ**、読み取りを確認なしにし、書き込みは確認（ask）のままにする手順。グローバルの方針は `/tmp/*` と Windows ユーザー Temp（`~/AppData/Local/Temp/*`）だけを事前許可している。前提は YOLO を切っていること（YOLO が入っていると ask は自動承認され、事前許可の意味がない）。
+作業ツリーの外にあるデータセット（例: `/data/datasets`）を、**そのプロジェクトでだけ**、読み取りを確認なしにし、書き込みは確認（ask）のままにする手順。グローバルの方針は `/tmp/*` と Windows ユーザー Temp（`~/AppData/Local/Temp/*`）だけを事前許可している。前提は auto-approve を切っていること（auto-approve が入っていると ask は自動承認され、事前許可の意味がない）。
+個人マシン固有の上書きを共有リポジトリへ入れたくない場合は、`.pi/extensions/pi-permission-system/config.local.json`（`46.1.0` 以降。上流 `docs/configuration.md`「Machine-local files」の推奨に従い、対象リポジトリの `.gitignore` へ追記して使う）に置ける。
 
 1. プロジェクトを、pi の信頼の確認で許可しておく。**未信頼のプロジェクトの設定は読まれない**（警告が出る。拡張の仕様。プロジェクトの設定でグローバルの方針を緩められないようにするため）。
 2. プロジェクトの直下に `.pi/extensions/pi-permission-system/config.json` を作る。
