@@ -960,11 +960,36 @@ def test_permission_policy_matches_the_contract():
         return value["action"] if isinstance(value, dict) else value
 
     bash = {k: action(v) for k, v in perm["bash"].items()}
-    for denied in ("sudo *", "git push*", "sh", "bash", "printenv", "gh *auth token*", "bw get*", "op read*"):
+    for denied in (
+        "sudo *",
+        "git push*",
+        "sh",
+        "bash",
+        "printenv",
+        "gh *auth token*",
+        "gt *auth *token*",
+        "gt secret *",
+        "gt -* secret *",
+        "gt *runner *token*",
+        "gt *api *registration-token*",
+        "gt *webhook *--reveal-url*",
+        "bw get*",
+        "op read*",
+    ):
         assert bash[denied] == "deny", denied
     # rm -rf の一律 deny は置かない (cc-safety-net が対象で判定する。2.0% の誤 deny を避ける)
     assert not any(k.startswith("rm ") for k in bash)
-    for asked in ("gh *pr create*", "chezmoi *apply*", "git rebase*", "git -C * rebase*", "npm publish*", "ssh *"):
+    for asked in (
+        "gh *pr create*",
+        "gt *pr create*",
+        "gt *auth login*",
+        "gt *api *-X*",
+        "chezmoi *apply*",
+        "git rebase*",
+        "git -C * rebase*",
+        "npm publish*",
+        "ssh *",
+    ):
         assert bash[asked] == "ask", asked
     path = perm["path"]
     assert next(iter(path)) == "*" and path["*"] == "allow"  # 後勝ち: 全許可を先頭に置く
@@ -977,6 +1002,9 @@ def test_permission_policy_matches_the_contract():
         "~/.gnupg/*",
         "~/.netrc",
         "~/.config/gh/*",
+        "~/.config/gitea-cli/*",
+        "~/AppData/Local/gitea-cli/*",
+        "~/Library/Application Support/gitea-cli/*",
         "~/.config/agents/websearch-keys.json",
         "*.pem",
     ):

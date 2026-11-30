@@ -127,6 +127,18 @@ mise 管理版が使われません**。削除後は `hash -r` を実行しま�
 - 実体は `git-flow` 1 つ。PATH にあれば `git flow` として動く。利用者が自分のシェルで実行する（bash の `git flow` の拒否は撤去した）
 - リポジトリごとの設定は `.gitflow`（共有）。新しい clone では `git flow config sync` で有効にする。設定は、サンドボックスの外で、利用者が一度だけ行う（`.git/config` を書くため）
 
+### Gitea CLI（`gt`）
+
+`forgejo:gitea/cli`（`api_url = "https://gitea.com/api/v1"`、`bin = "gt"`）は、T3 Code 標準の Forgejo / Gitea ドライバやコマンドラインから Gitea の PR 閲覧・操作を行う公式 CLI です。
+
+- **対象範囲**: 自宅機（`is-work` 共有テンプレートが `"false"`）の **全 OS（Linux / WSL・Windows・macOS）** に宣言します。会社機では宣言しません。
+- **版とチェックサムの固定**: `version = "2.0.0"` と公式 `checksums.txt` の SHA-256 を 6 プラットフォーム（`linux-x64`・`linux-arm64`・`macos-x64`・`macos-arm64`・`windows-x64`・`windows-arm64`）分固定します。更新時は `home/dot_config/mise/config.toml.tmpl` の版とチェックサムを更新して `chezmoi apply` で反映します（`gt upgrade` は mise 管理とずれるため使わない）。
+- **T3 Code サーバーからの PATH 解決**: Linux / WSL / macOS はログインシェル経由、Windows は User PATH の `mise\shims` から解決されるため、`systemd` や `service.env` の追加設定は不要です。
+- **初回認証と資格情報の扱い（chezmoi 管理外）**:
+  - macOS・Windows は既定の OS keyring（`gt auth login --host https://<gitea-host>`。LAN 内の平文 HTTP インスタンスでは `http://<gitea-host>:<port>`）を使います。
+  - WSL・ヘッドレス Linux は keyring が無い環境では `--credential-store file` を指定します（`gt auth login --host https://<gitea-host> --credential-store file`）。
+  - 設定と資格情報の保存先は Linux / WSL が `~/.config/gitea-cli`、Windows が `~/AppData/Local/gitea-cli`（Roaming ではなく Local。Windows・WSL 実機の `gt config path` で確認済み）、macOS が `~/Library/Application Support/gitea-cli`（`internal/settings/store.go` で確認、macOS 実機は未実測）です（`--credential-store file` 時は `<config-dir>/credentials/*.json` にトークンを保存）。いずれも chezmoi 管理外とし、Pi 権限ポリシー（`path` deny）および `pi-sandbox-runner`（`hide.dirs`）で読み書きを禁止しています。
+
 ### Windows の pi
 
 Windows の pi は、mise の `aqua:earendil-works/pi`（ビルド済みバイナリ。bun 製、約 230 MB）で導入します。

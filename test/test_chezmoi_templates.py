@@ -710,3 +710,83 @@ def test_pi_prompts_are_not_deployed_on_windows_and_the_removed_harness_is_not_u
     for rendered in (windows, linux):
         assert "!.config/pi/" not in rendered
         assert not [line for line in rendered if "opencode" in line or "pis" in line.split("/")]
+
+
+# ─── Gitea CLI (gt / forgejo:gitea/cli) ──────────────────────────────────
+
+MISE_CONFIG_TEMPLATE = ROOT / "home" / "dot_config" / "mise" / "config.toml.tmpl"
+GITEA_CLI_TOOL = "forgejo:gitea/cli"
+GITEA_CLI_PLATFORMS = {
+    "linux-x64": (
+        "gitea-cli-*-linux-amd64",
+        "sha256:228cc69be2089a4bba06762b262fd61fdc6ce95d92e01e2bce1c29465bbb498e",
+    ),
+    "linux-arm64": (
+        "gitea-cli-*-linux-arm64",
+        "sha256:40267c0d907501843a9fefc1a79ff589716d3ea65f8e92e1821be1d579808282",
+    ),
+    "macos-x64": (
+        "gitea-cli-*-darwin-amd64",
+        "sha256:b693908f1938530f556a854a136804af731929cb34d78fff8867f0ae7534e36c",
+    ),
+    "macos-arm64": (
+        "gitea-cli-*-darwin-arm64",
+        "sha256:5ab926446c03071bfddcc93b32f9a7a4bb5f7b440eaf9bc1bb03823ee35adc75",
+    ),
+    "windows-x64": (
+        "gitea-cli-*-windows-amd64.exe",
+        "sha256:ffc7599795623319f4b9c51d0482168c2324cc4282ee6584e528db46da8c41d0",
+    ),
+    "windows-arm64": (
+        "gitea-cli-*-windows-arm64.exe",
+        "sha256:5c570c76f3c70646249612ada3d0d5b79a3c1cec3de41f0fac5a58a2520a8a56",
+    ),
+}
+
+
+def render_mise_config(*, os_name: str, username: str = "applejxd", data: dict | None = None) -> dict:
+    context = {
+        "chezmoi": {"os": os_name, "username": username},
+        "is_raspi": False,
+        **(data or {}),
+    }
+    rendered = execute_with_context(MISE_CONFIG_TEMPLATE, context, dict(os.environ))
+    return tomllib.loads(rendered)
+
+
+@pytest.mark.parametrize("os_name", ["linux", "darwin", "windows"])
+@pytest.mark.parametrize(
+    ("username", "data"),
+    [
+        ("applejxd", None),
+        (r"DOMAIN\applejxd", None),
+        ("worker", {"work": False}),
+    ],
+)
+def test_mise_declares_gitea_cli_for_personal_machines_on_all_os(os_name, username, data):
+    """自宅機 (is-work=false) の全 OS で Gitea CLI (gt v2.0.0) と 6 プラットフォームの checksum を宣言する。"""
+    parsed = render_mise_config(os_name=os_name, username=username, data=data)
+    tool = parsed["tools"][GITEA_CLI_TOOL]
+    assert tool["api_url"] == "https://gitea.com/api/v1"
+    assert tool["bin"] == "gt"
+    assert tool["version"] == "2.0.0"
+    platforms = tool["platforms"]
+    assert set(platforms) == set(GITEA_CLI_PLATFORMS)
+    for platform, (asset_pattern, checksum) in GITEA_CLI_PLATFORMS.items():
+        assert platforms[platform]["asset_pattern"] == asset_pattern
+        assert platforms[platform]["checksum"] == checksum
+
+
+@pytest.mark.parametrize("os_name", ["linux", "darwin", "windows"])
+@pytest.mark.parametrize(
+    ("username", "data"),
+    [
+        ("worker", None),
+        (r"CORP\worker", None),
+        ("applejxd", {"work": True}),
+    ],
+)
+def test_mise_omits_gitea_cli_on_work_machines(os_name, username, data):
+    """会社機 (is-work=true) では Gitea CLI を宣言せず、描画結果も有効な TOML のまま保つ。"""
+    parsed = render_mise_config(os_name=os_name, username=username, data=data)
+    assert GITEA_CLI_TOOL not in parsed["tools"]
