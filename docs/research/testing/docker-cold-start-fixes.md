@@ -79,6 +79,7 @@ see 外部ツールとの共存
 Pi 以外の経路を検証していた（i3 が入り zram-tools が入らないことで発覚）。
 init を省く `update` 以外（`dryrun` / `place` / `apply`）はすべて影響を受けていた。
 注入と確認を init の後へ移し、順序を `test/test_raspi_detection.py` で検査する。
+（注: 後の改修で `home/.chezmoi.toml.tmpl` が既存 `[data]` を自動温存するようになったため、`inject_is_raspi` は `is_raspi` 未設定のときだけ `[data]` 直下へ挿入する冪等な実装に更新した。）
 
 ## 8. 素の Linux で `111_microsoft.sh` が `Unable to locate package` で止まる（2026-09-27）
 

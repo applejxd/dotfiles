@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -374,3 +375,156 @@ def test_apply_timeout_triggers_rollback_and_first_run_unverified_fallback_stops
     assert out2["rolled_back"] is False
     assert "隔離スモーク不合格" in out2["rollback_detail"]
     assert _git(repo_bad, "rev-parse", "HEAD").strip() == sha_bad
+
+
+@needs_chezmoi
+def test_safe_update_preserves_chezmoi_data_and_backs_up_or_restores_config(
+    tmp_path, monkeypatch, capsys
+):
+    """safe-update の本番 init で手動 [data] が温存され、失敗時は退避バックアップから chezmoi.toml が復元される。"""
+    monkeypatch.delenv("no_proxy", raising=False)
+    repo = tmp_path / "repo"
+    sha_v1 = _create_mini_dotfiles_repo(repo, marker="v1")
+    # 本リポジトリの実際の .chezmoi.toml.tmpl を使って [data] 温存挙動を検証する
+    shutil.copy2(ROOT / "home" / ".chezmoi.toml.tmpl", repo / "home" / ".chezmoi.toml.tmpl")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "feat: use real chezmoi.toml.tmpl")
+    sha_v1_real = _git(repo, "rev-parse", "HEAD").strip()
+
+    # v2 コミット（後段で適用失敗ロールバックを試す）
+    (repo / "home" / "dot_pi" / "agent" / "settings.json").write_text('{"version": "v2"}\n', encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "feat: v2")
+    sha_v2 = _git(repo, "rev-parse", "HEAD").strip()
+    _git(repo, "checkout", "-q", "-B", "main", sha_v1_real)
+
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    state_dir = tmp_path / "state"
+    cz_cfg = tmp_path / "cz" / "chezmoi.toml"
+    cz_cfg.parent.mkdir(parents=True)
+    cz_state = tmp_path / "cz" / "state.boltdb"
+
+    initial_cfg_text = """[data]
+work = true
+no_sudo = true
+custom_tag = "lab-machine"
+no_proxy = "localhost,machine.internal"
+"""
+    cz_cfg.write_text(initial_cfg_text, encoding="utf-8")
+
+    common = [
+        "--source",
+        str(repo),
+        "--dest",
+        str(dest),
+        "--state-dir",
+        str(state_dir),
+        "--chezmoi-config",
+        str(cz_cfg),
+        "--chezmoi-state",
+        str(cz_state),
+        "--min-entries",
+        "5",
+    ]
+
+    # 1. 正常 update: 既存の chezmoi.toml が state_dir/last_chezmoi.toml.bak へ退避され、
+    #    chezmoi init 後も [data] が型を保って温存される
+    rc1 = safe_update.main(["update", *common, "--target", sha_v1_real, "--no-fetch", "--exclude-scripts"])
+    cap1 = capsys.readouterr()
+    assert rc1 == 0, f"stdout={cap1.out}\nstderr={cap1.err}"
+    backup_path = state_dir / safe_update.CHEZMOI_CONFIG_BACKUP_NAME
+    assert backup_path.is_file()
+    assert backup_path.read_text(encoding="utf-8") == initial_cfg_text
+
+    after_v1 = tomllib.loads(cz_cfg.read_text(encoding="utf-8"))
+    assert after_v1["data"]["work"] is True
+    assert after_v1["data"]["no_sudo"] is True
+    assert after_v1["data"]["custom_tag"] == "lab-machine"
+    assert after_v1["data"]["no_proxy"] == "localhost,machine.internal"
+
+    # 2. v2 適用時に init が壊れた・または apply 途中で設定が書き換わったあとに失敗した場合、
+    #    退避バックアップから直前の chezmoi.toml が自動復元されること
+    pre_v2_cfg_bytes = cz_cfg.read_bytes()
+    real_apply = safe_update._apply_from_real_repo
+    calls = {"n": 0}
+
+    def corrupt_then_fail_first_apply(**kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            # 本番段で chezmoi.toml が手動キー欠損状態に壊れた後に失敗したケースを模擬
+            cz_cfg.write_text('[data]\n    no_proxy = "broken"\n', encoding="utf-8")
+            return False, "chezmoi apply failed (exit 1): simulated failure"
+        return real_apply(**kwargs)
+
+    monkeypatch.setattr(safe_update, "_apply_from_real_repo", corrupt_then_fail_first_apply)
+    rc2 = safe_update.main(["update", *common, "--target", sha_v2, "--no-fetch", "--exclude-scripts"])
+    assert rc2 == 1
+    out2 = json.loads(capsys.readouterr().out)
+    assert out2["rolled_back"] is True
+    assert out2["config_restored"] is True
+    assert out2["config_backup"] == str(backup_path)
+    # 失敗前に退避していた chezmoi.toml がバイト単位で完全復元されていること
+    assert cz_cfg.read_bytes() == pre_v2_cfg_bytes
+    restored = tomllib.loads(cz_cfg.read_text(encoding="utf-8"))
+    assert restored["data"]["work"] is True
+    assert restored["data"]["custom_tag"] == "lab-machine"
+    assert sha_v1 != sha_v2
+
+    # 3. 手動 rollback で [data] 温存を持たない旧世代 (sha_v1) へ切り戻しても、
+    #    有効な既存 chezmoi.toml があれば旧世代 init をスキップして手動 [data] を保持する
+    rc3 = safe_update.main(["rollback", *common, "--to", sha_v1])
+    cap3 = capsys.readouterr()
+    assert rc3 == 0, f"stdout={cap3.out}\nstderr={cap3.err}"
+    out3 = json.loads(cap3.out)
+    assert out3["ok"] is True
+    assert out3["config_backup"] == str(backup_path)
+    after_manual_rb = tomllib.loads(cz_cfg.read_text(encoding="utf-8"))
+    assert after_manual_rb["data"]["work"] is True
+    assert after_manual_rb["data"]["custom_tag"] == "lab-machine"
+    assert '"version": "v1"' in (dest / ".pi" / "agent" / "settings.json").read_text(encoding="utf-8")
+
+
+def test_config_backup_and_restore_error_and_validation_guards(tmp_path, monkeypatch, capsys):
+    """restore/backup の OSError 保護・壊れた TOML の復元スキップ・cfg_file=None パス解決を検証する。"""
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    target_cfg = tmp_path / "cfg" / "chezmoi.toml"
+    target_cfg.parent.mkdir()
+    target_cfg.write_text('[data]\nwork = true\n', encoding="utf-8")
+
+    # 1. 壊れた TOML バックアップは復元せず False を返す（壊れた設定で上書きしない）
+    bad_bak = state_dir / safe_update.CHEZMOI_CONFIG_BACKUP_NAME
+    bad_bak.write_text("[data\nbroken = ", encoding="utf-8")
+    assert safe_update.restore_chezmoi_config(bad_bak, target_cfg) is False
+    assert "不正な TOML" in capsys.readouterr().err
+    assert tomllib.loads(target_cfg.read_text(encoding="utf-8"))["data"]["work"] is True
+
+    # 2. _atomic_write_bytes が OSError を投げても restore/backup は例外を外へ漏らさず False/None を返す
+    def boom(*args, **kwargs):
+        raise OSError("simulated permission denied")
+
+    monkeypatch.setattr(safe_update, "_atomic_write_bytes", boom)
+    assert safe_update.backup_chezmoi_config(target_cfg, state_dir) is None
+    assert "退避に失敗" in capsys.readouterr().err
+
+    good_bak = state_dir / "good.bak"
+    good_bak.write_text('[data]\nwork = true\n', encoding="utf-8")
+    assert safe_update.restore_chezmoi_config(good_bak, target_cfg) is False
+    assert "復元に失敗" in capsys.readouterr().err
+
+    # 3. _resolve_chezmoi_config_path のフォールバック（chezmoi 実行失敗時は XDG_CONFIG_HOME → dest/.config）
+    monkeypatch.setattr(
+        safe_update,
+        "_run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 1, "", "err"),
+    )
+    xdg_dir = tmp_path / "xdg"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_dir))
+    assert safe_update._resolve_chezmoi_config_path("chezmoi", tmp_path, tmp_path / "dest", None) == (
+        xdg_dir / "chezmoi" / "chezmoi.toml"
+    )
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    assert safe_update._resolve_chezmoi_config_path("chezmoi", tmp_path, tmp_path / "dest", None) == (
+        tmp_path / "dest" / ".config" / "chezmoi" / "chezmoi.toml"
+    )

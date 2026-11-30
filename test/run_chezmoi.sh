@@ -208,22 +208,34 @@ else
     fi
 fi
 
-# Raspberry Pi 扱いの注入。init のたびに後から行う (init --force が設定を作り直して消すため)。
+# Raspberry Pi 扱いの注入。init の後に冪等に適用する
+# （.chezmoi.toml.tmpl は既存 [data] を温存するため、2 回目の init 後は既に
+#   is_raspi = true が入っていることがある。重複追記で TOML 構文エラーにしない）。
 # ★コンテナはホストのカーネルを共有するので、is-raspi の自動判定
 #   (kernel.osrelease / /proc/device-tree/model) は原理的に再現できない。
 #   分岐の「帰結」を見たいので、データ上書きで判定だけ与える。
 #   判定ロジックそのものの検証は test/test_raspi_detection.py が担う。
 inject_is_raspi() {
     local cfg="$HOME/.config/chezmoi/chezmoi.toml" injected
-    # [data] はテンプレート末尾の節なので、末尾追記でその中に入る。
-    # 前提が崩れたら黙って効かなくなるので、節の数を確かめてから追記する。
+    # [data] 節の存在を確かめ、未設定のときだけ [data] 直下へ挿入する
+    # （既存 [data] にサブテーブル [data.xxx] があっても末尾追記で飲み込まれない）。
     if [ "$(grep -c '^\[data\]' "$cfg")" -ne 1 ]; then
         echo "❌ [data] 節が 1 つではないので is_raspi を注入できません"
         log_result "inject-is-raspi" "FAILED" "([data] 節が 1 つではない)"
         show_summary
     fi
-    printf '    is_raspi = true\n' >> "$cfg"
-    # 注入が効いたかを実際に評価して確かめる (追記位置の前提が崩れたら落とす)
+    if ! grep -Eq '^[[:space:]]*is_raspi[[:space:]]*=' "$cfg"; then
+        local tmp_cfg="${cfg}.tmp"
+        awk '
+            /^\[data\][[:space:]]*$/ {
+                print
+                print "    is_raspi = true"
+                next
+            }
+            { print }
+        ' "$cfg" > "$tmp_cfg" && mv "$tmp_cfg" "$cfg"
+    fi
+    # 注入が効いたかを実際に評価して確かめる (挿入位置の前提が崩れたら落とす)
     injected=$(chezmoi --source="$CHEZMOI_SOURCE" execute-template \
         '{{ includeTemplate "is-raspi" . }}' 2>&1) || injected="<failed>"
     if [ "$injected" != "true" ]; then

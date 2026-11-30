@@ -183,15 +183,28 @@ def test_data_override_wins_over_detection(forced):
 # ---------------------------------------------------------------------------
 
 
-def test_config_template_does_not_emit_is_raspi():
-    """`chezmoi.toml` に `is_raspi` を書き戻さない。
+def test_config_template_does_not_emit_is_raspi(tmp_path):
+    """既存 `[data]` が無い初回 `chezmoi init` で `is_raspi` を自動発行しない。
 
     `[data]` へ置くと値が書かれるのは `chezmoi init` のときだけで、
     普段使う `chezmoi update` では更新されない。実機ではこれで分岐が
     1 つも発動しなかった。判定は `.chezmoitemplates/is-raspi` が単一ソース。
+    （既存の `[data]` に利用者が手動設定した `is_raspi` を `init` で温存する挙動は
+    `test/test_chezmoi_templates.py` で別途検証する。ここではホストの実 `chezmoi.toml` に
+    左右されないよう空の `--config` を渡す。）
     """
+    empty_config = tmp_path / "chezmoi.toml"
+    empty_config.write_text("", encoding="utf-8")
     result = subprocess.run(
-        [chezmoi_bin(), "--source", str(ROOT), "execute-template", "--init"],
+        [
+            chezmoi_bin(),
+            "--source",
+            str(ROOT),
+            "--config",
+            str(empty_config),
+            "execute-template",
+            "--init",
+        ],
         input=CONFIG_TEMPLATE.read_text(encoding="utf-8-sig"),
         capture_output=True,
         text=True,
