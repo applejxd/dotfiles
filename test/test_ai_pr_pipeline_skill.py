@@ -1439,3 +1439,167 @@ def test_doctor_checks_merge_group_trigger_when_merge_queue_active(tmp_path, cap
     mq_chk2 = next(c for c in out2["checks"] if c["name"] == "merge-queue-workflow-trigger")
     assert mq_chk2["ok"] is True
     assert "ci.yml" in mq_chk2["detail"]
+
+
+def test_run_gitleaks_untrusted_mise_fallback_and_secret_detection(tmp_path, monkeypatch):
+    """_run_gitleaks の untrusted mise.toml 二段フォールバックと秘密検出・起動失敗の区別を検証する。"""
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "/usr/bin/gitleaks" if name == "gitleaks" else None)
+
+    # 1. 1 回目が mise ERROR ... not trusted → MISE_IGNORED_CONFIG_PATHS に root を付けてリトライし成功
+    monkeypatch.delenv("MISE_IGNORED_CONFIG_PATHS", raising=False)
+    calls_1: list[tuple[list[str], dict[str, str] | None]] = []
+
+    def fake_run_retry_ok(cmd, **kwargs):
+        calls_1.append((list(cmd), kwargs.get("env")))
+        if len(calls_1) == 1:
+            return subprocess.CompletedProcess(
+                cmd,
+                1,
+                stdout="",
+                stderr=f"mise ERROR Config files in {tmp_path / 'mise.toml'} are not trusted.\nTrust them with `mise trust`.",
+            )
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run_retry_ok)
+    cli._run_gitleaks(tmp_path, "develop")
+    assert len(calls_1) == 2
+    assert calls_1[0][1] is None  # 1 回目は既定 env のまま（trusted プロジェクト mise.toml を壊さない）
+    assert "--exit-code" in calls_1[0][0]
+    assert str(cli._GITLEAKS_LEAK_EXIT_CODE) in calls_1[0][0]
+    retry_env_1 = calls_1[1][1]
+    assert retry_env_1 is not None
+    ignored_1 = retry_env_1["MISE_IGNORED_CONFIG_PATHS"].split(os.pathsep)
+    assert str(tmp_path) in ignored_1
+    assert str(tmp_path / "mise.toml") in ignored_1
+    assert "MISE_TRUSTED_CONFIG_PATHS" not in retry_env_1
+
+    # 2. 既存の MISE_IGNORED_CONFIG_PATHS があるとき、os.pathsep で追記され既存値が消えないこと
+    existing_path = str(tmp_path / "already-ignored")
+    parent_mise = tmp_path.parent / "mise.toml"
+    monkeypatch.setenv("MISE_IGNORED_CONFIG_PATHS", existing_path)
+    calls_2: list[dict[str, str] | None] = []
+
+    def fake_run_preserve_existing(cmd, **kwargs):
+        calls_2.append(kwargs.get("env"))
+        if len(calls_2) == 1:
+            return subprocess.CompletedProcess(
+                cmd,
+                1,
+                stdout="",
+                stderr=f"mise ERROR Config files in {parent_mise} are not trusted.",
+            )
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run_preserve_existing)
+    cli._run_gitleaks(tmp_path, "develop")
+    assert len(calls_2) == 2
+    retry_env_2 = calls_2[1]
+    assert retry_env_2 is not None
+    ignored_2 = retry_env_2["MISE_IGNORED_CONFIG_PATHS"].split(os.pathsep)
+    assert ignored_2[0] == existing_path
+    assert str(tmp_path) in ignored_2
+    assert str(parent_mise) in ignored_2
+
+    # 3. リトライ後も mise ERROR（グローバル未設定等）なら秘密検出と誤認せず分かりやすい案内で失敗
+    monkeypatch.delenv("MISE_IGNORED_CONFIG_PATHS", raising=False)
+    calls_3: list[dict[str, str] | None] = []
+
+    def fake_run_retry_mise_fail(cmd, **kwargs):
+        calls_3.append(kwargs.get("env"))
+        if len(calls_3) == 1:
+            return subprocess.CompletedProcess(
+                cmd,
+                1,
+                stdout="",
+                stderr=f"mise ERROR Config files in {tmp_path / 'mise.toml'} are not trusted.",
+            )
+        return subprocess.CompletedProcess(
+            cmd,
+            1,
+            stdout="",
+            stderr="mise ERROR No version is set for shim: gitleaks",
+        )
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run_retry_mise_fail)
+    with pytest.raises(cli.AiPrCliError) as exc_untrusted_fail:
+        cli._run_gitleaks(tmp_path, "develop")
+    assert len(calls_3) == 2
+    msg_fail = str(exc_untrusted_fail.value)
+    assert "未 trust" in msg_fail
+    assert "mise trust" in msg_fail
+    assert "秘密候補" not in msg_fail
+
+    # 4. 1 回目が秘密検出（--exit-code 2 + leaks found 等）ならリトライせず即座に秘密検出エラー
+    calls_4: list[dict[str, str] | None] = []
+
+    def fake_run_secret_leak(cmd, **kwargs):
+        calls_4.append(kwargs.get("env"))
+        return subprocess.CompletedProcess(
+            cmd,
+            cli._GITLEAKS_LEAK_EXIT_CODE,
+            stdout="",
+            stderr="WRN leaks found: 1",
+        )
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run_secret_leak)
+    with pytest.raises(cli.AiPrCliError) as exc_leak:
+        cli._run_gitleaks(tmp_path, "develop")
+    assert len(calls_4) == 1
+    assert "秘密候補を検出しました" in str(exc_leak.value)
+
+    # 5. リトライ後に秘密検出（exit 2 + leaks found）となった場合は秘密検出エラーとして止める
+    calls_5: list[dict[str, str] | None] = []
+
+    def fake_run_retry_finds_leak(cmd, **kwargs):
+        calls_5.append(kwargs.get("env"))
+        if len(calls_5) == 1:
+            return subprocess.CompletedProcess(
+                cmd,
+                1,
+                stdout="",
+                stderr=f"mise ERROR Config files in {tmp_path / 'mise.toml'} are not trusted.",
+            )
+        return subprocess.CompletedProcess(
+            cmd,
+            cli._GITLEAKS_LEAK_EXIT_CODE,
+            stdout="",
+            stderr="WRN leaks found: 1",
+        )
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run_retry_finds_leak)
+    with pytest.raises(cli.AiPrCliError) as exc_retry_leak:
+        cli._run_gitleaks(tmp_path, "develop")
+    assert len(calls_5) == 2
+    assert "秘密候補を検出しました" in str(exc_retry_leak.value)
+
+    # 6. リトライ後も再び not trusted で失敗した場合は 1 回リトライ（計 2 回）で停止し案内メッセージを返す
+    calls_6: list[dict[str, str] | None] = []
+
+    def fake_run_still_untrusted(cmd, **kwargs):
+        calls_6.append(kwargs.get("env"))
+        return subprocess.CompletedProcess(
+            cmd,
+            1,
+            stdout="",
+            stderr=f"mise ERROR Config files in {tmp_path.parent / 'mise.toml'} are not trusted.",
+        )
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run_still_untrusted)
+    with pytest.raises(cli.AiPrCliError) as exc_still_untrusted:
+        cli._run_gitleaks(tmp_path, "develop")
+    assert len(calls_6) == 2
+    assert "未 trust" in str(exc_still_untrusted.value)
+    assert "mise trust" in str(exc_still_untrusted.value)
+
+    # 7. 報告パスに NUL / pathsep / 相対文字列が混ざっても安全に除外され、root 重複も排除される
+    monkeypatch.delenv("MISE_IGNORED_CONFIG_PATHS", raising=False)
+    weird_output = "\n".join(
+        [
+            f"mise ERROR Config files in {tmp_path} are not trusted.",
+            "mise ERROR Config files in /bad\0path/mise.toml are not trusted.",
+            f"mise ERROR Config files in {tmp_path}{os.pathsep}/extra are not trusted.",
+            "mise ERROR Config files in relative/mise.toml are not trusted.",
+        ]
+    )
+    sanitized_env = cli._build_mise_ignored_env(tmp_path, weird_output)
+    assert sanitized_env["MISE_IGNORED_CONFIG_PATHS"].split(os.pathsep) == [str(tmp_path)]
