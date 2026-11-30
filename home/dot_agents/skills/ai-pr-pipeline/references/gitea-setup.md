@@ -6,7 +6,24 @@
 
 1. **専用 Bot アカウント（`ai-bot`）を作成**:
    - 人間アカウントで PR を立てると「PR 作成者＝唯一 CODEOWNER」のルールが自動免除されるため、必ず専用アカウントを分ける。
-   - 管理者コマンドまたは Web 管理画面で非管理者ユーザー `ai-bot` を作成し、Scoped PAT（`write:repository`, `write:issue`, `write:user`）を発行する。
+   - Gitea v28.0.0+ ではネイティブ Bot アカウント（`--user-type Bot`）を管理者 CLI で作成し、Scoped PAT（`write:repository,write:issue,write:user`）を発行する:
+
+     ```bash
+     gitea admin user create \
+       --user-type Bot \
+       --username ai-bot \
+       --email ai-bot@example.invalid \
+       --fullname "AI Bot"
+
+     gitea admin user generate-access-token \
+       --username ai-bot \
+       --token-name tachy \
+       --scopes "write:repository,write:issue,write:user" \
+       --raw
+     ```
+
+   - **注意（v28.4.0 実測）**: `--user-type Bot` を指定したときに `--random-password` や `--must-change-password` を併用するとエラーになるため渡さないこと。
+   - 管理者がいない・CLI を使えない環境では、Web 管理画面から非管理者ユーザー `ai-bot` を作成して同スコープの PAT を発行してもよい。
 2. **`gitea-runner`（v5.x、旧 `act_runner`）を稼働**:
    - テスト対象 OS に応じて `gitea-runner` を登録（Linux は Docker 実行、Windows/macOS は信頼済み自前リポ専用として `:host` 実行）。
 3. **プロファイル設定 `~/.config/ai-pr/profiles.json` に Gitea 接続を登録**（mode 600）:
@@ -14,7 +31,7 @@
    ```json
    {
      "gitea": {
-       "base_url": "https://gitea.example.internal",
+       "base_url": "https://<gitea-host>",
        "bot_user": "ai-bot",
        "token": "<PAT または token_file を使う>",
        "token_file": "~/.config/ai-pr/gitea-bot.token"
@@ -23,9 +40,9 @@
    ```
 
    - `token` を直書きする代わりに `token_file`（mode 600）に置く方式を推奨。
-   - サブパス配置の Gitea（例: `https://host/gitea`）は現在未対応（ホスト直下配置を前提）。
+   - サブパス配置の Gitea（例: `https://<gitea-host>/gitea`）は現在未対応（ホスト直下配置を前提）。
    - **既知の制約**: 人間が `develop` へ workflow 変更を push したあと、Bot が `develop` を `ai/*` 枝へマージして再 push すると、`oldrev..newrev` 差分に workflow が含まれ hook に拒否される場合がある（その場合は新しい `ai/*` 枝を切り直すか人間が push する）。
-   - 複数 Gitea ホストがある場合は `"hosts": { "gitea.example.internal": { ... } }` 形式でホスト別に定義できる。
+   - 複数 Gitea ホストがある場合は `"hosts": { "<gitea-host>": { ... } }` 形式でホスト別に定義できる。
 4. **サーバ側 `pre-receive` hook テンプレートを準備**:
    - `assets/pre-receive-block-workflows.sh` を Gitea サーバ側へ用意する。
    - `app.ini` の `[security] DISABLE_GIT_HOOKS = true` のまま、サーバ管理者が直接 `<repo>.git/hooks/pre-receive.d/block-workflows`（`chmod +x`）へ配置する運用が安全。
@@ -62,9 +79,11 @@ cp pre-receive-block-workflows.sh "/data/git/repositories/${OWNER}/${REPO}.git/h
 chmod 755 "/data/git/repositories/${OWNER}/${REPO}.git/hooks/pre-receive.d/block-workflows"
 ```
 
-### 2.3 ルート `CODEOWNERS` を配置（最優先パス・Go 正規表現）
+### 2.3 ルート `CODEOWNERS` と `.gitea/workflows/` を配置・初回 CI 確認（保護適用より先！）
 
-- `assets/codeowners.gitea.example` をベースに **ルート `CODEOWNERS`** を作成する。
+> **導入順序の注意（デッドロック回避）**: Branch Protection（`tachy init --apply`）を先に適用すると、対象ブランチへの直接 push が禁止されて `CODEOWNERS` や `.gitea/workflows/` を入れにくくなる。必ず先に人間が `CODEOWNERS` と `.gitea/workflows/` をコミット・push し、初回 CI（例: `ci-gate`）が緑になることと発行される `commit_status.context` 名を確認してから 2.4 の Branch Protection を適用すること。
+
+- `assets/codeowners.gitea.example`（または `tachy init --owner <user>`）をベースに **ルート `CODEOWNERS`** を作成する。
 - **重要（GitHub との非互換点）**:
   - 探索順は `CODEOWNERS` → `docs/CODEOWNERS` → `.gitea/CODEOWNERS`（GitHub と逆）。必ずルートに置くか、`(docs/|\.gitea/)?CODEOWNERS @owner` で全 3 候補を保護する。
   - v28.4.0 の文法は **Go 正規表現**（`.` は `\.` とエスケープ、`protected/.*` のように書く。末尾 `/` のみの `/docs/` はマッチしない）。
@@ -72,7 +91,12 @@ chmod 755 "/data/git/repositories/${OWNER}/${REPO}.git/hooks/pre-receive.d/block
 
 ### 2.4 Branch Protection を設定（人間が実行）
 
-`ci-gate` 等の必須ステータスチェックを必ず指定する（**必須チェック未設定だと Auto-Merge が CI 完了前に即マージする**仕様のため必須）：
+必須ステータスチェックを必ず指定する（**必須チェック未設定だと Auto-Merge が CI 完了前に即マージする**仕様のため必須）。
+
+- **Gitea Actions（v28.4.0+ / `gitea-runner` v5.x）の必須ステータスチェック名形式**:
+  - Actions が `commit_status.context` に発行する名前は **`<workflow名> / <job名> (<event名>)`** 形式になる（例: ワークフロー名 `CI Gate`・ジョブ名 `ci-gate`・PR トリガなら `CI Gate / ci-gate (pull_request)`）。
+  - 単純な `ci-gate` を指定すると完全一致せず Auto-Merge が発動しないため、必ず実発行名（または Gitea のワイルドカードパターン例: `* / ci-gate (pull_request)`）を指定する。
+  - `tachy init --check "CI Gate / ci-gate (pull_request)" --apply` を使う場合は、`GITEA_OWNER_TOKEN` を実行時だけ環境変数で渡す。
 
 ```bash
 curl -fsS -X POST "${GITEA_URL}/api/v1/repos/${OWNER}/${REPO}/branch_protections" \
@@ -84,7 +108,7 @@ curl -fsS -X POST "${GITEA_URL}/api/v1/repos/${OWNER}/${REPO}/branch_protections
     "enable_push": false,
     "enable_push_whitelist": false,
     "enable_status_check": true,
-    "status_check_contexts": ["ci-gate"],
+    "status_check_contexts": ["CI Gate / ci-gate (pull_request)"],
     "required_approvals": 0,
     "block_on_codeowner_reviews": true,
     "dismiss_stale_approvals": true,
@@ -96,6 +120,7 @@ curl -fsS -X POST "${GITEA_URL}/api/v1/repos/${OWNER}/${REPO}/branch_protections
 - 既定は `block_on_outdated_branch: false`（Loose: 並列 PR を手動更新なしで即マージ）。厳格運用したい場合は `true`（`tachy init --strict`）にする。
 - **注意**: `block_on_official_review_requests` は Approve なしのコメントやリクエスト解除で抜けるため使わず、必ず `block_on_codeowner_reviews`（v28.0.0+）を使う。
 - `Protected file patterns` は `ai/**` に貼ると v28.4.0 ではマージ後の自動ブランチ削除までブロックされるため、workflow 保護には `pre-receive` hook を使う。
+- **補足（`tachy doctor` での診断）**: Bot を非 Admin の Write Collaborator に絞っている場合、`GET /branch_protections` は HTTP 403 を返すため `tachy doctor` は権限分離正常としてスキップ扱い（警告表示・全体 `ok: true`）になる。保護ルール自体まで検証したいときは `GITEA_OWNER_TOKEN=... tachy doctor` を実行する。
 
 ## 3. 導入直後の疎通スモーク
 
