@@ -1012,6 +1012,12 @@ def test_permission_policy_matches_the_contract():
         "bash",
         "printenv",
         "gh *auth token*",
+        "gt *auth *token*",
+        "gt secret *",
+        "gt -* secret *",
+        "gt *runner *token*",
+        "gt *api *registration-token*",
+        "gt *webhook *--reveal-url*",
         "bw get*",
         "op read*",
         "chezmoi *apply*",
@@ -1024,7 +1030,16 @@ def test_permission_policy_matches_the_contract():
     assert not any(k.startswith("rm ") for k in bash)
     # グローバル方針に素の python3 deny を置かない（Windows のみテンプレート側で注入）
     assert "python3" not in bash and "python3 *" not in bash
-    for asked in ("gh *pr create*", "git rebase*", "git -C * rebase*", "npm publish*", "ssh *"):
+    for asked in (
+        "gh *pr create*",
+        "gt *pr create*",
+        "gt *auth login*",
+        "gt *api *-X*",
+        "git rebase*",
+        "git -C * rebase*",
+        "npm publish*",
+        "ssh *",
+    ):
         assert bash[asked] == "ask", asked
     path = perm["path"]
     assert next(iter(path)) == "*" and path["*"] == "allow"  # 後勝ち: 全許可を先頭に置く
@@ -1037,6 +1052,9 @@ def test_permission_policy_matches_the_contract():
         "~/.gnupg/*",
         "~/.netrc",
         "~/.config/gh/*",
+        "~/.config/gitea-cli/*",
+        "~/AppData/Local/gitea-cli/*",
+        "~/Library/Application Support/gitea-cli/*",
         "~/.config/agents/websearch-keys.json",
         "*.pem",
     ):
