@@ -1527,38 +1527,100 @@ _GITLEAKS_STARTUP_ERROR_PATTERNS = (
     "unknown flag",
     "unknown command",
 )
+_MISE_UNTRUSTED_PATH_RE = re.compile(r"Config files in (.+?) are not trusted", re.IGNORECASE)
+
+
+def _is_mise_untrusted_error(output: str) -> bool:
+    lowered = output.lower()
+    return "mise error" in lowered and "not trusted" in lowered
+
+
+def _build_mise_ignored_env(root: Path, error_output: str) -> dict[str, str]:
+    """worktree の untrusted な mise 設定だけを無視する環境変数を作る（自動 trust は行わない）。
+
+    worktree 自体（`root`）に加え、エラーメッセージに現れた未 trust パスも `MISE_IGNORED_CONFIG_PATHS` へ
+    追加する（既存値がある場合は `os.pathsep` で結合して保持する）。
+    親ディレクトリが trusted のまま残っている環境（親の `mise.toml` にだけ `gitleaks` がある場合）を
+    壊さないため、親リポジトリ自体は未 trust 報告された場合のみ対象に含める。
+    """
+    env = dict(os.environ)
+    existing_raw = env.get("MISE_IGNORED_CONFIG_PATHS", "")
+    entries: list[str] = [p for p in existing_raw.split(os.pathsep) if p] if existing_raw else []
+    seen = set(entries)
+
+    candidates: list[str] = [str(root)]
+    for match in _MISE_UNTRUSTED_PATH_RE.finditer(error_output):
+        raw_path = match.group(1).strip()
+        if not raw_path or any(ch in raw_path for ch in ("\0", "\r", "\n", os.pathsep)):
+            continue
+        expanded = os.path.expanduser(raw_path)
+        if not Path(expanded).is_absolute():
+            continue
+        candidates.append(expanded)
+
+    for cand in candidates:
+        if cand not in seen:
+            entries.append(cand)
+            seen.add(cand)
+
+    env["MISE_IGNORED_CONFIG_PATHS"] = os.pathsep.join(entries)
+    return env
 
 
 def _run_gitleaks(root: Path, base_branch: str) -> None:
     gitleaks = shutil.which("gitleaks")
     if not gitleaks:
         return
-    proc = subprocess.run(
-        [
-            gitleaks,
-            "git",
-            "--log-opts",
-            f"origin/{base_branch}..HEAD",
-            "--redact",
-            "--exit-code",
-            str(_GITLEAKS_LEAK_EXIT_CODE),
-        ],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
+    cmd = [
+        gitleaks,
+        "git",
+        "--log-opts",
+        f"origin/{base_branch}..HEAD",
+        "--redact",
+        "--exit-code",
+        str(_GITLEAKS_LEAK_EXIT_CODE),
+    ]
+
+    def _exec(env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            cmd,
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+
+    proc = _exec()
     if proc.returncode == 0:
         return
+
     combined = "\n".join(part for part in (proc.stderr.strip(), proc.stdout.strip()) if part)
+    retried_untrusted = False
+    if _is_mise_untrusted_error(combined):
+        retried_untrusted = True
+        retry_env = _build_mise_ignored_env(root, combined)
+        proc = _exec(env=retry_env)
+        if proc.returncode == 0:
+            return
+        combined = "\n".join(part for part in (proc.stderr.strip(), proc.stdout.strip()) if part)
+
     snippet = combined[:400]
     lowered = combined.lower()
     if proc.returncode == _GITLEAKS_LEAK_EXIT_CODE and not any(
         pat in lowered for pat in _GITLEAKS_STARTUP_ERROR_PATTERNS
     ):
         raise AiPrCliError(f"gitleaks が秘密候補を検出しました（push 中止）:\n{snippet}")
+
+    if retried_untrusted and "mise error" in lowered:
+        raise AiPrCliError(
+            "worktree の mise.toml が未 trust のため gitleaks を起動できませんでした（push 中止）。"
+            "グローバルに gitleaks を設定するか、対象 worktree で `mise trust` を実行してください:\n"
+            f"{snippet}"
+        )
+
     raise AiPrCliError(
         f"gitleaks の実行に失敗しました（push 中止・exit {proc.returncode}）。"
         f"ツールのインストール・バージョン設定（mise shim 等）を確認してください:\n{snippet}"
