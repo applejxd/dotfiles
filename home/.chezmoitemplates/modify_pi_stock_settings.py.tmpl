@@ -18,7 +18,7 @@ SEARCH_AGENT_PROMPTS = {
 }
 # 会社 PC (is-work) か。検索の MCP が機で違う (家は websearch、会社 PC は agentcore-websearch)
 IS_WORK = {{ if eq .isWork "true" }}True{{ else }}False{{ end }}
-WORK_PI_PROFILE = {{ .workProfile | default "bedrock" | toJson }}
+WORK_PI_PROFILE = {{ .workProfile | default "copilot" | toJson }}
 WORK_COPILOT_MODEL_STATE = "dotfilesWorkCopilotModels"
 WORK_PARENT_MODELS = {
     "bedrock": ("amazon-bedrock", "us.anthropic.claude-sonnet-5-5"),
@@ -50,19 +50,27 @@ EXCLUDED_SKILLS = ("!computer-use", "!orca-cli", "!orchestration")
 # 利用者が +/- だけの増分指定に変えていたら保つ。自作ハーネスの全置換の値 (["read"] など) は初期値に置き換える
 DEFAULT_TOOLS = ["+grep", "+find", "+ls"]
 
-# 圧縮 (compaction): 窓が 100 万のモデルは 70 万で圧縮する。reserveTokens = 窓 - 発動点 = 300000 (窓の 3 割)
-# 窓の大きさが違うモデルは補わない。利用者が別の値を書いていれば保つ (無いときだけ補う)
+# 圧縮 (compaction): 窓が 100 万〜110 万のモデルは reserveTokens = 300000 (窓 100 万なら 70 万、1.1M なら約 80 万で圧縮)
+# 窓の大きさが違うモデル (200K の claude-haiku-4.5 等) は補わない。利用者が別の値を書いていれば保つ (無いときだけ補う)
 COMPACTION_RESERVE_TOKENS = 300000
 COMPACTION_MODELS = (
     "github-copilot/claude-sonnet-5.5",
     "github-copilot/claude-opus-5.5",
     "github-copilot/claude-sonnet-5",
+    "github-copilot/claude-haiku-5.5",
     "github-copilot/gpt-6-sol",
+    "github-copilot/gpt-6.1-sol",
+    "github-copilot/gpt-6.1-terra",
     "github-copilot/gpt-6.2-sol",
+    "github-copilot/gemini-4-argon",
     "github-copilot/gemini-4-carbon",
+    "github-copilot/gemini-4-hydrogen",
+    "github-copilot/gemini-4-neon",
     "github-copilot/gpt-5.3-codex",
     "github-copilot/gemini-3.8-flash",
-) + (() if IS_WORK else ("github-copilot/gemini-4-neon",))
+    "amazon-bedrock/us.anthropic.claude-sonnet-5-5",
+    "amazon-bedrock/us.openai.gpt-6.2-sol",
+)
 
 
 def add_compaction_overrides(data: dict) -> None:
@@ -126,9 +134,9 @@ PROVIDER_AGENT_MODELS = {
         "scout": "amazon-bedrock/us.anthropic.claude-sonnet-5-5:low",
         "researcher": "amazon-bedrock/us.anthropic.claude-sonnet-5-5:medium",
         "worker": "amazon-bedrock/us.anthropic.claude-sonnet-5-5:medium",
-        "reviewer": "amazon-bedrock/us.openai.gpt-6.1-sol:high",
-        "evidence-auditor": "amazon-bedrock/us.openai.gpt-6.1-sol:high",
-        "oracle": "amazon-bedrock/us.openai.gpt-6.1-sol:high",
+        "reviewer": "amazon-bedrock/us.openai.gpt-6.2-sol:high",
+        "evidence-auditor": "amazon-bedrock/us.openai.gpt-6.2-sol:high",
+        "oracle": "amazon-bedrock/us.openai.gpt-6.2-sol:high",
     },
 }
 
@@ -145,30 +153,36 @@ LEGACY_AGENT_MODELS = {
         "github-copilot/gpt-6.1-sol:high",
         "github-copilot/gpt-6.2-sol:high",
     ),
-    ("amazon-bedrock", "oracle"): ("amazon-bedrock/us.anthropic.claude-sonnet-5-5:xhigh",),
+    ("amazon-bedrock", "reviewer"): ("amazon-bedrock/us.openai.gpt-6.1-sol:high",),
+    ("amazon-bedrock", "evidence-auditor"): ("amazon-bedrock/us.openai.gpt-6.1-sol:high",),
+    ("amazon-bedrock", "oracle"): (
+        "amazon-bedrock/us.anthropic.claude-sonnet-5-5:xhigh",
+        "amazon-bedrock/us.openai.gpt-6.1-sol:high",
+    ),
 }
 
-WORK_BEDROCK_MODELS = dict.fromkeys(
-    ("reviewer", "evidence-auditor", "oracle"), "amazon-bedrock/us.openai.gpt-6.2-sol:high"
-)
-COPILOT_EXECUTION_MODELS = {
-    "worker": "github-copilot/gpt-6.2-sol:xhigh",
+COPILOT_REVIEW_MODELS = {
     "reviewer": "github-copilot/claude-sonnet-5.5:high",
     "evidence-auditor": "github-copilot/claude-sonnet-5.5:high",
 }
-WORK_COPILOT_MODELS = COPILOT_EXECUTION_MODELS | {
+WORK_COPILOT_MODELS = COPILOT_REVIEW_MODELS | {
     "scout": "github-copilot/claude-sonnet-5.5:medium",
     "researcher": "github-copilot/gemini-4-neon:medium",
+    "worker": "github-copilot/gpt-6.2-sol:high",
     "oracle": "github-copilot/claude-opus-5.5:medium",
 }
-HOME_COPILOT_MODELS = COPILOT_EXECUTION_MODELS | {
-    "scout": "github-copilot/claude-sonnet-5.5:high",
+HOME_COPILOT_MODELS = COPILOT_REVIEW_MODELS | {
+    "scout": "github-copilot/claude-sonnet-5.5:medium",
     "researcher": "github-copilot/gemini-4-neon:xhigh",
+    "worker": "github-copilot/gpt-6.2-sol:xhigh",
+}
+LEGACY_WORK_COPILOT_MODELS = {
+    "worker": ("github-copilot/gpt-6.2-sol:xhigh",),
 }
 LEGACY_HOME_COPILOT_MODELS = {
-    "scout": "github-copilot/gemini-4-neon:medium",
-    "worker": "github-copilot/claude-sonnet-5.5:high",
-    "delegate": "github-copilot/gemini-4-neon:high",
+    "scout": ("github-copilot/gemini-4-neon:medium", "github-copilot/claude-sonnet-5.5:high"),
+    "worker": ("github-copilot/claude-sonnet-5.5:high",),
+    "delegate": ("github-copilot/gemini-4-neon:high",),
 }
 
 
@@ -367,8 +381,8 @@ def main() -> int:
                 for name, entry in list(inactive.items()):
                     known = {roles.get(name), *LEGACY_AGENT_MODELS.get((provider, name), ())}
                     # 新しい配分と偶然一致する利用者指定を、無効側の切り替えで消さない。
-                    defaults = managed if provider == "github-copilot" else WORK_BEDROCK_MODELS
-                    known.add(defaults.get(name))
+                    if provider == "github-copilot":
+                        known.add(managed.get(name))
                     if isinstance(entry, dict) and isinstance(entry.get("model"), str) and entry["model"] in known:
                         del entry["model"]
                         if not entry:
@@ -383,13 +397,12 @@ def main() -> int:
             layer = {}
         profile_models = {}
         home_copilot = provider == "github-copilot" and not IS_WORK
+        work_copilot = provider == "github-copilot" and IS_WORK
         if provider == "github-copilot":
             profile_models = HOME_COPILOT_MODELS if home_copilot else WORK_COPILOT_MODELS
-        elif IS_WORK:
-            profile_models = WORK_BEDROCK_MODELS
         if home_copilot:
             delegate = layer.get("delegate")
-            if isinstance(delegate, dict) and delegate.get("model") == LEGACY_HOME_COPILOT_MODELS["delegate"]:
+            if isinstance(delegate, dict) and delegate.get("model") in LEGACY_HOME_COPILOT_MODELS["delegate"]:
                 del delegate["model"]
                 if not delegate:
                     del layer["delegate"]
@@ -401,7 +414,12 @@ def main() -> int:
             if name in profile_models and name in roles:
                 legacy += (roles[name],)
             if home_copilot and name in LEGACY_HOME_COPILOT_MODELS:
-                legacy += (LEGACY_HOME_COPILOT_MODELS[name],)
+                legacy += LEGACY_HOME_COPILOT_MODELS[name]
+            if work_copilot and name in LEGACY_WORK_COPILOT_MODELS:
+                # 会社 Copilot の旧既定。managedModels で管理中なら移行する。
+                # 利用者が手動で xhigh を選んだ設定は管理外なので保つ。
+                if entry.get("model") == managed.get(name):
+                    legacy += LEGACY_WORK_COPILOT_MODELS[name]
             generated = "model" not in entry or entry["model"] in legacy
             if work_provider == "github-copilot":
                 if generated:

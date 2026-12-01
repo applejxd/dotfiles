@@ -30,11 +30,19 @@ WINDOW_1M_MODELS = (
     SONNET,
     "github-copilot/claude-opus-5.5",
     "github-copilot/claude-sonnet-5",
+    "github-copilot/claude-haiku-5.5",
     "github-copilot/gpt-6-sol",
+    "github-copilot/gpt-6.1-sol",
+    "github-copilot/gpt-6.1-terra",
     "github-copilot/gpt-6.2-sol",
+    "github-copilot/gemini-4-argon",
     "github-copilot/gemini-4-carbon",
+    "github-copilot/gemini-4-hydrogen",
+    "github-copilot/gemini-4-neon",
     "github-copilot/gpt-5.3-codex",
     "github-copilot/gemini-3.8-flash",
+    "amazon-bedrock/us.anthropic.claude-sonnet-5-5",
+    "amazon-bedrock/us.openai.gpt-6.2-sol",
 )
 BRIEF_MARKERS = (
     "続きの作業のための brief",
@@ -54,16 +62,17 @@ def chezmoi_bin() -> str:
     return found
 
 
-def render(template: str, home: Path) -> str:
+def render(template: str, home: Path, *, username: str = "tester", data: dict | None = None) -> str:
     context = {
         "chezmoi": {
             "os": "linux",
-            "username": "tester",
+            "username": username,
             "kernel": {"osrelease": "Linux"},
             "homeDir": str(home),
             "workingTree": str(ROOT),
         }
     }
+    context.update(data or {})
     wrapped = (
         "{{ with " + json.dumps(json.dumps(context)) + " | fromJson }}" + template + "{{ end }}"
     )
@@ -85,9 +94,9 @@ def render_file(name: str, home: Path, **kw) -> str:
     return render((HOME_SRC / name).read_text(encoding="utf-8"), home, **kw)
 
 
-def make_script(tmp_path: Path, name: str) -> Path:
+def make_script(tmp_path: Path, name: str, **kw) -> Path:
     script = tmp_path / (Path(name).name + ".py")
-    script.write_text(render_file(name, tmp_path), encoding="utf-8")
+    script.write_text(render_file(name, tmp_path, **kw), encoding="utf-8")
     return script
 
 
@@ -203,6 +212,24 @@ def test_settings_adds_reserve_tokens_for_one_million_window_models(settings_scr
         assert overrides[model] == {"reserveTokens": RESERVE}, model
     # 発動点 = 窓 (100 万) - reserveTokens = 70 万
     assert 1_000_000 - overrides[SONNET]["reserveTokens"] == 700_000
+
+
+@pytest.mark.parametrize(
+    ("username", "data"),
+    [
+        ("applejxd", None),
+        ("tester", None),
+        ("tester", {"work_pi_profile": "bedrock"}),
+    ],
+)
+def test_settings_adds_neon_and_bedrock_compaction_overrides_on_all_profiles(tmp_path, username, data):
+    """家・会社 Copilot・会社 Bedrock の全プロファイルで Neon と Bedrock 1M モデルにも reserveTokens を補う。"""
+    script = make_script(tmp_path, SETTINGS_MODIFY, username=username, data=data)
+    overrides = run_settings(script, "")["compaction"]["modelOverrides"]
+    assert set(overrides) == set(WINDOW_1M_MODELS)
+    assert overrides["github-copilot/gemini-4-neon"] == {"reserveTokens": RESERVE}
+    assert overrides["amazon-bedrock/us.anthropic.claude-sonnet-5-5"] == {"reserveTokens": RESERVE}
+    assert overrides["amazon-bedrock/us.openai.gpt-6.2-sol"] == {"reserveTokens": RESERVE}
 
 
 def test_settings_does_not_touch_other_window_models(settings_script):
