@@ -5,6 +5,8 @@
 > **現行の仕様**: [pi-mcp-adapter を使わない理由](../../spec/mcp-servers.md#pi-mcp-adapter-を使わない理由2026-11-17)
 >
 > **後続の観測（2026-11-30）**: 表の 11 `@ayulab/pi-rewind@0.4.6`（上流 2026-07-28 アーカイブ済み・Windows で `Checkpoint failed` 発生）を外し、`pi-workspace-history@0.5.3`（MIT）へ乗り換えた。詳細は末尾の [pi-workspace-history への乗り換え評価と決定（2026-11-30）](#pi-workspace-history-への乗り換え評価と決定2026-11-30) を参照。
+>
+> **後続の観測（2026-12-01）**: Windows・WSL 実機（`pi-subagents@0.87.0`・`@gotgenes/pi-permission-system@42.0.0`・`cc-safety-net@2.7.6` 時点）で `subagent({ action: "doctor" })`・背景 `worker` の T0 試験 5 項目・`delegate_task` の境界差分を実測した（[子エージェントの安全境界実測（2026-12）](subagent-safety-boundary-t0-2026-12.md)）。また `subagent/config.json` の実行上限も同日に安全弁（同時 6・深さ 2 等）へ改定した（[ADR-0043](../../adr/0043-delegate-bounded-implementation-to-a-single-worker.md)）。背景の子の `ask` 転送と最新版反映後の再実測は引き続き未確認。
 
 - **日付**: 2026-11-08〜09（月間ダウンロード数は 2026-11-07 時点。npm の公開 API）
 - **目的**: ADR-0030 で pi を公式の既定＋人気の package へ戻すにあたり、入れる package を 1 つずつ評価して決めた記録。方針は [ADR-0031](../../adr/0031-evaluate-existing-extensions-first.md)。

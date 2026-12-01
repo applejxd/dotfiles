@@ -20,7 +20,7 @@
 ## 子（worker・reviewer・scout・oracle）
 
 - 起動は `subagent({ agent, task, cwd, async: true, options: { timeoutMs, checkpointBeforeDeadlineMs } })`。モデルは役割ごとの設定に任せる（`reviewer` は別系統・読み取り専用・shell なし）。
-- 前景の子には権限確認機構が載らないため `forceTopLevelAsync: true` で背景固定。同時数の上限は撤廃済み（並列度は CPU と親の確認コストで決める）。
+- 前景の子には権限確認機構が載らないため `forceTopLevelAsync: true` で背景固定。同時数は安全弁として 6（[pi-subagents.md](pi-subagents.md) 項目 3）。並列度は CPU と親の確認コストで決める。
 - **作業ツリー外の読み書きは確認なしで即拒否**（`external_directory: deny`）。資料は worktree 内のファイルで渡す。
 - 子の `stop` はサブプロセスを止めないため、契約で `timeout` を付けさせる。
 - 確認が出たかの正本は審査ログ（`~/.pi/agent/extensions/pi-permission-system/logs/pi-permission-system-permission-review.jsonl`）。直接読取は `deny` のため確認は `friction-review` スキル（`friction_scan.py --approvals`）を使う。
