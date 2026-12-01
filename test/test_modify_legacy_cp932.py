@@ -23,13 +23,14 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 HOME_SRC = ROOT / "home"
-# 標準入力の JSON を読んで返す modify script のうち、対象ファイルが日本語を含みうる 5 つ
+# 標準入力の JSON を読んで返す modify script のうち、対象ファイルが日本語を含みうる 6 つ
 MODIFY_SCRIPTS = (
     "dot_pi/agent/modify_settings.json.py.tmpl",
     "dot_pi/agent/modify_compaction.json.py.tmpl",
     "dot_pi/agent/modify_pi-plan-mode.json.py.tmpl",
     "dot_pi/agent/extensions/pi-permission-system/modify_config.json.py.tmpl",
     "dot_pi/agent/extensions/subagent/modify_config.json.py.tmpl",
+    "dot_t3/userdata/modify_private_settings.json.py.tmpl",
 )
 NOTE = "利用者が書いた日本語のメモ"
 

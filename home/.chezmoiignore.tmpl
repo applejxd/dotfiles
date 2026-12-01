@@ -164,6 +164,14 @@ Documents/**
 .claude.json
 {{- end }}
 
+# T3 Code サーバーの設定 (~/.t3/userdata/settings.json) は、既に ~/.t3/userdata が存在する機だけに適用する。
+# modify_ ファイルだけ除外すると空の ~/.t3/userdata/ ディレクトリが作られてしまうため、.t3 ごと除外する。
+# see docs/spec/t3code-remote-access.md#t3-code-サーバー設定の部分マージ
+{{- if not (stat (joinPath .chezmoi.homeDir ".t3/userdata")) }}
+.t3
+.t3/**
+{{- end }}
+
 # Bitwarden 由来のファイルは一度のみ展開する
 # (毎回 Bitwarden を引くと chezmoi diff がマスターパスワードを要求するため)
 #
