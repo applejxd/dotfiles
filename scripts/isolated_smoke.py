@@ -171,7 +171,12 @@ def _vim_failure_detail(
 
 
 def _isolated_env(dest: Path) -> dict[str, str]:
-    """起動スモークが実機の認証・Bitwarden・SSH・X11 状態に触れない最小環境を作る。"""
+    """起動スモークが実機の認証・Bitwarden・SSH・X11 状態に触れない最小環境を作る。
+
+    Windows では `LOCALAPPDATA` を書き換えずに親環境の値を引き継ぐ。`dest\\AppData\\Local` に
+    差し替えると実機の `%LOCALAPPDATA%\\Programs\\Python` や `%LOCALAPPDATA%\\Python`
+    （pymanager のランタイム）が見つからなくなる恐れがあるため。
+    """
     env = dict(os.environ)
     env["HOME"] = str(dest)
     env["USERPROFILE"] = str(dest)
@@ -363,18 +368,38 @@ def check_destination(dest: Path, *, min_entries: int = 1) -> list[StepResult]:
     return results
 
 
+def _count_empty_precreated_appdata_dirs(precreated_appdata_dirs: tuple[Path, ...]) -> int:
+    """事前作成した (dest/AppData/Local, dest/AppData) のうち空のまま残った個数を返す。"""
+    if not precreated_appdata_dirs:
+        return 0
+    appdata_local, appdata_root = precreated_appdata_dirs
+    if not (appdata_local.is_dir() and not any(appdata_local.iterdir())):
+        return 0
+    if appdata_root.is_dir() and list(appdata_root.iterdir()) == [appdata_local]:
+        return 2
+    return 1
+
+
 def run_isolated_smoke(
     source_root: Path,
     *,
     work_parent: Path | None = None,
     keep_temp: bool = False,
     min_entries: int = 50,
+    is_windows: bool | None = None,
 ) -> SmokeReport:
-    """source_root を隔離環境へ init + 2 回 apply + 残差分 0 検査 + 起動スモークする。"""
+    """source_root を隔離環境へ init + 2 回 apply + 残差分 0 検査 + 起動スモークする。
+
+    `is_windows` は単体テスト用のプラットフォーム上書きで、`dest/AppData/Local` の事前作成と
+    Unix 用 Python shim 作成の分岐を制御する（省略時は `os.name == "nt"`）。
+    """
     source_root = source_root.resolve()
     chezmoi = shutil.which("chezmoi")
     if not chezmoi:
         raise SmokeError("chezmoi が PATH に見つかりません")
+
+    if is_windows is None:
+        is_windows = os.name == "nt"
 
     steps: list[StepResult] = []
     parent_dir = str(work_parent.resolve()) if work_parent else None
@@ -385,6 +410,14 @@ def run_isolated_smoke(
     tmp_dir = Path(tmp_ctx)
     dest = tmp_dir / "dest"
     dest.mkdir(parents=True, exist_ok=True)
+    # Windows の py -3（pymanager / Python ランチャー）は USERPROFILE 配下に AppData\Local が
+    # 存在しないと exit 109 で異常終了するケースがあるため、chezmoi init / apply より前に用意する。
+    # LOCALAPPDATA は実機ランタイム探索を壊さないよう _isolated_env で親環境の値を維持する。
+    precreated_appdata_dirs: tuple[Path, ...] = ()
+    if is_windows:
+        appdata_local = dest / "AppData" / "Local"
+        appdata_local.mkdir(parents=True, exist_ok=True)
+        precreated_appdata_dirs = (appdata_local, dest / "AppData")
     cfg = tmp_dir / "chezmoi.toml"
     state_db = tmp_dir / "chezmoistate.boltdb"
 
@@ -421,7 +454,7 @@ def run_isolated_smoke(
         # Unix では chezmoi.toml が ~/.local/bin/chezmoi-python3 を指す場合があるため、
         # apply 後に掃除可能な形で Python 3.11+ shim を用意する。
         created_shim: Path | None = None
-        if os.name != "nt":
+        if not is_windows:
             shim = dest / ".local" / "bin" / "chezmoi-python3"
             if not shim.exists():
                 shim.parent.mkdir(parents=True, exist_ok=True)
@@ -440,7 +473,14 @@ def run_isolated_smoke(
         if r_apply1.returncode != 0:
             steps.append(StepResult("chezmoi-apply-1", "failed", format_error_detail(r_apply1.stderr, max_chars=400)))
             return SmokeReport(False, "isolate", sys.platform, str(source_root), str(dest), 0, steps)
-        applied_entries = sum(1 for _ in dest.rglob("*")) - (1 if created_shim and created_shim.exists() else 0)
+        # テスト用の最小リポ等で AppData 配下に 1 つも展開されなかった場合でも、事前作成ディレクトリが
+        # applied_entries を水増ししないよう空のまま残った分だけ控除する。
+        empty_precreated = _count_empty_precreated_appdata_dirs(precreated_appdata_dirs)
+        applied_entries = (
+            sum(1 for _ in dest.rglob("*"))
+            - (1 if created_shim and created_shim.exists() else 0)
+            - empty_precreated
+        )
         steps.append(StepResult("chezmoi-apply-1", "passed", f"{applied_entries} entries"))
 
         # 3. 1 回目直後の残差分検査（modify_ の初回冪等性違反もここで検出する）
@@ -476,10 +516,24 @@ def run_isolated_smoke(
             return SmokeReport(False, "isolate", sys.platform, str(source_root), str(dest), applied_entries, steps)
         steps.append(StepResult("chezmoi-apply-2", "passed", "idempotent"))
 
-        # 5. 展開物への起動スモーク（テスト用の最小リポで min_entries を水増ししないよう仮 shim は掃除してから数える）
+        # 5. 展開物への起動スモーク（テスト用の最小リポで min_entries を水増ししないよう仮 shim は掃除する。
+        #    一方、Windows の dest/AppData/Local は check_destination 内の krun.cmd -> py -3 実行時にも
+        #    必要なため実行中は残し、entry-count だけは check_destination 後に空ディレクトリを掃除してから
+        #    判定することで、py -3 の安定性と min_entries の正確さを両立する）
         if created_shim is not None and created_shim.exists():
             created_shim.unlink(missing_ok=True)
-        dest_steps = check_destination(dest, min_entries=min_entries)
+        dest_steps = check_destination(dest, min_entries=0)
+        for pre_dir in precreated_appdata_dirs:
+            if pre_dir.is_dir() and not any(pre_dir.iterdir()):
+                pre_dir.rmdir()
+        if min_entries > 0:
+            count = sum(1 for _ in itertools.islice(dest.rglob("*"), min_entries))
+            if count < min_entries:
+                dest_steps.append(
+                    StepResult("entry-count", "failed", f"展開エントリ数が少なすぎます: {count} < {min_entries}")
+                )
+            else:
+                dest_steps.append(StepResult("entry-count", "passed", f">= {count} entries"))
         steps.extend(dest_steps)
         ok = all(s.status != "failed" for s in steps)
         return SmokeReport(ok, "isolate", sys.platform, str(source_root), str(dest), applied_entries, steps)
