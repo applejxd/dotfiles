@@ -8,21 +8,29 @@ $homeDir = {{ .chezmoi.homeDir | toJson }}
 {{ includeTemplate "powershell/env-path.ps1" }}
 
 # 310_winget は導入済みなら更新しない。古い mise の registry には新しいツールが無い
+# ただし mise run safe-update 等のように実行中の mise.exe 自身から呼ばれると Windows の
+# ファイルロック (Access is denied / 0x8A150052) で失敗するため、事前更新はベストエフォートとする
 # (docs/spec/cli-management.md#windows-の-mise-の更新)
 if (Get-Command winget -CommandType Application -ErrorAction SilentlyContinue) {
   & winget upgrade --id jdx.mise --exact --silent --disable-interactivity `
       --accept-package-agreements --accept-source-agreements
+  $wingetExitCode = $LASTEXITCODE
   # 0x8A15002B: 更新なし / 0x8A150014: winget 以外で導入
   $noUpgrade = @(0, -1978335189, -1978335212)
-  if ($noUpgrade -notcontains $LASTEXITCODE) {
-    throw "winget upgrade jdx.mise failed with exit code $LASTEXITCODE"
+  if ($noUpgrade -notcontains $wingetExitCode) {
+    $wingetHex = '0x{0:X8}' -f ([int32]$wingetExitCode)
+    Write-Warning (
+      "winget upgrade jdx.mise failed with exit code $wingetExitCode ($wingetHex). " +
+      "mise 外のシェルから 'winget upgrade --id jdx.mise --exact' を実行して手動更新してください。" +
+      "このまま後続の mise install / mise reshim を続行します。"
+    )
   }
 }
 
-$miseCommand = Get-Command mise -CommandType Application -ErrorAction SilentlyContinue
+$miseCommand = Get-Command mise -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $miseCommand) {
   Update-PathFromEnvironment
-  $miseCommand = Get-Command mise -CommandType Application -ErrorAction Stop
+  $miseCommand = Get-Command mise -CommandType Application -ErrorAction Stop | Select-Object -First 1
 }
 
 & $miseCommand.Path -C $homeDir install

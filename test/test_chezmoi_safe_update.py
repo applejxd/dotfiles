@@ -528,3 +528,86 @@ def test_config_backup_and_restore_error_and_validation_guards(tmp_path, monkeyp
     assert safe_update._resolve_chezmoi_config_path("chezmoi", tmp_path, tmp_path / "dest", None) == (
         tmp_path / "dest" / ".config" / "chezmoi" / "chezmoi.toml"
     )
+
+
+def test_strip_ansi_and_apply_error_reason_preserves_body_after_heavy_ansi(tmp_path, monkeypatch):
+    """PowerShell 7 の大量な ANSI エスケープでエラー本文が切り詰め枠から溢れないことを検証する。"""
+    # CSI (色・太字・リセット) と OSC (ハイパーリンク/タイトル) の両方を除去できること
+    sample = (
+        "\x1b]0;PowerShell\x07"
+        "\x1b[31;1mException:\x1b[0m "
+        "\x1b]8;;https://example.invalid\x1b\\link\x1b]8;;\x1b\\"
+        " \x1b[36mexit code -1978335150\x1b[0m"
+    )
+    assert safe_update._strip_ansi(sample) == "Exception: link exit code -1978335150"
+
+    # ANSI コードだけで 400 文字超を占める PowerShell 7 風 stderr を返すモック apply
+    ansi_padding = "\x1b[31;1m\x1b[0m\x1b[36;1m\x1b[0m" * 30  # 660 chars of pure ANSI
+    noisy_stderr = (
+        f"{ansi_padding}"
+        "\x1b[31;1mchezmoi: exit status 1\x1b[0m\n"
+        "\x1b[31;1mException: \x1b[0m"
+        "\x1b[36;1mC:\\temp\\run_onchange_after_313_mise.ps1:14\x1b[0m\n"
+        "\x1b[31;1mLine | 14 | throw \"mise install failed with exit code 1\"\x1b[0m\n"
+        "ACTUAL_ROOT_CAUSE_MARKER: winget locked 0x8A150052"
+    )
+    assert len(noisy_stderr) > 800
+
+    def fake_run(cmd, *, cwd=None, env=None, timeout=900):
+        return subprocess.CompletedProcess(list(cmd), 1, "", noisy_stderr)
+
+    monkeypatch.setattr(safe_update, "_run", fake_run)
+
+    ok, detail = safe_update._apply_from_real_repo(
+        chezmoi="chezmoi",
+        repo=tmp_path,
+        dest_dir=tmp_path / "dest",
+        config_file=None,
+        state_db=None,
+        run_init=False,
+        exclude_scripts=False,
+        apply_timeout=60,
+    )
+    assert ok is False
+    assert "\x1b" not in detail
+    assert "chezmoi apply failed (exit 1):" in detail
+    assert "ACTUAL_ROOT_CAUSE_MARKER: winget locked 0x8A150052" in detail
+
+    # init 失敗時も同様に ANSI が除去されてエラー本体が残ること
+    ok_init, detail_init = safe_update._apply_from_real_repo(
+        chezmoi="chezmoi",
+        repo=tmp_path,
+        dest_dir=tmp_path / "dest",
+        config_file=None,
+        state_db=None,
+        run_init=True,
+        exclude_scripts=False,
+        apply_timeout=60,
+    )
+    assert ok_init is False
+    assert "\x1b" not in detail_init
+    assert "chezmoi init failed (exit 1):" in detail_init
+    assert "ACTUAL_ROOT_CAUSE_MARKER: winget locked 0x8A150052" in detail_init
+
+    # stderr が空で stdout にのみ ANSI 付きエラーが出る場合もフォールバックで取得し、上限で切り詰めること
+    long_stdout = "\x1b[31m" + ("E" * 800) + "\x1b[0m"
+    monkeypatch.setattr(
+        safe_update,
+        "_run",
+        lambda cmd, *, cwd=None, env=None, timeout=900: subprocess.CompletedProcess(list(cmd), 1, long_stdout, ""),
+    )
+    ok_stdout, detail_stdout = safe_update._apply_from_real_repo(
+        chezmoi="chezmoi",
+        repo=tmp_path,
+        dest_dir=tmp_path / "dest",
+        config_file=None,
+        state_db=None,
+        run_init=False,
+        exclude_scripts=False,
+        apply_timeout=60,
+    )
+    assert ok_stdout is False
+    assert "\x1b" not in detail_stdout
+    prefix = "chezmoi apply failed (exit 1): "
+    assert detail_stdout.startswith(prefix)
+    assert len(detail_stdout.removeprefix(prefix)) == safe_update._ERROR_DETAIL_MAX_CHARS
