@@ -1,7 +1,12 @@
 import ast
 import json
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -1241,3 +1246,140 @@ def test_krun_waits_for_the_child_and_ships_windows_cmd_wrapper():
     assert b"\r\n" in krun_cmd and b"\n" not in krun_cmd.replace(b"\r\n", b"")
     assert b"PYTHONUTF8=1" in krun_cmd
     assert b"exit /b %errorlevel%" in krun_cmd
+
+
+MISE_SCRIPT_TMPL = (
+    ROOT / "home/.chezmoiscripts/300_windows/310_packages/run_onchange_after_313_mise.ps1.tmpl"
+)
+
+
+def _render_313_mise_script(home_dir: str = "C:/Users/tester") -> str:
+    """chezmoi テンプレートを展開した 313_mise.ps1 本文を返す（chezmoi 不要で静的・構文検証可能）。"""
+    env_path_body = ENV_PATH_TEMPLATE.read_text(encoding="utf-8-sig")
+    raw = MISE_SCRIPT_TMPL.read_text(encoding="utf-8-sig")
+    rendered = raw.replace(
+        '{{ include "dot_config/mise/config.toml.tmpl" | sha256sum }}',
+        "0" * 64,
+    )
+    # chezmoi の .chezmoi.homeDir は Windows でもスラッシュ区切り ("C:/Users/...") を返す
+    rendered = rendered.replace(
+        "{{ .chezmoi.homeDir | toJson }}",
+        json.dumps(home_dir.replace("\\", "/")),
+    )
+    rendered = rendered.replace('{{ includeTemplate "powershell/env-path.ps1" }}', env_path_body)
+    assert "{{" not in rendered and "}}" not in rendered
+    return rendered
+
+
+def test_313_mise_script_is_utf8_bom_and_warns_instead_of_throwing_on_winget_failure():
+    """313_mise.ps1.tmpl は UTF-8 BOM 付きで、winget 失敗時は警告のみで mise install へ続行する。"""
+    raw = MISE_SCRIPT_TMPL.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf"), "313_mise.ps1.tmpl は UTF-8 BOM 付きである必要がある"
+    script = raw.decode("utf-8-sig")
+    assert "winget upgrade --id jdx.mise" in script
+    # winget 事前更新の失敗では throw せず Write-Warning で手動更新手順を案内して後続へ進む
+    winget_block = script.split("$miseCommand = Get-Command mise", 1)[0]
+    assert "Write-Warning" in winget_block
+    assert "throw " not in winget_block
+    assert "winget upgrade --id jdx.mise --exact" in winget_block
+    assert "0x{0:X8}" in winget_block
+    # 直後の mise install / mise reshim の失敗は従来通り throw で止める
+    mise_block = script.split("$miseCommand = Get-Command mise", 1)[1]
+    assert 'throw "mise install failed' in mise_block
+    assert 'throw "mise reshim failed' in mise_block
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell 専用試験")
+@pytest.mark.parametrize("shell", ["powershell", "pwsh"])
+def test_313_mise_script_parses_cleanly_in_powershell_51_and_7(shell, tmp_path):
+    """展開済み 313_mise.ps1 が Windows PowerShell 5.1 / pwsh 7 の両方で構文エラー無く解析できる。"""
+    exe = shutil.which(shell)
+    if not exe:
+        pytest.skip(f"{shell} is not available")
+    rendered_path = tmp_path / "313_mise.ps1"
+    rendered_path.write_text(_render_313_mise_script(), encoding="utf-8-sig")
+    harness = (
+        "$errors = $null; "
+        "[System.Management.Automation.Language.Parser]::ParseFile($env:TARGET_SCRIPT, [ref]$null, [ref]$errors) | Out-Null; "
+        "if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }"
+    )
+    env = dict(os.environ, TARGET_SCRIPT=str(rendered_path))
+    proc = subprocess.run(
+        [exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", harness],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=60,
+    )
+    assert proc.returncode == 0, f"{shell} parse failed: {proc.stdout}\n{proc.stderr}"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell 専用試験")
+@pytest.mark.parametrize("shell", ["powershell", "pwsh"])
+def test_313_mise_continues_to_mise_install_when_winget_fails_with_file_lock(shell, tmp_path):
+    """winget が 0x8A150052 (Access is denied) で失敗しても警告を出して mise install / reshim を完走する。"""
+    exe = shutil.which(shell)
+    if not exe:
+        pytest.skip(f"{shell} is not available")
+
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    mise_log = tmp_path / "mise_calls.log"
+
+    # 偽 winget.cmd: 実行中 mise.exe ロック相当 (0x8A150052 = -1978335150) で終了
+    (fake_bin / "winget.cmd").write_text(
+        "@echo off\r\necho remove_all: Access is denied. 1>&2\r\nexit /b -1978335150\r\n",
+        encoding="ascii",
+    )
+    # 偽 mise.cmd: 呼ばれた引数をログに残して成功する
+    (fake_bin / "mise.cmd").write_text(
+        f'@echo off\r\necho %*>> "{mise_log}"\r\nexit /b 0\r\n',
+        encoding="ascii",
+    )
+
+    rendered_path = tmp_path / "313_mise.ps1"
+    fake_home_posix = fake_home.as_posix()
+    rendered_path.write_text(_render_313_mise_script(fake_home_posix), encoding="utf-8-sig")
+
+    env = dict(os.environ)
+    env["PATH"] = f"{fake_bin};{env.get('PATH', '')}"
+    proc = subprocess.run(
+        [exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(rendered_path)],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=60,
+    )
+    combined = proc.stdout + "\n" + proc.stderr
+    # PowerShell 5.1 はコンソール幅（既定 80 列）で Write-Warning を折り返すため、空白を正規化して検証する
+    normalized = re.sub(r"\s+", " ", combined)
+    assert proc.returncode == 0, f"{shell} failed unexpectedly: {combined}"
+    assert "0x8A150052" in normalized, combined
+    assert "winget upgrade --id jdx.mise --exact" in normalized, combined
+    assert mise_log.is_file(), "mise.cmd が呼ばれていません"
+    calls = [line.strip() for line in mise_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert any(c.endswith("install") and fake_home_posix in c for c in calls), calls
+    assert any(c == "reshim" for c in calls), calls
+
+    # 直後の mise install が失敗した場合は従来通り非 0 で確実に失敗すること
+    (fake_bin / "mise.cmd").write_text("@echo off\r\nexit /b 42\r\n", encoding="ascii")
+    proc_fail = subprocess.run(
+        [exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(rendered_path)],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=60,
+    )
+    assert proc_fail.returncode != 0
+    assert "mise install failed with exit code 42" in (proc_fail.stdout + "\n" + proc_fail.stderr)

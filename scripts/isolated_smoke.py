@@ -19,6 +19,7 @@ import argparse
 import itertools
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,6 +29,28 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+_ANSI_ESCAPE_RE = re.compile(
+    r"\x1b(?:"
+    r"\[[0-?]*[ -/]*[@-~]"  # CSI
+    r"|\][^\x07\x1b]*(?:\x07|\x1b\\)"  # OSC
+    r"|[@-Z\\-_]"  # 2 バイト ESC シーケンス
+    r")"
+)
+
+
+def strip_ansi(text: str) -> str:
+    """PowerShell 等の出力に含まれる ANSI CSI / OSC エスケープシーケンスを除去する。"""
+    return _ANSI_ESCAPE_RE.sub("", text)
+
+
+def format_error_detail(text: str, *, max_chars: int = 400) -> str:
+    """ANSI エスケープを除去してからトリミングし、本文が欠損しないように整形する。"""
+    cleaned = strip_ansi(text).strip()
+    if len(cleaned) <= max_chars:
+        return cleaned
+    return cleaned[:max_chars]
+
 
 PI_JSON_TARGETS: tuple[str, ...] = (
     ".pi/agent/settings.json",
@@ -212,7 +235,7 @@ def check_destination(dest: Path, *, min_entries: int = 1) -> list[StepResult]:
     else:
         proc = _run([git_bin, "config", "--file", str(git_cfg), "--list"], env=_isolated_env(dest), timeout=20)
         if proc.returncode != 0:
-            results.append(StepResult("git-config", "failed", proc.stderr.strip()[:300]))
+            results.append(StepResult("git-config", "failed", format_error_detail(proc.stderr, max_chars=300)))
         else:
             count = len([ln for ln in proc.stdout.splitlines() if ln.strip()])
             results.append(StepResult("git-config", "passed", f"{count} entries"))
@@ -269,7 +292,7 @@ def check_destination(dest: Path, *, min_entries: int = 1) -> list[StepResult]:
             cmd = f'. "{prof}"; Write-Output "SMOKE_PWSH_OK"'
             proc = _run([pwsh, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", cmd], env=_isolated_env(dest), timeout=45)
             if proc.returncode != 0 or "SMOKE_PWSH_OK" not in proc.stdout:
-                detail = (proc.stderr.strip() or proc.stdout.strip())[:300]
+                detail = format_error_detail(proc.stderr.strip() or proc.stdout.strip(), max_chars=300)
                 results.append(StepResult("pwsh-profile", "failed", f"exit {proc.returncode}: {detail}"))
             else:
                 results.append(StepResult("pwsh-profile", "passed", "profile.ps1 loaded"))
@@ -384,7 +407,13 @@ def run_isolated_smoke(
         # 1. init --force（.chezmoi.toml.tmpl 描画検証を含む）
         r_init = _run([*base_cmd, "init", "--force", "--no-tty"], env=env, timeout=60)
         if r_init.returncode != 0 or not cfg.is_file() or not cfg.read_text(encoding="utf-8").strip():
-            steps.append(StepResult("chezmoi-init", "failed", r_init.stderr.strip()[:400] or "chezmoi.toml が生成されませんでした"))
+            steps.append(
+                StepResult(
+                    "chezmoi-init",
+                    "failed",
+                    format_error_detail(r_init.stderr, max_chars=400) or "chezmoi.toml が生成されませんでした",
+                )
+            )
             return SmokeReport(False, "isolate", sys.platform, str(source_root), str(dest), 0, steps)
         steps.append(StepResult("chezmoi-init", "passed", "config rendered"))
 
@@ -409,7 +438,7 @@ def run_isolated_smoke(
             timeout=180,
         )
         if r_apply1.returncode != 0:
-            steps.append(StepResult("chezmoi-apply-1", "failed", r_apply1.stderr.strip()[:400]))
+            steps.append(StepResult("chezmoi-apply-1", "failed", format_error_detail(r_apply1.stderr, max_chars=400)))
             return SmokeReport(False, "isolate", sys.platform, str(source_root), str(dest), 0, steps)
         applied_entries = sum(1 for _ in dest.rglob("*")) - (1 if created_shim and created_shim.exists() else 0)
         steps.append(StepResult("chezmoi-apply-1", "passed", f"{applied_entries} entries"))
@@ -422,7 +451,13 @@ def run_isolated_smoke(
             if ln.startswith("diff --git ")
         ]
         if r_diff1.returncode != 0:
-            steps.append(StepResult("residual-diff", "failed", f"diff exit {r_diff1.returncode}: {r_diff1.stderr.strip()[:300]}"))
+            steps.append(
+                StepResult(
+                    "residual-diff",
+                    "failed",
+                    f"diff exit {r_diff1.returncode}: {format_error_detail(r_diff1.stderr, max_chars=300)}",
+                )
+            )
             return SmokeReport(False, "isolate", sys.platform, str(source_root), str(dest), applied_entries, steps)
         if diff_files:
             sample = ", ".join(diff_files[:8])
@@ -437,7 +472,7 @@ def run_isolated_smoke(
             timeout=180,
         )
         if r_apply2.returncode != 0:
-            steps.append(StepResult("chezmoi-apply-2", "failed", r_apply2.stderr.strip()[:400]))
+            steps.append(StepResult("chezmoi-apply-2", "failed", format_error_detail(r_apply2.stderr, max_chars=400)))
             return SmokeReport(False, "isolate", sys.platform, str(source_root), str(dest), applied_entries, steps)
         steps.append(StepResult("chezmoi-apply-2", "passed", "idempotent"))
 

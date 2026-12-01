@@ -218,3 +218,18 @@ def test_run_isolated_smoke_succeeds_on_real_repository_with_zero_residual_diff(
     assert step_map["residual-diff"] == "passed"
     assert step_map["chezmoi-apply-2"] == "passed"
     assert step_map["pi-json"] == "passed"
+
+
+def test_strip_ansi_and_format_error_detail():
+    """isolated_smoke のエラー整形が ANSI エスケープ除去後に切り詰めることを検証する。"""
+    noisy = "\x1b[31;1m" * 40 + "ROOT_CAUSE_TEXT" + "\x1b[0m"
+    formatted = smoke.format_error_detail(noisy, max_chars=50)
+    assert "\x1b" not in formatted
+    assert formatted == "ROOT_CAUSE_TEXT"
+
+    # 除去後の本文が max_chars を超える場合は max_chars で切り詰められること
+    over = "\x1b[33m" + ("X" * 80) + "\x1b[0m"
+    truncated = smoke.format_error_detail(over, max_chars=50)
+    assert "\x1b" not in truncated
+    assert len(truncated) == 50
+    assert truncated == "X" * 50

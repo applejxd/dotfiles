@@ -46,6 +46,17 @@ import isolated_smoke  # noqa: E402
 ROOT = SCRIPT_DIR.parent
 DEFAULT_STATE_DIR = Path.home() / ".local" / "state" / "dotfiles-safe-update"
 CHEZMOI_CONFIG_BACKUP_NAME = "last_chezmoi.toml.bak"
+_ERROR_DETAIL_MAX_CHARS = 600
+
+
+def _strip_ansi(text: str) -> str:
+    """PowerShell 等の出力に含まれる ANSI CSI / OSC エスケープシーケンスを除去する。"""
+    return isolated_smoke.strip_ansi(text)
+
+
+def _format_error_detail(text: str, *, max_chars: int = _ERROR_DETAIL_MAX_CHARS) -> str:
+    """失敗理由の切り詰め前に ANSI エスケープを除去し、本文が欠損しないように整形する。"""
+    return isolated_smoke.format_error_detail(text, max_chars=max_chars)
 
 
 class SafeUpdateError(RuntimeError):
@@ -86,7 +97,7 @@ def _run(
 def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     proc = _run(["git", *args], cwd=repo, timeout=120)
     if check and proc.returncode != 0:
-        raise SafeUpdateError(f"git {' '.join(args)} が失敗しました: {proc.stderr.strip()}")
+        raise SafeUpdateError(f"git {' '.join(args)} が失敗しました: {_strip_ansi(proc.stderr).strip()}")
     return proc
 
 
@@ -339,13 +350,15 @@ def _apply_from_real_repo(
     if run_init:
         r_init = _run([*base, "init", "--force", "--no-tty"], timeout=120)
         if r_init.returncode != 0:
-            return False, f"chezmoi init failed (exit {r_init.returncode}): {r_init.stderr.strip()[:400]}"
+            detail = _format_error_detail(r_init.stderr or r_init.stdout)
+            return False, f"chezmoi init failed (exit {r_init.returncode}): {detail}"
     apply_cmd = [*base, "apply", "--no-tty", "--force"]
     if exclude_scripts:
         apply_cmd.extend(["--exclude", "scripts,externals"])
     r_apply = _run(apply_cmd, timeout=apply_timeout)
     if r_apply.returncode != 0:
-        return False, f"chezmoi apply failed (exit {r_apply.returncode}): {r_apply.stderr.strip()[:400]}"
+        detail = _format_error_detail(r_apply.stderr or r_apply.stdout)
+        return False, f"chezmoi apply failed (exit {r_apply.returncode}): {detail}"
     return True, "ok"
 
 

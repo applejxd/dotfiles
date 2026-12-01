@@ -43,6 +43,11 @@ Windows の `313_mise` は `mise install` の前に `winget upgrade --id jdx.mis
 
 winget の終了コードのうち、更新が無い（`0x8A15002B`）と winget 以外で導入された
 （`0x8A150014`）は成功として扱い、`mise install` へ進みます。
+その他の非 0 終了コード（`mise run safe-update` 経由で実行中の `mise.exe` 自身が
+ロックされる `0x8A150052` 等）も事前更新のベストエフォート失敗として扱い、
+`Write-Warning` で手動更新手順（mise 外のシェルから `winget upgrade --id jdx.mise --exact`）を
+案内しつつ `mise install` へ続行します（mise が古すぎて新ツールが入らない場合は
+直後の `mise install` で確実に失敗します）。
 
 ### Windows の PATH の扱い
 
