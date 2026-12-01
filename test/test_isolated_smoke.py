@@ -233,3 +233,167 @@ def test_strip_ansi_and_format_error_detail():
     assert "\x1b" not in truncated
     assert len(truncated) == 50
     assert truncated == "X" * 50
+
+
+def test_run_isolated_smoke_precreates_appdata_local_on_windows(tmp_path, monkeypatch):
+    """Windows では chezmoi init/apply より前に dest/AppData/Local を事前作成し、LOCALAPPDATA は書き換えない。"""
+    source_root = tmp_path / "src"
+    source_root.mkdir()
+    work_parent = tmp_path / "work"
+
+    observed: list[tuple[str, bool, str | None]] = []
+    sentinel_localappdata = r"C:\RealUser\AppData\Local"
+    monkeypatch.setenv("LOCALAPPDATA", sentinel_localappdata)
+    monkeypatch.setattr(smoke.shutil, "which", lambda cmd: "chezmoi" if cmd == "chezmoi" else None)
+
+    def fake_run(cmd, *, cwd=None, env=None, timeout=180):
+        cmd_list = list(cmd)
+        dest_dir = Path(cmd_list[cmd_list.index("-D") + 1])
+        cfg_file = Path(cmd_list[cmd_list.index("-c") + 1])
+        subcmd = cmd_list[cmd_list.index("--persistent-state") + 2]
+        observed.append((subcmd, (dest_dir / "AppData" / "Local").is_dir(), (env or {}).get("LOCALAPPDATA")))
+        if subcmd == "init":
+            cfg_file.write_text("[data]\n", encoding="utf-8")
+        elif subcmd == "apply":
+            (dest_dir / "marker.txt").write_text("ok\n", encoding="utf-8")
+        return subprocess.CompletedProcess(cmd_list, 0, "", "")
+
+    def fake_check_destination(dest: Path, *, min_entries: int = 1):
+        # check_destination 実行中（krun.cmd -> py -3）も dest/AppData/Local を維持すること
+        assert (dest / "AppData" / "Local").is_dir()
+        assert min_entries == 0
+        assert (dest / "marker.txt").is_file()
+        return [smoke.StepResult("mock-dest", "passed", "ok")]
+
+    monkeypatch.setattr(smoke, "_run", fake_run)
+    monkeypatch.setattr(smoke, "check_destination", fake_check_destination)
+
+    report = smoke.run_isolated_smoke(source_root, work_parent=work_parent, keep_temp=True, min_entries=1, is_windows=True)
+    try:
+        assert report.ok, report.steps
+        # init / apply 1 回目 / diff / apply 2 回目すべてで dest/AppData/Local が存在し、LOCALAPPDATA は親値を維持する
+        assert [sub for sub, _, _ in observed] == ["init", "apply", "diff", "apply"]
+        assert all(exists for _, exists, _ in observed)
+        assert all(la == sentinel_localappdata for _, _, la in observed)
+        # 空のまま残った AppData / AppData/Local は applied_entries に水増しされず（marker.txt の 1 件のみ）、
+        # check_destination 完了後に掃除された上で entry-count が判定されること
+        assert report.applied_entries == 1
+        assert {s.name: s.status for s in report.steps}["entry-count"] == "passed"
+        assert not (Path(report.dest) / "AppData").exists()
+    finally:
+        shutil.rmtree(Path(report.dest).parent, ignore_errors=True)
+
+    # 掃除後の実エントリは 1 件なので min_entries=2 は水増しされずに失敗すること
+    report_short = smoke.run_isolated_smoke(source_root, work_parent=work_parent, min_entries=2, is_windows=True)
+    assert not report_short.ok
+    assert {s.name: s.status for s in report_short.steps}["entry-count"] == "failed"
+
+
+def test_run_isolated_smoke_preserves_non_empty_appdata_local_on_windows(tmp_path, monkeypatch):
+    """Windows で AppData/Local 配下に実ファイルが展開された場合は掃除せず applied_entries にも含める。"""
+    source_root = tmp_path / "src"
+    source_root.mkdir()
+    work_parent = tmp_path / "work"
+
+    monkeypatch.setattr(smoke.shutil, "which", lambda cmd: "chezmoi" if cmd == "chezmoi" else None)
+
+    def fake_run(cmd, *, cwd=None, env=None, timeout=180):
+        cmd_list = list(cmd)
+        dest_dir = Path(cmd_list[cmd_list.index("-D") + 1])
+        cfg_file = Path(cmd_list[cmd_list.index("-c") + 1])
+        subcmd = cmd_list[cmd_list.index("--persistent-state") + 2]
+        if subcmd == "init":
+            cfg_file.write_text("[data]\n", encoding="utf-8")
+        elif subcmd == "apply":
+            target = dest_dir / "AppData" / "Local" / "app.ini"
+            target.write_text("ok=1\n", encoding="utf-8")
+        return subprocess.CompletedProcess(cmd_list, 0, "", "")
+
+    def fake_check_destination(dest: Path, *, min_entries: int = 1):
+        assert (dest / "AppData" / "Local" / "app.ini").is_file()
+        assert min_entries == 0
+        return [smoke.StepResult("mock-dest", "passed", "ok")]
+
+    monkeypatch.setattr(smoke, "_run", fake_run)
+    monkeypatch.setattr(smoke, "check_destination", fake_check_destination)
+
+    report = smoke.run_isolated_smoke(source_root, work_parent=work_parent, keep_temp=True, min_entries=1, is_windows=True)
+    try:
+        assert report.ok, report.steps
+        # AppData, AppData/Local, AppData/Local/app.ini の 3 エントリがそのまま残る
+        assert report.applied_entries == 3
+        assert (Path(report.dest) / "AppData" / "Local" / "app.ini").is_file()
+    finally:
+        shutil.rmtree(Path(report.dest).parent, ignore_errors=True)
+
+
+def test_run_isolated_smoke_handles_roaming_only_with_empty_appdata_local_on_windows(tmp_path, monkeypatch):
+    """AppData/Roaming だけ展開され AppData/Local が空のときは Local 1 件のみ控除・掃除し AppData は残す。"""
+    source_root = tmp_path / "src"
+    source_root.mkdir()
+    work_parent = tmp_path / "work"
+
+    monkeypatch.setattr(smoke.shutil, "which", lambda cmd: "chezmoi" if cmd == "chezmoi" else None)
+
+    def fake_run(cmd, *, cwd=None, env=None, timeout=180):
+        cmd_list = list(cmd)
+        dest_dir = Path(cmd_list[cmd_list.index("-D") + 1])
+        cfg_file = Path(cmd_list[cmd_list.index("-c") + 1])
+        subcmd = cmd_list[cmd_list.index("--persistent-state") + 2]
+        if subcmd == "init":
+            cfg_file.write_text("[data]\n", encoding="utf-8")
+        elif subcmd == "apply":
+            roaming_file = dest_dir / "AppData" / "Roaming" / "cfg.ini"
+            roaming_file.parent.mkdir(parents=True, exist_ok=True)
+            roaming_file.write_text("k=v\n", encoding="utf-8")
+        return subprocess.CompletedProcess(cmd_list, 0, "", "")
+
+    def fake_check_destination(dest: Path, *, min_entries: int = 1):
+        assert (dest / "AppData" / "Local").is_dir()
+        assert (dest / "AppData" / "Roaming" / "cfg.ini").is_file()
+        assert min_entries == 0
+        return [smoke.StepResult("mock-dest", "passed", "ok")]
+
+    monkeypatch.setattr(smoke, "_run", fake_run)
+    monkeypatch.setattr(smoke, "check_destination", fake_check_destination)
+
+    report = smoke.run_isolated_smoke(source_root, work_parent=work_parent, keep_temp=True, min_entries=3, is_windows=True)
+    try:
+        assert report.ok, report.steps
+        # AppData, AppData/Roaming, AppData/Roaming/cfg.ini の 3 件（空の AppData/Local 1 件のみ控除）
+        assert report.applied_entries == 3
+        assert {s.name: s.status for s in report.steps}["entry-count"] == "passed"
+        assert not (Path(report.dest) / "AppData" / "Local").exists()
+        assert (Path(report.dest) / "AppData" / "Roaming" / "cfg.ini").is_file()
+    finally:
+        shutil.rmtree(Path(report.dest).parent, ignore_errors=True)
+
+
+def test_run_isolated_smoke_skips_appdata_local_on_non_windows(tmp_path, monkeypatch):
+    """非 Windows では dest/AppData/Local を事前作成しない。"""
+    source_root = tmp_path / "src"
+    source_root.mkdir()
+    work_parent = tmp_path / "work"
+
+    observed: list[tuple[str, bool]] = []
+    monkeypatch.setattr(smoke.shutil, "which", lambda cmd: "chezmoi" if cmd == "chezmoi" else None)
+
+    def fake_run(cmd, *, cwd=None, env=None, timeout=180):
+        cmd_list = list(cmd)
+        dest_dir = Path(cmd_list[cmd_list.index("-D") + 1])
+        cfg_file = Path(cmd_list[cmd_list.index("-c") + 1])
+        subcmd = cmd_list[cmd_list.index("--persistent-state") + 2]
+        observed.append((subcmd, (dest_dir / "AppData" / "Local").exists()))
+        if subcmd == "init":
+            cfg_file.write_text("[data]\n", encoding="utf-8")
+        elif subcmd == "apply":
+            (dest_dir / "marker.txt").write_text("ok\n", encoding="utf-8")
+        return subprocess.CompletedProcess(cmd_list, 0, "", "")
+
+    monkeypatch.setattr(smoke, "_run", fake_run)
+    monkeypatch.setattr(smoke, "check_destination", lambda _dest, *, min_entries=1: [smoke.StepResult("mock", "passed")])
+
+    report = smoke.run_isolated_smoke(source_root, work_parent=work_parent, min_entries=1, is_windows=False)
+    assert report.ok, report.steps
+    assert [sub for sub, _ in observed] == ["init", "apply", "diff", "apply"]
+    assert all(not exists for _, exists in observed)
