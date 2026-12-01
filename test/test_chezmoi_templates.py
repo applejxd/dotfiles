@@ -790,3 +790,44 @@ def test_mise_omits_gitea_cli_on_work_machines(os_name, username, data):
     """会社機 (is-work=true) では Gitea CLI を宣言せず、描画結果も有効な TOML のまま保つ。"""
     parsed = render_mise_config(os_name=os_name, username=username, data=data)
     assert GITEA_CLI_TOOL not in parsed["tools"]
+
+
+# ─── T3 Code サーバー設定 (~/.t3/userdata/settings.json) ─────────────────
+
+
+@pytest.mark.parametrize("os_name", ["linux", "darwin", "windows"])
+@pytest.mark.parametrize(
+    ("username", "data"),
+    [
+        ("applejxd", None),
+        ("worker", None),
+        ("applejxd", {"work": True}),
+        ("worker", {"work": False}),
+    ],
+)
+def test_t3code_settings_are_ignored_when_userdata_dir_is_missing(tmp_path, os_name, username, data):
+    """$HOME/.t3/userdata が不在なら、全 OS・個人/会社を問わず .t3 と .t3/** を両方除外する。"""
+    rendered = render(home=str(tmp_path), os_name=os_name, username=username, data=data)
+    assert ".t3" in rendered
+    assert ".t3/**" in rendered
+
+
+@pytest.mark.parametrize("os_name", ["linux", "darwin", "windows"])
+@pytest.mark.parametrize(
+    ("username", "data"),
+    [
+        ("applejxd", None),
+        (r"DOMAIN\applejxd", None),
+        ("worker", None),
+        (r"CORP\worker", None),
+        ("applejxd", {"work": True}),
+        ("worker", {"work": False}),
+    ],
+)
+def test_t3code_settings_are_deployed_when_userdata_dir_exists(tmp_path, os_name, username, data):
+    """$HOME/.t3/userdata が実在すれば、全 OS・個人/会社を問わず .t3/userdata/settings.json を配布対象に含める。"""
+    (tmp_path / ".t3" / "userdata").mkdir(parents=True)
+    rendered = render(home=str(tmp_path), os_name=os_name, username=username, data=data)
+    assert ".t3" not in rendered
+    assert ".t3/**" not in rendered
+    assert ".t3/userdata/settings.json" not in rendered

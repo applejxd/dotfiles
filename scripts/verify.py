@@ -254,6 +254,12 @@ RULES: tuple[Rule, ...] = (
         ("test_t3_usage_status",),
     ),
     Rule(
+        "T3 Code サーバー設定",
+        ("home/dot_t3/**",),
+        ("test_t3code_settings", "test_modify_legacy_cp932", "test_chezmoi_templates"),
+        ("templates",),
+    ),
+    Rule(
         "Pi の Copilot 画像ガード",
         (
             "home/dot_pi/agent/local-packages/pi-copilot-image-guard/**",
