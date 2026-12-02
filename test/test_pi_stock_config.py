@@ -206,8 +206,8 @@ def test_stock_settings_removes_harness_keys_and_sets_packages(tmp_path):
     ):
         assert out[key] == CUSTOM_SETTINGS[key], key
     assert out["packages"] == stock_packages(tmp_path)
-    assert out["defaultProvider"] == "amazon-bedrock"
-    assert out["defaultModel"] == "us.anthropic.claude-sonnet-5-5"
+    assert out["defaultProvider"] == "github-copilot"
+    assert out["defaultModel"] == "gemini-4-neon"
     assert out["defaultThinkingLevel"] == "medium"
 
 
@@ -252,20 +252,31 @@ def test_stock_settings_from_empty_input(tmp_path):
         "defaultTools": ["+grep", "+find", "+ls"],
         "skills": ["!computer-use", "!orca-cli", "!orchestration"],
         "packages": stock_packages(tmp_path),
-        "defaultProvider": "amazon-bedrock",
-        "defaultModel": "us.anthropic.claude-sonnet-5-5",
+        "defaultProvider": "github-copilot",
+        "defaultModel": "gemini-4-neon",
         "defaultThinkingLevel": "medium",
-        "enabledModels": ["amazon-bedrock/us.anthropic.claude-sonnet-5-5", "amazon-bedrock/*"],
+        "enabledModels": ["github-copilot/gemini-4-neon", "github-copilot/*"],
+        "dotfilesWorkCopilotModels": {
+            "parentMigrated": True,
+            "managedModels": {
+                "scout": "github-copilot/claude-sonnet-5.5:medium",
+                "researcher": "github-copilot/gemini-4-neon:medium",
+                "worker": "github-copilot/gpt-6.2-sol:high",
+                "reviewer": "github-copilot/claude-sonnet-5.5:high",
+                "evidence-auditor": "github-copilot/claude-sonnet-5.5:high",
+                "oracle": "github-copilot/claude-opus-5.5:medium",
+            },
+        },
         "shellPath": f"{tmp_path}/.local/bin/pib-shell",  # Linux だけ (下の試験)
     }
 
 
 def test_stock_settings_scopes_models_to_the_profile(tmp_path):
-    """家では Copilot、会社の既定では Bedrock を起動候補にする。"""
+    """家・会社とも既定では Copilot を起動候補にする（会社は親モデルを先頭に置く）。"""
     home = json.loads(run_script(stock_settings_script(tmp_path, username="applejxd"), ""))
     work = json.loads(run_script(stock_settings_script(tmp_path, username="tester"), ""))
     assert home["enabledModels"] == ["github-copilot/*"]
-    assert work["enabledModels"] == ["amazon-bedrock/us.anthropic.claude-sonnet-5-5", "amazon-bedrock/*"]
+    assert work["enabledModels"] == ["github-copilot/gemini-4-neon", "github-copilot/*"]
 
 
 def test_stock_settings_keeps_the_users_enabled_models_and_is_idempotent(tmp_path):
@@ -519,11 +530,15 @@ def test_stock_agents_md_adds_the_tailnet_policy_only_on_personal_machines(tmp_p
 def test_stock_agents_md_guides_roles_when_parent_uses_copilot(tmp_path, os_name, username):
     text = render_file("dot_pi/agent/AGENTS.md.tmpl", tmp_path, os_name=os_name, username=username)
     guidance = text.split("**Copilot での要件整理・計画・実装**:", 1)[1].split("委譲の作法:", 1)[0]
-    assert "親が `github-copilot` を使う場合だけ" in guidance
-    assert 'options.context: "fresh"' in guidance
-    assert "既存の委譲ルール" in guidance
-    assert "利用者がモデルを明示したときはその指定を優先" in guidance
-    assert "`oracle`" in guidance and "`worker`" in guidance and "`reviewer`" in guidance
+    copilot_para = guidance.split("\n\n", 1)[0]
+    assert "親が `github-copilot` を使う場合だけ" in copilot_para
+    assert 'options.context: "fresh"' in copilot_para
+    assert "既存の委譲ルール" in copilot_para
+    assert "利用者がモデルを明示したときはその指定を優先" in copilot_para
+    assert "`oracle`" in copilot_para and "`worker`" in copilot_para and "`reviewer`" in copilot_para
+    # 超高額モデルの制約は Copilot 限定段落の外に全機・全プロバイダ共通の行として置く
+    assert "超高額モデル（`fable`・`astra` 等）は利用者が明示したときだけ使う" not in copilot_para
+    assert "- 超高額モデル（`fable`・`astra` 等）は利用者が明示したときだけ使う。" in text
 
 
 @pytest.mark.parametrize("os_name", ["linux", "windows"])
@@ -580,7 +595,6 @@ def test_stock_agents_md_adds_debug_stalemate_guidance_only_on_personal_machines
         "新しい証拠",
         'agentScope: "user", capabilities: true',
         "読み取り専用の Pi の子",
-        "Astra でない Copilot モデル",
         "確認できなければ起動しない",
         "確認を通った場合だけ",
         "`oracle` を 1 回だけ",
@@ -592,9 +606,9 @@ def test_stock_agents_md_adds_debug_stalemate_guidance_only_on_personal_machines
         "親がその実験を行い",
         "元の再現手順や回帰テストで確認する",
         "報告して止める",
-        "Astra は利用者が明示したときだけ",
     ):
         assert marker in section
+    assert "Astra" not in section
 
 
 def test_tailscale_serve_skill_carries_the_procedure_and_is_deployed_only_to_personal_machines(tmp_path):

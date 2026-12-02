@@ -350,7 +350,7 @@ pi の配色テーマ `iceberg`（暗色）を配る。目的は配色の読み�
   - `defaults.instructions`: 続きの作業のための brief を作る指示（日本語 10 項目）。リポジトリの値に**強制**する（変えたら apply で更新される）。
   - `defaults.onError`: `"default"`（無いときだけ補う。要約に失敗したら本体の既定で圧縮する）。
   - `auto`・`model`・`effort`・`style` は配らない（利用者が `/compaction-settings` で足したキーは保つ。`models` など他のキーも保つ）。壊れた JSON は触らない。何度流しても同じ結果。
-- **`compaction.modelOverrides`（`~/.pi/agent/settings.json`）**: `modify_pi_stock_settings.py.tmpl` が、窓が約 100 万以上のモデル（`github-copilot/` の `claude-sonnet-5.5`・`claude-opus-5.5`・`claude-sonnet-5`・`gpt-6-sol`・`gpt-6.2-sol`・`gpt-5.3-codex`・`gemini-3.8-flash`・`gemini-4-carbon`、家の機に限り `gemini-4-neon`）に `reserveTokens = 300000` を、**無いときだけ**補う（利用者が別の値を書いていれば保つ。`compaction` の他のキーも保つ）。`reserveTokens` = 窓 − 発動点なので、窓が 100 万なら発動点は 70 万トークン（窓の 7 割）、1.1M の `gpt-6.2-sol` なら約 80 万になる。`gpt-6-sol` もカタログに実在するので残す。
+- **`compaction.modelOverrides`（`~/.pi/agent/settings.json`）**: `modify_pi_stock_settings.py.tmpl` が、窓が約 100 万〜110 万のモデル（`github-copilot/` の `claude-sonnet-5.5`・`claude-opus-5.5`・`claude-sonnet-5`・`claude-haiku-5.5`・`gpt-6-sol`・`gpt-6.1-sol`・`gpt-6.1-terra`・`gpt-6.2-sol`・`gemini-4-argon`・`gemini-4-carbon`・`gemini-4-hydrogen`・`gemini-4-neon`・`gpt-5.3-codex`・`gemini-3.8-flash`、`amazon-bedrock/` の `us.anthropic.claude-sonnet-5-5`・`us.openai.gpt-6.2-sol`）に、家・会社の区別なく `reserveTokens = 300000` を**無いときだけ**補う（利用者が別の値を書いていれば保つ。`compaction` の他のキーも保つ。200K 窓の `claude-haiku-4.5` 等は対象外）。`reserveTokens` = 窓 − 発動点なので、窓が 100 万なら発動点は 70 万トークン（窓の 7 割）、1.1M の `gpt-6.2-sol` なら約 80 万になる。`gpt-6-sol` もカタログに実在するので残す。
 - 試験は `test/test_pi_compaction_config.py`。
 
 ### プロンプトテンプレート（/fleet・/stepback）
@@ -390,13 +390,13 @@ pi の配色テーマ `iceberg`（暗色）を配る。目的は配色の読み�
 
 ### 会社の Pi のモデルプロファイルを切り替える
 
-会社の機では、Bedrock と Copilot のどちらを起動時に使うかを、chezmoi の設定で選ぶ。自宅ではこの設定を参照しない。
+会社の機では、Copilot（既定）と Bedrock（サブ）のどちらを起動時に使うかを、chezmoi の設定で選ぶ。自宅ではこの設定を参照しない。
 
-1. `chezmoi edit-config` で既存の `[data]` に `work_pi_profile = "copilot"` を追加する。Bedrock に戻すには `"bedrock"` にするか、キーを削除する。未指定なら Bedrock。不正な値では反映が止まる。
+1. 未指定なら Copilot を使う。サブの Bedrock へ切り替えるには `chezmoi edit-config` で既存の `[data]` に `work_pi_profile = "bedrock"` を追加する。Copilot に戻すには `"copilot"` にするか、キーを削除する。不正な値では反映が止まる。
 2. 利用者の端末で `chezmoi apply ~/.pi/agent/settings.json ~/.pi/agent/AGENTS.md` を実行する。
 3. Pi では新しいセッション、T3 Code では新しいスレッドを開く。作業前に親のプロバイダ・モデル・思考レベルを確かめる。旧セッションを再開すると当時のモデルが復元される。
 
-既定の親は、Bedrock が Sonnet 5.5 `medium`、Copilot が Gemini 4 Neon `medium`。同じプロバイダで選んだ親モデルや思考レベルは、旧既定の移行時を除いて保つ。`enabledModels` には選んだプロバイダの候補だけを残し、親モデルを先頭に置く。
+既定の親は、Copilot が Gemini 4 Neon `medium`、Bedrock が Sonnet 5.5 `medium`。同じプロバイダで選んだ親モデルや思考レベルは、旧既定の移行時を除いて保つ。`enabledModels` には選んだプロバイダの候補だけを残し、親モデルを先頭に置く。
 
 - 別の会社プロファイルへ切り替えると、親モデル・思考レベル・候補を `settings.json` の `dotfilesWorkPiModels` に退避する。元に戻すと復元する。他のプロバイダや曖昧な候補も退避するが、会社の起動候補には入れない。
 - 選択していない側の子モデルの既定は除き、個別に設定した割り当ては保つ。認証・履歴・検索 MCP は変えない。
@@ -414,38 +414,38 @@ pi の配色テーマ `iceberg`（暗色）を配る。目的は配色の読み�
     - 先に詰まりやすいのは、全件検査の CPU（`feature-orchestration` の落とし穴に記録。**推測**）と、親の確認の手間。
   - 利用者が足した他のキーは保つ。壊れた JSON は触らない。何度流しても同じ。
 - **settings の `subagents.agentOverrides`**（`modify_pi_stock_settings.py.tmpl`）: 組み込みの `scout`（`read`・`grep`・`find`・`ls`・`contact_supervisor`）と `oracle`（`read`・`grep`・`find`・`ls`）の `tools` を読み取り専用に絞る（組み込みの既定は `bash`・`write` を持つ）。`reviewer`（読み取り専用）・`worker` は変えない。検索の子 `researcher`（`read`・`write`）・`evidence-auditor`（`read`）には、機の検索・取得の MCP を `mcp:websearch`（家）・`mcp:agentcore-websearch` と `mcp:webfetch`（会社 PC）で足し、組み込みの prompt の食い違いを直す `systemPrompt` を置く（[理由と会社 PC の設定](mcp-servers.md#子のエージェントへの検索-mcp-の渡し方)）。利用者が同じ役の `tools` を書いていれば保つ（無いときだけ補う）。`systemPrompt` だけは repo が管理し、毎回揃える。他の `subagents` のキー・他の役の上書きも保つ。
-- **役割ごとのモデル**: 起動時の親と子の既定は、自宅 Copilot・会社 Bedrock・会社 Copilot の 3 プロファイルで異なる。会社では [`work_pi_profile`](#会社の-pi-のモデルプロファイルを切り替える) で選ぶ。表の `:` の後ろは思考の深さを示す。
+- **役割ごとのモデル**: 起動時の親と子の既定は、自宅 Copilot・会社 Copilot（既定・従量課金）・会社 Bedrock（サブ）の 3 プロファイルで異なる。会社では [`work_pi_profile`](#会社の-pi-のモデルプロファイルを切り替える) で選ぶ。表の `:` の後ろは思考の深さを示す。
 
-  | 役割 | 自宅 Copilot (`github-copilot`) | 会社 Bedrock (`amazon-bedrock`) | 会社 Copilot (`github-copilot`) |
+  | 役割 | 自宅 Copilot (`github-copilot`) | 会社 Copilot（既定・従量課金） | 会社 Bedrock（サブ） |
   | --- | --- | --- | --- |
-  | 親（起動時） | `gemini-4-neon:medium` | `us.anthropic.claude-sonnet-5-5:medium` | `gemini-4-neon:medium` |
-  | `scout` | `claude-sonnet-5.5:high` | `us.anthropic.claude-sonnet-5-5:low` | `claude-sonnet-5.5:medium` |
-  | `researcher` | `gemini-4-neon:xhigh` | `us.anthropic.claude-sonnet-5-5:medium` | `gemini-4-neon:medium` |
-  | `worker` | `gpt-6.2-sol:xhigh` | `us.anthropic.claude-sonnet-5-5:medium` | `gpt-6.2-sol:xhigh` |
-  | `reviewer` | `claude-sonnet-5.5:high` | `us.openai.gpt-6.2-sol:high` | `claude-sonnet-5.5:high` |
-  | `evidence-auditor` | `claude-sonnet-5.5:high` | `us.openai.gpt-6.2-sol:high` | `claude-sonnet-5.5:high` |
-  | `oracle` | `gemini-4-carbon:high` | `us.openai.gpt-6.2-sol:high` | `claude-opus-5.5:medium` |
+  | 親（起動時） | `gemini-4-neon:medium` | `gemini-4-neon:medium` | `us.anthropic.claude-sonnet-5-5:medium` |
+  | `scout` | `claude-sonnet-5.5:medium` | `claude-sonnet-5.5:medium` | `us.anthropic.claude-sonnet-5-5:low` |
+  | `researcher` | `gemini-4-neon:xhigh` | `gemini-4-neon:medium` | `us.anthropic.claude-sonnet-5-5:medium` |
+  | `worker` | `gpt-6.2-sol:xhigh` | `gpt-6.2-sol:high` | `us.anthropic.claude-sonnet-5-5:medium` |
+  | `reviewer` | `claude-sonnet-5.5:high` | `claude-sonnet-5.5:high` | `us.openai.gpt-6.2-sol:high` |
+  | `evidence-auditor` | `claude-sonnet-5.5:high` | `claude-sonnet-5.5:high` | `us.openai.gpt-6.2-sol:high` |
+  | `oracle` | `gemini-4-carbon:high` | `claude-opus-5.5:medium` | `us.openai.gpt-6.2-sol:high` |
   | `delegate` | 設定なし（親のモデルを継ぐ） | 設定なし（親のモデルを継ぐ） | 設定なし（親のモデルを継ぐ） |
 
-  子の設定先は `subagents.agentOverridesByProvider.<プロバイダ>.<役>.model`。`advisor` は `oracle` の別名で、設定には `oracle` を使う。生成元は [`modify_pi_stock_settings.py.tmpl`](../../home/.chezmoitemplates/modify_pi_stock_settings.py.tmpl) の `PROVIDER_AGENT_MODELS`、`HOME_COPILOT_MODELS`、`WORK_BEDROCK_MODELS`、`WORK_COPILOT_MODELS`。
+  子の設定先は `subagents.agentOverridesByProvider.<プロバイダ>.<役>.model`。`advisor` は `oracle` の別名で、設定には `oracle` を使う。生成元は [`modify_pi_stock_settings.py.tmpl`](../../home/.chezmoitemplates/modify_pi_stock_settings.py.tmpl) の `PROVIDER_AGENT_MODELS`、`HOME_COPILOT_MODELS`、`WORK_COPILOT_MODELS`。
 
   - **プロバイダの選択**: pi-subagents は起動時の `defaultProvider` ではなく、親が使っているモデルのプロバイダで子の設定を選ぶ。`/model` で親のプロバイダを変えても追従する。割り当てがなければ子は親のモデルを継ぐ。
-  - **Bedrock の扱い**: 会社では選択したプロバイダだけに子の既定を生成する。自宅では Copilot が起動時の既定だが、手動選択に備えて Bedrock の子の設定も残す。自宅で Bedrock を使う場合、`reviewer`・`evidence-auditor`・`oracle` は Sol 6.1 `high`、他の役は会社 Bedrock と同じ。
+  - **Bedrock の扱い**: 会社では選択したプロバイダだけに子の既定を生成する。自宅では Copilot が起動時の既定だが、手動選択に備えて Bedrock の子の設定も残す（基底定義は会社 Bedrock と同じで、`reviewer`・`evidence-auditor`・`oracle` も `us.openai.gpt-6.2-sol:high` に統一している）。
   - **自宅の親の既定**: 親の設定がすべて無ければ Neon `medium` を置く。既存の Sol `high` または Sonnet `xhigh` は、候補とモデル別の思考レベルに個別指定がない場合だけ一度移す。旧既定と同じ明示指定は初回だけ区別できないが、その後で選び直した値は戻さない。
   - **会社 Copilot の旧既定**: Copilot を有効にした最初の反映で、親が旧既定の Sonnet 5.5 `medium` と一致すると Neon `medium` に移す。休眠プロファイルから復元した値も対象で、旧既定と同じ値を手動で選んだ設定はこの一度だけ区別できない。その後は Sonnet に戻しても再移行しない。
-  - **子の既存値の移行**: 旧既定と一致するモデルだけを表の配分へ移し、それ以外の指定を保つ。自宅の `delegate` の旧既定は解除する。会社で Bedrock に切り替えると、Copilot の旧既定と移行・生成したモデルを除き、個別のモデル指定は残す。
+  - **子の既存値の移行**: 旧既定と一致するモデルだけを表の配分へ移し、それ以外の指定を保つ。自宅の `scout` は旧既定の Sonnet 5.5 `high` を `medium` へ自動移行し（`high` への再固定は `apply` のたびに戻る）、`delegate` の旧既定は解除する。会社 Copilot の `worker` は管理中の旧既定 `gpt-6.2-sol:xhigh` を `high` へ自動移行し、管理外の手動指定は保つ（ただし管理中と同じ値の手動指定は区別できない）。Bedrock の `reviewer`・`evidence-auditor`・`oracle` に残っていた旧既定 `us.openai.gpt-6.1-sol:high` も `us.openai.gpt-6.2-sol:high` へ移す。会社で Bedrock に切り替えると、Copilot の旧既定と移行・生成したモデルを除き、個別のモデル指定は残す。
 
-  **Copilot の分担**: 親の Neon が利用者との要件整理を担い、複雑な設計は読み取り専用の `oracle` に相談する。会社の計画役は Opus、自宅は Carbon。Sol が実装し、Sonnet が別系統でレビュー・証拠監査する。
+  **Copilot の分担**: 親の Neon が利用者との要件整理を担い、複雑な設計は読み取り専用の `oracle` に相談する。会社の計画役は Opus、自宅は Carbon。Sol が実装し、Sonnet が別系統でレビュー・証拠監査する。自宅 Copilot の `scout` は調査速度を改善するため `medium` とし、会社 Copilot（従量課金）の `worker` は思考トークン出力を抑えるため `high` とする。
 
-  常設指示は、親が Copilot を使い、複雑な計画を `oracle` に相談するときに `options.context: "fresh"` を求める。起動後にモデルを切り替えた場合も、実際の親のプロバイダで判断する。親の履歴を丸ごと渡さず、要件・制約・関係ファイルに絞る。
+  常設指示は、親が Copilot を使い、複雑な計画を `oracle` に相談するときに `options.context: "fresh"` を求める。起動後にモデルを切り替えた場合も、実際の親のプロバイダで判断する。親の履歴を丸ごと渡さず、要件・制約・関係ファイルに絞る。また全機共通の安全弁として、超高額モデル（`fable`・`astra` 等）は利用者が明示したときだけ使う。
 
   既存の委譲条件と利用者の明示指定を優先し、`/plan` のモデルは自動で切り替えない。
 
   **選定の根拠**: [Neon の発表](https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-4-neon/)は途中での指示修正への追従を報告している。[Anthropic の Advisor 資料](https://platform.claude.com/docs/en/agents-and-tools/tool-use/advisor-tool)は難しい判断と実行の分離を勧める。[FrontierCode 2.0](https://cognition.com/frontiercode)では Sol の実装費用が低い。実行環境が異なるため、Pi と Copilot での作業費用や品質は未測定。
 
-  [Copilot の公式料金表](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing)では Sol は入力 272K トークン超で長文単価がかかる。実装の依頼は、確定した計画・差分・合格条件に絞る。モデル別の圧縮設定は変えない。
+  [Copilot の公式料金表](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing)では Sol は入力 272K トークン超で長文単価がかかる。実装の依頼は、確定した計画・差分・合格条件に絞る。モデル別の圧縮設定は窓が 1M〜1.1M のモデルへ `reserveTokens = 300000` を補う。
 
-  **検証の範囲**: `test/test_pi_subagents_config.py` で 3 プロファイルの設定生成を検査する。会社 Bedrock の Sol 6.2 は Pi 1.6.0 のカタログと [AWS のモデルカード](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-sol.html) で確認した。会社の Pi でのツール・MCP 呼び出しと、自宅の割り当てによる品質改善は未検証。
+  **検証の範囲**: `test/test_pi_subagents_config.py` で 3 プロファイルの設定生成を検査する。Bedrock の Sol 6.2（窓 1.05M）と Sonnet 5.5（窓 1M）は Pi 1.6.1 のカタログおよび [AWS のモデルカード](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-sol.html) で確認した。会社の Pi でのツール・MCP 呼び出しと、自宅の割り当てによる品質改善は未検証。
 
   **見直し条件**: 計画を説明し直す回数、実装の手戻り、レビューでの見逃しを確認する。会社では再試行を含む合格 1 件あたりの費用も比較する。
 - **agent 定義の写し**（`home/dot_pi/agent/agents/{worker,reviewer,scout,oracle,researcher,evidence-auditor}.md`。配備先は `~/.pi/agent/agents/`。）: 組み込みの agent を**そのまま写し**、frontmatter に `permission: { external_directory: deny }` だけを足した。
@@ -460,6 +460,6 @@ pi の配色テーマ `iceberg`（暗色）を配る。目的は配色の読み�
   - 書き手は worktree ごとに 1 人。並列にするのは、共有のインターフェースと検査の期待値が固まり、互いの結果を待たずに進められる作業だけとする。
   - 子は `async: true` で起動し、明示されない限り再委譲しない。親が検査を再実行する。挙動・設計・互換性・権限・安全に影響する変更は、差分の大きさを問わず、新しいコンテキストの読み取り専用 `reviewer` が監査する。実装者の自己評価は渡さない。
   - 起動条件は指示であり、hook による強制ではない。`authorityPolicy` は危険操作の確認用である。採用理由と観測方法は [ADR-0043](../adr/0043-delegate-bounded-implementation-to-a-single-worker.md) を参照する。
-- **複雑な不具合の膠着時の診断**（`agent-instructions-home.md`。家の機だけ）: 膠着の判断は親モデルが行う。Watchdog による検知や閾値の強制ではない。`options.agentScope: "user"` で同名のプロジェクト定義を選ばない。読み取り専用の役で、Astra でない Copilot モデルと確認できる場合に、新規コンテキストで 1 回だけ呼ぶ。親の会話を自動では引き継がせず、次の切り分け方を求める。Astra への自動切り替えはしない。
+- **複雑な不具合の膠着時の診断**（`agent-instructions-home.md`。家の機だけ）: 膠着の判断は親モデルが行う。Watchdog による検知や閾値の強制ではない。`options.agentScope: "user"` で同名のプロジェクト定義を選ばない。読み取り専用の Pi の子と確認できる場合に、新規コンテキストで 1 回だけ呼ぶ。親の会話を自動では引き継がせず、次の切り分け方を求める。超高額モデル（`fable`・`astra` 等）の自動切り替え防止は全機共通の `agent-instructions-stock.md` に置く。
 - **permission**（`pi-permission-policy.json`）: `subagent_supervisor` は allow、`subagent_launch`（workflow の子の起動ごとの確認）は **allow**（[上](#permission-system-の設定)。方針の実体と同じ）。`gate`・`acceptance.verify` のシェルは bash の規則の外なので使わない。
 - 試験は `test/test_pi_subagents_config.py`（描画して確かめる。実機の apply は行わない）。

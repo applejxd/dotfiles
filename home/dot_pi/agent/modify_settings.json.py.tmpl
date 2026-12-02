@@ -1,6 +1,6 @@
 {{- $isWork := eq (includeTemplate "is-work" .) "true" -}}
 {{- $prompt := dict "work" $isWork -}}
-{{- $workProfile := "bedrock" -}}
+{{- $workProfile := "copilot" -}}
 {{- if and $isWork (hasKey . "work_pi_profile") -}}
 {{-   $workProfile = .work_pi_profile -}}
 {{-   if not (has ($workProfile | toJson) (list `"bedrock"` `"copilot"`)) -}}
