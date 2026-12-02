@@ -111,6 +111,46 @@ def _run(
         return subprocess.CompletedProcess(list(cmd), 127, "", f"os error: {exc}")
 
 
+def _is_mise_shim_path(binary_path: str) -> bool:
+    """取得した実行ファイルパスが mise shim かどうかを判定する。"""
+    p = Path(binary_path)
+    parts_lower = [part.lower() for part in p.parts]
+    if "mise" in parts_lower and "shims" in parts_lower:
+        return True
+    try:
+        if p.is_symlink():
+            target_name = p.resolve().name.lower()
+            if target_name in {"mise", "mise.exe"}:
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def _resolve_chezmoi_binary() -> str | None:
+    """隔離スモークで使う chezmoi 実行ファイルを解決する。
+
+    `shutil.which("chezmoi")` が mise shim を指している場合、`HOME=dest` に差し替えた
+    隔離環境では実ホームの trusted-configs が見えず `mise ERROR ... not trusted` で失敗する。
+    そのため shim 検知時は元の環境のまま `mise which chezmoi` で実体バイナリへ解決する。
+    """
+    chezmoi = shutil.which("chezmoi")
+    if not chezmoi:
+        return None
+    if not _is_mise_shim_path(chezmoi):
+        return chezmoi
+    mise_bin = shutil.which("mise")
+    if not mise_bin:
+        return chezmoi
+    proc = _run([mise_bin, "which", "chezmoi"], timeout=15)
+    if proc.returncode == 0:
+        for line in proc.stdout.splitlines():
+            candidate = line.strip()
+            if candidate and Path(candidate).is_file():
+                return candidate
+    return chezmoi
+
+
 def _resolve_vim_binary(*, is_windows: bool | None = None) -> str | None:
     """起動スモークで使う vim 実行ファイルを解決する。
 
@@ -394,7 +434,7 @@ def run_isolated_smoke(
     Unix 用 Python shim 作成の分岐を制御する（省略時は `os.name == "nt"`）。
     """
     source_root = source_root.resolve()
-    chezmoi = shutil.which("chezmoi")
+    chezmoi = _resolve_chezmoi_binary()
     if not chezmoi:
         raise SmokeError("chezmoi が PATH に見つかりません")
 

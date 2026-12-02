@@ -102,6 +102,20 @@ def test_discover_from_t3_cli_and_classify_urls(tmp_path, monkeypatch):
                 "access": "full-access",
                 "fenced": False,
             },
+            {
+                "environmentId": "env-tunnel",
+                "label": "remote-linux-box",
+                "urls": ["http://127.0.0.1:3777"],
+                "access": "full-access",
+                "fenced": False,
+            },
+            {
+                "environmentId": "env-mixed",
+                "label": "dual-url-linux",
+                "urls": ["http://127.0.0.1:3778", "https://dual-linux.example.test:8443"],
+                "access": "full-access",
+                "fenced": False,
+            },
         ]
     }
 
@@ -121,7 +135,14 @@ def test_discover_from_t3_cli_and_classify_urls(tmp_path, monkeypatch):
     )
 
     by_name = {h.name: h for h in hosts}
-    assert set(by_name) == {"local", "Ubuntu WSL", "linux-box", "relay-node"}
+    assert set(by_name) == {
+        "local",
+        "Ubuntu WSL",
+        "linux-box",
+        "relay-node",
+        "remote-linux-box",
+        "dual-url-linux",
+    }
     assert by_name["local"].kind == "local"
     assert by_name["local"].exclude_scripts is False
 
@@ -136,6 +157,16 @@ def test_discover_from_t3_cli_and_classify_urls(tmp_path, monkeypatch):
 
     assert by_name["relay-node"].kind == "unresolved"
     assert "hosts.toml" in (by_name["relay-node"].skip_reason or "")
+
+    # ループバック URL のみでもラベルに WSL が無い別マシン（SSH トンネル等）は wsl に誤分類せず unresolved にする
+    assert by_name["remote-linux-box"].kind == "unresolved"
+    assert by_name["remote-linux-box"].distro is None
+    assert "WSL" in (by_name["remote-linux-box"].skip_reason or "")
+    assert "hosts.toml" in (by_name["remote-linux-box"].skip_reason or "")
+
+    # ループバックと通常ホスト名が併記されていれば非ループバック側から ssh 解決する
+    assert by_name["dual-url-linux"].kind == "ssh"
+    assert by_name["dual-url-linux"].target == "dual-linux.example.test"
 
 
 def test_discover_sqlite_readonly_fallback_never_touches_secrets(tmp_path, monkeypatch):
@@ -370,10 +401,16 @@ def test_build_commands_shapes_and_batch_mode():
         repo_path="~/.local/share/chezmoi",
     )
     wsl_cmd = fleet_update.build_update_command(wsl, branch="main", dry_run=False, exclude_scripts=True)
-    assert wsl_cmd[:6] == ["wsl.exe", "-d", "Ubuntu-24.04", "--", "bash", "-lc"]
-    assert '"$HOME"/.local/share/chezmoi' in wsl_cmd[6]
-    assert "--exclude-scripts" in wsl_cmd[6]
-    assert "--branch main" in wsl_cmd[6]
+    assert wsl_cmd[:8] == ["wsl.exe", "-d", "Ubuntu-24.04", "--cd", "~", "-e", "bash", "-lc"]
+    assert 'export PATH="$HOME/.local/bin:$PATH:$HOME/.local/share/mise/shims";' in wsl_cmd[8]
+    assert '"$HOME"/.local/share/chezmoi' in wsl_cmd[8]
+    assert "--exclude-scripts" in wsl_cmd[8]
+    assert "--branch main" in wsl_cmd[8]
+
+    recycle_wsl = fleet_update.build_recycle_command(wsl)
+    assert recycle_wsl[:8] == ["wsl.exe", "-d", "Ubuntu-24.04", "--cd", "~", "-e", "bash", "-lc"]
+    assert 'export PATH="$HOME/.local/bin:$PATH:$HOME/.local/share/mise/shims";' in recycle_wsl[8]
+    assert "t3 environment recycle-idle --json" in recycle_wsl[8]
 
     ssh = fleet_update.HostTarget(
         name="remote-box",
@@ -396,6 +433,7 @@ def test_build_commands_shapes_and_batch_mode():
         "--",
     ]
     assert ssh_cmd[8].startswith("bash -lc ")
+    assert 'export PATH="$HOME/.local/bin:$PATH:$HOME/.local/share/mise/shims";' in ssh_cmd[8]
     assert "--dry-run" in ssh_cmd[8]
     assert "--exclude-scripts" in ssh_cmd[8]
 
@@ -406,6 +444,7 @@ def test_build_commands_shapes_and_batch_mode():
 
     recycle_ssh = fleet_update.build_recycle_command(ssh)
     assert recycle_ssh[:8] == ssh_cmd[:8]
+    assert 'export PATH="$HOME/.local/bin:$PATH:$HOME/.local/share/mise/shims";' in recycle_ssh[8]
     assert "t3 environment recycle-idle --json" in recycle_ssh[8]
 
 
