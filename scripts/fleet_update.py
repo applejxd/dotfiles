@@ -450,8 +450,9 @@ def _classify_discovered_link(
     non_loopback_non_relay = [h for h in hosts if not _is_loopback_host(h) and not _is_relay_host(h)]
     label_mentions_wsl = "wsl" in label.lower()
 
-    # Windows 上でループバック接続またはラベルに WSL を含むリンクは WSL 種別として扱う
-    if is_windows and (has_loopback or label_mentions_wsl):
+    # Windows 上でラベルに WSL を含むリンクのみ WSL 種別として扱う
+    # （SSH ポートフォワード経由の別 Linux マシンも 127.0.0.1 になり得るため、ループバック単独では wsl 扱いしない）
+    if is_windows and label_mentions_wsl:
         matched_distro = _match_wsl_distro(label, wsl_distros)
         if matched_distro:
             return HostTarget(
@@ -523,9 +524,14 @@ def _classify_discovered_link(
                 skip_reason="fenced" if fenced else None,
             )
 
-    # リレー URL のみ、URL 空、非 Windows でループバックのみ等 → unresolved
+    # リレー URL のみ、URL 空、ループバックのみ（非 WSL / 非 Windows）等 → unresolved
     if any(_is_relay_host(h) for h in hosts):
         reason = "リレー URL のため SSH 接続先を自動導出できません。hosts.toml で ssh_target を指定してください。"
+    elif has_loopback and is_windows:
+        reason = (
+            "ループバック URL のみでラベルに WSL を含まないため接続先を自動特定できませんでした。"
+            "hosts.toml で ssh_target または distro を指定してください。"
+        )
     elif has_loopback and not is_windows:
         reason = "ループバック URL のため接続先を自動導出できません。hosts.toml で kind / ssh_target を指定してください。"
     else:
@@ -849,9 +855,9 @@ def _build_remote_update_shell_script(
     elif apply_timeout is not None and apply_timeout > 0:
         args.extend(["--apply-timeout", str(int(apply_timeout))])
     quoted_args = " ".join(shlex.quote(a) for a in args)
-    # ログインシェルで PATH を補いつつ uv / python3 の順で実行する
+    # ログインシェルで解決済みの実体バイナリ（mise/installs 等）を優先しつつ、shims は末尾フォールバックに置く
     return (
-        'export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"; '
+        'export PATH="$HOME/.local/bin:$PATH:$HOME/.local/share/mise/shims"; '
         f"REPO={repo_expr}; "
         'SCRIPT="$REPO/scripts/chezmoi_safe_update.py"; '
         'if [ ! -f "$SCRIPT" ]; then echo "script not found: $SCRIPT" >&2; exit 127; fi; '
@@ -866,7 +872,7 @@ def _build_remote_update_shell_script(
 def _build_remote_recycle_shell_script() -> str:
     """WSL / SSH 側で `t3 environment recycle-idle --json` を実行する POSIX シェル文字列を生成する。"""
     return (
-        'export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"; '
+        'export PATH="$HOME/.local/bin:$PATH:$HOME/.local/share/mise/shims"; '
         "if ! command -v t3 >/dev/null 2>&1; then echo 'T3_NOT_FOUND' >&2; exit 127; fi; "
         "exec t3 environment recycle-idle --json"
     )
@@ -920,7 +926,7 @@ def build_update_command(
             exclude_scripts=exclude_scripts,
             apply_timeout=apply_timeout,
         )
-        return ["wsl.exe", "-d", distro, "--", "bash", "-lc", shell_cmd]
+        return ["wsl.exe", "-d", distro, "--cd", "~", "-e", "bash", "-lc", shell_cmd]
 
     if host.kind == "ssh":
         target = _format_ssh_destination(host.target or "")
@@ -959,7 +965,7 @@ def build_recycle_command(
         return [t3_bin, "environment", "recycle-idle", "--json"]
     if host.kind == "wsl":
         distro = validate_wsl_distro(host.distro or "")
-        return ["wsl.exe", "-d", distro, "--", "bash", "-lc", _build_remote_recycle_shell_script()]
+        return ["wsl.exe", "-d", distro, "--cd", "~", "-e", "bash", "-lc", _build_remote_recycle_shell_script()]
     if host.kind == "ssh":
         target = _format_ssh_destination(host.target or "")
         remote_bash = f"bash -lc {shlex.quote(_build_remote_recycle_shell_script())}"

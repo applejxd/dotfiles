@@ -122,7 +122,7 @@ uv run --no-project python scripts/fleet_update.py update --host <name> --branch
 2. **T3 Code 自動発見（秘密ファイル非接触）**:
    - 第一候補: `t3 environment list --json`
    - フォールバック: `T3CODE_HOME/userdata/statev2.sqlite`（既定 `~/.t3/userdata/statev2.sqlite`）の `peer_environment_links` テーブルを **read-only（`mode=ro`）** で参照する（`secrets/` 配下には触れない）。
-   - URL のホスト部から、Windows 上のループバック（`127.0.0.1` / `localhost` / `::1`）またはラベルに `WSL` を含むリンクは `wsl`（`wsl.exe -l -q` からディストロを自動解決）、通常のホスト名・IP は `ssh` として分類する。リレー URL 等で接続先を自動導出できないリンクは `skipped_unresolved` とし、`hosts.toml` での補完を案内する。
+   - URL のホスト部とラベルから、Windows 上でラベルに `WSL` を含むリンクは `wsl`（`wsl.exe -l -q` からディストロを自動解決）、通常のホスト名・IP を持つリンクは `ssh` として分類する。リレー URL のみや、ラベルに `WSL` を含まないループバック URL のみ（SSH トンネル等）で接続先を自動導出できないリンクは `skipped_unresolved` とし、`hosts.toml` での補完を案内する。
 3. **任意設定ファイル（`~/.config/dotfiles-fleet/hosts.toml`、無くても動作）**:
    - `[defaults]` で `default_branch`・`exclude_scripts`・`recycle_idle`・`timeout`・`max_workers`・`repo_path` の既定値を指定できる。
    - `[[overrides]]` で `environment_id` / `label` / `match_name` 一致による接続先補完（`ssh_target` / `distro`）・無効化（`enabled = false`）・ブランチや `recycle_idle` の個別上書きができる。

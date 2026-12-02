@@ -91,6 +91,100 @@ def test_check_destination_passes_on_valid_layout_and_detects_corruption(tmp_pat
             assert f"vim={vim_bin}" in by_name_vim["vim-smoke"].detail
 
 
+def test_resolve_chezmoi_binary_resolves_mise_shim_and_fallbacks(tmp_path, monkeypatch):
+    """mise shim 経由の chezmoi を実体パスへ解決し、通常バイナリや失敗時は安全に扱う。"""
+    # 1. mise/shims/chezmoi を検知して `mise which chezmoi` の実体パスへ解決する
+    shim = tmp_path / ".local" / "share" / "mise" / "shims" / "chezmoi"
+    shim.parent.mkdir(parents=True)
+    shim.write_text("", encoding="utf-8")
+    real_bin = tmp_path / ".local" / "share" / "mise" / "installs" / "chezmoi" / "2.0.0" / "bin" / "chezmoi"
+    real_bin.parent.mkdir(parents=True)
+    real_bin.write_text("", encoding="utf-8")
+
+    run_calls: list[tuple[list[str], int | None]] = []
+
+    def fake_which_shim(name: str) -> str | None:
+        if name == "chezmoi":
+            return str(shim)
+        if name == "mise":
+            return "/usr/local/bin/mise"
+        return None
+
+    def fake_run_ok(cmd, *, cwd=None, env=None, timeout=180):
+        run_calls.append((list(cmd), timeout))
+        return subprocess.CompletedProcess(list(cmd), 0, f"{real_bin}\n", "")
+
+    monkeypatch.setattr(smoke.shutil, "which", fake_which_shim)
+    monkeypatch.setattr(smoke, "_run", fake_run_ok)
+
+    assert smoke._resolve_chezmoi_binary() == str(real_bin)
+    assert run_calls == [(["/usr/local/bin/mise", "which", "chezmoi"], 15)]
+
+    # 2. mise which が失敗または不在パスを返した場合は元の shim パスへ安全にフォールバックする
+    monkeypatch.setattr(
+        smoke,
+        "_run",
+        lambda cmd, **_kwargs: subprocess.CompletedProcess(list(cmd), 1, "", "mise error"),
+    )
+    assert smoke._resolve_chezmoi_binary() == str(shim)
+
+    monkeypatch.setattr(
+        smoke,
+        "_run",
+        lambda cmd, **_kwargs: subprocess.CompletedProcess(list(cmd), 0, str(tmp_path / "missing-bin") + "\n", ""),
+    )
+    assert smoke._resolve_chezmoi_binary() == str(shim)
+
+    # 3. mise コマンド自体が PATH に無い場合も元の shim パスへフォールバックする
+    monkeypatch.setattr(smoke.shutil, "which", lambda name: str(shim) if name == "chezmoi" else None)
+    assert smoke._resolve_chezmoi_binary() == str(shim)
+
+    # 4. 通常バイナリ（/usr/bin/chezmoi 等）では mise を一切呼ばない
+    plain_bin = tmp_path / "usr" / "bin" / "chezmoi"
+    plain_bin.parent.mkdir(parents=True)
+    plain_bin.write_text("", encoding="utf-8")
+
+    def fail_if_called(cmd, **_kwargs):
+        raise AssertionError(f"通常バイナリでは mise を呼ばない想定です: {cmd}")
+
+    monkeypatch.setattr(smoke.shutil, "which", lambda name: str(plain_bin) if name == "chezmoi" else "/usr/bin/mise")
+    monkeypatch.setattr(smoke, "_run", fail_if_called)
+    assert smoke._resolve_chezmoi_binary() == str(plain_bin)
+
+    # 5. chezmoi が見つからない場合は None
+    monkeypatch.setattr(smoke.shutil, "which", lambda _name: None)
+    assert smoke._resolve_chezmoi_binary() is None
+
+
+def test_resolve_chezmoi_binary_detects_symlink_to_mise(tmp_path, monkeypatch):
+    """パス名に mise/shims を含まなくても実体 symlink 先が mise なら shim 扱いする。"""
+    fake_mise = tmp_path / "bin" / "mise"
+    fake_mise.parent.mkdir(parents=True)
+    fake_mise.write_text("", encoding="utf-8")
+    symlink_chezmoi = tmp_path / "custom" / "chezmoi"
+    symlink_chezmoi.parent.mkdir(parents=True)
+    try:
+        symlink_chezmoi.symlink_to(fake_mise)
+    except OSError:
+        pytest.skip("symlink 作成権限がありません")
+
+    real_bin = tmp_path / "real" / "chezmoi"
+    real_bin.parent.mkdir(parents=True)
+    real_bin.write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(
+        smoke.shutil,
+        "which",
+        lambda name: str(symlink_chezmoi) if name == "chezmoi" else str(fake_mise),
+    )
+    monkeypatch.setattr(
+        smoke,
+        "_run",
+        lambda cmd, **_kwargs: subprocess.CompletedProcess(list(cmd), 0, f"{real_bin}\n", ""),
+    )
+    assert smoke._resolve_chezmoi_binary() == str(real_bin)
+
+
 def test_resolve_vim_binary_prefers_git_vim_on_windows_and_falls_back(tmp_path, monkeypatch):
     """Windows では %ProgramFiles%\\Git\\usr\\bin\\vim.exe を PATH より優先し、無ければ shutil.which に戻る。"""
     prog_files = tmp_path / "Program Files"
