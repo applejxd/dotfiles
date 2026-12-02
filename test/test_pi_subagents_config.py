@@ -111,12 +111,12 @@ def test_config_from_empty_input(config_script):
     assert out == {
         "forceTopLevelAsync": True,
         "worktreeProvider": "native",
-        "maxActiveAsyncRunsPerSession": 0,  # 0 = 無制限
-        "maxSubagentDepth": 8,
-        "maxSubagentSpawnsPerRun": 10000,
-        "globalConcurrencyLimit": 1000,
-        "maxSubagentSpawnsPerSession": 0,  # 0 = 無制限
-        "parallel": {"maxTasks": 64, "concurrency": 16},  # tasks / chain の並列グループ (既定は 8・4)
+        "maxActiveAsyncRunsPerSession": 6,
+        "maxSubagentDepth": 2,
+        "maxSubagentSpawnsPerRun": 64,
+        "globalConcurrencyLimit": 12,
+        "maxSubagentSpawnsPerSession": 0,  # 0 = 無制限 (1 セッション全体の長作業を止めない)
+        "parallel": {"maxTasks": 16, "concurrency": 6},
     }
 
 
@@ -133,23 +133,80 @@ def test_config_forces_top_level_async_and_keeps_user_values(config_script):
     assert out["worktreeProvider"] == "auto"  # 無いときだけ補う
     assert out["maxActiveAsyncRunsPerSession"] == 2
     assert out["timeoutMs"] == 3600000  # 利用者のキーは保つ
-    assert out["parallel"] == {"maxTasks": 12, "concurrency": 16}  # 利用者の値は保ち、無いキーだけ補う
-    assert out["maxSubagentDepth"] == 8  # 無かったものは補う
+    assert out["parallel"] == {"maxTasks": 12, "concurrency": 6}  # 利用者の値は保ち、無いキーだけ補う
+    assert out["maxSubagentDepth"] == 2  # 無かったものは補う
 
 
 def test_config_moves_the_old_default_limits_to_the_new_ones(config_script):
-    """前の既定 (4・1・32) のままなら、利用者が選んだ値ではないので、上限を外した値へ移す。"""
+    """初期既定 (4・1・32) のままなら、利用者が選んだ値ではないので新しい既定へ移す。"""
     old = {"maxActiveAsyncRunsPerSession": 4, "maxSubagentDepth": 1, "maxSubagentSpawnsPerRun": 32}
     out = json.loads(run(config_script, json.dumps(old)))
-    assert out["maxActiveAsyncRunsPerSession"] == 0
-    assert out["maxSubagentDepth"] == 8
-    assert out["maxSubagentSpawnsPerRun"] == 10000
+    assert out["maxActiveAsyncRunsPerSession"] == 6
+    assert out["maxSubagentDepth"] == 2
+    assert out["maxSubagentSpawnsPerRun"] == 64
+
+
+def test_config_moves_the_unlimited_legacy_defaults_to_the_new_ones(config_script):
+    """2026-11-10 の上限撤廃既定 (0・8・10000・1000・parallel 64/16) のままなら新しい安全弁既定へ移す。"""
+    legacy_unlimited = {
+        "forceTopLevelAsync": True,
+        "worktreeProvider": "native",
+        "maxActiveAsyncRunsPerSession": 0,
+        "maxSubagentDepth": 8,
+        "maxSubagentSpawnsPerRun": 10000,
+        "globalConcurrencyLimit": 1000,
+        "maxSubagentSpawnsPerSession": 0,
+        "parallel": {"maxTasks": 64, "concurrency": 16},
+    }
+    first = run(config_script, json.dumps(legacy_unlimited))
+    out = json.loads(first)
+    assert out == {
+        "forceTopLevelAsync": True,
+        "worktreeProvider": "native",
+        "maxActiveAsyncRunsPerSession": 6,
+        "maxSubagentDepth": 2,
+        "maxSubagentSpawnsPerRun": 64,
+        "globalConcurrencyLimit": 12,
+        "maxSubagentSpawnsPerSession": 0,
+        "parallel": {"maxTasks": 16, "concurrency": 6},
+    }
+    assert run(config_script, first) == first
 
 
 def test_config_keeps_limits_the_user_chose(config_script):
-    chosen = {"maxActiveAsyncRunsPerSession": 2, "maxSubagentDepth": 3, "maxSubagentSpawnsPerRun": 50}
+    chosen = {
+        "maxActiveAsyncRunsPerSession": 2,
+        "maxSubagentDepth": 3,
+        "maxSubagentSpawnsPerRun": 50,
+        "globalConcurrencyLimit": 20,
+        "maxSubagentSpawnsPerSession": 200,
+        "parallel": {"maxTasks": 12, "concurrency": 5},
+    }
     out = json.loads(run(config_script, json.dumps(chosen)))
     assert {k: out[k] for k in chosen} == chosen
+
+
+def test_config_migrates_legacy_and_keeps_custom_values_when_mixed(config_script):
+    """旧既定値と利用者のカスタム値が混在する場合、旧既定キーだけを新既定へ移しカスタム値は保つ。"""
+    mixed = {
+        "maxActiveAsyncRunsPerSession": 0,  # 旧無制限既定 → 6
+        "maxSubagentDepth": 3,  # カスタム値 → 3 を維持
+        "maxSubagentSpawnsPerRun": 50,  # カスタム値 → 50 を維持
+        "globalConcurrencyLimit": 1000,  # 旧無制限既定 → 12
+    }
+    out = json.loads(run(config_script, json.dumps(mixed)))
+    assert out["maxActiveAsyncRunsPerSession"] == 6
+    assert out["maxSubagentDepth"] == 3
+    assert out["maxSubagentSpawnsPerRun"] == 50
+    assert out["globalConcurrencyLimit"] == 12
+
+
+def test_config_does_not_treat_bool_as_legacy_int(config_script):
+    """JSON の false/true (Python では bool は int のサブクラスで False==0・True==1) を旧既定値と誤認しない。"""
+    weird = {"maxActiveAsyncRunsPerSession": False, "maxSubagentDepth": True}
+    out = json.loads(run(config_script, json.dumps(weird)))
+    assert out["maxActiveAsyncRunsPerSession"] is False
+    assert out["maxSubagentDepth"] is True
 
 
 def test_config_limits_are_valid_for_pi_subagents(config_script):
@@ -163,7 +220,9 @@ def test_config_limits_are_valid_for_pi_subagents(config_script):
 
 def test_config_fills_parallel_limits_key_by_key(config_script):
     out = json.loads(run(config_script, json.dumps({"parallel": {"maxTasks": 12}})))
-    assert out["parallel"] == {"maxTasks": 12, "concurrency": 16}  # 利用者の値は保ち、無いキーだけ補う
+    assert out["parallel"] == {"maxTasks": 12, "concurrency": 6}  # 利用者の値は保ち、無いキーだけ補う
+    out = json.loads(run(config_script, json.dumps({"parallel": {"maxTasks": 12, "concurrency": 16}})))
+    assert out["parallel"] == {"maxTasks": 12, "concurrency": 6}  # 旧既定 16 だけ新既定へ移し、12 は保つ
     out = json.loads(run(config_script, json.dumps({"parallel": "x"})))
     assert out["parallel"] == "x"  # 壊れた値には触らない
 

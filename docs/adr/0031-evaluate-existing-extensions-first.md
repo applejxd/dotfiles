@@ -1,7 +1,7 @@
 # pi の機能は既存の評価を先にし、自作は最後の手段にする
 
 - **ステータス**: Accepted
-- **日付**: 2026-11-09（2026-11-29 例外一覧同期）
+- **日付**: 2026-11-09（2026-12-01 例外 8 件の再評価を実施・記録）
 - **決定者**: applejxd
 - **結論**: 機能が要るときは標準機能・既存 package・公開 package・skill/MCP の順に評価し、自作は理由・維持費・撤去条件・利用者の明示承認が揃う例外に限る。AI の提案には「作らない案」を必ず含める。
 
@@ -99,12 +99,31 @@
 | 悪い結果 | 公開 package の供給網リスクを版固定と権限で抑える運用が残る |
 | 中立 | 既製品への置き換え可否を下の見直し条件で定期点検する |
 
+### 例外 8 件の再評価（2026-12-01）
+
+見直し条件（「例外の自作が 3 件を超えたとき」）に対し、2026-11-18（4 件時点）以来となる全 8 件の棚卸しを 2026-12-01 に実施した。現時点で撤去条件を満たした部品はなく、**全 8 件を維持**する（撤去候補は 0 件）。
+
+| # | 自作部品 | 2026-12-01 の上流・既製品確認 | 判定 | 次期見直し条件 |
+| --- | --- | --- | --- | --- |
+| 1 | 家の検索 MCP（`home/dot_config/agents/websearch/`） | 無料枠フォールバック（Web 4 段・論文 4 段）＋秘匿検査＋SSRF 防止を単体で満たす既製 MCP は未確認。保守負荷は低く稼働中 | 維持 | 主要検索プロバイダの仕様破壊・無料枠終了、または同等要件の既製 MCP 出現時 |
+| 2 | pi 実行囲い（`pib`・`pib-shell`・`pi-sandbox-runner`） | [Pi v1.7.0 リリース](https://github.com/earendil-works/pi/releases)（2026-11-27）および [README](https://github.com/earendil-works/pi) で「組み込みの権限・サンドボックス機構は持たない」方針が継続。`shellPath` 1 点追従のまま維持 | 維持 | Pi 本体が `bg_run`・`!`・子の bash・WSL GPU を含む標準 sandbox を搭載したとき |
+| 3 | 実行中切替 `/sandbox`（`local-packages/pi-sandbox-toggle`） | Pi 本体に実行中切替 sandbox は未搭載。2026-12-01 に `yoloMode` 連動を撤去し約 270 行へ簡素化済み（[ADR-0040](0040-pi-sandbox-session-toggle.md)） | 維持 | Pi 本体が実行中切替の sandbox を持ったとき、または `pib` 撤去時 |
+| 4 | `pi-permission-explain` フォーク（`local-packages/pi-permission-explain`） | 上流 [rkshrksh/pi-permission-explain](https://github.com/rkshrksh/pi-permission-explain)（npm `0.1.1`、2026-09-30 公開）は更新停止状態（計 2 コミット）で、タイマー停止・日本語化・`config.local.json` 上書きは未取り込み | 維持 | 上流または `@gotgenes/pi-permission-system` 本体の annotator seam が同等機能を取り込んだとき |
+| 5 | `t3-usage-status`（`local-packages/t3-usage-status`） | T3 Code 本体には Usage 画面（`mod+u`）はあるが、入力欄バナーにセッションごとの CH%・費用・コンテキスト使用率を常時並べる機能は未統合（提案 [pingdotgg/t3code#40885](https://github.com/pingdotgg/t3code/pull/40885) は 2026-11-22 に Closed、かつ費用を含まない） | 維持 | T3 Code 本体が入力欄バナーでセッション単位の費用・CH%・コンテキスト使用率を表示したとき |
+| 6 | `pi-copilot-image-guard`（`local-packages/pi-copilot-image-guard`） | [Pi v1.7.0](https://github.com/earendil-works/pi/releases) でもモデル側 `inputLimits` による送信前画像削減・中止は未搭載。既製 `Aaalice233/pi-image-budget`（現在ターン画像も削減・3 コミット）および `@lazco/pi-image-budget@0.1.1`（AGPL-3.0・現在ターン超過時の中止や Copilot Gemini 限定が無い）は要件と不整合 | 維持 | Pi 本体・Copilot 経路・MIT 等の既製拡張が、履歴のみ省略＋現在ターン超過中止をモデル限定で提供したとき |
+| 7 | T3 用ラッパー `pi-t3`（`home/dot_local/bin/executable_pi-t3`） | T3 Code の login shell 環境補完 PR [pingdotgg/t3code#12494](https://github.com/pingdotgg/t3code/pull/12494) は Closed。PR [#21819](https://github.com/pingdotgg/t3code/pull/21819)（2026-10-19）記載のソース調査でも standalone server は `PATH` と `__MISE_DIFF` のみ取得で、`shellenv.sh` の任意変数は未継承。12 行の低保守費 | 維持 | T3 Code サーバが login shell の任意環境変数を取り込むようになったとき |
+| 8 | 運用 CLI 群（`tachy`・`scripts/ai_pr.py`・`isolated_smoke.py`・`chezmoi_safe_update.py`） | `gh`（App/Bot 認証＋CODEOWNERS 保護検査入口）および `chezmoi`（隔離スモーク＋自動切り戻し）に同等標準機能は未確認。標準ライブラリのみで稼働中 | 維持 | `gh` / pi / `chezmoi` 本体が同等の安全自動化ゲートを標準提供したとき |
+
+- 規模の観測: 例外 8 件のうち 4 件（`pi-t3` 12 行・`t3-usage-status` 約 100 行・`pi-sandbox-toggle` 約 270 行・`pi-copilot-image-guard` 1 ファイル）は小規模かつ疎結合。維持費の中心は検索 MCP・`pib`・運用 CLI 群の 3 系統であり、旧自作基盤（約 1,400 ファイル）のような肥大化は起きていない。
+- 未確認の注記: T3 Code の最新 nightly における入力欄バナー表示や全環境変数継承の非公開変更、および npm 上の未発見の新規 `pi-package` までは網羅していない。
+
 ### 今後の見直し条件
 
 - 導入した公開 package で事故または事故寸前が起きたとき。
 - 例外の自作が 3 件を超えたとき（既製品への置き換え可否を再評価する）。
   - 2026-11-18: 4 件時点で再評価し維持を決定した（[監査記録](../research/agents/harness-optimization-audit-2026-11.md)）。
-  - 2026-11-29 時点: 8 件（2026-11-19 の `t3-usage-status` 追加以降の全体再評価は未実施・利用者判断待ち）。
+  - 2026-12-01: 8 件時点で全体再評価を実施し、全 8 件の維持を決定した（上の「例外 8 件の再評価（2026-12-01）」）。
+- 次回の全体再評価トリガー: 例外が **10 件に達したとき**、または **前回評価（2026-12-01）から 3 か月経過したとき**（2027-03 目途）、または Pi / T3 Code のメジャー更新時。
 
 ## 関連 ADR
 

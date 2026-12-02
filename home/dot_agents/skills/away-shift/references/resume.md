@@ -15,7 +15,7 @@ away-shift は離席時間いっぱい動くため、開始前に次ができる
 `sleep` も `bg_run` も要らない。通知には、子の最終報告の要約と、`Parent action`（結果を読んで再開するか、完了を報告する）が載る。
 
 - 再開時に、親の文脈は残っている（同じ会話）。それでも、run_id と枝・worktree は `todo` に残す（圧縮に備える）。
-- 起動できる子は同時に 4 つまで（`maxActiveAsyncRunsPerSession`）。away-shift は **worktree への書き手を 1 つにする**ので、1 つずつ起動する。
+- 起動できる子は既定で同時に 6 つまで（`maxActiveAsyncRunsPerSession: 6`）。away-shift は **worktree への書き手を 1 つにする**ので、1 つずつ起動する。
 - 実測（2026-11-10、リハーサル）: 5 サイクルで、起動から完了通知まで 30〜45 秒。毎回、通知で親が再開した。
 
 ## 停止: `subagent stop` と `audit --kill`

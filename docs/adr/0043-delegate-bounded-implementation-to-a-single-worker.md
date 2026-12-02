@@ -1,9 +1,11 @@
 # サブエージェントは常設指示で授権し、条件を満たす実装は 1 件でも委譲する
 
 - **ステータス**: Accepted
-- **日付**: 2026-11-26（2026-11-11 の常設授権決定を統合）
+- **日付**: 2026-11-26（2026-11-11 の常設授権決定を統合、2026-12-01 実行上限を現実的な安全弁へ部分改定）
 - **決定者**: applejxd
-- **結論**: 子エージェント（`pi-subagents`）の起動は `~/.pi/agent/AGENTS.md` の常設指示で授権し、数の上限を外して安全は外側の権限機構で担保する。実装・調査の委譲は並列件数ではなく、範囲・合格条件の明確さと引き継ぎ利点で 1 件から判断する。
+- **結論**: 子エージェント（`pi-subagents`）の起動は `~/.pi/agent/AGENTS.md` の常設指示で授権し、実行上限は暴走時の安全弁として現実的な値に絞った上で、安全は外側の権限機構で担保する。実装・調査の委譲は並列件数ではなく、範囲・合格条件の明確さと引き継ぎ利点で 1 件から判断する。
+
+> **部分改定（2026-12-01）**: 2026-11-10 当初の上限撤廃（`maxActiveAsyncRunsPerSession: 0`・`maxSubagentDepth: 8`・`maxSubagentSpawnsPerRun: 10000`・`globalConcurrencyLimit: 1000`・`parallel: { maxTasks: 64, concurrency: 16 }`）は暴走時の歯止めが弱いため、現実的な安全弁（`maxActiveAsyncRunsPerSession: 6`・`maxSubagentDepth: 2`・`maxSubagentSpawnsPerRun: 64`・`globalConcurrencyLimit: 12`・`parallel: { maxTasks: 16, concurrency: 6 }`、`maxSubagentSpawnsPerSession: 0` は長時間の単一セッションを止めないため維持）へ縮小した。旧既定値セットのままの既存機は `chezmoi apply` で新既定へ自動移行し、それ以外の利用者指定は保持する（意図的に旧既定値そのものを選んだ場合は `apply` のたびに新既定へ戻る制約がある）。常設指示による授権・1 件からの委譲判断・外側権限による安全担保の原則は変更しない。
 
 ## 統合元の旧 ADR
 
@@ -41,8 +43,8 @@
 
 ### 2. 実行上限と安全境界
 
-- 実行上限: `home/dot_pi/agent/extensions/subagent/modify_config.json.py.tmpl` でセッション当たりの上限を外し（`maxActiveAsyncRunsPerSession: 0`・`maxSubagentSpawnsPerSession: 0`・`maxSubagentDepth: 8`・`parallel.maxTasks: 64`）、利用者による上書きは保持する。
-- 安全境界: 子の agent 定義に `external_directory: deny` を置き、作業ツリー外へのアクセスを確認なしに即拒否する（[実測](../research/agents/subagent-permission-frontmatter-2026-11.md)）。承認必須操作（`push`・`chezmoi apply`・秘密扱い）は子に任せない。
+- 実行上限: `home/dot_pi/agent/extensions/subagent/modify_config.json.py.tmpl` で現実的な安全弁（`maxActiveAsyncRunsPerSession: 6`・`maxSubagentDepth: 2`・`maxSubagentSpawnsPerRun: 64`・`globalConcurrencyLimit: 12`・`parallel: { maxTasks: 16, concurrency: 6 }`）を既定とし、1 セッション全体の長作業を止めないよう `maxSubagentSpawnsPerSession: 0` は維持する。旧既定値セット（初期の `4`・`1`・`32` および 2026-11-10 の `0`・`8`・`10000`・`1000`・`parallel` の `64`・`16`）のままなら `apply` で新既定へ自動移行し、それ以外の利用者による上書きは保持する（旧既定値そのものを意図して選ぶことはできない）。
+- 安全境界: 子の agent 定義に `external_directory: deny` を置き、作業ツリー外へのアクセスを確認なしに即拒否する（[frontmatter 実測](../research/agents/subagent-permission-frontmatter-2026-11.md)・[Windows / WSL T0 境界実測](../research/agents/subagent-safety-boundary-t0-2026-12.md)）。承認必須操作（`push`・`chezmoi apply`・秘密扱い）は子に任せない。
 - 役割とモデル: 監査・設計助言役（`reviewer`・`oracle`・`evidence-auditor`）は実装役と別系統モデルを割り当てる（詳細プロファイルは [pi の設定仕様](../spec/agent-config-generation.md)）。
 
 ## 決定の確認方法
@@ -57,7 +59,7 @@
 | 種類 | 内容 |
 | --- | --- |
 | 良い結果 | 標準設定と常設指示だけで並列調査・単独委譲・独立監査を自律運用できる |
-| 悪い結果 | 起動数の硬い上限が無いため、暴走時は深さ上限・timeout・`subagent stop` で止める必要がある |
+| 悪い結果 | 複数並列時の調整は親の判断に依存し、旧既定値そのものを意図して固定したい場合は `apply` で新既定へ戻る |
 | 中立 | 起動頻度や手戻りが悪化した場合は常設指示の除外条件と並列上限を調整する |
 
 ## 関連 ADR

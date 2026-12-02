@@ -6,8 +6,10 @@ pi-subagents (nicobailon。home/.chezmoitemplates/pi-stock-packages で版固定
 - forceTopLevelAsync は true に強制する。前景の子には親の拡張が載らず、permission-system と
   cc-safety-net が効かないため (背景の子には載る)。利用者が false にしても apply で true に戻る。
 - それ以外 (worktreeProvider・同時数・入れ子・起動数の上限) は、無いときだけ補う。利用者が変えた値は戻さない。
-  同時数・入れ子の深さ・起動数の上限は取り払う (2026-11-10。初期値の 4・1・32 のままなら、新しい値へ移す。
-  この 3 つの値を意図して選ぶことはできない: apply のたびに戻る。別の値なら保つ)。
+  暴走時の安全弁として現実的な上限を既定にする (2026-12-01。旧既定値セット maxActiveAsyncRunsPerSession: 4/0・
+  maxSubagentDepth: 1/8・maxSubagentSpawnsPerRun: 32/10000・globalConcurrencyLimit: 1000・
+  parallel: {maxTasks: 64, concurrency: 16} のままなら新しい既定へ自動移行する。
+  旧既定値そのものを意図して選ぶことはできない: apply のたびに新既定へ戻る。別の値なら保つ)。
 - 利用者が足した他のキーは保つ。壊れた入力は触らない。何度流しても同じ結果になる。
 stock でだけ配る (custom は .chezmoiignore.tmpl で除外)。
 see docs/spec/agent-config-generation.md#pi-subagents-の設定
@@ -26,28 +28,41 @@ FORCED = {
 DEFAULTS = {
     # worktree: true の子の置き場の確保。Worktrunk を使わず pi 本体の Git worktree に固定する
     "worktreeProvider": "native",
-    # 同時に動かす最上位の背景 run の数。0 は無制限
-    "maxActiveAsyncRunsPerSession": 0,
+    # 同時に動かす最上位の背景 run の数。暴走時の安全弁 (0 は無制限)
+    "maxActiveAsyncRunsPerSession": 6,
     # 子が孫を起こす入れ子の深さ。入れ子にするかは agent ごとの許可 (allowNestedSubagents) で決まる
-    "maxSubagentDepth": 8,
-    # 1 回の run (workflow) が起こす子の累計 (既定は 64。0 は使えないので、実質無制限の大きな値)
-    "maxSubagentSpawnsPerRun": 10000,
-    # 1 つの run の中で同時に動く子の数 (既定は 20。正の整数のみ。0 は使えない)
-    "globalConcurrencyLimit": 1000,
-    # 1 つの親セッションが起こす子の累計。0 は無制限 (既定も無制限)
+    "maxSubagentDepth": 2,
+    # 1 回の run (workflow) が起こす子の累計 (既定は 64。正の整数のみ)
+    "maxSubagentSpawnsPerRun": 64,
+    # 1 つの run の中で同時に動く子の数 (正の整数のみ。0 は使えない)
+    "globalConcurrencyLimit": 12,
+    # 1 つの親セッションが起こす子の累計。0 は無制限 (長時間の単一セッションを止めない)
     "maxSubagentSpawnsPerSession": 0,
 }
 
-# tasks:[…] や chain の並列グループの上限 (既定は maxTasks 8・concurrency 4。docs/configuration.md の parallel)。
+# tasks:[…] や chain の並列グループの上限 (docs/configuration.md の parallel)。
 # 入れ子の dict なので、キーごとに無いときだけ補う
-PARALLEL_DEFAULTS = {"maxTasks": 64, "concurrency": 16}
+PARALLEL_DEFAULTS = {"maxTasks": 16, "concurrency": 6}
 
-# 前の既定値。この値のままなら、利用者が選んだ値ではないので新しい既定へ移す
+# 過去の既定値。この値のいずれかのままなら、利用者が選んだ値ではないので新しい既定へ移す
+# (初期値 4・1・32 と、2026-11-10 の上限撤廃既定 0・8・10000・1000)
 LEGACY_DEFAULTS = {
-    "maxActiveAsyncRunsPerSession": 4,
-    "maxSubagentDepth": 1,
-    "maxSubagentSpawnsPerRun": 32,
+    "maxActiveAsyncRunsPerSession": (4, 0),
+    "maxSubagentDepth": (1, 8),
+    "maxSubagentSpawnsPerRun": (32, 10000),
+    "globalConcurrencyLimit": (1000,),
 }
+
+# parallel 配下の過去の既定値 (2026-11-10 の 64・16)
+LEGACY_PARALLEL_DEFAULTS = {
+    "maxTasks": (64,),
+    "concurrency": (16,),
+}
+
+
+def is_legacy_value(value: object, legacy_values: tuple[int, ...]) -> bool:
+    """JSON の真偽値 (bool は int のサブクラス) を誤一致させず旧既定値かを判定する。"""
+    return type(value) is int and value in legacy_values
 
 
 def read_stdin() -> str:
@@ -76,14 +91,20 @@ def main() -> int:
         sys.stdout.write(raw)
         return 0
     for key, value in DEFAULTS.items():
-        if key not in data or (key in LEGACY_DEFAULTS and data[key] == LEGACY_DEFAULTS[key]):
+        if key not in data or (
+            key in LEGACY_DEFAULTS and is_legacy_value(data[key], LEGACY_DEFAULTS[key])
+        ):
             data[key] = value
     parallel = data.get("parallel")
     if parallel is None:
         parallel = data["parallel"] = {}
     if isinstance(parallel, dict):
         for key, value in PARALLEL_DEFAULTS.items():
-            parallel.setdefault(key, value)
+            if key not in parallel or (
+                key in LEGACY_PARALLEL_DEFAULTS
+                and is_legacy_value(parallel[key], LEGACY_PARALLEL_DEFAULTS[key])
+            ):
+                parallel[key] = value
     data.update(FORCED)
     json.dump(data, sys.stdout, indent=2, ensure_ascii=False)
     sys.stdout.write("\n")

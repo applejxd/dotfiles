@@ -1,5 +1,7 @@
 # 子エージェントの権限（agent ファイルの `permission:`）の実測（2026-11-10）
 
+> **後続の観測（2026-12-01）**: Windows 実機（`pi-subagents@0.87.0`・`@gotgenes/pi-permission-system@42.0.0`・`cc-safety-net@2.7.6` 時点）で、user 配下（`~/.pi/agent/agents/worker.md`）の写しによる `external_directory: deny` の実効と T0 試験 5 項目全拒否を確認した（[子エージェントの安全境界実測（2026-12）](subagent-safety-boundary-t0-2026-12.md)）。最新版反映後の再実測は未実施。
+
 観測日: 2026-11-10。対象: `pi-subagents` 0.87.0・`@gotgenes/pi-permission-system`・pi 1.5.0（Linux）。
 目的: 子が作業ツリーの外を読もうとすると、確認（ask）が親の画面へ転送され、離席中は 5 分止まる。これを即座の拒否にできるか。
 
