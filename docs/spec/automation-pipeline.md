@@ -137,4 +137,23 @@ uv run --no-project python scripts/fleet_update.py update --host <name> --branch
 - 更新成功ホスト（`--dry-run` / `--no-recycle` 以外）では、そのホスト自身で `t3 environment recycle-idle --json` を実行する。`t3` 未導入・旧版で未対応・サーバ未起動の場合も更新自体は失敗にせず、サマリに `unsupported` / `not_running` / `failed` として表示する。
 - オフラインや失敗ホストがあっても他ホストは完走させ、1 台でも更新失敗があれば終了コード `1` を返す。
 
+### 運用 FAQ・トラブルシューティング（`fleet-update`）
+
+| 症状 | 原因 | 対応 |
+| --- | --- | --- |
+| リモート環境が `skipped_unresolved` になる、またはトンネル断で T3 リンクが `unreachable` になる | T3 Code のリンク環境を SSH forwarding のループバック URL（`http://127.0.0.1:<port>`）で登録している | Tailscale Serve URL（`https://<host>.<tailnet>.ts.net`）でリンクし直す。`hosts.toml` なしで自動発見・双方向連携できる（[T3 Code のリモートアクセス](t3code-remote-access.md#手動で行うもの)） |
+| `fleet-update` で `Permission denied` が出る（短縮名での手動 `ssh <host>` は通る） | `fleet-update` は T3 リンク URL 由来の FQDN（`<short-name>.<tailnet>.ts.net`）を宛先に使うため、`~/.ssh/config` の `Host` 行に短縮名しか書いていないと専用 `IdentityFile` や `IdentitiesOnly yes` が効かない | 下の例のように `~/.ssh/config` の `Host` 行へ短縮名と Tailscale FQDN をスペース区切りで併記する |
+| 初回の `fleet-update` で `Host key verification failed` が出る | `fleet-update` は非対話（`BatchMode=yes`）で SSH 接続するため、未登録の FQDN に対するホスト鍵確認で失敗する | 初回のみ `ssh <short-name>.<tailnet>.ts.net true` を対話実行して `known_hosts` に登録する |
+| `FAILED: script not found: ~/.local/share/chezmoi/scripts/chezmoi_safe_update.py` | リモート端末側の `~/.local/share/chezmoi` が `chezmoi_safe_update.py` 導入前の旧コミットで止まっている | 初回のみ `ssh <host> "git -C ~/.local/share/chezmoi pull --ff-only"` を実行してから `mise run fleet-update` を再実行する |
+
+`~/.ssh/config` の記述例（短縮名と Tailscale FQDN のどちらでも同じ鍵と設定を適用する）:
+
+```sshconfig
+Host <short-name> <short-name>.<tailnet>.ts.net
+    HostName <short-name>
+    User <user>
+    IdentityFile ~/.ssh/<key>
+    IdentitiesOnly yes
+```
+
 [仕様一覧へ戻る](index.md)

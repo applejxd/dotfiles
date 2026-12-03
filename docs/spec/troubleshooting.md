@@ -31,6 +31,7 @@ chezmoi status --include=scripts   # 次の apply で走るスクリプト（R�
 | WSL にリモートから SSH できない（タイムアウト、`Connection refused`、`Permission denied`） | Windows + WSL（mirrored） | [リモートから WSL へ SSH する](platform-wsl.md#リモートから-wsl-へ-ssh-する)（[接続できないときの切り分け](platform-wsl.md#接続できないときの切り分け)） |
 | T3 Code（Windows・WSL）が tailnet から届かない、`8443` の警告が出る。WSL backend が `Connecting to WSL` のまま | Windows + WSL（mirrored） | [症状と対応](t3code-remote-access.md#症状と対応)（[会社 PC](t3code-remote-access.md#会社-pctailscale-なし)） |
 | T3 Code の `html_preview` やブラウザプレビュー（`chrome-headless-shell`）が AppArmor の userns 制限で失敗する | Ubuntu 23.10+ の非 WSL Linux | `sudo t3 browser setup --base-dir ~/.t3`（`sudo` で見つからない場合は `sudo "$(command -v t3)" browser setup --base-dir ~/.t3`）。詳細と確認方法: [AppArmor 設定](t3code-remote-access.md#linux非-wslubuntu-2310の-apparmor-設定) |
+| `mise run fleet-update` で `skipped_unresolved`・`Permission denied`・`Host key verification failed`・`script not found: .../chezmoi_safe_update.py` が出る | 全 OS（T3 リンク環境 / SSH リモート） | [運用 FAQ・トラブルシューティング（`fleet-update`）](automation-pipeline.md#運用-faqトラブルシューティングfleet-update)（Tailscale Serve URL 登録・`~/.ssh/config` の FQDN 併記・初回 `known_hosts` 登録・旧世代端末の初回 `git pull`） |
 | age 鍵が無い、sops で復号できない | 全 OS | [秘密情報の管理セットアップ: 鍵が見つからない](sops-age.md#鍵が展開されない) |
 | `bw` などの npm 由来のツールが `Cannot find module` / `node: not found` | Linux / WSL / macOS | [mise の npm ツールが突然動かなくなる](troubleshooting-bootstrap.md#mise-の-npm-ツールが突然動かなくなる) |
 | VS Code の拡張が入っていない | 全環境（Settings Sync で同期） | [VS Code の拡張が入っていない](troubleshooting-bootstrap.md#vs-code-の拡張が入っていない) |
