@@ -8,9 +8,42 @@ const image = (n, size = 12) => ({ type: "image", mimeType: "image/png", data: B
 const message = (role, ...parts) => ({ role, content: parts });
 const url = (part) => `data:${part.mimeType};base64,${part.data}`;
 const wireImage = (part) => ({ type: "image_url", image_url: { url: url(part) } });
-const outbound = (id, messages) => ({ model: id, messages: messages.map((m) => message(m.role === "toolResult" ? "user" : m.role,
-  ...m.content.map((part) => part.type === "image" ? wireImage(part) : part))), tools: [{ type: "function", function: { name: "test" } }] });
-const images = (payload) => payload.messages.flatMap((m) => m.content.filter((part) => part.type === "image_url").map((part) => part.image_url.url));
+const outbound = (id, messages) => ({
+  model: id,
+  messages: messages
+    .filter((m) => !(m.role === "bashExecution" && m.excludeFromContext))
+    .map((m) => {
+      if (m.role === "bashExecution") {
+        return { role: "user", content: [{ type: "text", text: `Ran \`${m.command}\`\n${m.output ?? ""}` }] };
+      }
+      if (m.role === "branchSummary" || m.role === "compactionSummary") {
+        return { role: "user", content: [{ type: "text", text: m.summary ?? "" }] };
+      }
+      if (m.role === "assistant") {
+        // OpenAI completions では toolCall は tool_calls フィールドに変換され、content には text のみ残る。
+        const parts = Array.isArray(m.content) ? m.content : [];
+        const textParts = parts.filter((part) => part.type === "text");
+        const toolCalls = parts
+          .filter((part) => part.type === "toolCall")
+          .map((part) => ({
+            id: part.id,
+            type: "function",
+            function: { name: part.name, arguments: JSON.stringify(part.arguments ?? {}) },
+          }));
+        return toolCalls.length > 0
+          ? { role: "assistant", content: textParts.length ? textParts : null, tool_calls: toolCalls }
+          : message("assistant", ...textParts);
+      }
+      const role = m.role === "toolResult" || m.role === "custom" ? "user" : m.role;
+      const content = typeof m.content === "string"
+        ? [{ type: "text", text: m.content }]
+        : (m.content ?? []).map((part) => (part.type === "image" ? wireImage(part) : part));
+      return message(role, ...content);
+    }),
+  tools: [{ type: "function", function: { name: "test" } }],
+});
+const custom = (customType, content, extra = {}) => ({ role: "custom", customType, content, display: true, ...extra });
+const images = (payload) => payload.messages.flatMap((m) => (Array.isArray(m.content) ? m.content : []).filter((part) => part.type === "image_url").map((part) => part.image_url.url));
 const many = (n) => Array.from({ length: n }, (_, i) => image(i + 1));
 
 function hooks(selected = model()) {
@@ -293,6 +326,262 @@ test("対象外モデルのサブリクエストには非干渉、スナップ�
   assert.equal(ctx.signal.aborted, false);
   assert.equal(request(outbound(ctx.model.id, planned)), undefined);
   assert.equal(ctx.signal.aborted, true);
+});
+
+test("非対象: 対象外モデルはカスタム再開ターンでも無干渉", () => {
+  const candidate = model("gpt-6.2-sol");
+  const { ctx, notices, project, request } = hooks(candidate);
+  const transcript = [
+    message("user", { type: "text", text: "old" }),
+    message("toolResult", ...many(10)),
+    message("assistant", { type: "text", text: "done" }),
+    custom("subagent-notify", "child finished"),
+    message("toolResult", image(11)),
+  ];
+  assert.equal(project(transcript), transcript);
+  assert.equal(request(outbound(candidate.id, transcript)), undefined);
+  assert.equal(ctx.signal.aborted, false);
+  assert.deepEqual(notices, []);
+});
+
+test("前ターン完了後に subagent-notify 等の custom メッセージで自動再開したとき、前ターンの toolResult 画像を過去画像として省略する（ケース A: 10枚+1枚）", () => {
+  const { ctx, notices, run } = hooks();
+  const prevImages = many(10);
+  const resumedImage = image(11);
+  const transcript = [
+    message("user", { type: "text", text: "read screenshots" }),
+    message("assistant", { type: "toolCall", id: "call_1", name: "read", arguments: {} }),
+    message("toolResult", ...prevImages),
+    message("assistant", { type: "text", text: "spawned subagent" }),
+    custom("subagent-notify", "Subagent finished."),
+    message("assistant", { type: "toolCall", id: "call_2", name: "read", arguments: {} }),
+    message("toolResult", resumedImage),
+  ];
+  const sent = run(transcript);
+  assert.equal(ctx.signal.aborted, false);
+  assert.deepEqual(images(sent), [...prevImages.slice(1), resumedImage].map(url));
+  assert.match(notices[0][0], /1 枚省略/);
+});
+
+test("前ターン完了後に長文履歴＋大画像ありで background-job の custom 通知再開しても、前ターン画像を省略して 4 MiB 超中止を回避する（ケース A: 予算超過回避）", () => {
+  const { ctx, notices, run } = hooks();
+  const transcript = [
+    message("user", { type: "text", text: "a".repeat(2_800_000) }),
+    message("assistant", { type: "toolCall", id: "call_1", name: "read", arguments: {} }),
+    message("toolResult", image(1, 900_000)),
+    message("assistant", { type: "text", text: "waiting for background job" }),
+    custom("background-job", "bg1 exited with code 0"),
+  ];
+  const sent = run(transcript);
+  assert.equal(ctx.signal.aborted, false);
+  assert.deepEqual(images(sent), []);
+  assert.match(notices[0][0], /1 枚省略/);
+});
+
+test("assistant 応答と再開 custom の間に mid-conversation system メッセージが挟まっても、新ターン境界を正しく認識する", () => {
+  const { ctx, notices, run } = hooks();
+  const transcript = [
+    message("system", { type: "text", text: "base prompt" }),
+    message("user", { type: "text", text: "a".repeat(2_800_000) }),
+    message("assistant", { type: "toolCall", id: "call_1", name: "read", arguments: {} }),
+    message("toolResult", image(1, 900_000)),
+    message("assistant", { type: "text", text: "done" }),
+    { role: "system", content: "", toolsAdded: [{ name: "extra" }] },
+    custom("subagent-notify", "finished"),
+  ];
+  const sent = run(transcript);
+  assert.equal(ctx.signal.aborted, false);
+  assert.deepEqual(images(sent), []);
+  assert.match(notices[0][0], /1 枚省略/);
+});
+
+test("再開ターン内で新しく read した toolResult 画像は現在ターン画像として保護され、11 枚なら中止する", () => {
+  const { ctx, notices, run } = hooks();
+  const transcript = [
+    message("user", { type: "text", text: "first turn" }),
+    message("toolResult", image(1)),
+    message("assistant", { type: "text", text: "done" }),
+    custom("subagent-notify", "child finished"),
+    message("assistant", { type: "toolCall", id: "call_2", name: "read", arguments: {} }),
+    message("toolResult", ...many(11)),
+  ];
+  assert.equal(images(run(transcript)).length, 12);
+  assert.equal(ctx.signal.aborted, true);
+  assert.match(notices[0][0], /現在ターンだけで画像が 11 枚/);
+});
+
+test("toolResult 画像の直後に assistant 応答なしで custom が割り込んだ場合は未読画像を保護する（ケース B）", () => {
+  const { ctx, notices, run } = hooks();
+  const transcript = [
+    message("user", { type: "text", text: "a".repeat(2_600_000) }),
+    message("assistant", { type: "toolCall", id: "call_1", name: "read", arguments: {} }),
+    message("toolResult", image(1, 1_500_000)),
+    custom("background-job", "bg1 exited while toolResult is still unread"),
+  ];
+  // モデルがまだ見ていない toolResult の画像は過去扱いにして削らず、4 MiB 超なら保護したまま中止する。
+  const sent = run(transcript);
+  assert.equal(images(sent).length, 1);
+  assert.equal(ctx.signal.aborted, true);
+  assert.match(notices[0][0], /上限を超えます/);
+});
+
+test("toolResult 画像 10 枚の直後に assistant 応答なしで custom が割り込み、直前に別ターンの画像がある場合は前ターンだけ削り未読 10 枚は守る（ケース B 複合）", () => {
+  const { ctx, notices, run } = hooks();
+  const oldImg = image(99);
+  const unreadImages = many(10);
+  const transcript = [
+    message("user", oldImg),
+    message("assistant", { type: "text", text: "seen" }),
+    message("user", { type: "text", text: "read 10" }),
+    message("assistant", { type: "toolCall", id: "call_1", name: "read", arguments: {} }),
+    message("toolResult", ...unreadImages),
+    custom("background-job", "steered notice before model saw toolResult"),
+  ];
+  const sent = run(transcript);
+  assert.equal(ctx.signal.aborted, false);
+  assert.deepEqual(images(sent), unreadImages.map(url));
+  assert.match(notices[0][0], /1 枚省略/);
+});
+
+test("連続した custom メッセージ（例: display:false 契約 + 画像付き custom）でも再開後の画像は現在ターンとして保護する（ケース C / E）", () => {
+  const { ctx, notices, run } = hooks();
+  const prevImages = many(10);
+  const customImage = image(11);
+  const transcript = [
+    message("user", ...prevImages),
+    message("assistant", { type: "text", text: "done" }),
+    custom("plan-mode-contract", "contract text", { display: false }),
+    custom("subagent-notify", [{ type: "text", text: "with image" }, customImage]),
+  ];
+  const sent = run(transcript);
+  assert.equal(ctx.signal.aborted, false);
+  assert.deepEqual(images(sent), [...prevImages.slice(1), customImage].map(url));
+  assert.match(notices[0][0], /1 枚省略/);
+});
+
+test("連続した custom メッセージ（1 件目に画像、2 件目にテキスト）でも 1 件目の未読画像を保護する（ケース C / E）", () => {
+  const { ctx, notices, run } = hooks();
+  const transcript = [
+    message("user", { type: "text", text: "old" }),
+    message("assistant", { type: "text", text: "done" }),
+    custom("first-wake", [{ type: "text", text: "img1" }, image(1, 2_000_000)]),
+    custom("second-wake", "follow-up text notice"),
+  ];
+  // 2 件目の custom は直前が assistant ではない（1 件目の custom）ので境界を後ろへ進めず、1 件目の画像も未読として保護される。
+  const sent = run(transcript);
+  assert.equal(ctx.signal.aborted, false);
+  assert.deepEqual(images(sent), [url(transcript[2].content[1])]);
+  assert.deepEqual(notices, []);
+});
+
+test("stopReason が error / aborted の assistant の直後に custom が来ても、未読の toolResult 画像を過去扱いにしない", () => {
+  for (const stopReason of ["error", "aborted"]) {
+    const { ctx, notices, run } = hooks();
+    const transcript = [
+      message("user", { type: "text", text: "a".repeat(2_600_000) }),
+      message("assistant", { type: "toolCall", id: "call_1", name: "read", arguments: {} }),
+      message("toolResult", image(1, 1_500_000)),
+      { role: "assistant", content: [], stopReason },
+      custom("subagent-notify", "resumed after aborted assistant"),
+    ];
+    const sent = run(transcript);
+    assert.equal(images(sent).length, 1);
+    assert.equal(ctx.signal.aborted, true);
+    assert.match(notices[0][0], /上限を超えます/);
+  }
+});
+
+test("user メッセージが 0 件で custom のみの履歴でも壊れず、前ターン完了後の custom だけ境界を進める（ケース C: lastUser === -1）", () => {
+  const { ctx, notices, run } = hooks();
+  const prevImages = many(10);
+  const latestImage = image(11);
+  const transcript = [
+    custom("scheduled-wake", [{ type: "text", text: "turn1" }, ...prevImages]),
+    message("assistant", { type: "text", text: "done" }),
+    custom("subagent-notify", [{ type: "text", text: "turn2" }, latestImage]),
+  ];
+  const sent = run(transcript);
+  assert.equal(ctx.signal.aborted, false);
+  assert.deepEqual(images(sent), [...prevImages.slice(1), latestImage].map(url));
+  assert.match(notices[0][0], /1 枚省略/);
+});
+
+test("user メッセージが 0 件かつ単一 custom に 11 枚ある場合は現在ターン超過として中止する（ケース C: lastUser === -1）", () => {
+  const { ctx, notices, run } = hooks();
+  const transcript = [
+    custom("scheduled-wake", many(11)),
+  ];
+  assert.equal(images(run(transcript)).length, 11);
+  assert.equal(ctx.signal.aborted, true);
+  assert.match(notices[0][0], /現在ターンだけで画像が 11 枚/);
+});
+
+test("同一ターン内の複数 tool_call ラウンドでは、現在ターン開始以降の全画像を保護する（ケース D）", () => {
+  const { ctx, notices, run } = hooks();
+  const transcript = [
+    message("user", image(1)),
+    message("assistant", { type: "toolCall", id: "call_1", name: "read", arguments: {} }),
+    message("toolResult", ...many(5)),
+    message("assistant", { type: "toolCall", id: "call_2", name: "read", arguments: {} }),
+    message("toolResult", ...many(5).map((_, i) => image(20 + i))),
+  ];
+  assert.equal(images(run(transcript)).length, 11);
+  assert.equal(ctx.signal.aborted, true);
+  assert.match(notices[0][0], /現在ターンだけで画像が 11 枚/);
+});
+
+test("excludeFromContext:true の bashExecution は送信されないため境界を動かさず、後続 custom は透過して境界になり、excludeFromContext:false は完了後の新ターン境界になる（ケース E）", () => {
+  const ignoredBash = {
+    role: "bashExecution",
+    command: "ls",
+    output: "ok",
+    exitCode: 0,
+    cancelled: false,
+    truncated: false,
+    excludeFromContext: true,
+  };
+  // A: excludeFromContext:true の bashExecution 単体では境界が進まず、前ターンの大きな画像は保護されたまま中止される。
+  const a = hooks();
+  const transcriptA = [
+    message("user", { type: "text", text: "a".repeat(2_600_000) }),
+    message("assistant", { type: "toolCall", id: "call_1", name: "read", arguments: {} }),
+    message("toolResult", image(1, 1_500_000)),
+    message("assistant", { type: "text", text: "done" }),
+    ignoredBash,
+  ];
+  const sentA = a.run(transcriptA);
+  assert.equal(images(sentA).length, 1);
+  assert.equal(a.ctx.signal.aborted, true);
+  assert.match(a.notices[0][0], /上限を超えます/);
+
+  // B: assistant と custom の間に excludeFromContext:true の bashExecution が挟まっても透過して境界が進む。
+  const b = hooks();
+  const transcriptB = [
+    message("user", { type: "text", text: "a".repeat(2_800_000) }),
+    message("assistant", { type: "toolCall", id: "call_1", name: "read", arguments: {} }),
+    message("toolResult", image(1, 900_000)),
+    message("assistant", { type: "text", text: "done" }),
+    ignoredBash,
+    custom("subagent-notify", "resumed after !! command"),
+  ];
+  const sentB = b.run(transcriptB);
+  assert.equal(b.ctx.signal.aborted, false);
+  assert.deepEqual(images(sentB), []);
+  assert.match(b.notices[0][0], /1 枚省略/);
+
+  // C: excludeFromContext:false の bashExecution は assistant 完了後の新ターン境界になる。
+  const c = hooks();
+  const includedBash = { ...ignoredBash, excludeFromContext: false };
+  const transcriptC = [
+    message("user", { type: "text", text: "a".repeat(2_800_000) }),
+    message("toolResult", image(1, 900_000)),
+    message("assistant", { type: "text", text: "done" }),
+    includedBash,
+  ];
+  const sentC = c.run(transcriptC);
+  assert.equal(c.ctx.signal.aborted, false);
+  assert.deepEqual(images(sentC), []);
+  assert.match(c.notices[0][0], /1 枚省略/);
 });
 
 for (const candidate of [model("gpt-6.2-sol"), model("claude-opus-5.5"), model("gemini-next"), model(ids.at(-1), "google"), model(ids.at(-1), "github-copilot", "openai-responses")]) {
