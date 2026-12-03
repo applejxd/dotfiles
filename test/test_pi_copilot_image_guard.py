@@ -49,7 +49,11 @@ class _MockHandler(BaseHTTPRequestHandler):
         self.server.requests.append((self.path, body))
         envelope = {"id": "mock", "object": "chat.completion.chunk", "created": 0, "model": MODEL}
         content = body["messages"][-1]["content"]
-        needs_read = isinstance(content, list) and any(part.get("text") in {"tool nine", "tool ten"} for part in content)
+        needs_read = isinstance(content, list) and any(
+            part.get("text") in {"tool nine", "tool ten"}
+            or (isinstance(part.get("text"), str) and part.get("text").startswith("trigger custom wake"))
+            for part in content
+        )
         if needs_read:
             delta = {"role": "assistant", "tool_calls": [{
                 "index": 0, "id": f"call_mock_{len(self.server.requests)}", "type": "function",
@@ -101,16 +105,50 @@ def test_pi_mock_gateway(tmp_path):
         server.image_path = tmp_path / "tool.png"
         server.image_path.write_bytes(base64.b64decode(_image(33)["data"]))
         origin = f"http://127.0.0.1:{server.server_port}"
-        (agent_dir / "models.json").write_text(json.dumps({
+        models_json = json.dumps({
             "providers": {"github-copilot": {
                 "baseUrl": origin + "/v1", "api": "openai-completions", "apiKey": "mock-only",
                 "models": [{"id": MODEL, "input": ["text", "image"], "reasoning": False, "contextWindow": 2_000_000}],
             }},
-        }))
+        })
+        (agent_dir / "models.json").write_text(models_json)
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
             _exercise_rpc(pi, tmp_path, agent_dir, origin, network_guard, server.requests)
+            # 非同期完了通知（role:"custom", triggerTurn:true）の自動再開を独立セッションで検証する。
+            wake_agent_dir = tmp_path / "agent-wake"
+            wake_agent_dir.mkdir()
+            shutil.copytree(SOURCE_PACKAGE, wake_agent_dir / "local-packages" / "pi-copilot-image-guard")
+            wake_ext = wake_agent_dir / "local-packages" / "test-custom-wake"
+            (wake_ext / "src").mkdir(parents=True)
+            (wake_ext / "package.json").write_text(json.dumps({
+                "name": "test-custom-wake",
+                "version": "0.0.0",
+                "type": "module",
+                "pi": {"extensions": ["./src/index.js"]},
+            }), encoding="utf-8")
+            (wake_ext / "src" / "index.js").write_text(
+                "export default function testCustomWake(pi) {\n"
+                "  let triggered = false;\n"
+                "  pi.on('agent_settled', () => {\n"
+                "    if (triggered) return;\n"
+                "    triggered = true;\n"
+                "    setTimeout(() => {\n"
+                "      const body = 'custom wake resumed ' + 'w'.repeat(2_000_000);\n"
+                "      pi.sendMessage({ customType: 'subagent-notify', content: body, display: true }, { triggerTurn: true });\n"
+                "    }, 0);\n"
+                "  });\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (wake_agent_dir / "settings.json").write_text(json.dumps({
+                "packages": ["./local-packages/pi-copilot-image-guard", "./local-packages/test-custom-wake"],
+                "images": {"autoResize": False}, "retry": {"enabled": False},
+            }), encoding="utf-8")
+            (wake_agent_dir / "models.json").write_text(models_json)
+            server.requests.clear()
+            _exercise_custom_wake_rpc(pi, tmp_path, wake_agent_dir, origin, network_guard, server.requests)
         finally:
             server.shutdown()
             thread.join()
@@ -135,10 +173,7 @@ def _exercise_rpc(pi, tmp_path, agent_dir, origin, network_guard, requests):
 
         Thread(target=read_records, daemon=True).start()
 
-        def prompt(label, images):
-            command = {"id": label, "type": "prompt", "message": label, "images": list(images)}
-            process.stdin.write(json.dumps(command) + "\n")
-            process.stdin.flush()
+        def wait_settled(label):
             seen = []
             while True:
                 try:
@@ -153,6 +188,12 @@ def _exercise_rpc(pi, tmp_path, agent_dir, origin, network_guard, requests):
                     assert event.get("success"), event
                 if event.get("type") == "agent_settled":
                     return seen
+
+        def prompt(label, images):
+            command = {"id": label, "type": "prompt", "message": label, "images": list(images)}
+            process.stdin.write(json.dumps(command) + "\n")
+            process.stdin.flush()
+            return wait_settled(label)
 
         try:
             prompt("old", (_image(v) for v in range(1, 11)))
@@ -187,13 +228,77 @@ def _exercise_rpc(pi, tmp_path, agent_dir, origin, network_guard, requests):
             # 長いテキストのあとでも、過去画像を削って全体 4 MiB 以下なら送信できる。
             # さらに過去画像を全削除して画像 0 枚になれば、テキストが 4 MiB 超でも画像ガードで止めない。
             big_img = _image(80, padding=700_000)
-            events = prompt("long text " + ("a" * 2_400_000), [big_img])
+            prompt("long text " + ("a" * 2_400_000), [big_img])
             assert len(requests) == 6
             assert sent_urls() == ["data:image/png;base64," + big_img["data"]]
             events = prompt("continue " + ("b" * 2_000_000), [])
             assert len(requests) == 7
             assert sent_urls() == []
             assert notified(events, "過去の画像を")
+        finally:
+            process.stdin.close()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+
+
+def _exercise_custom_wake_rpc(pi, tmp_path, agent_dir, origin, network_guard, requests):
+    environment = {key: os.environ[key] for key in ("PATH", "SYSTEMROOT", "PI_MANAGED_INSTALL_ROOT") if key in os.environ}
+    environment.update({
+        "HOME": str(tmp_path), "USERPROFILE": str(tmp_path), "PI_CODING_AGENT_DIR": str(agent_dir),
+        "NODE_OPTIONS": f'--import="{network_guard.as_uri()}"', "IMAGE_GUARD_MOCK_ORIGIN": origin,
+    })
+    args = [pi, "--offline", "--mode", "rpc", "--no-session", "--tools", "read",
+            "--no-skills", "--provider", "github-copilot", "--model", MODEL]
+    with subprocess.Popen(args, cwd=tmp_path, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True, encoding="utf-8") as process:
+        records = Queue()
+
+        def read_records():
+            for line in process.stdout:
+                records.put(line)
+            records.put(None)
+
+        Thread(target=read_records, daemon=True).start()
+
+        def wait_settled(label):
+            seen = []
+            while True:
+                try:
+                    line = records.get(timeout=10)
+                except Empty:
+                    pytest.fail(f"Pi が 10 秒間応答しない: {label} / {[x.get('type') for x in seen]}")
+                if line is None:
+                    pytest.fail(f"Pi が終了した: {label}: {process.stderr.read()[-1200:]}")
+                event = json.loads(line)
+                seen.append(event)
+                if event.get("id") == label and event.get("type") == "response":
+                    assert event.get("success"), event
+                if event.get("type") == "agent_settled":
+                    return seen
+
+        def sent_urls():
+            return [part["image_url"]["url"] for msg in requests[-1][1]["messages"] if isinstance(msg["content"], list)
+                    for part in msg["content"] if part.get("type") == "image_url"]
+
+        def notified(events, text):
+            return any(text in event.get("message", "") for event in events if event.get("type") == "extension_ui_request")
+
+        try:
+            command = {"id": "wake", "type": "prompt", "message": "trigger custom wake " + ("c" * 2_200_000), "images": []}
+            process.stdin.write(json.dumps(command) + "\n")
+            process.stdin.flush()
+            wait_settled("wake")
+            assert len(requests) == 2  # テキスト + read 結果（toolResult 画像あり）の 2 リクエストが到達。
+            assert sent_urls() == ["data:image/png;base64," + _image(33)["data"]]
+            # agent_settled 後に role:"custom" (triggerTurn: true) で自動再開されたターンで、
+            # 前ターンの toolResult 画像が過去画像として省略され 4 MiB 超中止を回避すること。
+            wake_events = wait_settled("custom wake resumed")
+            assert len(requests) == 3
+            assert sent_urls() == []
+            assert notified(wake_events, "過去の画像を")
         finally:
             process.stdin.close()
             try:

@@ -309,7 +309,7 @@ T3 Code 内で pi を起動すると、T3 の MCP ツール（91 本、`mcp__t3-
 ### Copilot Gemini の画像ガード
 
 自宅・会社の標準 Pi で [`pi-copilot-image-guard`](../../home/dot_pi/agent/local-packages/pi-copilot-image-guard/README.md) を既定で読み込む。
-対象は Copilot 経由の Neon・Carbon・Argon・Hydrogen・3.8 Flash。履歴の古い画像だけを送信用コピーから省き、現在ターンだけで上限を超えたら送信を止める。Sol・Claude・Google 直接 API・Bedrock、既定モデルの割り当ては変えない。
+対象は Copilot 経由の Neon・Carbon・Argon・Hydrogen・3.8 Flash。履歴の古い画像だけを送信用コピーから省き、現在ターンだけで上限を超えたら送信を止める。現在ターンの境界は最後の `user` メッセージのほか、`assistant` 応答で前ターンが完了した直後に再開された `custom`（`pi-subagents`・`bg_run` 完了通知など）および `excludeFromContext` でない `bashExecution` も含め、`toolResult` 直後の未読割り込み `custom` では境界を進めない。Sol・Claude・Google 直接 API・Bedrock、既定モデルの割り当ては変えない。
 
 既存環境では `chezmoi apply ~/.pi/agent/local-packages/pi-copilot-image-guard ~/.pi/agent/settings.json` で配備し、Pi を開き直す。
 

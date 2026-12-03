@@ -20,6 +20,7 @@ function measureNonImageBytes(messages) {
       continue;
     }
     // 送信されない内部メタデータ（toolResult.details・usage など）を除き、ワイヤ相当の要素だけ測る。
+    if (message.role === "bashExecution" && message.excludeFromContext) continue;
     if (message.role === "system") {
       bytes += size({
         role: message.role,
@@ -47,8 +48,44 @@ function measureNonImage(messages) {
   }
 }
 
+// 現在ターンの保護境界（このインデックス以降の画像を保護する）を決める。
+// - user は常に境界（未読 toolResult 後の steer も既存仕様どおり同様）。
+// - pi-subagents / bg_run 等の自動再開（role: "custom"）や excludeFromContext でない
+//   bashExecution は、直前の assistant 応答が正常完了している場合だけ新ターン境界にする。
+// - stopReason が "error" / "aborted" の assistant はモデル応答未完了のため境界条件にしない。
+// - toolResult の直後に割り込んだ steering custom（assistant 応答がまだ無い）は境界にせず、
+//   モデル未読の toolResult 画像を保護し続ける。
+// - system（ツール定義変更パッチ等）と excludeFromContext:true の bashExecution は透過する。
+// - branchSummary / compactionSummary は履歴先頭の要約であり新ターン境界候補にはしない。
+// - user が 0 件の履歴でも、先頭または完了後 custom を境界として破綻しないようにする。
+function isPostAssistantTurnStart(message) {
+  return message.role === "custom" || (message.role === "bashExecution" && !message.excludeFromContext);
+}
+
+function findCurrentTurnStart(messages) {
+  let boundary = 0;
+  let lastSubstantiveRole;
+  for (let i = 0; i < messages.length; i++) {
+    const message = messages[i];
+    if (!message || typeof message !== "object") continue;
+    const role = message.role;
+    if (role === "system") continue;
+    if (role === "bashExecution" && message.excludeFromContext) continue;
+    if (role === "assistant" && (message.stopReason === "error" || message.stopReason === "aborted")) continue;
+
+    if (role === "user") {
+      boundary = i;
+    } else if (isPostAssistantTurnStart(message) && lastSubstantiveRole === "assistant") {
+      boundary = i;
+    }
+
+    lastSubstantiveRole = role;
+  }
+  return boundary;
+}
+
 function planHistory(messages, overheadBytes = DEFAULT_OVERHEAD_BYTES) {
-  const lastUser = messages.findLastIndex((message) => message.role === "user");
+  const turnStart = findCurrentTurnStart(messages);
   const images = [];
   messages.forEach((message, messageIndex) => {
     if (!Array.isArray(message.content)) return;
@@ -59,7 +96,7 @@ function planHistory(messages, overheadBytes = DEFAULT_OVERHEAD_BYTES) {
       }
     });
   });
-  const currentCount = images.filter(({ messageIndex }) => messageIndex >= lastUser).length;
+  const currentCount = images.filter(({ messageIndex }) => messageIndex >= turnStart).length;
   if (currentCount > MAX_IMAGES) {
     return { reason: `現在ターンだけで画像が ${currentCount} 枚あります（上限 10 枚）。分割するか、Sol の新規セッションへ切り出してください。` };
   }
@@ -70,14 +107,14 @@ function planHistory(messages, overheadBytes = DEFAULT_OVERHEAD_BYTES) {
     return { messages: undefined, urls: [], omitted: 0, nonImageBytes };
   }
 
-  // ネイティブの user / toolResult の区別がある段階だけで、過去の画像を減らす。
+  // ネイティブの user / toolResult / custom の区別がある段階だけで、過去の画像を減らす。
   // 画像単体ではなく、非画像コンテキストと直近のツール定義等のオーバーヘッドも含めた全体予算で判定する。
   const imageBudget = Math.max(0, MAX_BYTES - (nonImageBytes ?? 0) - overheadBytes);
   let imageBytes = images.reduce((sum, { bytes }) => sum + bytes, 0);
   const edited = new Map();
   let omitted = 0;
   for (const { messageIndex, partIndex, bytes } of images) {
-    if (messageIndex >= lastUser || (images.length - omitted <= MAX_IMAGES && imageBytes <= imageBudget)) break;
+    if (messageIndex >= turnStart || (images.length - omitted <= MAX_IMAGES && imageBytes <= imageBudget)) break;
     const message = messages[messageIndex];
     const copy = edited.get(messageIndex) ?? { ...message, content: [...message.content] };
     copy.content[partIndex] = { type: "text", text: OMITTED };
