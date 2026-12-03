@@ -40,6 +40,7 @@ uv run --no-project python scripts/isolated_smoke.py check-dest "$HOME"
    - `vim -Nu <dest>/.vimrc -es -c qa!` がローカル環境で成功し、かつ `SSH_CONNECTION` 設定時に `unnamedplus` が無効化されていること。
    - Windows: `pwsh -NoProfile` で `<dest>/.config/powershell/profile.ps1` がエラーなく読み込め、`.local/bin/krun.cmd --help` が成功すること。
    - Linux / macOS: `bash --norc` で `shellenv.sh`、`zsh -f` で `.zshenv` + `shellenv.sh` が読み込め、`.local/bin/krun --help` が成功すること。
+   - Linux（Ubuntu 23.10+・`~/.t3` 存在時、advisory 検査 `t3-browser-apparmor`）: `/proc/sys/kernel/apparmor_restrict_unprivileged_userns` が `"1"` なのに `/etc/apparmor.d/t3-chrome-headless-shell` が不在のときは `status: "warning"` を返す。**`warning` は `ok: true` を維持し、自動ロールバックを発動させない**（`sudo` 不要の非破壊検知）。`chezmoi_safe_update.py` は出力 JSON と `state.json` の `last_attempt.warnings` へ記録し、`fleet_update.py` も更新成功のままサマリ表の `WARNINGS` 列・標準エラーの `[ADVISORY:<host>]`・JSON 出力の `warnings` へ伝搬する。
 
 **見ない範囲**: `.chezmoiscripts/` の実実行（パッケージ導入・レジストリ・sudo）と `.chezmoiexternal` のネットワーク取得は除外している。スクリプト込みの初回導入検証は [Docker での cold start 検証](testing.md#docker-での-cold-start-検証) が担う。
 

@@ -491,3 +491,83 @@ def test_run_isolated_smoke_skips_appdata_local_on_non_windows(tmp_path, monkeyp
     assert report.ok, report.steps
     assert [sub for sub, _ in observed] == ["init", "apply", "diff", "apply"]
     assert all(not exists for _, exists in observed)
+
+
+def test_check_t3_browser_apparmor_all_five_branches_and_advisory_ok(tmp_path, monkeypatch, capsys):
+    """t3-browser-apparmor の全 5 分岐と warning 時も check-dest の ok=True が維持されることを検証する。"""
+    dest = tmp_path / "dest"
+    _write_minimal_valid_dest(dest)
+    sysctl = tmp_path / "apparmor_restrict_unprivileged_userns"
+    profile = tmp_path / "t3-chrome-headless-shell"
+
+    # 1. 非 Linux -> skipped
+    r_non_linux = smoke.check_t3_browser_apparmor(
+        dest,
+        platform_name="win32",
+        sysctl_path=sysctl,
+        profile_path=profile,
+    )
+    assert r_non_linux.name == "t3-browser-apparmor"
+    assert r_non_linux.status == "skipped"
+
+    # 2. dest/.t3 不在 -> skipped
+    sysctl.write_text("1\n", encoding="utf-8")
+    r_no_t3 = smoke.check_t3_browser_apparmor(
+        dest,
+        platform_name="linux",
+        sysctl_path=sysctl,
+        profile_path=profile,
+    )
+    assert r_no_t3.status == "skipped"
+
+    # 3. sysctl 不在 / 値が "1" 以外 -> skipped
+    (dest / ".t3").mkdir()
+    missing_sysctl = tmp_path / "does-not-exist"
+    r_no_sysctl = smoke.check_t3_browser_apparmor(
+        dest,
+        platform_name="linux",
+        sysctl_path=missing_sysctl,
+        profile_path=profile,
+    )
+    assert r_no_sysctl.status == "skipped"
+
+    sysctl.write_text("0\n", encoding="utf-8")
+    r_sysctl_zero = smoke.check_t3_browser_apparmor(
+        dest,
+        platform_name="linux",
+        sysctl_path=sysctl,
+        profile_path=profile,
+    )
+    assert r_sysctl_zero.status == "skipped"
+
+    # 4. Linux + .t3 存在 + sysctl == "1" + プロファイル存在 -> passed
+    sysctl.write_text("1\n", encoding="utf-8")
+    profile.write_text("profile t3-chrome-headless-shell {}\n", encoding="utf-8")
+    r_passed = smoke.check_t3_browser_apparmor(
+        dest,
+        platform_name="linux",
+        sysctl_path=sysctl,
+        profile_path=profile,
+    )
+    assert r_passed.status == "passed"
+
+    # 5. Linux + .t3 存在 + sysctl == "1" + プロファイル不在 -> warning（絶対に failed にしない）
+    profile.unlink()
+    r_warn = smoke.check_t3_browser_apparmor(
+        dest,
+        platform_name="linux",
+        sysctl_path=sysctl,
+        profile_path=profile,
+    )
+    assert r_warn.status == "warning"
+    assert "sudo t3 browser setup --base-dir ~/.t3" in r_warn.detail
+    assert 'sudo "$(command -v t3)" browser setup --base-dir ~/.t3' in r_warn.detail
+
+    # CLI check-dest 経由で warning が含まれても終了コード 0 かつ ok=True を維持する
+    monkeypatch.setattr(smoke, "check_t3_browser_apparmor", lambda _dest: r_warn)
+    rc = smoke.main(["check-dest", str(dest), "--min-entries", "5"])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True
+    by_name = {s["name"]: s for s in payload["steps"]}
+    assert by_name["t3-browser-apparmor"]["status"] == "warning"

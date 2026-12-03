@@ -49,6 +49,7 @@ flowchart TD
 | 対象 | スクリプト | 内容 | 入る機 |
 | --- | --- | --- | --- |
 | T3 Code サーバー設定 `~/.t3/userdata/settings.json` | `dot_t3/userdata/modify_private_settings.json.py.tmpl` | 基本セット 4 項目（`storageCleanup` の 5 キー・`sidebarAutoSettleOnMerge`・`ghqCloneLayout`・`linkedEnvironmentsEnabled`）だけを部分マージ（権限 `0600`） | `~/.t3/userdata` が存在する全機（自宅・会社・全 OS） |
+| Ubuntu 23.10+ の T3 Code ブラウザ用 AppArmor プロファイル `/etc/apparmor.d/t3-chrome-headless-shell` | `100_linux/run_once_after_121_ubuntu.sh.tmpl` | `kernel.apparmor_restrict_unprivileged_userns = 1` かつ未配置のときに `t3 browser setup` 相当のプロファイルを配置・ロード（既存ファイルは温存） | 新規 Ubuntu 23.10+ マシン |
 | WSL の `~/.t3/service.env` | `100_linux/run_after_127_t3code_service_env.sh.tmpl` | `T3CODE_PORT=3776` と `T3CODE_HOST=127.0.0.1` を書く | 全機の WSL |
 | Windows のユーザー環境変数 | `300_windows/run_after_353_t3code_port.ps1` | `T3CODE_PORT=3773` を書く | 全機の Windows |
 | Windows の Tailscale Serve | `300_windows/run_after_354_t3code_wsl_serve.ps1.tmpl` | https `8443` を `http://127.0.0.1:3776` へ公開する | 家の機だけ |
@@ -81,6 +82,26 @@ flowchart TD
 - **温存するキー**: `providerInstances`・`projectSettingsOverrides`・`favorites`・`worktreesDirectory`・`environmentIcon`・秘密系セクション（`cloudSpeechCredentials`・`sourceControlHosts`・`textGenerators`・`usageLimitSources`・`secretProviders`、伏せ字マーカー含む）・`storageCleanup` 内の他キーには一切触れない。
 - **壊れた入力への防御**: JSON パース失敗またはルートがオブジェクト以外の場合は、元の内容を無変更でそのまま返す。空/空白入力なら基本セット 4 項目を生成する。`storageCleanup` が非オブジェクトだった場合は安全に dict 化して設定する。
 - **再起動不要（設計前提・実機での自動リロードは未確認）**: T3 Code サーバーは `settings.json` を `fs.watch` して自動リロードし、自身の書き込みも毎回ディスクを読み直してマージ＋アトミック書込する設計のため、稼働中の `chezmoi apply` でも再起動不要とする（ただし T3 側の同時書き込みと完全には排他されないため、T3 の設定画面操作と同時に `apply` を走らせないこと）。
+
+### Linux（非 WSL、Ubuntu 23.10+）の AppArmor 設定
+
+Ubuntu 23.10 以降（Ubuntu 24.04 LTS を含む）の非 WSL Linux マシンでは、`kernel.apparmor_restrict_unprivileged_userns = 1` が既定で有効になっており、専用プロファイルが無いと T3 Code の headless browser（`chrome-headless-shell`、`html_preview` やブラウザプレビューで使用）がサンドボックス作成でブロックされる。
+
+- **新規構築機**: `home/.chezmoiscripts/100_linux/run_once_after_121_ubuntu.sh.tmpl` が `kernel.apparmor_restrict_unprivileged_userns = 1` かつ `/etc/apparmor.d` 存在・未配置を検知し、`/etc/apparmor.d/t3-chrome-headless-shell`（`0644`、`root:root`）を配置して `apparmor_parser -r` でロードする（既存ファイルは上書きしない。AppArmor ランタイム無効な Docker コンテナ等では配置のみまたは安全スキップし、`apply` を止めない）。なお、`fontconfig` や `fonts-liberation` 等の追加フォントパッケージはヘッドレス Pi や最小コンテナの cold start へ不要な依存を増やさないため `121_ubuntu` には含めず、フォント導入側（`122_font_cica` 等）に委ねている。
+- **既存機・OS アップグレード後・イメージ復元後の初回セットアップ**: 次を 1 回実行する。
+
+```sh
+# 制限が有効かどうかを確認する（1 なら対象、ファイル不在や 0 なら対象外）
+cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0
+
+# T3 Code 公式コマンドで /etc/apparmor.d/t3-chrome-headless-shell を配置・ロードする
+sudo t3 browser setup --base-dir ~/.t3
+# sudo の secure_path で t3 が見つからない場合はフルパスを渡す
+sudo "$(command -v t3)" browser setup --base-dir ~/.t3
+```
+
+- **更新で再発しない理由**: 配置されるプロファイルのパス指定は `/**/tools/chrome-headless-shell/*/*/chrome-headless-shell` のワイルドカード形式になっており、`<baseDir>`・`<platform>`・`<version>` の変化を吸収するため、T3 Code や `chrome-headless-shell` のアップデートでは再実行不要である。
+- **漏れ検知**: `safe-update` / `fleet-update` の `check-dest`（`t3-browser-apparmor`）が、Linux かつ `~/.t3` 存在・`apparmor_restrict_unprivileged_userns = 1`・プロファイル不在を `sudo` なしで検知し、**ロールバックを発動させずに** `warning`（advisory）として上記コマンドを案内する。
 
 ## 手動で行うもの
 
@@ -164,6 +185,7 @@ systemctl is-active tailscaled             # inactive（WSL には Tailscale を
 | `127.0.0.1:3776` が Windows から届かない | WSL が止まっている、または mirrored でない | `wsl.exe -l -v` と `.wslconfig` を確かめる。常駐・ログオン自動起動は `.wslconfig`（`instanceIdleTimeout=-1` / `vmIdleTimeout=-1`）と `DotfilesWslAutostart` タスク（[WSL の永続化とログオン時自動起動](platform-wsl.md#wsl-の永続化とログオン時自動起動)） |
 | WSL backend が `Connecting to WSL` のまま | 上流で報告された原因候補 #13738（[会社 PC](#会社-pctailscale-なし)。この repo の実機では未確認） | WSL backend を切り、`http://127.0.0.1:3776/` を `Add environment` に登録する |
 | Windows の認証が通らない | Windows と WSL が同じポートを使い、WSL の localhost 転送と競合した（上流 #16826 の報告） | ポートを分ける（この構成の理由）。WSL backend も切る |
+| Ubuntu 23.10+ の非 WSL Linux で `html_preview` やブラウザプレビュー（`chrome-headless-shell`）が失敗する | `kernel.apparmor_restrict_unprivileged_userns = 1` により非特権 userns がブロックされ、`/etc/apparmor.d/t3-chrome-headless-shell` が未配置 | `sudo t3 browser setup --base-dir ~/.t3`（`sudo` で見つからない場合は `sudo "$(command -v t3)" browser setup --base-dir ~/.t3`）を実行する（[AppArmor 設定](#linux非-wslubuntu-2310の-apparmor-設定)） |
 
 ## 限界
 

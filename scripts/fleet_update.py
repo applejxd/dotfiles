@@ -129,6 +129,7 @@ class HostExecutionResult:
     already_up_to_date: bool | None = None
     rolled_back: bool | None = None
     pending_scripts: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
     side_effect_warning: str | None = None
     error: str | None = None
     recycle: RecycleResult = field(default_factory=lambda: RecycleResult(status="skipped"))
@@ -1151,6 +1152,12 @@ def execute_host_update(
         if isinstance(pending_scripts_raw, list)
         else []
     )
+    warnings_raw = parsed.get("warnings") if isinstance(parsed, dict) else None
+    warnings = (
+        [str(item) for item in warnings_raw if str(item).strip()]
+        if isinstance(warnings_raw, list)
+        else []
+    )
     from_sha = str(parsed["from_sha"]) if isinstance(parsed, dict) and parsed.get("from_sha") else None
     to_sha = str(parsed["to_sha"]) if isinstance(parsed, dict) and parsed.get("to_sha") else None
     already_up_to_date = (
@@ -1198,6 +1205,7 @@ def execute_host_update(
             already_up_to_date=already_up_to_date,
             rolled_back=rolled_back,
             pending_scripts=pending_scripts,
+            warnings=warnings,
             side_effect_warning=side_effect_warning,
             error=err_msg,
         )
@@ -1214,6 +1222,7 @@ def execute_host_update(
             to_sha=to_sha,
             already_up_to_date=already_up_to_date,
             pending_scripts=pending_scripts,
+            warnings=warnings,
             recycle=RecycleResult(status="skipped", detail="dry-run"),
         )
 
@@ -1241,6 +1250,7 @@ def execute_host_update(
         already_up_to_date=already_up_to_date,
         rolled_back=False,
         pending_scripts=pending_scripts,
+        warnings=warnings,
         side_effect_warning=side_effect_warning,
         recycle=recycle,
     )
@@ -1357,7 +1367,7 @@ def format_discover_table(hosts: Sequence[HostTarget]) -> str:
 
 
 def format_update_table(results: Sequence[HostExecutionResult]) -> str:
-    headers = ("HOST", "KIND", "BRANCH", "RESULT / SHA", "PENDING_SCRIPTS", "RECYCLE")
+    headers = ("HOST", "KIND", "BRANCH", "RESULT / SHA", "PENDING_SCRIPTS", "WARNINGS", "RECYCLE")
     rows: list[list[str]] = []
     for r in results:
         if r.status in {"ok", "dry_run_ok"}:
@@ -1387,6 +1397,7 @@ def format_update_table(results: Sequence[HostExecutionResult]) -> str:
                 r.branch or "(default)",
                 res_str,
                 str(len(r.pending_scripts)),
+                str(len(r.warnings)),
                 rec_str,
             ]
         )
@@ -1453,6 +1464,8 @@ def _cmd_update(args: argparse.Namespace) -> int:
                 f" 対象に含めるには {args.config} の [[overrides]] で ssh_target または distro を指定してください。"
             )
         for r in results:
+            for warn in r.warnings:
+                print(f"\n[ADVISORY:{r.name}] {warn}", file=sys.stderr)
             if r.side_effect_warning:
                 print(f"\n[WARNING:{r.name}] {r.side_effect_warning}", file=sys.stderr)
             if r.pending_scripts and args.dry_run:

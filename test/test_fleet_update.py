@@ -723,3 +723,56 @@ target = "b.example.test"
 
 def test_no_shell_true_in_fleet_update_source():
     assert "shell=True" not in SCRIPT.read_text(encoding="utf-8")
+
+
+def test_fleet_update_propagates_advisory_warnings_while_staying_ok(tmp_path, monkeypatch, capsys):
+    """ホスト JSON に warnings が含まれていても ok=True のまま表・標準エラー・JSON へ伝搬する。"""
+    cfg = tmp_path / "hosts.toml"
+    cfg.write_text(
+        """
+[[hosts]]
+name = "ubuntu-node"
+kind = "ssh"
+target = "ubuntu-node.example.test"
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(fleet_update, "_discover_from_t3_cli", lambda: None)
+    monkeypatch.setattr(fleet_update, "_discover_from_sqlite", lambda _p: [])
+
+    advisory = "t3-browser-apparmor: /etc/apparmor.d/t3-chrome-headless-shell が未配置です (sudo t3 browser setup --base-dir ~/.t3)"
+
+    def fake_run(cmd, **_kwargs):
+        return subprocess.CompletedProcess(
+            cmd,
+            0,
+            json.dumps(
+                {
+                    "ok": True,
+                    "from_sha": "11111111",
+                    "to_sha": "22222222",
+                    "pending_scripts": [],
+                    "warnings": [advisory],
+                }
+            ),
+            "",
+        )
+
+    monkeypatch.setattr(fleet_update, "_run", fake_run)
+
+    # 1. JSON 出力: ok=True のまま results[0].warnings に伝搬する
+    rc_json = fleet_update.main(["update", "--config", str(cfg), "--no-local", "--no-recycle", "--json"])
+    assert rc_json == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True
+    assert payload["results"][0]["ok"] is True
+    assert payload["results"][0]["status"] == "ok"
+    assert payload["results"][0]["warnings"] == [advisory]
+
+    # 2. テーブル出力: WARNINGS 列に件数、stderr に [ADVISORY:ubuntu-node] が出る
+    rc_tbl = fleet_update.main(["update", "--config", str(cfg), "--no-local", "--no-recycle"])
+    assert rc_tbl == 0
+    cap_tbl = capsys.readouterr()
+    assert "WARNINGS" in cap_tbl.out
+    assert "ubuntu-node" in cap_tbl.out
+    assert f"[ADVISORY:ubuntu-node] {advisory}" in cap_tbl.err

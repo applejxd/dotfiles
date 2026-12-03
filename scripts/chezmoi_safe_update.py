@@ -512,6 +512,7 @@ def _cmd_update(args: argparse.Namespace) -> int:
         apply_ok = False
         apply_detail = "interrupted"
         post_failed: list[str] = []
+        post_warnings: list[str] = []
 
         try:
             if not args.exclude_scripts:
@@ -529,6 +530,7 @@ def _cmd_update(args: argparse.Namespace) -> int:
             if apply_ok:
                 post_steps = isolated_smoke.check_destination(dest, min_entries=args.min_entries)
                 post_failed = [f"{s.name}: {s.detail}" for s in post_steps if s.status == "failed"]
+                post_warnings = [f"{s.name}: {s.detail}" for s in post_steps if s.status == "warning"]
         except KeyboardInterrupt:
             apply_ok = False
             apply_detail = "interrupted by user (KeyboardInterrupt)"
@@ -542,13 +544,15 @@ def _cmd_update(args: argparse.Namespace) -> int:
             st["last_good_at"] = now
             if cfg_backup_path is not None:
                 st["last_chezmoi_config_backup"] = str(cfg_backup_path)
-            st["last_attempt"] = {
+            attempt_record: dict[str, object] = {
                 "at": now,
                 "from_sha": from_sha,
                 "to_sha": target_sha,
                 "status": "ok",
                 "pending_scripts": pending_scripts,
+                "warnings": post_warnings,
             }
+            st["last_attempt"] = attempt_record
             save_state(state_dir, st)
             print(
                 json.dumps(
@@ -559,6 +563,7 @@ def _cmd_update(args: argparse.Namespace) -> int:
                         "branch_ff_updated": bool(can_ff_branch and from_sha != target_sha),
                         "last_good_sha": target_sha,
                         "pending_scripts": pending_scripts,
+                        "warnings": post_warnings,
                     },
                     ensure_ascii=False,
                     indent=2,

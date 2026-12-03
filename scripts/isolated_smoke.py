@@ -69,7 +69,7 @@ class SmokeError(RuntimeError):
 @dataclass
 class StepResult:
     name: str
-    status: str  # "passed" | "skipped" | "failed"
+    status: str  # "passed" | "skipped" | "warning" | "failed"
     detail: str = ""
 
 
@@ -238,6 +238,56 @@ def _isolated_env(dest: Path) -> dict[str, str]:
     return env
 
 
+T3_BROWSER_APPARMOR_SYSCTL = Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+T3_BROWSER_APPARMOR_PROFILE = Path("/etc/apparmor.d/t3-chrome-headless-shell")
+
+
+def check_t3_browser_apparmor(
+    dest: Path,
+    *,
+    platform_name: str | None = None,
+    sysctl_path: Path = T3_BROWSER_APPARMOR_SYSCTL,
+    profile_path: Path = T3_BROWSER_APPARMOR_PROFILE,
+) -> StepResult:
+    """Ubuntu 23.10+ の AppArmor userns 制限下で T3 Code 用プロファイル漏れを非破壊検知する。
+
+    `sudo` なしで判定でき、プロファイル不在でも `"failed"` ではなく `"warning"` を返すことで
+    `safe-update` の自動ロールバックを絶対に発動させない。
+    """
+    plat = sys.platform if platform_name is None else platform_name
+    if not plat.startswith("linux"):
+        return StepResult("t3-browser-apparmor", "skipped", "Linux 以外では対象外")
+
+    if not (dest / ".t3").exists():
+        return StepResult("t3-browser-apparmor", "skipped", ".t3 が存在しません")
+
+    try:
+        sysctl_value = sysctl_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return StepResult("t3-browser-apparmor", "skipped", "apparmor_restrict_unprivileged_userns なし")
+
+    if sysctl_value != "1":
+        return StepResult(
+            "t3-browser-apparmor",
+            "skipped",
+            f"apparmor_restrict_unprivileged_userns={sysctl_value or '0'}",
+        )
+
+    if profile_path.exists():
+        return StepResult("t3-browser-apparmor", "passed", str(profile_path))
+
+    return StepResult(
+        "t3-browser-apparmor",
+        "warning",
+        (
+            f"AppArmor の非特権 userns 制限が有効ですが {profile_path} が未配置のため "
+            "T3 Code の html_preview / chrome-headless-shell がブロックされます。"
+            "次を実行してください: sudo t3 browser setup --base-dir ~/.t3"
+            '（sudo の secure_path で t3 が見つからない場合: sudo "$(command -v t3)" browser setup --base-dir ~/.t3）'
+        ),
+    )
+
+
 def check_destination(dest: Path, *, min_entries: int = 1) -> list[StepResult]:
     """展開済みディレクトリ dest に対して非破壊の整合・起動スモークを実行する。"""
     results: list[StepResult] = []
@@ -396,6 +446,9 @@ def check_destination(dest: Path, *, min_entries: int = 1) -> list[StepResult]:
                 results.append(StepResult("krun-cli", "failed", f"exit {proc.returncode}: {proc.stderr.strip()[:240]}"))
             else:
                 results.append(StepResult("krun-cli", "passed", "krun --help ok"))
+
+    # 5. Ubuntu 23.10+ AppArmor での T3 Code headless browser プロファイル漏れ検知（advisory のみ）
+    results.append(check_t3_browser_apparmor(dest))
 
     if min_entries > 0:
         # 巨大な実 $HOME でも min_entries 個に到達した時点で即打ち切る
