@@ -611,3 +611,72 @@ def test_strip_ansi_and_apply_error_reason_preserves_body_after_heavy_ansi(tmp_p
     prefix = "chezmoi apply failed (exit 1): "
     assert detail_stdout.startswith(prefix)
     assert len(detail_stdout.removeprefix(prefix)) == safe_update._ERROR_DETAIL_MAX_CHARS
+
+
+@needs_chezmoi
+def test_advisory_warning_in_check_dest_keeps_ok_and_never_rolls_back(tmp_path, monkeypatch, capsys):
+    """check-dest が warning を返してもロールバックせず ok=True で完走し warnings へ記録する。"""
+    repo = tmp_path / "repo"
+    sha_v1 = _create_mini_dotfiles_repo(repo, marker="v1")
+
+    (repo / "home" / "dot_pi" / "agent" / "settings.json").write_text('{"version": "v2"}\n', encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "feat: v2")
+    sha_v2 = _git(repo, "rev-parse", "HEAD").strip()
+    _git(repo, "checkout", "-q", "-B", "main", sha_v1)
+
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    state_dir = tmp_path / "state"
+    cz_cfg = tmp_path / "cz" / "chezmoi.toml"
+    cz_state = tmp_path / "cz" / "state.boltdb"
+
+    common = [
+        "--source",
+        str(repo),
+        "--dest",
+        str(dest),
+        "--state-dir",
+        str(state_dir),
+        "--chezmoi-config",
+        str(cz_cfg),
+        "--chezmoi-state",
+        str(cz_state),
+        "--min-entries",
+        "5",
+    ]
+
+    # まず v1 を正常適用して last_good_sha を確定させる
+    assert safe_update.main(["update", *common, "--target", sha_v1, "--no-fetch", "--exclude-scripts"]) == 0
+    capsys.readouterr()
+
+    # 本番段の check_destination だけで t3-browser-apparmor warning を返すようにする
+    real_check_dest = safe_update.isolated_smoke.check_destination
+    warn_msg = 'sudo t3 browser setup --base-dir ~/.t3（secure_path 時: sudo "$(command -v t3)" browser setup --base-dir ~/.t3）'
+
+    def check_dest_with_warning(target_dest: Path, *, min_entries: int = 1):
+        steps = real_check_dest(target_dest, min_entries=min_entries)
+        if target_dest.resolve() == dest.resolve():
+            steps = [s for s in steps if s.name != "t3-browser-apparmor"]
+            steps.append(safe_update.isolated_smoke.StepResult("t3-browser-apparmor", "warning", warn_msg))
+        return steps
+
+    monkeypatch.setattr(safe_update.isolated_smoke, "check_destination", check_dest_with_warning)
+
+    rc = safe_update.main(["update", *common, "--target", sha_v2, "--no-fetch", "--exclude-scripts"])
+    cap = capsys.readouterr()
+    assert rc == 0, f"stdout={cap.out}\nstderr={cap.err}"
+    out = json.loads(cap.out)
+    assert out["ok"] is True
+    assert out["last_good_sha"] == sha_v2
+    assert "rolled_back" not in out
+    assert len(out["warnings"]) == 1
+    assert "t3-browser-apparmor" in out["warnings"][0]
+    assert "browser setup --base-dir ~/.t3" in out["warnings"][0]
+    # v2 がそのまま残り v1 へロールバックされていないこと
+    assert '"version": "v2"' in (dest / ".pi" / "agent" / "settings.json").read_text(encoding="utf-8")
+
+    st = safe_update.load_state(state_dir)
+    assert st["last_good_sha"] == sha_v2
+    assert st["last_attempt"]["status"] == "ok"
+    assert st["last_attempt"]["warnings"] == out["warnings"]

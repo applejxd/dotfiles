@@ -91,6 +91,52 @@ fi
 # 1 つでも欠けると AI CLI の sandbox が起動を拒否する
 sudo apt-get -y install bubblewrap slirp4netns util-linux iptables socat
 
+# T3 Code headless browser (chrome-headless-shell) 用 AppArmor プロファイル
+# Ubuntu 23.10+ の非特権 userns 制限で html_preview / preview がブロックされるのを防ぐ。
+# フォント系パッケージ (fontconfig / fonts-liberation 等) は最小コンテナやヘッドレス Pi に
+# 不要な依存を増やさないためここでは追加せず、利用側 (122_font_cica 等) に任せる。
+# see docs/spec/t3code-remote-access.md#linux非-wslubuntu-2310の-apparmor-設定
+t3_apparmor_sysctl="/proc/sys/kernel/apparmor_restrict_unprivileged_userns"
+t3_apparmor_dir="/etc/apparmor.d"
+t3_apparmor_profile="${t3_apparmor_dir}/t3-chrome-headless-shell"
+t3_apparmor_userns_restricted=0
+if [[ -r "$t3_apparmor_sysctl" ]]; then
+    read -r t3_apparmor_userns_restricted <"$t3_apparmor_sysctl" || t3_apparmor_userns_restricted=0
+else
+    t3_apparmor_userns_restricted="$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)"
+fi
+if [[ "$t3_apparmor_userns_restricted" == "1" && -d "$t3_apparmor_dir" ]]; then
+    if [[ -e "$t3_apparmor_profile" ]]; then
+        echo "既存の T3 Code 用 AppArmor プロファイルを維持します: $t3_apparmor_profile"
+    else
+        echo "T3 Code 用 AppArmor プロファイルを配置します: $t3_apparmor_profile"
+        t3_apparmor_tmp="$(mktemp)"
+        cat <<'EOF' >"$t3_apparmor_tmp"
+# Written by `t3 browser setup`: lets T3 Code's headless browser use Chrome's sandbox.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile t3-chrome-headless-shell /**/tools/chrome-headless-shell/*/*/chrome-headless-shell flags=(unconfined) {
+  userns,
+
+  include if exists <local/t3-chrome-headless-shell>
+}
+EOF
+        sudo install -o root -g root -m 0644 "$t3_apparmor_tmp" "$t3_apparmor_profile" || {
+            rm -f "$t3_apparmor_tmp"
+            exit 1
+        }
+        rm -f "$t3_apparmor_tmp"
+        if command -v apparmor_parser >/dev/null 2>&1 && [[ -d /sys/kernel/security/apparmor ]]; then
+            if ! sudo apparmor_parser -r "$t3_apparmor_profile"; then
+                echo "⚠️ AppArmor プロファイルの即時ロードに失敗しました（次回再起動時に反映）: $t3_apparmor_profile" >&2
+            fi
+        else
+            echo "AppArmor ランタイムが無効または apparmor_parser 不在のため即時ロードを飛ばします"
+        fi
+    fi
+fi
+
 {{- if not $raspi }}
 
 # use gtk instead of gnome for GUI in i3wm

@@ -831,3 +831,205 @@ def test_defaults_enables_remote_login_with_a_launchctl_fallback(tmp_path):
     systemsetup = rendered.index("systemsetup -setremotelogin on")
     load = rendered.index("launchctl load -w /System/Library/LaunchDaemons/ssh.plist")
     assert check < systemsetup < load
+
+
+# ---------------------------------------------------------------------------
+# 121_ubuntu: T3 Code headless browser 用 AppArmor プロファイル自動配置
+# ---------------------------------------------------------------------------
+
+UBUNTU_121 = HOME / ".chezmoiscripts" / "100_linux" / "run_once_after_121_ubuntu.sh.tmpl"
+
+
+def _render_ubuntu_121(*, osrelease: str = "6.8.0-45-generic", is_raspi: bool = False) -> str:
+    chezmoi = shutil.which("chezmoi")
+    if chezmoi is None:
+        pytest.skip("chezmoi が無い")
+    ctx: dict[str, object] = {
+        "chezmoi": {
+            "os": "linux",
+            "username": "applejxd",
+            "homeDir": "/home/applejxd",
+            "workingTree": str(ROOT),
+            "kernel": {"osrelease": osrelease},
+        },
+        "is_raspi": is_raspi,
+    }
+    template = (
+        "{{ with "
+        + json.dumps(json.dumps(ctx))
+        + " | fromJson }}\n"
+        + UBUNTU_121.read_text(encoding="utf-8-sig")
+        + "\n{{ end }}"
+    )
+    result = subprocess.run(
+        [chezmoi, "--source", str(ROOT), "execute-template"],
+        input=template,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout.lstrip("\n")
+
+
+def _extract_t3_apparmor_block(rendered: str) -> str:
+    marker = "# T3 Code headless browser (chrome-headless-shell) 用 AppArmor プロファイル"
+    start = rendered.index(marker)
+    # 末尾は次の空行 + `{{- if not $raspi }}` 相当のセクション（i3wm / zram 等）直前まで
+    lines = rendered[start:].splitlines()
+    block_lines: list[str] = []
+    seen_end = False
+    for ln in lines:
+        block_lines.append(ln)
+        if ln == "fi" and any("apparmor_parser -r" in prev for prev in block_lines):
+            seen_end = True
+            break
+    assert seen_end, "121_ubuntu の T3 AppArmor ブロック終端が見つかりません"
+    return "\n".join(block_lines) + "\n"
+
+
+def test_ubuntu_121_renders_t3_apparmor_profile_with_guards():
+    """121_ubuntu.sh.tmpl が T3 Code 用 AppArmor プロファイルと既存保護・コンテナガードを描画する。"""
+    for is_raspi in (False, True):
+        rendered = _render_ubuntu_121(is_raspi=is_raspi)
+        assert 't3_apparmor_dir="/etc/apparmor.d"' in rendered
+        assert 't3_apparmor_profile="${t3_apparmor_dir}/t3-chrome-headless-shell"' in rendered
+        assert (
+            "profile t3-chrome-headless-shell "
+            "/**/tools/chrome-headless-shell/*/*/chrome-headless-shell flags=(unconfined) {"
+        ) in rendered
+        assert "include if exists <local/t3-chrome-headless-shell>" in rendered
+        assert 'sudo install -o root -g root -m 0644 "$t3_apparmor_tmp" "$t3_apparmor_profile"' in rendered
+        assert 'if [[ -e "$t3_apparmor_profile" ]]; then' in rendered
+        assert "command -v apparmor_parser >/dev/null 2>&1 && [[ -d /sys/kernel/security/apparmor ]]" in rendered
+
+    shellcheck = shutil.which("shellcheck")
+    if shellcheck is not None:
+        rendered = _render_ubuntu_121(is_raspi=False)
+        sc = subprocess.run(
+            [shellcheck, "-"],
+            input=rendered.replace("\r\n", "\n").encode("utf-8"),
+            capture_output=True,
+            check=False,
+        )
+        assert sc.returncode == 0, sc.stdout.decode("utf-8", errors="replace")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Unix のシェルスクリプト実行テスト")
+def test_ubuntu_121_t3_apparmor_block_installs_preserves_and_guards_container(tmp_path):
+    """121_ubuntu の AppArmor ブロックが新規配置・既存温存・コンテナ（apparmor 無効）ガードを満たす。"""
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("bash が無い")
+
+    block = _extract_t3_apparmor_block(_render_ubuntu_121(is_raspi=False))
+
+    def run_block(
+        case_dir: Path,
+        *,
+        sysctl_val: str | None,
+        create_apparmor_dir: bool = True,
+        existing_profile: str | None = None,
+        has_securityfs: bool = True,
+        has_parser: bool = True,
+        parser_rc: int = 0,
+    ) -> tuple[subprocess.CompletedProcess[str], Path, list[str]]:
+        case_dir.mkdir(parents=True, exist_ok=True)
+        sysctl_file = case_dir / "apparmor_restrict_unprivileged_userns"
+        if sysctl_val is not None:
+            sysctl_file.write_text(sysctl_val + "\n", encoding="utf-8")
+        aa_dir = case_dir / "apparmor.d"
+        if create_apparmor_dir:
+            aa_dir.mkdir()
+        profile = aa_dir / "t3-chrome-headless-shell"
+        if existing_profile is not None:
+            profile.write_text(existing_profile, encoding="utf-8")
+        sec_dir = case_dir / "security_apparmor"
+        if has_securityfs:
+            sec_dir.mkdir()
+
+        bindir = case_dir / "bin"
+        bindir.mkdir()
+        log_file = case_dir / "calls.log"
+        # 偽 sudo: install は -o/-g を無視して実コピーし、apparmor_parser は偽バイナリへ委譲
+        (bindir / "sudo").write_text(
+            "#!/bin/bash\n"
+            f'echo "sudo $*" >> {shlex.quote(str(log_file))}\n'
+            'if [[ "$1" == "install" ]]; then\n'
+            "  shift\n"
+            '  mode="0644"\n'
+            "  args=()\n"
+            '  while [[ $# -gt 0 ]]; do\n'
+            '    case "$1" in\n'
+            '      -o|-g) shift 2 ;;\n'
+            '      -m) mode="$2"; shift 2 ;;\n'
+            '      *) args+=("$1"); shift ;;\n'
+            "    esac\n"
+            "  done\n"
+            '  cp "${args[0]}" "${args[1]}"\n'
+            '  chmod "$mode" "${args[1]}"\n'
+            "  exit 0\n"
+            "fi\n"
+            'exec "$@"\n',
+            encoding="utf-8",
+        )
+        (bindir / "sudo").chmod(0o755)
+        (bindir / "sysctl").write_text("#!/bin/sh\necho 0\n", encoding="utf-8")
+        (bindir / "sysctl").chmod(0o755)
+        if has_parser:
+            (bindir / "apparmor_parser").write_text(
+                f'#!/bin/sh\necho "parser $*" >> {shlex.quote(str(log_file))}\nexit {parser_rc}\n',
+                encoding="utf-8",
+            )
+            (bindir / "apparmor_parser").chmod(0o755)
+
+        rewritten = (
+            block.replace('"/proc/sys/kernel/apparmor_restrict_unprivileged_userns"', shlex.quote(str(sysctl_file)))
+            .replace('"/etc/apparmor.d"', shlex.quote(str(aa_dir)))
+            .replace("/sys/kernel/security/apparmor", str(sec_dir))
+        )
+        script = case_dir / "run_block.sh"
+        script.write_text("#!/bin/bash\nset -euo pipefail\n" + rewritten, encoding="utf-8")
+        env = {**os.environ, "PATH": f"{bindir}:/usr/bin:/bin"}
+        proc = subprocess.run([bash, str(script)], env=env, capture_output=True, text=True, encoding="utf-8", check=False)
+        calls = log_file.read_text(encoding="utf-8").splitlines() if log_file.exists() else []
+        return proc, profile, calls
+
+    # 1. sysctl=1 かつ未配置かつ AppArmor 有効 -> 0644 で配置し apparmor_parser -r でロード
+    p1, prof1, calls1 = run_block(tmp_path / "c1", sysctl_val="1", has_securityfs=True, has_parser=True)
+    assert p1.returncode == 0, p1.stderr
+    assert prof1.is_file()
+    assert (prof1.stat().st_mode & 0o777) == 0o644
+    body1 = prof1.read_text(encoding="utf-8")
+    assert "profile t3-chrome-headless-shell /**/tools/chrome-headless-shell/*/*/chrome-headless-shell flags=(unconfined) {" in body1
+    assert any(c.startswith(f"parser -r {prof1}") for c in calls1), calls1
+
+    # 2. 既存プロファイルがある場合は上書きせずロードも走らせない
+    p2, prof2, calls2 = run_block(tmp_path / "c2", sysctl_val="1", existing_profile="# custom admin edit\n")
+    assert p2.returncode == 0, p2.stderr
+    assert prof2.read_text(encoding="utf-8") == "# custom admin edit\n"
+    assert calls2 == []
+
+    # 3. Docker コンテナ等で /sys/kernel/security/apparmor が無い場合は配置だけ行いエラーにしない
+    p3, prof3, calls3 = run_block(tmp_path / "c3", sysctl_val="1", has_securityfs=False, has_parser=True)
+    assert p3.returncode == 0, p3.stderr
+    assert prof3.is_file()
+    assert not any(c.startswith("parser ") for c in calls3), calls3
+
+    # 4. apparmor_parser が失敗しても警告のみで apply を止めない
+    p4, prof4, _ = run_block(tmp_path / "c4", sysctl_val="1", has_securityfs=True, has_parser=True, parser_rc=1)
+    assert p4.returncode == 0, p4.stderr
+    assert prof4.is_file()
+    assert "即時ロードに失敗" in p4.stderr
+
+    # 5. sysctl=0 または不在（Ubuntu 22.04 / WSL 等）では何も作らない
+    p5, prof5, calls5 = run_block(tmp_path / "c5", sysctl_val="0")
+    assert p5.returncode == 0, p5.stderr
+    assert not prof5.exists()
+    assert calls5 == []
+
+    p6, prof6, calls6 = run_block(tmp_path / "c6", sysctl_val=None)
+    assert p6.returncode == 0, p6.stderr
+    assert not prof6.exists()
+    assert calls6 == []
