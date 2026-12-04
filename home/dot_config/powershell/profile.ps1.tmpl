@@ -293,8 +293,8 @@ function ccd { Set-Location {{ .chezmoi.workingTree | squote }} }
 . "$PSScriptRoot/commands/chocolatey.ps1"
 
 # キーバインド。oh-my-posh の init より前に置く: -EditMode は割り当てを初期化するため、
-# 後に置くと init が足した Enter / Ctrl+c のハンドラが消える。Enter のハンドラは
-# transient prompt と streaming の再描画の切り替えに要り、消えるとプロンプトが更新されない。
+# 後に置くと init が足した Enter / Ctrl+c のハンドラが消える。streaming 時は
+# これらのハンドラが再描画の状態を戻すため、消えるとプロンプトが更新されない。
 if (Get-Module PSReadLine) {
   Set-PSReadLineOption -EditMode Emacs
   Set-PSReadLineOption -BellStyle None
@@ -335,6 +335,8 @@ if ($poshTheme -and [System.IO.File]::Exists($poshTheme)) {
       $poshActivation = (@(& $poshCommand.Path init pwsh --config $poshTheme) -join "`n")
       # Invoke-Expression は空文字を受け付けない (ValidateNotNullOrEmpty)
       if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($poshActivation)) {
+        # プロファイル再読み込み時にも今回の init が _ompTransientPrompt を定義したか判定できるよう消す
+        Remove-Variable -Name _ompTransientPrompt -Scope Global -ErrorAction Ignore
         Invoke-Expression $poshActivation
       } else {
         Write-Warning "oh-my-posh init failed with exit code $LASTEXITCODE"
@@ -344,11 +346,24 @@ if ($poshTheme -and [System.IO.File]::Exists($poshTheme)) {
         [Environment]::SetEnvironmentVariable('POSH_DISABLE_STREAMING', [NullString]::Value)
       }
     }
-    # transient prompt (theme の transient_prompt) は streaming で先に描いておく。
-    # そうでないと Enter ごとに oh-my-posh を起動し、コマンドの実行が 0.1 秒遅れる。
-    # (init が失敗して変数が無いときも、StrictMode で落ちないよう Get-Variable で読む)
-    if (-not (Get-Variable -Name _ompStreaming -Scope Global -ValueOnly -ErrorAction Ignore)) {
-      $global:_ompTransientPrompt = $false
+    # Enter 後もパス表示行を残すため、transient prompt は常に無効にする。
+    # - v30+ (v33 系含む): init が `$global:_ompTransientPrompt` を定義し、Enter/Ctrl+c の
+    #   ハンドラ内でその値を見る。`$false` にするだけで済み、streaming の状態更新や FTCS マークを
+    #   担うハンドラ自体はそのまま残す。
+    # - 非 streaming な旧版 (v29 以前): `$global:_ompTransientPrompt` が存在せず、
+    #   `Enable-PoshTransientPrompt` が Enter/Ctrl+c を無条件に差し替えるため、標準ハンドラへ戻す。
+    #   PSReadLine 2.0 (Windows PowerShell 5.1 同梱) には `Get-PSReadLineKeyHandler -Chord` が
+    #   無いため、`-Bound` の一覧から判定し `-Chord` で差し戻す。
+    $poshHasTransientFlag = $null -ne (Get-Variable -Name _ompTransientPrompt -Scope Global -ErrorAction Ignore)
+    $global:_ompTransientPrompt = $false
+    if (-not $poshHasTransientFlag -and (Get-Module PSReadLine)) {
+      foreach ($poshHandler in @(Get-PSReadLineKeyHandler -Bound -ErrorAction Ignore)) {
+        if ($poshHandler.Key -ceq 'Enter' -and $poshHandler.Function -eq 'OhMyPoshEnterKeyHandler') {
+          Set-PSReadLineKeyHandler -Chord Enter -Function AcceptLine
+        } elseif ($poshHandler.Key -ceq 'Ctrl+c' -and $poshHandler.Function -eq 'OhMyPoshCtrlCKeyHandler') {
+          Set-PSReadLineKeyHandler -Chord Ctrl+c -Function CopyOrCancelLine
+        }
+      }
     }
   }
 }

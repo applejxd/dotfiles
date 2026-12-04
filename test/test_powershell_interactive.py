@@ -23,10 +23,10 @@ $jobErrors = @(Get-Job | ForEach-Object {
 $commands = @(Get-Command chezmoi, mise, uv, fzf -ErrorAction Stop |
     ForEach-Object { $_.Name })
 $modules = @(Get-Module | ForEach-Object { $_.Name })
-$wantedChords = @('Enter', 'Ctrl+d', 'Ctrl+r', 'Ctrl+t', 'Ctrl+x,Ctrl+g', 'Ctrl+x,Ctrl+f')
+$wantedChords = @('Enter', 'Ctrl+c', 'Ctrl+d', 'Ctrl+r', 'Ctrl+t', 'Ctrl+x,Ctrl+g', 'Ctrl+x,Ctrl+f')
 $chords = @{}
 Get-PSReadLineKeyHandler -Bound |
-    Where-Object { $wantedChords -contains $_.Key } |
+    Where-Object { $wantedChords -ccontains $_.Key } |
     ForEach-Object { $chords[$_.Key] = $_.Function }
 # pure テーマは前景色だけを使う。既定テーマは背景色 (48;2;) の powerline になる。
 $promptUsesBackgroundColor = (prompt) -match "$([char]27)\[[0-9;]*48;2;"
@@ -175,8 +175,8 @@ def test_deployed_profile_in_interactive_terminal(shell: str, tmp_path: Path):
         # streaming (oh-my-posh の常駐プロセス) は PowerShell 6+ だけで有効にし、
         # init のための環境変数を子プロセスへ漏らさない
         assert result["disableStreamingLeaked"] is False
-        # transient prompt は streaming のときだけ有効 (無いと Enter ごとに oh-my-posh を起動して遅い)
-        assert result["transientPrompt"] is result["streaming"]
+        # transient prompt は Enter 後もパス表示行を残すため常に無効にする
+        assert result["transientPrompt"] is False
         if not result["themeFromEnvironment"]:
             assert result["streaming"] is (shell == "pwsh")
         # プロファイルが定義する補助コマンドが対話セッションに揃っていること
@@ -197,9 +197,14 @@ def test_deployed_profile_in_interactive_terminal(shell: str, tmp_path: Path):
         chords = result["chords"]
         # 既定の Ctrl+d は DeleteCharOrExit で、端末が閉じてしまうため上書きしている
         assert chords.get("Ctrl+d") == "DeleteChar"
-        # oh-my-posh の Enter ハンドラ。-EditMode を init の後で設定すると割り当てごと消え、
-        # transient prompt が出ず、streaming のプロンプトが更新されなくなる
-        assert chords.get("Enter") == "OhMyPoshEnterKeyHandler"
+        # v30+ は $global:_ompTransientPrompt = $false で無効化するため Enter / Ctrl+c の
+        # ハンドラ自体は残る (streaming 時の状態更新や FTCS マークを維持)。
+        # v29 以前は $global:_ompTransientPrompt が未定義のため標準ハンドラへ戻す
+        assert chords.get("Enter") in ("OhMyPoshEnterKeyHandler", "AcceptLine")
+        assert chords.get("Ctrl+c") in ("OhMyPoshCtrlCKeyHandler", "CopyOrCancelLine")
+        if result["streaming"]:
+            assert chords.get("Enter") == "OhMyPoshEnterKeyHandler"
+            assert chords.get("Ctrl+c") == "OhMyPoshCtrlCKeyHandler"
         if shell == "pwsh":
             # PSFzf の割り当ては、初めて押されたときに本物へ差し替わる仮のもの
             assert chords.get("Ctrl+r") == "PSFzf (lazy)"

@@ -500,15 +500,44 @@ def test_oh_my_posh_streaming_is_enabled_by_the_theme_for_powershell_core_only()
     assert code.index("SetEnvironmentVariable('POSH_DISABLE_STREAMING', '1')") < code.index(
         "init pwsh --config"
     )
-    # streaming が無いと transient prompt は Enter ごとに oh-my-posh を起動して遅いので、切る。
+    # Enter 後もパス表示行を残すため transient prompt は常に無効にする。
+    # - v30+ (v33 系含む): init が `$global:_ompTransientPrompt` を定義するため `$false` にする
+    #   (streaming の状態更新や FTCS マークを担うハンドラ自体は残す)
+    # - 非 streaming な旧版 (v29 以前): `$global:_ompTransientPrompt` 未定義のときだけ
+    #   Enter / Ctrl+c の oh-my-posh ハンドラを標準へ戻す
     # Enter のハンドラは init が足すもので、-EditMode は割り当てを初期化するため、
     # キーバインドの設定は init より前に置く (後だとハンドラが消え、streaming の再描画が止まる)
     # init が途中で失敗しても無効化の変数を子へ残さない。変数が無くても StrictMode で落ちない
     assert "} finally {" in code
-    assert code.index("init pwsh --config") < code.index("} finally {")
-    assert "-not (Get-Variable -Name _ompStreaming -Scope Global -ValueOnly -ErrorAction Ignore)" in code
-    assert "$global:_ompStreaming" not in code
+    remove_flag = "Remove-Variable -Name _ompTransientPrompt -Scope Global -ErrorAction Ignore"
+    assert remove_flag in code
+    assert (
+        code.index("init pwsh --config")
+        < code.index(remove_flag)
+        < code.index("Invoke-Expression $poshActivation")
+        < code.index("} finally {")
+    )
+    flag_check = (
+        "$poshHasTransientFlag = $null -ne "
+        "(Get-Variable -Name _ompTransientPrompt -Scope Global -ErrorAction Ignore)"
+    )
+    assert flag_check in code
     assert "$global:_ompTransientPrompt = $false" in code
+    assert (
+        code.index("} finally {")
+        < code.index(flag_check)
+        < code.index("$global:_ompTransientPrompt = $false")
+    )
+    assert "$global:_ompStreaming" not in code
+    assert "if (-not $poshHasTransientFlag -and (Get-Module PSReadLine))" in code
+    assert "Get-PSReadLineKeyHandler -Bound" in code
+    assert "-and $poshHandler.Function -eq 'OhMyPoshEnterKeyHandler'" in code
+    assert "Set-PSReadLineKeyHandler -Chord Enter -Function AcceptLine" in code
+    assert "-and $poshHandler.Function -eq 'OhMyPoshCtrlCKeyHandler'" in code
+    assert "Set-PSReadLineKeyHandler -Chord Ctrl+c -Function CopyOrCancelLine" in code
+    # PSReadLine 2.0 (Windows PowerShell 5.1) 互換のため Get-PSReadLineKeyHandler に -Key / -Chord を渡さない
+    assert "Get-PSReadLineKeyHandler -Key" not in code
+    assert "Get-PSReadLineKeyHandler -Chord" not in code
     assert code.index("Set-PSReadLineOption -EditMode Emacs") < code.index("init pwsh --config")
 
 
