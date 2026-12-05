@@ -712,6 +712,28 @@ def test_pi_prompts_are_not_deployed_on_windows_and_the_removed_harness_is_not_u
         assert not [line for line in rendered if "opencode" in line or "pis" in line.split("/")]
 
 
+@pytest.mark.parametrize("os_name", ["linux", "darwin", "windows"])
+@pytest.mark.parametrize(
+    ("username", "data"),
+    [
+        ("applejxd", None),
+        (r"DOMAIN\applejxd", None),
+        ("worker", None),
+        (r"CORP\worker", None),
+        ("applejxd", {"work": True}),
+        ("worker", {"work": False}),
+    ],
+)
+def test_mise_declares_gitleaks_pinned_on_all_os_matching_repo_mise_toml(os_name, username, data):
+    """全 OS・個人/会社を問わずグローバル mise 設定に gitleaks を宣言し、リポジトリ直下 mise.toml と版を揃える。"""
+    repo_mise = tomllib.loads((ROOT / "mise.toml").read_text(encoding="utf-8"))
+    expected_version = repo_mise["tools"]["gitleaks"]
+    assert isinstance(expected_version, str) and expected_version != "latest"
+
+    parsed = render_mise_config(os_name=os_name, username=username, data=data)
+    assert parsed["tools"].get("gitleaks") == expected_version
+
+
 # ─── Gitea CLI (gt / forgejo:gitea/cli) ──────────────────────────────────
 
 MISE_CONFIG_TEMPLATE = ROOT / "home" / "dot_config" / "mise" / "config.toml.tmpl"

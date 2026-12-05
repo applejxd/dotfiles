@@ -42,8 +42,8 @@ Unix は `.venv` を使う。OS の異なる Python 仮想環境を上書きし�
 ### gitleaks はプレビルドを使う
 
 pre-commit の gitleaks フックは、公式リポジトリ（`language: golang`）ではなく
-`mise exec -- gitleaks` を呼ぶローカルフックにしている。版は `mise.toml` の
-`gitleaks` が正本。
+`mise exec -- gitleaks` を呼ぶローカルフックにしている。版は `mise.toml`（および
+全リポジトリ向けに揃えている `home/dot_config/mise/config.toml.tmpl`）の `gitleaks` で固定する。
 
 公式フックは、初回にフック環境を作るとき gitleaks を**ソースからビルド**するので、RAM の小さい
 Raspberry Pi 4 ではメモリが尽きて SSH も応答しなくなる
