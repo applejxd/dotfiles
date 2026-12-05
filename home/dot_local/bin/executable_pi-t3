@@ -2,6 +2,9 @@
 # T3 Code が pi を起動する入口。shellenv.sh を読んでから pi に置き換わる (exec)。
 # stdout・stdin は pi との RPC: 読み込みの出力は stderr へ、stdin は読み込みに渡さない。set -e は付けない。
 # -p: 継承した BASH_ENV (stdout へ出しうる)・SHELLOPTS (errexit など) を無視する。
+# 未 mise trust の cwd でも pi 本体が mise/shims/node を踏んで exit 1 即死しないよう、
+# 公式マネージドインストールの pi は $HOME 基準で解決した実体 node から直接 exec する
+# (子プロセス向けの PATH 先頭 mise/shims は維持し、MISE_IGNORED_CONFIG_PATHS 等も汚染しない)。
 # see docs/spec/shell.md#t3-code-から起動する-pi-の入口-pi-t3
 _f=
 case "${HOME:-}" in
@@ -9,4 +12,73 @@ case "${HOME:-}" in
 esac
 # shellcheck source=/dev/null
 [ -r "$_f" ] && . "$_f" >&2 </dev/null
+
+# $HOME 基準で mise/shims を経由しない実体 node を解決する (WSL で /mnt/c/... の node.exe は拾わない)。
+_resolve_pi_node() {
+  local _cand _mise_bin _mise_data _ver_dir
+  _cand="${XDG_DATA_HOME:-${HOME}/.local/share}/pi-node/current/bin/node"
+  if [ -x "$_cand" ]; then
+    printf '%s\n' "$_cand"
+    return 0
+  fi
+
+  _mise_bin=
+  if [ -x "${HOME}/.local/bin/mise" ]; then
+    _mise_bin="${HOME}/.local/bin/mise"
+  else
+    _mise_bin=$(command -v mise 2>/dev/null) || _mise_bin=
+  fi
+  if [ -n "$_mise_bin" ]; then
+    _cand=$(cd "$HOME" 2>/dev/null && MISE_OFFLINE=1 "$_mise_bin" which node 2>/dev/null) || _cand=
+    case "$_cand" in
+      /*)
+        if [ -x "$_cand" ]; then
+          case "$_cand" in
+            /mnt/*|*/mise/shims/*) ;;
+            *)
+              printf '%s\n' "$_cand"
+              return 0
+              ;;
+          esac
+        fi
+        ;;
+    esac
+  fi
+
+  _mise_data="${MISE_DATA_DIR:-${HOME}/.local/share/mise}"
+  for _ver_dir in "$_mise_data/installs/node/global" "$_mise_data/installs/node/latest"; do
+    if [ -x "$_ver_dir/bin/node" ]; then
+      printf '%s\n' "$_ver_dir/bin/node"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# 公式マネージドインストール (install/current-version + releases/<ver>/node_modules/.bin/pi) を
+# 直接実体 node で起動する。環境 (PATH / MISE_*) は一切汚染しない。
+_pi_exec_managed() {
+  local _agent_dir _current_file _ver _release_bin _node
+  case "${HOME:-}" in
+    /*) ;;
+    *) return 1 ;;
+  esac
+  _agent_dir="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}"
+  _agent_dir="${_agent_dir%/}"
+  _current_file="${_agent_dir}/install/current-version"
+  [ -r "$_current_file" ] || return 1
+  _ver=
+  IFS= read -r _ver < "$_current_file" || [ -n "$_ver" ] || return 1
+  case "$_ver" in
+    ""|.|..|*[!0-9A-Za-z._+-]*) return 1 ;;
+  esac
+  _release_bin="${_agent_dir}/install/releases/${_ver}/node_modules/.bin/pi"
+  [ -x "$_release_bin" ] || return 1
+  _node=$(_resolve_pi_node) || return 1
+  PI_MANAGED_INSTALL_ROOT="${_agent_dir}/install"
+  export PI_MANAGED_INSTALL_ROOT
+  exec "$_node" "$_release_bin" "$@"
+}
+
+_pi_exec_managed "$@"
 exec pi "$@"

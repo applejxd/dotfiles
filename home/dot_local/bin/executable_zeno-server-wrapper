@@ -1,0 +1,82 @@
+#!/bin/bash -p
+# zeno.zsh のソケットサーバ (zeno-server) を mise/shims/deno 非経由で起動するラッパー。
+# upstream の bin/zeno-server は `#!/usr/bin/env zsh` なので .zshenv -> shellenv.sh を再読込し、
+# PATH 先頭へ押し上げられた mise/shims/deno が未 mise trust の cwd で exit 1 即死する。
+# ここでは $HOME 基準で実体 deno を解決して直接 exec する (子プロセスの PATH や MISE_* は汚染しない)。
+# see docs/spec/shell.md#zenozsh-のソケットサーバ-zeno-server-wrapper
+
+_resolve_deno() {
+  local _cand _mise_bin _mise_data _ver_dir
+  case "${HOME:-}" in
+    /*)
+      _mise_bin=
+      if [ -x "${HOME}/.local/bin/mise" ]; then
+        _mise_bin="${HOME}/.local/bin/mise"
+      else
+        _mise_bin=$(command -v mise 2>/dev/null) || _mise_bin=
+      fi
+      if [ -n "$_mise_bin" ]; then
+        _cand=$(cd "$HOME" 2>/dev/null && MISE_OFFLINE=1 "$_mise_bin" which deno 2>/dev/null) || _cand=
+        case "$_cand" in
+          /*)
+            if [ -x "$_cand" ]; then
+              case "$_cand" in
+                /mnt/*|*/mise/shims/*) ;;
+                *)
+                  printf '%s\n' "$_cand"
+                  return 0
+                  ;;
+              esac
+            fi
+            ;;
+        esac
+      fi
+
+      _mise_data="${MISE_DATA_DIR:-${HOME}/.local/share/mise}"
+      for _ver_dir in "$_mise_data/installs/deno/global" "$_mise_data/installs/deno/latest"; do
+        if [ -x "$_ver_dir/bin/deno" ]; then
+          printf '%s\n' "$_ver_dir/bin/deno"
+          return 0
+        fi
+      done
+      ;;
+  esac
+
+  # mise 以外で導入された deno (shim や /mnt/* を除く)
+  local _old_ifs _dir _noglob_was_set
+  _old_ifs=$IFS
+  case $- in
+    *f*) _noglob_was_set=1 ;;
+    *) _noglob_was_set=0; set -f ;;
+  esac
+  IFS=:
+  for _dir in ${PATH:-}; do
+    case "$_dir" in
+      ""|/mnt/*|*/mise/shims|*/mise/shims/) continue ;;
+    esac
+    if [ -x "$_dir/deno" ]; then
+      IFS=$_old_ifs
+      [ "$_noglob_was_set" -eq 0 ] && set +f
+      printf '%s\n' "$_dir/deno"
+      return 0
+    fi
+  done
+  IFS=$_old_ifs
+  [ "$_noglob_was_set" -eq 0 ] && set +f
+  return 1
+}
+
+_zeno_root="${ZENO_ROOT:-}"
+if [ -z "$_zeno_root" ] && [ -n "${HOME:-}" ]; then
+  _zeno_root="${HOME}/.zinit/plugins/yuki-yano---zeno.zsh"
+fi
+_server_ts="${_zeno_root}/src/server.ts"
+if [ ! -r "$_server_ts" ]; then
+  printf 'zeno-server-wrapper: server.ts not found: %s\n' "$_server_ts" >&2
+  exit 1
+fi
+
+_deno=$(_resolve_deno) || _deno=deno
+exec "$_deno" run --node-modules-dir=auto --no-check \
+  --allow-env --allow-read --allow-run --allow-write --allow-ffi --allow-net \
+  -- "$_server_ts" "$@"

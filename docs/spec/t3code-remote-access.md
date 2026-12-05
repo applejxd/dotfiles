@@ -48,7 +48,7 @@ flowchart TD
 
 | 対象 | スクリプト | 内容 | 入る機 |
 | --- | --- | --- | --- |
-| T3 Code サーバー設定 `~/.t3/userdata/settings.json` | `dot_t3/userdata/modify_private_settings.json.py.tmpl` | 基本セット 4 項目（`storageCleanup` の 5 キー・`sidebarAutoSettleOnMerge`・`ghqCloneLayout`・`linkedEnvironmentsEnabled`）だけを部分マージ（権限 `0600`） | `~/.t3/userdata` が存在する全機（自宅・会社・全 OS） |
+| T3 Code サーバー設定 `~/.t3/userdata/settings.json` | `dot_t3/userdata/modify_private_settings.json.py.tmpl` | 基本セット 4 項目（`storageCleanup` の 5 キー・`sidebarAutoSettleOnMerge`・`ghqCloneLayout`・`linkedEnvironmentsEnabled`）＋ Linux / WSL のみ既定 `providerInstances.pi.config.binaryPath` を `~/.local/bin/pi-t3` 絶対パスへ補完（権限 `0600`） | `~/.t3/userdata` が存在する全機（自宅・会社・全 OS） |
 | Ubuntu 23.10+ の T3 Code ブラウザ用 AppArmor プロファイル `/etc/apparmor.d/t3-chrome-headless-shell` | `100_linux/run_once_after_121_ubuntu.sh.tmpl` | `kernel.apparmor_restrict_unprivileged_userns = 1` かつ未配置のときに `t3 browser setup` 相当のプロファイルを配置・ロード（既存ファイルは温存） | 新規 Ubuntu 23.10+ マシン |
 | WSL の `~/.t3/service.env` | `100_linux/run_after_127_t3code_service_env.sh.tmpl` | `T3CODE_PORT=3776` と `T3CODE_HOST=127.0.0.1` を書く | 全機の WSL |
 | Windows のユーザー環境変数 | `300_windows/run_after_353_t3code_port.ps1` | `T3CODE_PORT=3773` を書く | 全機の Windows |
@@ -68,7 +68,7 @@ flowchart TD
 
 ### T3 Code サーバー設定の部分マージ
 
-`home/dot_t3/userdata/modify_private_settings.json.py.tmpl` が、全ホスト（自宅・会社・全 OS 共通）で揃えたい `~/.t3/userdata/settings.json` の基本セット 4 項目だけを安全に部分マージする。
+`home/dot_t3/userdata/modify_private_settings.json.py.tmpl` が、全ホスト（自宅・会社・全 OS 共通）で揃えたい `~/.t3/userdata/settings.json` の基本セット 4 項目と、Linux / WSL 環境の Pi 起動経路だけを安全に部分マージする。
 
 | キー | 設定値 | 意図 |
 | --- | --- | --- |
@@ -76,10 +76,11 @@ flowchart TD
 | `sidebarAutoSettleOnMerge` | `true` | `develop` 向け Squash Merge でスレッドが自動的に settled になり、`worktreeSettledAfterDays: 0` が即座に効く前提を保証する |
 | `ghqCloneLayout` | `true` | T3 Code からの clone 先を `~/src/<host>/<owner>/<repo>` に統一する |
 | `linkedEnvironmentsEnabled` | `true` | 自宅・会社とも複数マシン連携を利用するため全機共通で有効化する |
+| `providerInstances.pi.config.binaryPath`（Linux / WSL のみ・条件付き補完） | `<homeDir>/.local/bin/pi-t3` | 既存の `providerInstances.pi`（`driver == "pi"`）の `binaryPath` が未設定 / `null` / 空 / `"pi"` / `"pi-t3"` のときだけ補完し、未 `mise trust` フォルダでの `mise/shims/node` 即死を防ぐ。利用者が設定した独自絶対パスや他インスタンスは温存する（`providerInstances.pi` エントリ自体がまだ無い初期状態では作成しない） |
 
 - **適用条件（未導入機を汚さない）**: `home/.chezmoiignore.tmpl` が `stat (joinPath .chezmoi.homeDir ".t3/userdata")` を検査し、`~/.t3/userdata` が存在しない機では `.t3` と `.t3/**` を丸ごと除外する（ファイル単体の除外では空の `.t3/userdata/` が作られてしまうため）。
 - **権限の保護**: `settings.json` は秘密系セクションを含みうるため、`modify_private_` 属性を付けて POSIX 環境で `0600` を維持する（権限を広げない）。
-- **温存するキー**: `providerInstances`・`projectSettingsOverrides`・`favorites`・`worktreesDirectory`・`environmentIcon`・秘密系セクション（`cloudSpeechCredentials`・`sourceControlHosts`・`textGenerators`・`usageLimitSources`・`secretProviders`、伏せ字マーカー含む）・`storageCleanup` 内の他キーには一切触れない。
+- **温存するキー**: `providerInstances` の他インスタンス・利用者が設定した独自 `binaryPath`・`projectSettingsOverrides`・`favorites`・`worktreesDirectory`・`environmentIcon`・秘密系セクション（`cloudSpeechCredentials`・`sourceControlHosts`・`textGenerators`・`usageLimitSources`・`secretProviders`、伏せ字マーカー含む）・`storageCleanup` 内の他キーには一切触れない。
 - **壊れた入力への防御**: JSON パース失敗またはルートがオブジェクト以外の場合は、元の内容を無変更でそのまま返す。空/空白入力なら基本セット 4 項目を生成する。`storageCleanup` が非オブジェクトだった場合は安全に dict 化して設定する。
 - **再起動不要（設計前提・実機での自動リロードは未確認）**: T3 Code サーバーは `settings.json` を `fs.watch` して自動リロードし、自身の書き込みも毎回ディスクを読み直してマージ＋アトミック書込する設計のため、稼働中の `chezmoi apply` でも再起動不要とする（ただし T3 側の同時書き込みと完全には排他されないため、T3 の設定画面操作と同時に `apply` を走らせないこと）。
 

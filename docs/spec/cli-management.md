@@ -8,7 +8,7 @@ mise で入れる CLI、pi の導入と更新、Herdr の管理。pi の設定�
 GitHub CLI は全 OS 共通で `gh = "latest"` を宣言し、aqua の `cli/cli` から導入します。
 Windows 用設定には Unix 専用ツールや設定を含めません。
 Unix の uv も同じ mise 設定で導入します。uv の重複導入を持っていた `000_unix/010_tools` は廃止しました。
-pi は、Linux / WSL / macOS では公式のインストーラーで導入し、Windows では mise が導入します
+pi は、Linux / WSL / macOS では公式のインストーラーで導入し、Windows では `314_agent_cli` が公式 GitHub Releases の単体バイナリ zip を `mise` 非経由で導入します
 （[pi の導入](#pi-の導入)・[Windows の pi](#windows-の-pi)）。
 
 `gh` の更新はホームディレクトリで `mise upgrade gh` を実行します。
@@ -29,7 +29,7 @@ AWS CLI（`aws-cli`、aqua の `aws/aws-cli`）は Unix で `applejxd` 以外の
 | --- | --- | --- |
 | Linux / WSL | OS 依存パッケージの後、`100_linux/125_mise` | `100_linux/126_agent_cli`（pi） |
 | macOS | Homebrew の後、`200_mac/225_mise` | `200_mac/226_agent_cli`（pi） |
-| Windows | `310_winget` で mise を導入し、設定配備後に `310_packages/313_mise` | `310_packages/314_agent_cli`（npm 版 pi の撤去と起動の確認） |
+| Windows | `310_winget` で mise を導入し、設定配備後に `310_packages/313_mise` | `310_packages/314_agent_cli`（公式単体バイナリ版 pi の導入と旧 npm / mise 版の撤去） |
 
 mise の各スクリプトは `run_onchange_after_` とし、設定テンプレートのハッシュを
 含めます。ツール宣言が変われば一括導入が再実行されます。
@@ -153,47 +153,47 @@ mise 管理版が使われません**。削除後は `hash -r` を実行しま�
 
 ### Windows の pi
 
-Windows の pi は、mise の `aqua:earendil-works/pi`（ビルド済みバイナリ。bun 製、約 230 MB）で導入します。
-`config.toml.tmpl` に版を明示で固定し（`latest` は `minimum_release_age` で最新版が隠れる）、`313_mise` の
-`mise install` が入れます。`314_agent_cli` は、旧方式の npm 版が残っていれば `npm uninstall -g` で外し、
-`mise exec -- pi --version` で起動を確かめます。更新は版を書き換えて `chezmoi apply` です（`pi update` では更新しません）。
+Windows の pi は、`314_agent_cli`（`home/.chezmoiscripts/300_windows/310_packages/run_onchange_after_314_agent_cli.ps1.tmpl`）が
+公式 GitHub Releases のビルド済み単体バイナリ（`pi-windows-{x64,arm64}.zip`。bun 製、Node.js 不要）を
+**SHA-256 検証付きで `%LOCALAPPDATA%\Programs\pi\current` へ展開**し、User PATH の `mise\shims` より前へ配置します。
+更新は `314_agent_cli` 内の `$piVersion` と `$piChecksums` を書き換えて `chezmoi apply` です（`pi update` では更新しません）。
 
-- 選んだ理由: npm 版は node の解決順に左右される。Machine PATH に古い node があると、pi の導入も起動も失敗する
-  （Sandbox で再現）。バイナリ版は node を使わないので、この種の障害が起きない。公式の `install.ps1` は
-  `Read-Host` で確認を聞き、apply では答えられない
-- Linux / WSL と同じ公式インストーラーに統一しない理由は、[下の表](#linux--wsl--macos-と-windows-の違い)。
-  Linux の `~/.pi/agent/bin/pi` は Node 製の launcher で、Windows のバイナリ版とは別物（以前ここに「同じバイナリ」と書いていたのは誤り）
+- **`mise`（`aqua:earendil-works/pi`）から独立させた理由**: `mise\shims\pi.cmd` を経由すると、
+  未 `mise trust` のフォルダ（新規 worktree・別ホスト新規プロジェクト等）で T3 Code 等が `pi` を起動した瞬間に
+  `mise ERROR Config files ... are not trusted` で `exit 1` 即死するため。単体バイナリ `pi.exe` を
+  `mise\shims` より前の User PATH へ直接置くことで、未 trust フォルダでも確実に起動し、子プロセス（`bash` 等）は
+  従来どおり `mise\shims` でプロジェクトの `mise.toml` に従える
+- **公式 `install.ps1` を採らない理由**: `https://pi.dev/install.ps1` は Node.js 22.19+ 依存の managed install
+  （`pi.cmd` が PATH 上の `node` を呼ぶため `mise\shims\node` を踏む経路が残る）であり、さらに未導入 PATH 追加時に
+  `Read-Host` で対話入力を要求するため非対話 `chezmoi apply` に適さない。単体バイナリ zip なら Node 不要・非対話完結
 - バイナリ版は `process.argv[1]` が仮想パス（`B:/~BUN/root/pi.exe`）で、CLI ファイルではない。
   `subagents` はこれを子の引数に渡さないようにした（`childArgs`、試験あり）
+- **旧方式からの移行**: 旧 npm 版（`%APPDATA%\npm\node_modules\@earendil-works\pi-coding-agent`）および
+  旧 mise 管理版（`aqua:earendil-works/pi` とその shim）が残っていれば、`314_agent_cli` が自動で撤去する
+  （旧 `pi.exe` が実行中でロックされている場合は警告を出し、User PATH 順序で `%LOCALAPPDATA%\Programs\pi\current` を優先させる）。
+  なお既に起動中の T3 Code やターミナルには新しい User PATH が届かないため、初回移行後はアプリ・シェルを再起動する
+- 固定した版は、Linux / WSL の `pi --version` と適宜揃える
 - 導入・起動の実測と未確認事項は [記録](../research/chezmoi/structure-windows-notes.md)
-- 旧 npm 版が残る PC は、`npm uninstall -g @earendil-works/pi-coding-agent` で外す（`314` が自動で行う）
-- 固定した版は、Linux / WSL の `pi --version` と揃える（2026-11-23 に、固定が 1.2.0・Linux が 1.5.2 とずれているのを見つけて 1.5.2 に上げた。ずれを検出する仕組みは無い）
 
 #### Linux / WSL / macOS と Windows の違い
 
-公式インストーラーの pi は Node 製で、実行時に PATH 上の `node` を使う。Linux ではそれが常に満たされ、Windows では満たされない場面がある。
-根拠は `install.sh` / `install.ps1`・`shellenv.sh` を読んだ結果（2026-11-23）。**Windows での失敗の再現は未実施**（Sandbox を試したが、利用者のセッションが切断・ロック中で、起動後の処理が走らなかった。Sandbox は画面がつながった状態で実行する）。
+公式インストーラーの pi は Node 製で、実行時に PATH 上の `node` を使う。
 
 | 観点 | Linux / WSL / macOS | Windows |
 | --- | --- | --- |
-| pi の実体 | Node 製。launcher が `~/.pi/agent/install/releases/<版>/node_modules/.bin/pi` を実行する | mise 経由の bun 製バイナリ（node 不要） |
-| 実行時の node | PATH 上の `node`。インストーラーが入れた独自 Node があれば先頭に足す | `pi.cmd` が `node=node`（PATH 上）。固定されるのは独自 Node を入れた場合だけ |
-| PATH の作り方 | `shellenv.sh` が mise の shims を先頭に置く（zsh は `.zshenv`、bash は `.bash_profile`）。優先順位は 1 本 | レジストリは Machine → User の順。shims は載らず、`mise activate` は PowerShell の profile だけ |
-| 古い node | 先頭の shims が勝つ | Machine PATH の古い node が先に勝つ（旧 npm 版で再現した失敗） |
-| node が見つからない場面 | ほぼ無い | profile を読まないシェルと、そこから起動するもの（例: `cmd`・Explorer） |
-| 導入時の確認入力 | `/dev/tty` が開けなければ飛ばす。node が無ければ失敗にして次の apply で再実行 | `Read-Host`。端末が無ければ多くは飛ばすが、PATH 追加の確認は条件なしで、`-NonInteractive` ではエラー |
-| bash | OS 標準 | Git Bash が必要（無ければインストーラーが聞く） |
-| 更新 | `pi update` | 版を書き換えて `chezmoi apply` |
-
-統一するなら、Windows の node を Machine PATH に置く、またはインストーラーの独自 Node（確認が要る）を使う必要がある。
-どちらも現状の設計（mise が node を管理し、PATH を触らない）と合わないので、バイナリ版のままにしている。
+| pi の実体 | Node 製。launcher が `~/.pi/agent/install/releases/<版>/node_modules/.bin/pi` を実行する | 公式 GitHub Releases の bun 製単体バイナリ（node 不要、`%LOCALAPPDATA%\Programs\pi\current\pi.exe`） |
+| 実行時の node / shim 回避 | T3 Code からは `~/.local/bin/pi-t3` が `$HOME` 基準の実体 `node` で直接 `exec`（`mise/shims/node` を回避） | `pi.exe` を `mise\shims` より前の User PATH に配置（shim 非経由） |
+| PATH の作り方 | `shellenv.sh` が mise の shims を先頭に置く（zsh は `.zshenv`、bash は `.bash_profile`）。優先順位は 1 本 | レジストリは Machine → User の順。`%LOCALAPPDATA%\Programs\pi\current` を `mise\shims` より前へ配置 |
+| 導入時の確認入力 | `/dev/tty` が開けなければ飛ばす。node が無ければ失敗にして次の apply で再実行 | 非対話で zip 取得・SHA-256 検証・展開・起動確認まで完結 |
+| bash | OS 標準 | Git Bash が必要 |
+| 更新 | `pi update` | `314_agent_cli` の `$piVersion` / `$piChecksums` を更新して `chezmoi apply` |
 
 ## pi の導入
 
 Linux / WSL / macOS の pi は**公式のインストーラー**（`pi.dev/install.sh`）で導入します（本体は `~/.pi/agent/install`、入口は `~/bin/pi`。更新は `pi update`）。
 導入処理の本体は `home/.chezmoitemplates/agent-cli-install.sh.tmpl`（Unix 共通）と、
 それを `template` で取り込む OS 別スクリプト（`100_linux/126_agent_cli`・`200_mac/226_agent_cli`）です。
-Windows の pi は mise が入れます（[Windows の pi](#windows-の-pi)）。
+Windows の pi は `314_agent_cli` が公式単体バイナリを導入します（[Windows の pi](#windows-の-pi)）。
 
 - pi は mise の Node.js が入っていないと入れません（インストーラーが Node.js の導入を端末で聞くため。次の apply で走り直す）。
 - スクリプトは `run_onchange_after_` で、**既に PATH 上にある pi には触りません**。ただし mise の shim（`~/.local/share/mise/shims/` 配下）は導入済みと数えません

@@ -9,7 +9,7 @@
 gh = "latest"
 # 秘密検出 (全リポジトリで tachy finish 等から使うためグローバル宣言。版は mise.toml と揃える。docs/spec/cli-management.md#gitleaks)
 gitleaks = "8.28.0"
-# AI CLI は mise で管理しない。例外は Windows の pi (docs/spec/cli-management.md#windows-の-pi)
+# AI CLI は mise で管理しない (docs/spec/cli-management.md#pi-の導入)
 {{- if or (eq .chezmoi.os "linux") (eq .chezmoi.os "windows") }}
 herdr = "latest"
 {{- end }}
@@ -19,7 +19,8 @@ uv = "latest"
 {{- if eq .chezmoi.os "windows" }}
 fzf = "latest"
 jq = "latest"
-"aqua:earendil-works/pi" = "1.6.1" # バイナリ版 (node 不要)。版は明示で固定する
+# pi は未 mise trust のフォルダで mise\shims\pi.cmd が exit 1 即死するのを防ぐため
+# 314_agent_cli で公式リリース zip から mise 非経由で導入する (docs/spec/cli-management.md#windows-の-pi)
 # PowerShell の補助 (cat=bat・ll/lt=eza・fzf の既定のコマンド=ripgrep・y=yazi) が使う (docs/spec/cli-management.md#windows-のシェル補助ツール)
 bat = "latest"
 eza = "latest"

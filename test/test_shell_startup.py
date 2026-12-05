@@ -771,6 +771,169 @@ def test_pi_t3_fails_with_127_and_empty_stdout_when_pi_is_missing(home, tmp_path
     assert "pi" in done.stderr
 
 
+def test_pi_t3_launches_managed_pi_via_real_node_bypassing_broken_mise_shim(
+    home, tmp_path, monkeypatch
+):
+    """未 mise trust フォルダでも mise/shims/node を踏まずに実体 node でマネージド pi を exec し、子プロセス向け PATH は維持する。"""
+    _isolate_host_env(monkeypatch)
+    _skip_windows_interop(home)
+
+    # 1) 未 trust の cwd で exit 1 即死する偽 mise/shims/node
+    mise_data = home / ".local" / "share" / "mise"
+    shims_dir = mise_data / "shims"
+    _stub(shims_dir, node="#!/bin/sh\necho 'mise ERROR Config files are not trusted' >&2\nexit 1\n")
+
+    # 2) $HOME 基準で実体解決される本物相当の node (cwd が untrusted でも動き、PATH・MISE_* を出力)
+    real_node_dir = mise_data / "installs" / "node" / "latest" / "bin"
+    _stub(
+        real_node_dir,
+        node=(
+            "#!/bin/sh\n"
+            'echo "node_exec=$0"\n'
+            'echo "entry=$1"\n'
+            'shift\n'
+            'echo "managed_root=${PI_MANAGED_INSTALL_ROOT-unset}"\n'
+            'echo "ignored=${MISE_IGNORED_CONFIG_PATHS-unset}"\n'
+            'echo "offline=${MISE_OFFLINE-unset}"\n'
+            'echo "path_head=${PATH%%:*}"\n'
+            'for a in "$@"; do echo "arg=[$a]"; done\n'
+        ),
+    )
+
+    # 3) $HOME 基準でだけ実体 node を返す偽 mise (untrusted な cwd で呼ばれると失敗させる)
+    untrusted_cwd = tmp_path / "untrusted_project" / "sub"
+    untrusted_cwd.mkdir(parents=True)
+    _stub(
+        home / ".local" / "bin",
+        mise=(
+            "#!/bin/sh\n"
+            f'if [ "$PWD" != "{home}" ]; then\n'
+            '  echo "mise ERROR untrusted cwd: $PWD" >&2\n'
+            "  exit 1\n"
+            "fi\n"
+            f'if [ "$1" = "which" ] && [ "$2" = "node" ]; then\n'
+            f'  printf "%s\\n" "{real_node_dir}/node"\n'
+            "  exit 0\n"
+            "fi\n"
+            "exit 1\n"
+        ),
+    )
+
+    # 4) 公式マネージドインストール構造 (~/.pi/agent/install/current-version + releases/<ver>/node_modules/.bin/pi)
+    install_root = home / ".pi" / "agent" / "install"
+    rel_bin = install_root / "releases" / "1.8.0" / "node_modules" / ".bin"
+    rel_bin.mkdir(parents=True)
+    (install_root / "current-version").write_text("1.8.0\n", encoding="utf-8")
+    pi_entry = rel_bin / "pi"
+    pi_entry.write_text("#!/usr/bin/env node\n", encoding="utf-8")
+    pi_entry.chmod(0o755)
+
+    wrapper = _pi_t3_copy(tmp_path)
+    done = subprocess.run(
+        [str(wrapper), "--mode", "rpc"],
+        cwd=untrusted_cwd,
+        env={
+            "HOME": str(home),
+            "PATH": f"{shims_dir}:/usr/bin:/bin",
+        },
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    lines = done.stdout.splitlines()
+    assert f"node_exec={real_node_dir}/node" in lines
+    assert f"entry={pi_entry}" in lines
+    assert f"managed_root={install_root}" in lines
+    assert "ignored=unset" in lines
+    assert "offline=unset" in lines
+    # 子プロセス向けの PATH 先頭は mise/shims のまま維持されている (プロジェクトの mise.toml が効く)
+    assert f"path_head={shims_dir}" in lines
+    assert "arg=[--mode]" in lines and "arg=[rpc]" in lines
+
+
+# ---- zeno-server-wrapper (未 mise trust フォルダでの zeno-server 即死対策) ----
+
+ZENO_SERVER_WRAPPER = ROOT / "home" / "dot_local" / "bin" / "executable_zeno-server-wrapper"
+
+
+def test_zeno_server_wrapper_uses_real_deno_bypassing_broken_mise_shim(
+    home, tmp_path, monkeypatch
+):
+    """未 mise trust フォルダでも mise/shims/deno を踏まずに実体 deno で server.ts を exec し、環境を汚染しない。"""
+    _isolate_host_env(monkeypatch)
+    wrapper = tmp_path / "zeno-server-wrapper"
+    wrapper.write_text(ZENO_SERVER_WRAPPER.read_text(encoding="utf-8"), encoding="utf-8")
+    wrapper.chmod(0o755)
+
+    mise_data = home / ".local" / "share" / "mise"
+    shims_dir = mise_data / "shims"
+    _stub(shims_dir, deno="#!/bin/sh\necho 'mise ERROR untrusted' >&2\nexit 1\n")
+
+    real_deno_dir = mise_data / "installs" / "deno" / "2.6.5" / "bin"
+    _stub(
+        real_deno_dir,
+        deno=(
+            "#!/bin/sh\n"
+            'echo "deno_exec=$0"\n'
+            'echo "ignored=${MISE_IGNORED_CONFIG_PATHS-unset}"\n'
+            'echo "offline=${MISE_OFFLINE-unset}"\n'
+            'echo "path_head=${PATH%%:*}"\n'
+            'for a in "$@"; do echo "arg=[$a]"; done\n'
+        ),
+    )
+
+    _stub(
+        home / ".local" / "bin",
+        mise=(
+            "#!/bin/sh\n"
+            f'if [ "$PWD" != "{home}" ]; then exit 1; fi\n'
+            'if [ "$1" = "which" ] && [ "$2" = "deno" ]; then\n'
+            f'  printf "%s\\n" "{real_deno_dir}/deno"\n'
+            "  exit 0\n"
+            "fi\n"
+            "exit 1\n"
+        ),
+    )
+
+    zeno_root = tmp_path / "zeno_repo"
+    (zeno_root / "src").mkdir(parents=True)
+    server_ts = zeno_root / "src" / "server.ts"
+    server_ts.write_text("// stub\n", encoding="utf-8")
+
+    untrusted_cwd = tmp_path / "untrusted_mnt_c"
+    untrusted_cwd.mkdir()
+
+    done = subprocess.run(
+        [str(wrapper), "--extra"],
+        cwd=untrusted_cwd,
+        env={
+            "HOME": str(home),
+            "ZENO_ROOT": str(zeno_root),
+            "PATH": f"{shims_dir}:/usr/bin:/bin",
+        },
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    lines = done.stdout.splitlines()
+    assert f"deno_exec={real_deno_dir}/deno" in lines
+    assert "ignored=unset" in lines
+    assert "offline=unset" in lines
+    assert f"path_head={shims_dir}" in lines
+    assert f"arg=[{server_ts}]" in lines
+    assert "arg=[--extra]" in lines
+
+
+def test_zeno_zsh_exports_zeno_server_bin_when_wrapper_exists():
+    """zeno.zsh が zeno-server-wrapper を ZENO_SERVER_BIN へ設定していること。"""
+    text = (ROOT / "home" / "dot_config" / "shell" / "zeno.zsh").read_text(encoding="utf-8")
+    assert 'ZENO_SERVER_BIN="${HOME}/.local/bin/zeno-server-wrapper"' in text
+
+
 # ---- ROS setup の選び方 ----
 
 

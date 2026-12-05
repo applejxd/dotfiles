@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
 """T3 Code サーバーの ~/.t3/userdata/settings.json。標準入力の現状を変換して出す。
 
-全ホスト（自宅・会社・全 OS 共通）で揃えたい基本セット 4 項目だけを安全に部分マージする。
+全ホスト（自宅・会社・全 OS 共通）で揃えたい基本セット 4 項目と、
+Linux / WSL 環境における Pi インスタンスの `binaryPath` 補完だけを安全に部分マージする。
 - storageCleanup: 既存 dict 内の他キー（logsAfterDays / browserArtifactsAfterDays 等）を温存し、
   worktree 自動掃除の 5 キー（worktreeOnDelete / worktreeOnMerge / worktreeSettledAfterDays /
   worktreeUnchanged / worktreeKeepWhen）を設定する
 - sidebarAutoSettleOnMerge: true（develop 向け Squash Merge で worktreeSettledAfterDays: 0 が効く前提）
 - ghqCloneLayout: true（clone 先を ~/src/<host>/<owner>/<repo> に統一）
 - linkedEnvironmentsEnabled: true（自宅・会社とも利用）
+- providerInstances.pi.config.binaryPath（Linux / WSL のみ）:
+  `providerInstances` が dict で、既存の `pi` エントリ（`driver == "pi"`）の `config.binaryPath` が
+  未設定 / null / 空 / 既定値 `"pi"` / `"pi-t3"`（非絶対パス）のときだけ、`~/.local/bin/pi-t3` の
+  絶対パスへ補完する。利用者が独自の絶対パスや別名を設定している場合は温存する。
+  `providerInstances` が無い・list 等の別形式・他のインスタンス（codex 等）には触れない。
 
-上記以外のキー（providerInstances・projectSettingsOverrides・favorites・worktreesDirectory・
-environmentIcon・秘密系セクション等）には一切触れない。
+上記以外のキー（projectSettingsOverrides・favorites・worktreesDirectory・environmentIcon・
+秘密系セクション等）には一切触れない。
 壊れた入力やルートがオブジェクトでない JSON は無変更で返す。何度流しても同じ結果になる。
 ~/.t3/userdata が存在しない未導入機は .chezmoiignore.tmpl で .t3 ごと除外する。
 see docs/spec/t3code-remote-access.md#t3-code-サーバー設定の部分マージ
@@ -33,6 +39,33 @@ TOP_LEVEL_FORCED = {
     "ghqCloneLayout": True,
     "linkedEnvironmentsEnabled": True,
 }
+
+# Linux / WSL でのみ ~/.local/bin/pi-t3 の絶対パスを補完する（Windows / macOS は空文字で無効）
+PI_T3_BINARY_PATH = {{ if eq .chezmoi.os "linux" }}{{ printf "%s/.local/bin/pi-t3" (trimSuffix "/" .chezmoi.homeDir) | toJson }}{{ else }}""{{ end }}
+PI_DEFAULT_BINARY_PATHS = ("", "pi", "pi-t3")
+
+
+def ensure_pi_t3_binary_path(data: dict) -> None:
+    """Linux / WSL で既定の pi インスタンスの binaryPath が未設定・既定値なら pi-t3 絶対パスを補完する。"""
+    if not PI_T3_BINARY_PATH:
+        return
+    instances = data.get("providerInstances")
+    if not isinstance(instances, dict):
+        return
+    pi_entry = instances.get("pi")
+    if not isinstance(pi_entry, dict):
+        return
+    if pi_entry.get("driver") not in (None, "pi"):
+        return
+    cfg = pi_entry.get("config")
+    if cfg is None:
+        cfg = {}
+        pi_entry["config"] = cfg
+    if not isinstance(cfg, dict):
+        return
+    current = cfg.get("binaryPath")
+    if current is None or (isinstance(current, str) and current.strip() in PI_DEFAULT_BINARY_PATHS):
+        cfg["binaryPath"] = PI_T3_BINARY_PATH
 
 
 def read_stdin() -> str:
@@ -67,6 +100,7 @@ def main() -> int:
     storage_cleanup.update(STORAGE_CLEANUP_FORCED)
     data["storageCleanup"] = storage_cleanup
     data.update(TOP_LEVEL_FORCED)
+    ensure_pi_t3_binary_path(data)
 
     json.dump(data, sys.stdout, indent=2, ensure_ascii=False)
     sys.stdout.write("\n")
