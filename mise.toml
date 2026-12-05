@@ -1,4 +1,5 @@
 [tools]
+# グローバル設定 (home/dot_config/mise/config.toml.tmpl) でも同版を宣言するが、CI・クローン直後の再現性のためここにも固定する
 gitleaks = "8.28.0"
 go = "latest"
 uv = "latest"

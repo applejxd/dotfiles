@@ -515,8 +515,8 @@ def test_doctor_gitea_branch_protection_403_handling(tmp_path, capsys, monkeypat
     assert "codeowner_reviews=True" in bp_ok["detail"]
 
 
-def test_run_gitleaks_distinguishes_startup_error_from_secret_leak(tmp_path, monkeypatch):
-    """_run_gitleaks は mise shim 起動失敗等を秘密検出と誤認せず、秘密検出（--exit-code 2）だけ秘密検出として報告する。"""
+def test_run_gitleaks_distinguishes_startup_error_from_secret_leak(tmp_path, monkeypatch, capsys):
+    """_run_gitleaks は mise shim 未設定・起動失敗を秘密検出と誤認せず、不在時は stderr 警告付きでスキップする。"""
     monkeypatch.setattr(cli.shutil, "which", lambda name: "/usr/bin/gitleaks" if name == "gitleaks" else None)
 
     captured_cmds: list[list[str]] = []
@@ -534,7 +534,7 @@ def test_run_gitleaks_distinguishes_startup_error_from_secret_leak(tmp_path, mon
     assert "--exit-code" in captured_cmds[-1]
     assert str(cli._GITLEAKS_LEAK_EXIT_CODE) in captured_cmds[-1]
 
-    # 2. mise shim 未設定（exit 1 + mise ERROR）は秘密検出ではなく実行失敗エラー
+    # 2. mise shim 既定バージョン未設定（exit 1 + No version is set for shim: gitleaks）は専用案内で失敗
     monkeypatch.setattr(
         cli.subprocess,
         "run",
@@ -542,10 +542,22 @@ def test_run_gitleaks_distinguishes_startup_error_from_secret_leak(tmp_path, mon
     )
     with pytest.raises(cli.AiPrCliError) as exc_mise:
         cli._run_gitleaks(tmp_path, "develop")
-    assert "gitleaks の実行に失敗しました" in str(exc_mise.value)
+    assert "既定バージョンが未設定" in str(exc_mise.value)
+    assert "mise use -g" in str(exc_mise.value)
     assert "秘密候補" not in str(exc_mise.value)
 
-    # 3. 秘密検出（--exit-code 2）は秘密検出エラー
+    # 3. 一般的な起動失敗（exit 1 + mise ERROR 以外）は実行失敗エラー
+    monkeypatch.setattr(
+        cli.subprocess,
+        "run",
+        make_runner(1, stderr="gitleaks: permission denied"),
+    )
+    with pytest.raises(cli.AiPrCliError) as exc_generic:
+        cli._run_gitleaks(tmp_path, "develop")
+    assert "gitleaks の実行に失敗しました" in str(exc_generic.value)
+    assert "秘密候補" not in str(exc_generic.value)
+
+    # 4. 秘密検出（--exit-code 2）は秘密検出エラー
     monkeypatch.setattr(
         cli.subprocess,
         "run",
@@ -555,7 +567,7 @@ def test_run_gitleaks_distinguishes_startup_error_from_secret_leak(tmp_path, mon
         cli._run_gitleaks(tmp_path, "develop")
     assert "秘密候補を検出しました" in str(exc_leak.value)
 
-    # 4. 仮に exit 2 でも mise ERROR のような起動エラーなら実行失敗扱い
+    # 5. 仮に exit 2 でも mise ERROR のような起動エラーなら秘密検出と誤認しない
     monkeypatch.setattr(
         cli.subprocess,
         "run",
@@ -563,7 +575,14 @@ def test_run_gitleaks_distinguishes_startup_error_from_secret_leak(tmp_path, mon
     )
     with pytest.raises(cli.AiPrCliError) as exc_mise2:
         cli._run_gitleaks(tmp_path, "develop")
-    assert "gitleaks の実行に失敗しました" in str(exc_mise2.value)
+    assert "既定バージョンが未設定" in str(exc_mise2.value)
+    assert "秘密候補" not in str(exc_mise2.value)
+
+    # 6. PATH 上に gitleaks が全く無い場合は警告を stderr に出してスキップする（fail-open の明示）
+    monkeypatch.setattr(cli.shutil, "which", lambda _name: None)
+    cli._run_gitleaks(tmp_path, "develop")
+    captured = capsys.readouterr()
+    assert "gitleaks が PATH 上に見つからないため" in captured.err
 
 
 def test_gitea_setup_doc_has_28_4_guidance_and_no_private_host():

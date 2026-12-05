@@ -1535,6 +1535,11 @@ def _is_mise_untrusted_error(output: str) -> bool:
     return "mise error" in lowered and "not trusted" in lowered
 
 
+def _is_mise_no_version_error(output: str) -> bool:
+    lowered = output.lower()
+    return "no version is set for shim" in lowered and "gitleaks" in lowered
+
+
 def _build_mise_ignored_env(root: Path, error_output: str) -> dict[str, str]:
     """worktree の untrusted な mise 設定だけを無視する環境変数を作る（自動 trust は行わない）。
 
@@ -1570,6 +1575,11 @@ def _build_mise_ignored_env(root: Path, error_output: str) -> dict[str, str]:
 def _run_gitleaks(root: Path, base_branch: str) -> None:
     gitleaks = shutil.which("gitleaks")
     if not gitleaks:
+        print(
+            "WARNING: gitleaks が PATH 上に見つからないためローカル秘密スキャンをスキップします"
+            "（導入推奨: `mise use -g gitleaks@<version>` 等）",
+            file=sys.stderr,
+        )
         return
     cmd = [
         gitleaks,
@@ -1617,7 +1627,16 @@ def _run_gitleaks(root: Path, base_branch: str) -> None:
     if retried_untrusted and "mise error" in lowered:
         raise AiPrCliError(
             "worktree の mise.toml が未 trust のため gitleaks を起動できませんでした（push 中止）。"
-            "グローバルに gitleaks を設定するか、対象 worktree で `mise trust` を実行してください:\n"
+            "グローバルに gitleaks を設定（`chezmoi apply` または `mise use -g gitleaks@<version>`）するか、"
+            "対象 worktree で `mise trust` を実行してください:\n"
+            f"{snippet}"
+        )
+
+    if _is_mise_no_version_error(combined):
+        raise AiPrCliError(
+            "gitleaks の mise shim は見つかりましたが既定バージョンが未設定のため起動できませんでした（push 中止）。"
+            "グローバル設定に gitleaks を宣言して反映する（`chezmoi apply` または `mise use -g gitleaks@<version>`）か、"
+            "対象リポジトリの mise.toml に gitleaks を追加してください:\n"
             f"{snippet}"
         )
 

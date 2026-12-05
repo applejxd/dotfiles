@@ -123,6 +123,13 @@ mise 管理版が使われません**。削除後は `hash -r` を実行しま�
 | --- | --- |
 | `npm:@bitwarden/cli` | snap 版が動作しなくなったため。bw 不在でも `apply` は完走し、その `apply` 中に入ります。[セキュリティ](security.md#bitwarden連携) |
 
+### gitleaks
+
+`gitleaks = "8.28.0"`（aqua の `gitleaks/gitleaks` プレビルドバイナリ）を、個人/会社を問わず **全 OS（Linux / WSL・Windows・macOS）** 共通の先頭 `[tools]` ブロックに固定版で宣言します。
+
+- **グローバル宣言する理由**: `tachy finish`（`home/dot_agents/skills/ai-pr-pipeline/scripts/ai_pr_cli.py`）は dotfiles 以外の任意リポジトリでも push 前に `gitleaks` で履歴の秘密を走査します。chezmoi リポジトリ直下の `mise.toml` にだけ宣言していると、mise の shim が存在する環境で別リポジトリから `tachy finish` を実行した際に「`No version is set for shim: gitleaks`」で失敗するためです。
+- **リポジトリ直下 `mise.toml` との整合**: dotfiles リポジトリ直下の `mise.toml` でも同じ固定版（`8.28.0`）を維持します（GitHub Actions CI の `jdx/mise-action` やクローン直後の環境でグローバル設定に依存せず再現するため）。版を上げるときは両方を揃えて更新します（`test/test_chezmoi_templates.py` で一致を検証）。
+
 ### git flow（git-flow-next）
 
 `github:gittower/git-flow-next` は、利用者が feature の起票・クローズを行う `git flow` の実体です（[CHG-0047](../change/0047-gitflow.md)。AI の `gitflow_*` 操作は CHG-0050 で撤去）。Linux / WSL / Windows に入れます（macOS は未確認なので入れない。Windows は 2026-11-21 に導入と `git flow init --help` の実行を確認した）。
