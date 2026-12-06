@@ -224,10 +224,10 @@ def snowflake_to_utc(post_id: str) -> datetime.datetime | None:
         return None
     ms = (val >> 22) + SNOWFLAKE_EPOCH_MS
     try:
-        dt = datetime.datetime.fromtimestamp(ms / 1000.0, tz=datetime.timezone.utc)
+        dt = datetime.datetime.fromtimestamp(ms / 1000.0, tz=datetime.UTC)
     except (OverflowError, OSError, ValueError):
         return None
-    now_dt = datetime.datetime.now(tz=datetime.timezone.utc) + datetime.timedelta(days=1)
+    now_dt = datetime.datetime.now(tz=datetime.UTC) + datetime.timedelta(days=1)
     if dt.year < 2010 or dt > now_dt:
         return None
     return dt
@@ -911,7 +911,10 @@ def search_x(
         filtered.sort(key=lambda p: (p.retweets is not None, p.retweets or 0), reverse=True)
     elif sort_by == "latest":
         filtered.sort(
-            key=lambda p: (parse_created_at(p.created_at) or datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)),
+            key=lambda p: (
+                parse_created_at(p.created_at)
+                or datetime.datetime.min.replace(tzinfo=datetime.UTC)
+            ),
             reverse=True,
         )
     else:

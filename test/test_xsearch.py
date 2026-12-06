@@ -30,7 +30,7 @@ _spec_srv.loader.exec_module(xsrv)
 def _snowflake_for_utc(year: int, month: int, day: int, hour: int = 0) -> str:
     import datetime
 
-    dt = datetime.datetime(year, month, day, hour, 0, 0, tzinfo=datetime.timezone.utc)
+    dt = datetime.datetime(year, month, day, hour, 0, 0, tzinfo=datetime.UTC)
     ms = int(dt.timestamp() * 1000)
     return str((ms - xcore.SNOWFLAKE_EPOCH_MS) << 22)
 
@@ -198,16 +198,19 @@ def test_search_x_falls_back_to_grok_when_fxtwitter_fails_and_does_not_cache(tmp
     def fake_run(_cmd):
         nonlocal calls
         calls += 1
+        payload = {
+            "posts": [
+                {
+                    "post_id": pid,
+                    "author_handle": "alice",
+                    "created_at": "2025-11-21T08:00:00Z",
+                    "text": "fallback text",
+                }
+            ]
+        }
         return (
             0,
-            json.dumps(
-                {
-                    "is_error": False,
-                    "result": json.dumps(
-                        {"posts": [{"post_id": pid, "author_handle": "alice", "created_at": "2025-11-21T08:00:00Z", "text": "fallback text"}]}
-                    ),
-                }
-            ),
+            json.dumps({"is_error": False, "result": json.dumps(payload)}),
             "",
         )
 
