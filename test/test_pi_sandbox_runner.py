@@ -221,9 +221,9 @@ def test_path_write_denies_what_the_box_keeps_read_only_and_the_control_files():
         assert f"~/.pi/agent/{name}" in deny and f"~/.pi/agent/{name}/*" in deny, name
     assert "~/.pi/agent/settings.json" in deny  # shellPath
     assert "~/.pi/agent/sessions/*" not in deny  # 子エージェントの成果物の置き場は書ける
-    read_denied = set(
-        permission["path"]
-    )  # 読み取りも拒否のもの (models.json など) は path 側で守る
+    read_denied = {
+        k for k, v in permission["path"].items() if _action(v) == "deny"
+    }  # 読み取りも拒否のもの (models.json など) は path 側で守る
     for name, is_dir in _chezmoi_pi_targets():
         key = f"~/.pi/agent/{name}"
         if key in read_denied:

@@ -17,6 +17,14 @@
     "*": "ask",
     "path": {
       "*": "allow",
+      "~/.t3/userdata/secrets": { "action": "deny", "reason": "T3 Code の永続シークレット（source-control-*.bin 等は平文保存）は直接読まない・書かない。コマンド入力が必要な秘密は request_secret(delivery: \"file\") を使う" },
+      "~/.t3/userdata/secrets/*": { "action": "deny", "reason": "T3 Code の永続シークレット（source-control-*.bin 等は平文保存）は直接読まない・書かない。コマンド入力が必要な秘密は request_secret(delivery: \"file\") を使う" },
+      "~/.t3/userdata/secrets/files/*": "ask",
+      "*/.t3/userdata/secrets/files/../*": { "action": "deny", "reason": "T3 Code の秘密領域で .. を含むパスは使わない。request_secret が返したファイルパスだけを使う" },
+      "*/.t3/userdata/secrets/files/..": { "action": "deny", "reason": "T3 Code の秘密領域で .. を含むパスは使わない。request_secret が返したファイルパスだけを使う" },
+      "*/.t3/userdata/secrets/files/*/../*": { "action": "deny", "reason": "T3 Code の秘密領域で .. を含むパスは使わない。request_secret が返したファイルパスだけを使う" },
+      "*/.t3/userdata/secrets/files/*/..": { "action": "deny", "reason": "T3 Code の秘密領域で .. を含むパスは使わない。request_secret が返したファイルパスだけを使う" },
+      "~/.t3/userdata/secrets/*.bin": { "action": "deny", "reason": "T3 Code の永続シークレット（*.bin は平文保存）は直接読まない・書かない" },
       "*.env": { "action": "deny", "reason": "環境変数のファイル（秘密を含みうる）は読まない・書かない。キー名だけ要るなら *.env.example を読む。値が要るときは利用者に依頼する" },
       "*.env.*": { "action": "deny", "reason": "環境変数のファイル（秘密を含みうる）は読まない・書かない。キー名だけ要るなら *.env.example を読む。値が要るときは利用者に依頼する" },
       "*.env.example": "allow",
@@ -146,14 +154,31 @@
       "/mnt/wsl/resolv.conf": { "action": "deny", "reason": "囲いの中で読み取り専用に見せている道具・設定（visible.read）は、ファイルの道具でも書き換えない。ホストで実行・読み込みされる。変えるのは利用者（chezmoi・mise・uv など）" },
       "/mnt/wsl/resolv.conf/*": { "action": "deny", "reason": "囲いの中で読み取り専用に見せている道具・設定（visible.read）は、ファイルの道具でも書き換えない。ホストで実行・読み込みされる。変えるのは利用者（chezmoi・mise・uv など）" },
       "/etc/systemd/system": { "action": "deny", "reason": "システム全体の systemd の unit は、書けば root の権限で起動時に実行される。unit の開発は ~/.config/systemd/user かリポジトリで行い、システムへの設置は利用者が行う" },
-      "/etc/systemd/system/*": { "action": "deny", "reason": "システム全体の systemd の unit は、書けば root の権限で起動時に実行される。unit の開発は ~/.config/systemd/user かリポジトリで行い、システムへの設置は利用者が行う" }
+      "/etc/systemd/system/*": { "action": "deny", "reason": "システム全体の systemd の unit は、書けば root の権限で起動時に実行される。unit の開発は ~/.config/systemd/user かリポジトリで行い、システムへの設置は利用者が行う" },
+      "~/.t3/userdata/secrets/files/*": { "action": "deny", "reason": "request_secret(delivery: \"file\") の一時秘密ファイルは上書きしない。コマンドの stdin リダイレクト等で読み取り専用として使う" }
     },
-    "read": "allow",
+    "read": {
+      "*": "allow",
+      "~/.t3/userdata/secrets/files": { "action": "deny", "reason": "request_secret(delivery: \"file\") の一時秘密ファイルは read で直接読まない。コマンドの stdin リダイレクト等（< \"<file>\"）で渡す" },
+      "~/.t3/userdata/secrets/files/*": { "action": "deny", "reason": "request_secret(delivery: \"file\") の一時秘密ファイルは read で直接読まない。コマンドの stdin リダイレクト等（< \"<file>\"）で渡す" }
+    },
     "write": "allow",
     "edit": "allow",
-    "grep": "allow",
-    "find": "allow",
-    "ls": "allow",
+    "grep": {
+      "*": "allow",
+      "~/.t3/userdata/secrets/files": { "action": "deny", "reason": "request_secret(delivery: \"file\") の一時秘密ファイルは grep で直接読まない。コマンドの stdin リダイレクト等（< \"<file>\"）で渡す" },
+      "~/.t3/userdata/secrets/files/*": { "action": "deny", "reason": "request_secret(delivery: \"file\") の一時秘密ファイルは grep で直接読まない。コマンドの stdin リダイレクト等（< \"<file>\"）で渡す" }
+    },
+    "find": {
+      "*": "allow",
+      "~/.t3/userdata/secrets/files": { "action": "deny", "reason": "request_secret(delivery: \"file\") の一時秘密ファイル一覧は直接走査しない。request_secret が返したファイルパスだけを使う" },
+      "~/.t3/userdata/secrets/files/*": { "action": "deny", "reason": "request_secret(delivery: \"file\") の一時秘密ファイル一覧は直接走査しない。request_secret が返したファイルパスだけを使う" }
+    },
+    "ls": {
+      "*": "allow",
+      "~/.t3/userdata/secrets/files": { "action": "deny", "reason": "request_secret(delivery: \"file\") の一時秘密ファイル一覧は直接走査しない。request_secret が返したファイルパスだけを使う" },
+      "~/.t3/userdata/secrets/files/*": { "action": "deny", "reason": "request_secret(delivery: \"file\") の一時秘密ファイル一覧は直接走査しない。request_secret が返したファイルパスだけを使う" }
+    },
     "bash": {
       "*": "allow",
       "rg *--pre*": "ask",
