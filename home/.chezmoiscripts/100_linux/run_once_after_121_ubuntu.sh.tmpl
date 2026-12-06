@@ -6,6 +6,7 @@ set -euo pipefail
 start_sudo_keepalive
 
 {{- $raspi := eq (includeTemplate "is-raspi" .) "true" }}
+{{- $headless := eq (includeTemplate "is-headless" .) "true" }}
 
 #-------------------#
 # apt ソースの掃除  #
@@ -14,8 +15,8 @@ start_sudo_keepalive
 # 掃除は update より前に行う (警告のもとを先に消すため)。
 
 # VS Code: code パッケージが置く vscode.sources と、111_microsoft が過去に
-# 置いた vscode.list が二重登録になる。110_native は Raspberry Pi では
-# 無視されるため、掃除はここに置く (全 Linux で走る)。
+# 置いた vscode.list が二重登録になる。110_native はヘッドレス Linux (Ubuntu Server /
+# Raspberry Pi 等) や WSL では無視されるため、掃除はここに置く (全 Linux で走る)。
 if [[ -e /etc/apt/sources.list.d/vscode.sources && -e /etc/apt/sources.list.d/vscode.list ]]; then
     echo "VS Code の APT ソースが二重なので自前の .list を削除します"
     sudo rm -f /etc/apt/sources.list.d/vscode.list
@@ -34,7 +35,7 @@ echo "✅ 完了：Ubuntu パッケージを更新しました"
 # config #
 #--------#
 
-{{- if not $raspi }}
+{{- if not $headless }}
 
 # Known folders
 # xdg-user-dirs-update は Desktop 版にしか無い (Server / WSL では skip)
@@ -58,7 +59,7 @@ sudo apt-get install -y \
     wget curl git unzip tree tig jq \
     python3-tomlkit manpages-ja xdg-utils
 
-{{- if not $raspi }}
+{{- if not $headless }}
 
 # GUI (デスクトップ環境。ヘッドレスでは入れない)
 sudo apt-get install -y \
@@ -137,7 +138,7 @@ EOF
     fi
 fi
 
-{{- if not $raspi }}
+{{- if not $headless }}
 
 # use gtk instead of gnome for GUI in i3wm
 # see https://www.simple-web-system.work/entry/2023/09/02/012031

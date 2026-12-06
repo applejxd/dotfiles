@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -34,6 +35,8 @@ IGNORE_TEMPLATE = HOME / ".chezmoiignore.tmpl"
 CONFIG_TEMPLATE = HOME / ".chezmoi.toml.tmpl"
 MISE_TEMPLATE = HOME / "dot_config" / "mise" / "config.toml.tmpl"
 IS_RASPI_TEMPLATE = HOME / ".chezmoitemplates" / "is-raspi"
+IS_HEADLESS_TEMPLATE = HOME / ".chezmoitemplates" / "is-headless"
+UBUNTU_121_TEMPLATE = HOME / ".chezmoiscripts" / "100_linux" / "run_once_after_121_ubuntu.sh.tmpl"
 
 # このホスト自身が Raspberry Pi だと、自動判定の否定ケースが成立しない
 HOST_LOOKS_LIKE_PI = (
@@ -58,10 +61,11 @@ def context(
     username: str = "applejxd",
     osrelease: str = "6.8.0-45-generic",
     is_raspi: bool | None = None,
+    headless: bool | None = None,
     no_sudo: bool | None = None,
     home: str = "/home/applejxd",
 ) -> dict:
-    """描画コンテキストを組み立てる。`is_raspi` / `no_sudo` は None なら鍵ごと省く。"""
+    """描画コンテキストを組み立てる。`is_raspi` / `headless` / `no_sudo` は None なら鍵ごと省く。"""
     data: dict = {
         "chezmoi": {
             "os": os_name,
@@ -72,6 +76,8 @@ def context(
     }
     if is_raspi is not None:
         data["is_raspi"] = is_raspi
+    if headless is not None:
+        data["headless"] = headless
     if no_sudo is not None:
         data["no_sudo"] = no_sudo
     return data
@@ -81,6 +87,7 @@ def render(template: Path, ctx: dict) -> str:
     """`with ... | fromJson` で文脈を丸ごと差し替えて描画する。
 
     `--override-data` だと実ホストのデータが混ざり、判定がホスト依存になる。
+    環境変数 `CHEZMOI_HEADLESS` も外して、実行者の環境に左右されないようにする。
     """
     source = (
         "{{ with "
@@ -89,12 +96,15 @@ def render(template: Path, ctx: dict) -> str:
         + template.read_text(encoding="utf-8-sig")
         + "\n{{ end }}"
     )
+    env = dict(os.environ)
+    env.pop("CHEZMOI_HEADLESS", None)
     result = subprocess.run(
         [chezmoi_bin(), "--source", str(ROOT), "execute-template", "--skip-secrets"],
         input=source,
         capture_output=True,
         text=True,
         encoding="utf-8",
+        env=env,
         check=False,
     )
     assert result.returncode == 0, f"描画に失敗した:\n{result.stderr}"
@@ -103,7 +113,7 @@ def render(template: Path, ctx: dict) -> str:
 
 def detect(ctx: dict) -> bool:
     """`is-raspi` 単体を評価する。"""
-    probe = "{{ includeTemplate \"is-raspi\" . }}"
+    probe = '{{ includeTemplate "is-raspi" . }}'
     source = (
         "{{ with " + json.dumps(json.dumps(ctx)) + " | fromJson }}" + probe + "{{ end }}"
     )
@@ -113,6 +123,29 @@ def detect(ctx: dict) -> bool:
         capture_output=True,
         text=True,
         encoding="utf-8",
+        check=False,
+    )
+    assert result.returncode == 0, f"描画に失敗した:\n{result.stderr}"
+    return result.stdout.strip() == "true"
+
+
+def detect_headless(ctx: dict, *, env_extra: dict[str, str] | None = None) -> bool:
+    """`is-headless` 単体を評価する。"""
+    probe = '{{ includeTemplate "is-headless" . }}'
+    source = (
+        "{{ with " + json.dumps(json.dumps(ctx)) + " | fromJson }}" + probe + "{{ end }}"
+    )
+    env = dict(os.environ)
+    env.pop("CHEZMOI_HEADLESS", None)
+    if env_extra:
+        env.update(env_extra)
+    result = subprocess.run(
+        [chezmoi_bin(), "--source", str(ROOT), "execute-template"],
+        input=source,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
         check=False,
     )
     assert result.returncode == 0, f"描画に失敗した:\n{result.stderr}"
@@ -250,10 +283,25 @@ def test_no_template_depends_on_is_raspi_data():
 
 
 def test_branching_templates_go_through_shared_template():
-    """raspi 分岐を持つテンプレートが共有テンプレート経由になっている。"""
-    for template in (IGNORE_TEMPLATE, MISE_TEMPLATE):
-        body = template.read_text(encoding="utf-8-sig")
-        assert 'includeTemplate "is-raspi"' in body, f"{template.name} が経由していない"
+    """raspi / headless 分岐を持つテンプレートが共有テンプレート経由になっている。"""
+    assert 'includeTemplate "is-raspi"' in MISE_TEMPLATE.read_text(encoding="utf-8-sig")
+    assert 'includeTemplate "is-headless"' in IGNORE_TEMPLATE.read_text(encoding="utf-8-sig")
+    body_121 = UBUNTU_121_TEMPLATE.read_text(encoding="utf-8-sig")
+    assert 'includeTemplate "is-raspi"' in body_121
+    assert 'includeTemplate "is-headless"' in body_121
+
+
+def test_no_template_depends_on_headless_data_directly():
+    """`headless` をデータとして直接読むテンプレートを増やさない (必ず includeTemplate "is-headless" 経由)。"""
+    offenders = []
+    for path in sorted(HOME.rglob("*.tmpl")):
+        text = path.read_text(encoding="utf-8-sig")
+        if re.search(r"(?:hasKey\s+\.\s+\"headless\"|\.\s*headless\b)", text):
+            offenders.append(path.relative_to(HOME).as_posix())
+    assert offenders == [], (
+        '`.headless` を直接読んでいる。includeTemplate "is-headless" を使うこと: '
+        + ", ".join(offenders)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -415,12 +463,82 @@ def test_raspi_excludes_gui_assets(target):
 
 @pytest.mark.parametrize("target", RASPI_EXCLUDED)
 def test_ordinary_linux_keeps_gui_assets(target):
-    """Raspberry Pi 以外の native Linux（sudo あり）では従来どおり配る。
+    """Raspberry Pi 以外の Desktop Linux（sudo あり・headless=False）では従来どおり配る。
 
-    Windows runner のように PATH に sudo が無いホストでは no-sudo が自動発動して
-    110_native/ が除外されるため、sudo あり (no_sudo=False) を明示してホスト非依存にする。
+    Windows runner のように PATH に sudo が無く GUI 痕跡も無いホストでは no-sudo / is-headless が
+    自動発動するため、sudo あり (no_sudo=False) かつ Desktop (headless=False) を明示してホスト非依存にする。
     """
-    assert target not in ignore_entries(context(is_raspi=False, no_sudo=False))
+    assert target not in ignore_entries(context(is_raspi=False, headless=False, no_sudo=False))
+
+
+@pytest.mark.parametrize("target", RASPI_EXCLUDED)
+def test_x86_headless_linux_excludes_gui_assets(target):
+    """x86_64 のヘッドレス Linux (Ubuntu Server 等、is_raspi=False, headless=True) でも GUI 資産と VS Code を配らない。"""
+    assert target in ignore_entries(context(is_raspi=False, headless=True, no_sudo=False))
+
+
+def test_is_headless_detection_rules_and_overrides():
+    """is-headless は [data] headless > 環境変数 > is-raspi > 非WSL自動判定 の順で決まる。"""
+    # [data] の headless が最優先 (raspi 上でも false で上書き可能)
+    assert detect_headless(context(is_raspi=True, headless=False)) is False
+    assert detect_headless(context(is_raspi=False, headless=True)) is True
+
+    # 環境変数 CHEZMOI_HEADLESS
+    assert detect_headless(context(is_raspi=False), env_extra={"CHEZMOI_HEADLESS": "1"}) is True
+    assert detect_headless(context(is_raspi=True), env_extra={"CHEZMOI_HEADLESS": "0"}) is False
+
+    # is-raspi=True は自動的に headless=True
+    assert detect_headless(context(is_raspi=True)) is True
+
+    # WSL と非 Linux は自動判定では headless にならない
+    assert (
+        detect_headless(context(osrelease="6.6.87.2-microsoft-standard-WSL2", is_raspi=False))
+        is False
+    )
+    for os_name in ("darwin", "windows"):
+        ctx = {"chezmoi": {"os": os_name, "username": "applejxd", "homeDir": "/home/x"}}
+        assert detect_headless(ctx) is False
+
+    # ssh -X の DISPLAY や GPU ドライバ同梱の Xorg 単体で誤反転しないこと (静的痕跡のみ参照)
+    body = IS_HEADLESS_TEMPLATE.read_text(encoding="utf-8")
+    assert 'env "DISPLAY"' not in body
+    assert 'env "WAYLAND_DISPLAY"' not in body
+    assert 'lookPath "Xorg"' not in body
+    assert 'stat "/.dockerenv"' in body
+    assert 'stat "/run/.containerenv"' in body
+
+
+def test_ubuntu_121_separates_headless_gui_from_raspi_low_ram():
+    """x86_64 ヘッドレスでは GUI だけを省き、build tools・sandbox・AppArmor・ClamAV を維持し zram/earlyoom は入れない。"""
+    # 1) x86_64 ヘッドレス (is_raspi=False, headless=True)
+    x86_headless = render(
+        UBUNTU_121_TEMPLATE, context(is_raspi=False, headless=True, no_sudo=False)
+    )
+    assert "xsel i3 rofi polybar lxappearance" not in x86_headless
+    assert "systemctl --user mask xdg-desktop-portal-gnome" not in x86_headless
+    assert "xdg-user-dirs-update" not in x86_headless
+    assert "zram-tools earlyoom" not in x86_headless
+    assert "bubblewrap slirp4netns" in x86_headless
+    assert "t3-chrome-headless-shell" in x86_headless
+    assert "clamav clamav-daemon" in x86_headless
+    assert "clang clang-tidy" in x86_headless
+
+    # 2) Raspberry Pi (is_raspi=True, headless 未指定 → 自動的に headless=True)
+    raspi_out = render(UBUNTU_121_TEMPLATE, context(is_raspi=True, no_sudo=False))
+    assert "xsel i3 rofi polybar lxappearance" not in raspi_out
+    assert "systemctl --user mask xdg-desktop-portal-gnome" not in raspi_out
+    assert "zram-tools earlyoom" in raspi_out
+    assert "clamav clamav-daemon" not in raspi_out
+    assert "t3-chrome-headless-shell" in raspi_out
+
+    # 3) Desktop Linux (is_raspi=False, headless=False)
+    desktop_out = render(
+        UBUNTU_121_TEMPLATE, context(is_raspi=False, headless=False, no_sudo=False)
+    )
+    assert "xsel i3 rofi polybar lxappearance" in desktop_out
+    assert "systemctl --user mask xdg-desktop-portal-gnome" in desktop_out
+    assert "zram-tools earlyoom" not in desktop_out
+    assert "clamav clamav-daemon" in desktop_out
 
 
 def test_wsl_script_is_excluded_on_native_linux():

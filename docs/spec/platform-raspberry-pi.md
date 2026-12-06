@@ -2,6 +2,21 @@
 
 Raspberry Pi（ARM の Linux）へ dotfiles を導入するときの仕様と、そこで起きる固有の問題（ruby のプレビルド・clang の標準ヘッダ・OOM・GUI 一式の削除）。全体の構成は [プロジェクト構造](structure.md)。
 
+## ヘッドレス Linux（`is-headless`）と Raspberry Pi（`is-raspi`）の分離
+
+GUI の有無（ヘッドレス Linux 全般）と Raspberry Pi 固有の制約（低 RAM・ARM・非 GPU）を 2 つの共有テンプレートへ分離している。いずれも `chezmoi.toml` の `[data]` に自動発行せず、`includeTemplate` で `apply` のたびに評価する（`chezmoi update` は `init` を呼ばないため）。
+
+- **`home/.chezmoitemplates/is-headless`**（`{{ $headless := eq (includeTemplate "is-headless" .) "true" }}`）:
+  - 判定順（Linux のみ。macOS・Windows は常に空文字。WSL は自動判定をスキップし、`[data]` / `CHEZMOI_HEADLESS` で明示指定した場合のみ有効）:
+    1. `[data]` の `headless = true / false`（手動上書き・テスト軸。既存 `chezmoi.toml` の `[data]` は `chezmoi init` でも温存される）
+    2. 環境変数 `CHEZMOI_HEADLESS`（`1` / `true` / `yes` で有効、`0` / `false` / `no` で無効）
+    3. `is-raspi` が `"true"` なら自動的に `"true"`（既存の Raspberry Pi 挙動を維持）
+    4. 自動判定（WSL および `/.dockerenv` / `/run/.containerenv` が存在するコンテナを除く）: `ssh -X` の `DISPLAY` や GPU ドライバ同梱の `Xorg` 単体に左右されない静的なデスクトップ環境／ディスプレイマネージャの痕跡（`/etc/systemd/system/display-manager.service`、`/usr/share/xsessions`、`/usr/share/wayland-sessions`、`gnome-shell`・`plasmashell`・`sway`・`i3`・`gdm3`・`lightdm`・`sddm`）が 1 つも無い場合に `"true"`
+  - **x86_64 Ubuntu Server 等（`is-headless=true`, `is-raspi=false`）での振り分け**:
+    - **除外**: `100_linux/110_native/`（VS Code）、`121_ubuntu` の GUI パッケージ（`xsel i3 rofi polybar lxappearance`）・`xdg-user-dirs-update`・`systemctl --user mask xdg-desktop-portal-gnome`、`.config/i3/`・`.config/polybar/`・`.Xmodmap`・`.xsession`・`.xsessionrc`。なお `122_font_cica.sh` は `fontconfig` 不在時に自動スキップする。
+    - **維持**: `121_ubuntu` の基本ツール・build tools（`clang` + `libstdc++-<版>-dev` 整合含む）・sandbox tools（`bubblewrap` 等）・T3 Code 用 AppArmor プロファイル（`/etc/apparmor.d/t3-chrome-headless-shell`）・ClamAV（x86_64 の十分な RAM 機を想定）、`123_tailscale`・`125_mise`・`126_agent_cli`・`400_unix/`（`authorized_keys` 等）・`pi` / `sops` / `gt` 等の設定。
+    - **Raspberry Pi 固有のまま残すもの（`is-raspi=true` のみ）**: `zram-tools` / `earlyoom`（低 RAM 3.7GB 対策。RAM 32GB クラスの x86_64 サーバでは不要）、ClamAV 除外、`pipx:nvitop` 除外、`[settings.ruby] compile = false`・`[settings.python] compile` 省略。
+
 ## Raspberry Pi
 
 64bit の Raspberry Pi OS（ヘッドレス）を対象にします。**32bit（armhf）は対象外**です。

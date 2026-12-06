@@ -196,6 +196,7 @@ shellcheck はテンプレートを素通りする（導入時点で sh 14 / py 
 | OS | `home/.chezmoiscripts/` のディレクトリ規約（`100_linux/` なら linux だけ） |
 | username | `.chezmoi.username` を参照するファイルだけ `applejxd` と別ユーザの 2 通り |
 | Raspberry Pi | `is-raspi` / `is_raspi` を参照するファイルだけ、判定なしと Pi 扱いの 2 通り |
+| ヘッドレス Linux | `is-headless` を参照するファイルだけ、`headless=False` / `True` の 2 通り |
 
 `--skip-secrets` を付けるので Bitwarden は呼ばれない。秘密を使うテンプレートは
 chezmoi が `skip template` を返し、検査対象から外れる。

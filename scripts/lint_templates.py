@@ -47,6 +47,8 @@ EVERY_OS = ("linux", "darwin", "windows")
 USERS = ("applejxd", "other-user")
 # Raspberry Pi 軸。鍵が無い状態 (init し直していないマシン) も通す
 RASPI = (False, True)
+# ヘッドレス Linux 軸。is-headless を参照するファイルだけ両方通す
+HEADLESS = (False, True)
 # sudo 無しモード軸。no-sudo を参照するファイルだけ両方通す
 # (False でもデータで明示し、ホストに依存させない)
 NO_SUDO = (False, True)
@@ -132,6 +134,10 @@ def target_raspi(text: str) -> tuple[bool, ...]:
     return RASPI if ("is-raspi" in text or "is_raspi" in text) else RASPI[:1]
 
 
+def target_headless(text: str) -> tuple[bool | None, ...]:
+    return HEADLESS if "is-headless" in text else (None,)
+
+
 def target_no_sudo(text: str) -> tuple[bool | None, ...]:
     return NO_SUDO if "no-sudo" in text else (None,)
 
@@ -139,7 +145,7 @@ def target_no_sudo(text: str) -> tuple[bool | None, ...]:
 def target_osreleases(platform: str, text: str) -> tuple[str | None, ...]:
     if platform != "linux":
         return (None,)
-    if "osrelease" in text or "is-raspi" in text or "is_raspi" in text:
+    if "osrelease" in text or "is-raspi" in text or "is_raspi" in text or "is-headless" in text:
         return ("6.8.0-generic", "6.6.87.2-microsoft-standard-WSL2")
     return ("6.8.0-generic",)
 
@@ -152,6 +158,7 @@ def render(
     raspi: bool = False,
     no_sudo: bool | None = None,
     osrelease: str | None = None,
+    headless: bool | None = None,
 ) -> tuple[str | None, str]:
     """(描画結果, 理由) を返す。秘密でスキップしたときは (None, 理由)。"""
     chezmoi = shutil.which("chezmoi")
@@ -165,6 +172,8 @@ def render(
     # 鍵の不在そのものが分岐条件 (hasKey) なので、False 側では鍵を渡さない。
     if raspi:
         data["is_raspi"] = True
+    if headless is not None:
+        data["headless"] = headless
     if no_sudo is not None:
         data["no_sudo"] = no_sudo
     override = json.dumps(data)
@@ -202,25 +211,34 @@ def check(source: Path, path: str) -> list[str]:
     for platform in target_platforms(path):
         for username in target_users(text):
             for raspi in target_raspi(text):
-                for no_sudo in target_no_sudo(text):
-                    for osrelease in target_osreleases(platform, text):
-                        rel = f" osrelease={osrelease}" if osrelease and "microsoft" in osrelease else ""
-                        where = (
-                            f"{path} [os={platform} user={username} raspi={raspi} no_sudo={no_sudo}{rel}]"
-                        )
-                        rendered, reason = render(
-                            source, text, platform, username, raspi, no_sudo, osrelease=osrelease
-                        )
-                        if rendered is None:
-                            if not reason.startswith("秘密"):
-                                failures.append(f"{where}: {reason}")
-                            continue
-                        # {{ if }} で中身が全部消えるテンプレートがある
-                        if not rendered.replace("\ufeff", "").strip():
-                            continue
-                        problem = linter(rendered)
-                        if problem:
-                            failures.append(f"{where}:\n{problem}")
+                for headless in target_headless(text):
+                    for no_sudo in target_no_sudo(text):
+                        for osrelease in target_osreleases(platform, text):
+                            rel = f" osrelease={osrelease}" if osrelease and "microsoft" in osrelease else ""
+                            hl = f" headless={headless}" if headless is not None else ""
+                            where = (
+                                f"{path} [os={platform} user={username} raspi={raspi}{hl} no_sudo={no_sudo}{rel}]"
+                            )
+                            rendered, reason = render(
+                                source,
+                                text,
+                                platform,
+                                username,
+                                raspi,
+                                no_sudo,
+                                osrelease=osrelease,
+                                headless=headless,
+                            )
+                            if rendered is None:
+                                if not reason.startswith("秘密"):
+                                    failures.append(f"{where}: {reason}")
+                                continue
+                            # {{ if }} で中身が全部消えるテンプレートがある
+                            if not rendered.replace("\ufeff", "").strip():
+                                continue
+                            problem = linter(rendered)
+                            if problem:
+                                failures.append(f"{where}:\n{problem}")
     return failures
 
 

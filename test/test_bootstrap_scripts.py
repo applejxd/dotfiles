@@ -840,7 +840,9 @@ def test_defaults_enables_remote_login_with_a_launchctl_fallback(tmp_path):
 UBUNTU_121 = HOME / ".chezmoiscripts" / "100_linux" / "run_once_after_121_ubuntu.sh.tmpl"
 
 
-def _render_ubuntu_121(*, osrelease: str = "6.8.0-45-generic", is_raspi: bool = False) -> str:
+def _render_ubuntu_121(
+    *, osrelease: str = "6.8.0-45-generic", is_raspi: bool = False, headless: bool = False
+) -> str:
     chezmoi = shutil.which("chezmoi")
     if chezmoi is None:
         pytest.skip("chezmoi が無い")
@@ -853,6 +855,7 @@ def _render_ubuntu_121(*, osrelease: str = "6.8.0-45-generic", is_raspi: bool = 
             "kernel": {"osrelease": osrelease},
         },
         "is_raspi": is_raspi,
+        "headless": headless,
     }
     template = (
         "{{ with "
@@ -891,8 +894,8 @@ def _extract_t3_apparmor_block(rendered: str) -> str:
 
 def test_ubuntu_121_renders_t3_apparmor_profile_with_guards():
     """121_ubuntu.sh.tmpl が T3 Code 用 AppArmor プロファイルと既存保護・コンテナガードを描画する。"""
-    for is_raspi in (False, True):
-        rendered = _render_ubuntu_121(is_raspi=is_raspi)
+    for is_raspi, headless in ((False, False), (False, True), (True, True)):
+        rendered = _render_ubuntu_121(is_raspi=is_raspi, headless=headless)
         assert 't3_apparmor_dir="/etc/apparmor.d"' in rendered
         assert 't3_apparmor_profile="${t3_apparmor_dir}/t3-chrome-headless-shell"' in rendered
         assert (
