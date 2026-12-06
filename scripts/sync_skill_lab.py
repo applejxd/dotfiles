@@ -31,7 +31,7 @@ DEFAULT_SRC = Path.home() / "src" / "skill-lab"
 # 実行時に生えるもの。上流の追跡ファイルには無く、同期でも触らない比較から除く
 IGNORED = {".venv", ".pytest_cache", ".ruff_cache", ".tmp", "__pycache__"}
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-MANUAL_INVOCATION = {"readme-writer"}
+MANUAL_INVOCATION = {"readme-writer", "slide-studio"}
 MANUAL_KEY = "disable-model-invocation"
 MAX_DESCRIPTION_LEN = 1024  # scripts/agents/validate_skills.py と同じ配布基準
 FIELD = re.compile(r"([a-z][a-z0-9-]*):[ \t]+(.+)\Z")

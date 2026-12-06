@@ -213,9 +213,9 @@ RULES: tuple[Rule, ...] = (
         ("test_imozuru", "test_chezmoi_templates"),
     ),
     Rule(
-        "powerpoint-studio",
-        ("home/dot_agents/skills/powerpoint-studio/**",),
-        ("test_powerpoint_skill", "test_chezmoi_templates"),
+        "slide-studio",
+        ("home/dot_agents/skills/slide-studio/**",),
+        ("test_slide_studio_skill", "test_chezmoi_templates"),
     ),
     Rule(
         "github-operations",

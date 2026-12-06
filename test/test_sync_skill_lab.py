@@ -104,19 +104,25 @@ def _add_readme_skill(src, frontmatter):
 FRONT = '---\nname: readme-writer\ndescription: "説明: README"\nlicense: MIT\n'
 
 
+@pytest.mark.parametrize("skill_name", ["readme-writer", "slide-studio"])
 @pytest.mark.parametrize("setting", ["", "disable-model-invocation: false\n", "disable-model-invocation: true\n"])
-def test_only_distribution_uses_manual_invocation(labs, setting):
+def test_only_distribution_uses_manual_invocation(labs, skill_name, setting):
     src, repo, _, _ = labs
-    upstream = FRONT + setting + "---\n\n# 本文\n"
-    skill = _add_readme_skill(src, upstream)
-    dest = repo / "home/dot_agents/skills/readme-writer"
-    assert mod.sync("readme-writer", src, repo, check=True) == 1
+    front = f'---\nname: {skill_name}\ndescription: "説明: {skill_name}"\nlicense: MIT\n'
+    upstream = front + setting + "---\n\n# 本文\n"
+    skill = src / "skills" / skill_name
+    skill.mkdir()
+    (skill / "SKILL.md").write_text(upstream, encoding="utf-8")
+    _git(src, "add", "--", f"skills/{skill_name}")
+    _git(src, "commit", "-qm", skill_name)
+    dest = repo / f"home/dot_agents/skills/{skill_name}"
+    assert mod.sync(skill_name, src, repo, check=True) == 1
     assert not dest.exists()
-    assert mod.sync("readme-writer", src, repo) == 0
-    expected = FRONT + "disable-model-invocation: true\n---\n\n# 本文\n"
+    assert mod.sync(skill_name, src, repo) == 0
+    expected = front + "disable-model-invocation: true\n---\n\n# 本文\n"
     assert (dest / "SKILL.md").read_text(encoding="utf-8") == expected
     assert (skill / "SKILL.md").read_text(encoding="utf-8") == upstream
-    assert mod.sync("readme-writer", src, repo, check=True) == 0
+    assert mod.sync(skill_name, src, repo, check=True) == 0
 
 
 @pytest.mark.parametrize(

@@ -1,0 +1,35 @@
+{
+  "typography": {
+    "sans": ["BIZ UDPGothic", "Noto Sans CJK JP", "Hiragino Sans", "Yu Gothic"],
+    "pptx": { "latin": "Segoe UI", "ea": "BIZ UDPGothic", "mono": "Consolas" },
+    "mono": ["Consolas", "DejaVu Sans Mono", "Noto Sans Mono CJK JP"]
+  },
+  "roles": {
+    "base": ["base", "surface", "ink", "muted", "line"],
+    "main": ["main", "mainSoft"],
+    "accent": ["accent", "accentFill", "accentSoft"]
+  },
+  "themes": {
+    "formal": {
+      "base": "#FFFFFF", "surface": "#F8FAFC", "ink": "#1E293B", "muted": "#5E6D82",
+      "main": "#234B7A", "mainSoft": "#F1F5FA", "accent": "#A85314", "accentFill": "#D1742A",
+      "accentSoft": "#FBF7F2", "line": "#E2E8F0", "radius": "3px", "badgeBackground": "main",
+      "gutter": "64px", "blockGap": "28px", "panelPadding": "22px", "structure": "formal",
+      "tone": "丁寧な提案・意思決定調（です・ます）"
+    },
+    "casual": {
+      "base": "#FFFFFF", "surface": "#F6F9FC", "ink": "#1F2D3D", "muted": "#5E6D82",
+      "main": "#2F6FA1", "mainSoft": "#EEF4FA", "accent": "#A6521B", "accentFill": "#D47A3E",
+      "accentSoft": "#FCF7F2", "line": "#E2EBF3", "radius": "14px", "badgeBackground": "main",
+      "gutter": "66px", "blockGap": "30px", "panelPadding": "26px", "structure": "casual",
+      "tone": "親しみやすく軽快な口調"
+    },
+    "technical": {
+      "base": "#FFFFFF", "surface": "#F8FAFC", "ink": "#1F2328", "muted": "#5E6D82",
+      "main": "#2A4B6C", "mainSoft": "#F2F6FA", "accent": "#A85314", "accentFill": "#C86A22",
+      "accentSoft": "#FBF6F1", "line": "#D8DEE4", "radius": "6px", "badgeBackground": "main",
+      "gutter": "64px", "blockGap": "28px", "panelPadding": "22px", "structure": "technical",
+      "tone": "自然な日本語見出しと簡潔な仕様調"
+    }
+  }
+}

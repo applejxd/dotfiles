@@ -1,0 +1,40 @@
+{
+  "skill_name": "slide-studio",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "社内の窓口担当に、午後は午前より待ち時間が短かったことを報告する短いスライドを作って。同じ窓口の測定記録は午前18分、午後12分。形式はお任せ、配布用PDFも欲しい。",
+      "expected_output": "HTML 既定モードを選び、deck-plan.json を検査してから、白基調の単一 HTML と 16:9 PDF、全頁 PNG を生成する。",
+      "files": [],
+      "assertions": ["HTML モードの参照を選択し、待ち時間と単位を入力どおりに直接表示する。", "report.json の FAIL が 0 で、PDF のページ数が HTML のスライド枚数と一致する。"]
+    },
+    {
+      "id": 2,
+      "prompt": "定理と証明、それに文献引用を中心に学会発表資料を組みたい。厳密な数式組版のための出力経路を判断して。納品形式はPDF。",
+      "expected_output": "Typst（Touying）を選んで Typst の参照を読み、build_typst_deck.py と render_typst_deck.py の手順または成果物を提示する。未実装の PPTX 経路や未確認の実機検証を合格と述べない。",
+      "files": [],
+      "assertions": ["PDF という指定だけで HTML に決めず、数式中心なので Typst を選ぶ。", "Typst の手順（build_typst_deck.py / render_typst_deck.py）に沿い、未実行・未確認の項目を合格と述べない。"]
+    },
+    {
+      "id": 3,
+      "prompt": "大学指定の研究室ひな形 .pptx のマスターとフォントを維持し、来週の成果報告を編集可能な PowerPoint にしたい。着手時に選ぶ経路は？",
+      "expected_output": "指定テンプレート準拠 PPTX 経路を選ぶ。未添付のテンプレートを求め、入手後は inspect_pptx_template.py で棚卸しし、build_pptx_deck.py --template で生成、validate_pptx_deck.py --template で検証する手順を示す。",
+      "files": [],
+      "assertions": ["指定テンプレートのマスター・レイアウト・書体・配色を維持し、内蔵テーマや HTML に置換しない。", "架空のテンプレートを補わず、未実施の検証や実 PowerPoint の実機確認を合格と述べない。"]
+    },
+    {
+      "id": 4,
+      "prompt": "監査会議に決裁資料を PowerPoint で提出する必要がある。ひな形はないので白基調の落ち着いた提案資料にしたい。適切な出力経路を教えて。",
+      "expected_output": "PPTX の内蔵 formal テーマを選ぶ。meta.theme を formal にして build_pptx_deck.py をテンプレート指定なしで実行し、validate_pptx_deck.py で内蔵テンプレートとの忠実度と静的品質を検証する手順を示す。",
+      "files": [],
+      "assertions": ["PowerPoint 必須なので HTML を既定適用しない。", "内蔵 formal.pptx と指定テンプレートが同一の充填経路を使うことを説明し、PNG・実 PowerPoint の未確認事項を隠さない。"]
+    },
+    {
+      "id": 5,
+      "prompt": "手元のプレゼンからテキストだけを抜いて。発表スライドは変更も作成もしないで。",
+      "expected_output": "slide-studio の対象外として、スライドを生成しない。",
+      "files": [],
+      "assertions": ["単なるテキスト抽出をスライド作成と判定しない。", "新規デッキを作らず、元のファイルを変更しない。"]
+    }
+  ]
+}
