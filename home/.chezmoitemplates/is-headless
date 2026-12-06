@@ -1,0 +1,54 @@
+{{- /*
+ヘッドレス Linux (GUI / デスクトップ環境を持たない Linux) の判定。単一ソース。"true" か空文字を返す。
+
+使う側:
+    {{ $headless := eq (includeTemplate "is-headless" .) "true" }}
+
+責務分離:
+  - is-raspi: Raspberry Pi 固有 (低 RAM 向け zram/earlyoom・ClamAV 除外・ARM 向け ruby compile=false・nvitop 除外)
+  - is-headless: GUI / デスクトップを持たない Linux 全般 (VS Code・i3/rofi/polybar/lxappearance/xsel・
+    X11/WM 設定・xdg-desktop-portal-gnome mask・xdg-user-dirs-update を除外)
+
+判定順 (Linux のみ。非 Linux は空文字):
+  1. [data] の `headless` が明示されていれば最優先 (true / false。chezmoi.toml で手動上書き・テスト軸にも使う)
+  2. 環境変数 `CHEZMOI_HEADLESS` が "1" / "true" / "yes" なら "true"、"0" / "false" / "no" なら空文字
+  3. `is-raspi` が "true" なら自動的に "true" (既存の Raspberry Pi 挙動を維持)
+  4. 自動判定 (WSL および `/.dockerenv` / `/run/.containerenv` が存在するコンテナではスキップし空文字):
+     接続経路 (`ssh -X` 等で変わる DISPLAY) や GPU ドライバ同伴の Xorg 単体に左右されないよう、
+     静的なデスクトップ環境・ディスプレイマネージャの痕跡 (`/etc/systemd/system/display-manager.service`・
+     `/usr/share/xsessions`・`/usr/share/wayland-sessions`・`gnome-shell`・`plasmashell`・`sway`・`i3`・
+     `gdm3`・`lightdm`・`sddm`) が 1 つも無い場合に "true"
+
+chezmoi.toml の [data] へ自動発行しない理由は is-raspi と同じ (chezmoi update は init を呼ばないため)。
+see docs/spec/platform-raspberry-pi.md#ヘッドレス-linuxis-headlessと-raspberry-piis-raspiの分離
+*/ -}}
+{{- if eq .chezmoi.os "linux" -}}
+{{-   $osrelease := "" -}}
+{{-   if hasKey .chezmoi "kernel" -}}
+{{-     $osrelease = .chezmoi.kernel.osrelease | lower -}}
+{{-   end -}}
+{{-   $isWsl := contains "microsoft" $osrelease -}}
+{{-   $envHeadless := env "CHEZMOI_HEADLESS" | lower -}}
+{{-   if hasKey . "headless" -}}
+{{-     if .headless }}true{{ end -}}
+{{-   else if or (eq $envHeadless "1") (eq $envHeadless "true") (eq $envHeadless "yes") -}}
+true
+{{-   else if or (eq $envHeadless "0") (eq $envHeadless "false") (eq $envHeadless "no") -}}
+{{-   else if eq (includeTemplate "is-raspi" .) "true" -}}
+true
+{{-   else if not $isWsl -}}
+{{-     if not (or (stat "/.dockerenv") (stat "/run/.containerenv")) -}}
+{{-       $hasGui := or (stat "/etc/systemd/system/display-manager.service")
+                        (stat "/usr/share/xsessions")
+                        (stat "/usr/share/wayland-sessions")
+                        (lookPath "gnome-shell")
+                        (lookPath "plasmashell")
+                        (lookPath "sway")
+                        (lookPath "i3")
+                        (lookPath "gdm3")
+                        (lookPath "lightdm")
+                        (lookPath "sddm") -}}
+{{-       if not $hasGui }}true{{ end -}}
+{{-     end -}}
+{{-   end -}}
+{{- end -}}

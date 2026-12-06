@@ -91,10 +91,10 @@ Documents/**
 # WSL のみで導入
 .chezmoiscripts/100_linux/120_wsl.sh
 .config/shell/wslenv.sh
-{{-     if eq (includeTemplate "is-raspi" .) "true" }}
-# Raspberry Pi (ヘッドレス) では導入しない。
-# VS Code 本体は SD カードを数百 MB 食うが、Remote-SSH で繋ぐ側に
-# あればよい。i3 / polybar / X11 関連も接続する画面が無いと使わない。
+{{-     if eq (includeTemplate "is-headless" .) "true" }}
+# ヘッドレス Linux (Ubuntu Server・Raspberry Pi 等) では導入しない。
+# VS Code 本体は Remote-SSH で繋ぐ側にあればよく、i3 / polybar / X11 関連も
+# 接続する画面が無いと使わない。
 .chezmoiscripts/100_linux/110_native/
 .chezmoiscripts/100_linux/110_native/**
 .config/i3/

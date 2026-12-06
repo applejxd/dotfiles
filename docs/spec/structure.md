@@ -86,9 +86,10 @@ Git 管理外の残骸（`__pycache__` など。`.gitignore` 済みで git が�
 | 環境 | 主な導入経路 |
 | --- | --- |
 | Windows native | Winget、Scoop、Chocolatey、mise（gh / Herdr / node / uv / fzf / jq）、AI CLI の公式手段（[AI CLI の導入](cli-management.md#pi-の導入)）、PowerShell |
-| Ubuntu | apt、mise |
+| Ubuntu（Desktop） | apt、mise |
+| Ubuntu Server / ヘッドレス Linux（x86_64 等） | apt、mise（`is-headless` により GUI・VS Code・X11 設定を除く。基本ツール・build tools・sandbox・AppArmor・Tailscale は維持） |
 | WSL | Windows連携設定、apt、mise |
-| Raspberry Pi（64bit / ヘッドレス） | apt、mise（GUI・VS Code・ソースビルドを除く） |
+| Raspberry Pi（64bit / ヘッドレス） | apt、mise（`is-headless` の GUI 除外に加え、`is-raspi` 固有の zram/earlyoom・ruby プレビルド固定・ClamAV/`nvitop` 除外） |
 | macOS | Homebrew、mise |
 
 OSごとの差分は `.chezmoiignore.tmpl`、テンプレート条件、OS別スクリプトで

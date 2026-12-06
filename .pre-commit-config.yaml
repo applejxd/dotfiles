@@ -95,7 +95,7 @@ repos:
         language: system
         pass_filenames: false
         files: >-
-          (^home/\.chezmoitemplates/is-raspi$|^home/\.chezmoi(ignore|\.toml)\.tmpl$|^home/dot_config/mise/config\.toml\.tmpl$|^test/test_raspi_detection\.py$)
+          (^home/\.chezmoitemplates/is-(raspi|headless)$|^home/\.chezmoi(ignore|\.toml)\.tmpl$|^home/dot_config/mise/config\.toml\.tmpl$|^test/test_raspi_detection\.py$)
         stages: [pre-push]
 
       # 索引と実ファイルの整合。索引が腐ると docs 全体が腐るので機械に見せる。
