@@ -1,0 +1,14 @@
+[
+  { "query": "窓口改善の結果を、白くて読みやすい3枚くらいのスライドでチームに共有したい。形式は任せます。", "should_trigger": true },
+  { "query": "証明とインライン数式が多い学会発表のスライドを組みたい。PDFで提出します。", "should_trigger": true },
+  { "query": "添付した部署指定のひな形.pptxと同じレイアウトで、編集できる進捗報告のスライドを作って。", "should_trigger": true },
+  { "query": "テンプレはないけどPowerPointで提出必須です。運用変更の比較を白基調で資料にして。", "should_trigger": true },
+  { "query": "既存のプレゼンからテキストだけ抽出して。スライドは作り直さないで。", "should_trigger": false },
+  { "query": "この.pptx内の『第2期』だけを『第3期』に置換して。他は触らないで。", "should_trigger": false },
+  { "query": "このスライドから音声付きの発表動画を作って。", "should_trigger": false },
+  { "query": "ブラウザで契約中の商用スライドサービスを開いて、UIから既存資料を公開して。", "should_trigger": false },
+  { "query": "既存のプレゼン.pptxをベースに、構成から全面的に作り直して見やすくしてほしい。", "should_trigger": true },
+  { "query": "部署のひな形.pptxの配色は残しつつ、最終的には編集不要のPDFだけ配ればいい。", "should_trigger": true },
+  { "query": "Create a clean white-background slide deck summarizing our Q4 benchmark results.", "should_trigger": true },
+  { "query": "MarpのMarkdown記法で発表資料を直して。既存ビルド設定をそのまま使う。", "should_trigger": false }
+]

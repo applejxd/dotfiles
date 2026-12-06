@@ -19,7 +19,7 @@
 
 ## このリポジトリでの扱い
 
-- `home/.chezmoiignore.tmpl` で、実行時に作られるもの（`.venv`・`.pytest_cache`・`.ruff_cache`・`.tmp`・`__pycache__`）を配布・取り込みの対象から外す（`powerpoint-studio` と同じ扱い）。
+- `home/.chezmoiignore.tmpl` で、実行時に作られるもの（`.venv`・`.pytest_cache`・`.ruff_cache`・`.tmp`・`__pycache__`）を配布・取り込みの対象から外す（`slide-studio` と同じ扱い）。
 - スキルの試験（`tests/`）は、スキルの中に置いたまま配布する。実行は、スキルのフォルダで `uv run --no-project --with pytest pytest tests -p no:cacheprovider --ignore=tests/e2e`（取り込み時に 253 件とサブテスト 146 件が通ることを確かめた。e2e はブラウザと VOICEVOX が要るので手動・未実施）。このリポジトリの `mise run verify` の対象ではない。
 - Python の整形・lint は、上流（skill-lab）の書き方のまま保つため、このリポジトリの `ruff` の対象から外す（`pyproject.toml` の `extend-exclude`）。`vendor/`（manim-skill）の Markdown も、無改変で保つため markdownlint の対象から外す（`.markdownlint-cli2.jsonc` の `ignores`）。
 - `SKILL.md` の frontmatter は `name` と `description` のほかは、手動起動の 1 行だけ（`allowed-tools` なし・`context: fork` なし）。理由は [スキルの frontmatter の方針](skill-frontmatter.md)。

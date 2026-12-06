@@ -49,7 +49,7 @@ Claude Code・Copilot CLI・OpenCode は撤去した（[ADR-0037](../adr/0037-re
 | --- | --- | --- | --- |
 | `fix` | あり（`general-purpose`・`background: false`） | 5 条件を満たす | 使う linter だけ |
 | `away-shift`・`commit`・`agents-md`・`review-loop`・`skill-creator`・`github-operations`・`ipynb-to-marimo-pages` | なし（本文が付けないと明記） | 質問・承認・会話履歴・子の使用のどれかが本質 | 下の表 |
-| `arxiv-paper-ja`・`powerpoint-studio`・`conference-video`・`readme-writer`・`imozuru`・`friction-review`・`pi-extension-dev`・`sdd-docs`・`feature-orchestration` | なし | 子を使う・質問や承認が要る・会話の文脈が材料 | 下の表 |
+| `arxiv-paper-ja`・`slide-studio`・`conference-video`・`readme-writer`・`imozuru`・`friction-review`・`pi-extension-dev`・`sdd-docs`・`feature-orchestration` | なし | 子を使う・質問や承認が要る・会話の文脈が材料 | 下の表 |
 | `cuda-version-migration`・`uv-migration` | なし | 長時間で、判断が人の側。調査の段だけを `plan` 役へ任せる（CHG-0044） | なし |
 | `oss-research` | なし | 読み取り中心で自己完結だが、`gh`・`curl` の実行と `rm` の承認が、子では通らない | なし |
 | `experiment-loop` | なし | 実行・記録・比較は CLI（`exp.py`）が担い、採否の判断と仮説は会話の文脈が材料。長い実行は背景（pi の `bg_run`）で回す | なし（`[pi.skill_scripts.allow]` へは足していない） |
@@ -68,7 +68,7 @@ Claude Code・Copilot CLI・OpenCode は撤去した（[ADR-0037](../adr/0037-re
 | `fix` | `ruff`・`pre-commit`・`mise run`・`eslint`・`prettier`・`gofmt`・`go vet`・`golangci-lint`・`cargo fmt`・`cargo clippy`・`clang-format`・`git ls-files`（`Write` は外した） |
 | `commit` | 読み取りの git・`git add`・`git restore --staged`・`git commit`（`git commit` は ask が優先） |
 | `agents-md` | `onboarding` と `learn` を統合したスキル（2026-11-18）。統合前はどちらも Bash を使わない宣言だった。現在の宣言は `SKILL.md` が正本 |
-| `review-loop`・`powerpoint-studio`・`conference-video` | 変更なし。テストの実行（対象リポジトリ依存）や `$SKILL_DIR` の変数を使うコマンドが、パターンに落とせないため。`powerpoint-studio` の Web 系の許可は、本文が求める箇所を特定できていない（見直しの候補） |
+| `review-loop`・`conference-video` | 変更なし。テストの実行（対象リポジトリ依存）や `$SKILL_DIR` の変数を使うコマンドが、パターンに落とせないため（`slide-studio` は `allowed-tools` なし） |
 
 ## 委譲の型（親をオーケストレーターに寄せる設計。案）
 
@@ -83,7 +83,7 @@ Claude Code・Copilot CLI・OpenCode は撤去した（[ADR-0037](../adr/0037-re
 | B 合意だけ親 | 費用・範囲などの合意を取る | 実行（合意は引数で受ける） | `ipynb-to-marimo-pages`・`uv-migration`・`cuda-version-migration` の実行の段 |
 | C 文脈を渡して書かせる | 会話の決定事項を要約して依頼文に入れる | 文書・差分を作る | `sdd-docs`・`agents-md`（旧 `learn`）・`commit` |
 | D 対話そのもの | 質問・承認 | 重い読み物・草稿・試験 | `agents-md`（旧 `onboarding`）・`skill-creator`・`pi-extension-dev`・`github-operations`・`feature-orchestration`（ただし、草稿・実装・試験・読み戻しは子の工程。承認に結び付く書き込みは、親側の限定操作） |
-| E 自分が指揮役 | 子の管理（再開・停止・利用者の復帰を扱う長寿命の制御を含む） | 翻訳・レビュー・検索・取得など | `arxiv-paper-ja`・`review-loop`・`away-shift`・`powerpoint-studio`・`imozuru` |
+| E 自分が指揮役 | 子の管理（再開・停止・利用者の復帰を扱う長寿命の制御を含む） | 翻訳・レビュー・検索・取得など | `arxiv-paper-ja`・`review-loop`・`away-shift`・`slide-studio`・`imozuru` |
 
 例（工程への展開）: `skill-creator` は D（聞き取り）→ C（草稿）→ E（比較試験の管理）→ C（修正）。`github-operations` は D（対象・意図の確認）→ 子（現状調査・本文の準備）→ 親側の承認つき操作 → 子（読み戻し）。`oss-research` は A（調べて報告）だが、`gh`・`curl` の実行と取得物の削除の承認が要るので、承認の経路（CHG-0045 の段 4）が前提。
 
@@ -91,10 +91,10 @@ Claude Code・Copilot CLI・OpenCode は撤去した（[ADR-0037](../adr/0037-re
 
 利用者が呼んだときだけ使うスキルは、`SKILL.md` の frontmatter に `disable-model-invocation: true` を書いて、スキル一覧（毎要求の先頭に載る固定部分）から外す（2026-11-18。利用者の決定。測定と比較は [監査の記録](../research/agents/harness-optimization-audit-2026-11.md)）。
 
-- **手動起動にしたスキル（9 本）**: `conference-video`・`powerpoint-studio`・`ipynb-to-marimo-pages`・`arxiv-paper-ja`・`cuda-version-migration`・`uv-migration`・`readme-writer`・`fix`・`agents-md`（旧 `learn`・`onboarding` を統合）。
+- **手動起動にしたスキル（9 本）**: `conference-video`・`slide-studio`（旧 `powerpoint-studio` を置換）・`ipynb-to-marimo-pages`・`arxiv-paper-ja`・`cuda-version-migration`・`uv-migration`・`readme-writer`・`fix`・`agents-md`（旧 `learn`・`onboarding` を統合）。
 - **理由**: 一覧の固定部分を減らす。自動の選択の便益が小さい。戻しは 1 行（その `disable-model-invocation: true` を消す）。
 - **呼び方**: `/skill:<名前>`。
-- **skill-lab からの複製**のうち `readme-writer` は、`sync_skill_lab.py` が配布用に手動起動を設定する。`conference-video` の設定は引き続きローカル差分なので、同期前に `--check` で確認する。
+- **skill-lab からの複製**のうち `readme-writer`・`slide-studio` は、`sync_skill_lab.py` が配布用に手動起動を設定する。`conference-video` の設定は引き続きローカル差分なので、同期前に `--check` で確認する。
 - **Orca が入れたスキル 3 本**（`computer-use`・`orca-cli`・`orchestration`）は、設定 `skills` の `!名前` で除外する（`modify_pi_stock_settings.py.tmpl` が毎回そろえる。戻すときは `+skills/<名前>`）。`!名前` が自動検出した `~/.agents/skills/` のスキルに効くことは、pi 1.5.0 のソース（`package-manager.js`）の読解に加えて、`DefaultResourceLoader` を一時の `HOME` で実行して確かめた（2026-11-18。`skills: ["!computer-use", …]` で 3 本が読み込まれず、他は残る。`+skills/<名前>` は並びによらず復帰させ、`+<名前>`（`skills/` なし）は復帰させない。手動起動のスキルは読み込まれるが、一覧からだけ外れる）。配備した実機の起動は未確認。
 
 ## pi 向けの書き直し（2026-11-10〜11）

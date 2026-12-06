@@ -1,0 +1,177 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "build_html_deck.py"
+
+
+def deck():
+    return {
+        "meta": {"title": "資料 <テスト>", "language": "ja", "theme": "formal", "aspect_ratio": "4:3"},
+        "slides": [{"id": 'one" aria-hidden="true', "title": "機械検査 & PDF", "blocks": [
+            {"type": "bullets", "items": ["<script>alert(1)</script>", "所要時間 0.33 s"]},
+            {"type": "two_column", "left": [{"type": "kpi", "label": "所要時間", "value": "0.33 s"}],
+             "right": [{"type": "table", "headers": ["区分", "量 (件)"], "rows": [["実績", 4]],
+                        "numeric_columns": [1], "highlight_row": 0}]},
+            {"type": "bar_chart", "label": "月別 (件)", "items": [{"label": "今月", "value": 4},
+                                                                   {"label": "先月", "value": 3}]},
+        ]}],
+    }
+
+
+class BuildHtmlDeckTest(unittest.TestCase):
+    def run_deck(self, data):
+        with tempfile.TemporaryDirectory(dir=ROOT / "tests") as directory:
+            source = Path(directory) / "deck.json"
+            source.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            out = source.with_suffix(".html")
+            result = subprocess.run([sys.executable, str(SCRIPT), str(source), "--output", str(out)],
+                                    capture_output=True, text=True, check=False)
+            return result, out.read_text(encoding="utf-8") if out.exists() else None
+
+    def test_build_html_deck_escapes_all_contexts_and_embeds_css_and_controls(self):
+        result, html = self.run_deck(deck())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for part in ('lang="ja"', '<title>資料 &lt;テスト&gt;</title>', 'data-theme="formal"',
+                     'id="one&quot; aria-hidden=&quot;true"', '機械検査 &amp; PDF',
+                     '@page { size: 960px 720px; margin: 0; }', '--accent: #A85314;',
+                     '&lt;script&gt;alert(1)&lt;/script&gt;', '0.33\u00a0s', 'tabular-nums', '<svg', '<table', 'ArrowRight'):
+            self.assertIn(part, html)
+        self.assertNotIn('<script>alert(1)</script>', html)
+        self.assertNotRegex(html, r'<(?:script|link)\b[^>]+(?:src|href)=')
+
+    def test_build_html_deck_rejects_unknown_theme_or_aspect_before_writing(self):
+        for key, value in (("theme", "retro"), ("aspect_ratio", "21:9")):
+            with self.subTest(key=key):
+                data = deck()
+                data["meta"][key] = value
+                result, html = self.run_deck(data)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(key, result.stderr)
+                self.assertIsNone(html)
+
+    def test_build_html_deck_rejects_bad_blocks_before_writing(self):
+        for block in ({"type": "raw_html"}, {"type": "bullets", "items": "not an array"},
+                      {"type": "table", "headers": ["Name"], "rows": [["one", "extra"]]},
+                      {"type": "bar_chart", "label": "Bad", "items": [{"label": "A", "value": -1}]}):
+            with self.subTest(block=block):
+                data = deck()
+                data["slides"][0]["blocks"] = [block]
+                result, html = self.run_deck(data)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("/slides/0/blocks/0", result.stderr)
+                self.assertIsNone(html)
+
+    def test_build_html_deck_renders_optional_section_and_technical_tabs(self):
+        casual = deck()
+        casual["meta"]["theme"] = "casual"
+        casual["slides"][0]["section"] = "Point 1"
+        res_c, html_c = self.run_deck(casual)
+        self.assertEqual(res_c.returncode, 0, res_c.stderr)
+        self.assertIn('<p class="slide-kicker">Point 1</p>', html_c)
+
+        tech = deck()
+        tech["meta"]["theme"] = "technical"
+        tech["slides"][0]["tabs"] = ["全体構成", "出力方式の比較"]
+        tech["slides"][0]["active_tab"] = 1
+        res_t, html_t = self.run_deck(tech)
+        self.assertEqual(res_t.returncode, 0, res_t.stderr)
+        self.assertIn('<div class="slide-tabbar">', html_t)
+        self.assertIn('<span class="slide-tab is-active">出力方式の比較</span>', html_t)
+
+    def test_build_html_deck_renders_safe_svg_diagram_and_rejects_unsafe_svg(self):
+        data = deck()
+        data["slides"][0]["blocks"] = [{
+            "type": "svg",
+            "label": "図 1　包含関係",
+            "svg": '<svg viewBox="0 0 600 200" xmlns="http://www.w3.org/2000/svg">'
+                   '<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6">'
+                   '<path d="M 0 0 L 10 5 L 0 10 z" fill="var(--main)"/></marker></defs>'
+                   '<rect x="10" y="10" width="580" height="180" fill="var(--mainSoft)" stroke="var(--main)"/>'
+                   '<line x1="20" y1="80" x2="200" y2="80" stroke="var(--main)" marker-end="url(#a)"/>'
+                   '<text x="30" y="50" fill="var(--ink)">ホスト境界</text></svg>',
+        }]
+        result, html = self.run_deck(data)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('<figure class="diagram"><figcaption>図 1　包含関係</figcaption><svg', html)
+        self.assertIn('marker-end="url(#a)"', html)
+
+        for bad_svg in (
+            '<svg viewBox="0 0 100 100"><script>alert(1)</script></svg>',
+            '<svg viewBox="0 0 100 100"><rect onclick="alert(1)" width="10" height="10"/></svg>',
+            '<svg viewBox="0 0 100 100"><foreignObject><div>hi</div></foreignObject></svg>',
+            '<svg viewBox="0 0 100 100"><defs><linearGradient id="g"/></defs></svg>',
+            '<svg viewBox="0 0 100 100"><rect width="10" height="10" filter="blur(2px)"/></svg>',
+            '<svg viewBox="0 0 100 100"><image href="http://example.com/a.png"/></svg>',
+            '<svg viewBox="0 0 1 1"><title><![CDATA[><img src=x onerror=alert(1)>]]></title></svg>',
+            '<svg viewBox="0 0 1 1"><?x "><script>alert(1)</script>" ?></svg>',
+            '<svg viewBox="0 0 1 1"><!-- comment --><rect width="1" height="1"/></svg>',
+            '<svg viewBox="0 0 100 100"><line x1="0" y1="0" x2="10" y2="10" marker-end="url(http://example.com/m#a)"/></svg>',
+            '<svg viewBox="0 0 100 100"><rect width="10" height="10" style="background:\\75rl(http://x)"/></svg>',
+            '<svg viewBox="0 0 100 100"><rect width="10" height="10" fill="\\75rl(http://x/y#a)"/></svg>',
+            '<svg><rect width="10" height="10"/></svg>',
+        ):
+            with self.subTest(bad_svg=bad_svg):
+                bad = deck()
+                bad["slides"][0]["blocks"] = [{"type": "svg", "svg": bad_svg}]
+                res, out_html = self.run_deck(bad)
+                self.assertEqual(res.returncode, 1, res.stderr)
+                self.assertIsNone(out_html)
+
+    def test_build_html_deck_renders_dedicated_title_slide_and_rejects_unknown_kind(self):
+        data = deck()
+        data["meta"]["theme"] = "technical"
+        data["slides"].insert(0, {
+            "id": "cover",
+            "kind": "title",
+            "eyebrow": "設計共有",
+            "title": "コーディングエージェントのハーネス論",
+            "subtitle": "公開一次研究と実践知見から導く 3 層分離",
+            "meta_items": ["公開資料 × 実運用", "2026-12-04"],
+        })
+        result, html = self.run_deck(data)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('<section class="slide slide-title" id="cover">', html)
+        self.assertIn('<h1>コーディングエージェントのハーネス論</h1>', html)
+        self.assertIn('<div class="title-meta"><span>公開資料 × 実運用</span><span>2026-12-04</span></div>', html)
+
+        bad = deck()
+        bad["slides"][0]["kind"] = "unknown"
+        res_bad, html_bad = self.run_deck(bad)
+        self.assertEqual(res_bad.returncode, 1, res_bad.stderr)
+        self.assertIsNone(html_bad)
+
+        bad_blocks = deck()
+        bad_blocks["slides"][0] = {"id": "cover", "kind": "title", "title": "表紙", "blocks": [{"type": "paragraph", "text": "本文"}]}
+        res_blocks, html_blocks = self.run_deck(bad_blocks)
+        self.assertEqual(res_blocks.returncode, 1, res_blocks.stderr)
+        self.assertIsNone(html_blocks)
+
+    def test_build_html_deck_refuses_to_overwrite_existing_output(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / "tests") as directory:
+            source = Path(directory) / "deck.json"
+            source.write_text(json.dumps(deck(), ensure_ascii=False), encoding="utf-8")
+            out = Path(directory) / "existing.html"
+            out.write_text("keep", encoding="utf-8")
+            result = subprocess.run([sys.executable, str(SCRIPT), str(source), "--output", str(out)],
+                                    capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(out.read_text(encoding="utf-8"), "keep")
+
+    def test_build_html_deck_renders_caption_paragraph_and_rejects_unknown_role(self):
+        data = deck()
+        data["slides"][0]["blocks"] = [{"type": "paragraph", "role": "caption", "text": "出典: テスト"}]
+        result, html = self.run_deck(data)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('<p class="slide-caption">出典: テスト</p>', html)
+
+        bad = deck()
+        bad["slides"][0]["blocks"] = [{"type": "paragraph", "role": "unknown", "text": "出典"}]
+        res_bad, html_bad = self.run_deck(bad)
+        self.assertEqual(res_bad.returncode, 1)
+        self.assertIsNone(html_bad)

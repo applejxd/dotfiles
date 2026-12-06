@@ -236,34 +236,27 @@ orca/**
 .agents/skills/orchestration
 .agents/skills/orchestration/**
 
-# powerpoint-studio スキルが実行時に作る成果物。
-# スキル本体 (SKILL.md / scripts / assets / references / lock ファイル) は
+# slide-studio スキルが実行時に作る成果物。
+# スキル本体 (SKILL.md / scripts / assets / references / evals / tests / lock ファイル) は
 # chezmoi の配布対象だが、以下は実行のたびに再生成されるため追跡しない。
 # ここに列挙しておくと `chezmoi add` も警告を出して取り込みを拒否する。
 #
 # - .venv / node_modules: uv と npm が作る依存の実体
-# - .pytest_cache / .ruff_cache / .tmp: ツールの作業領域
-# - evals/*: 評価の入出力。生成物と実行ログで、レビュー対象ではない
-.agents/skills/powerpoint-studio/.venv
-.agents/skills/powerpoint-studio/.venv/**
-.agents/skills/powerpoint-studio/node_modules
-.agents/skills/powerpoint-studio/node_modules/**
-.agents/skills/powerpoint-studio/.pytest_cache
-.agents/skills/powerpoint-studio/.pytest_cache/**
-.agents/skills/powerpoint-studio/.ruff_cache
-.agents/skills/powerpoint-studio/.ruff_cache/**
-.agents/skills/powerpoint-studio/.tmp
-.agents/skills/powerpoint-studio/.tmp/**
-.agents/skills/powerpoint-studio/evals/files
-.agents/skills/powerpoint-studio/evals/files/**
-.agents/skills/powerpoint-studio/evals/runs
-.agents/skills/powerpoint-studio/evals/runs/**
-.agents/skills/powerpoint-studio/evals/blind
-.agents/skills/powerpoint-studio/evals/blind/**
-.agents/skills/powerpoint-studio/evals/final-verification
-.agents/skills/powerpoint-studio/evals/final-verification/**
+# - .pytest_cache / .ruff_cache / .tmp / __pycache__: ツールの作業領域
+.agents/skills/slide-studio/.venv
+.agents/skills/slide-studio/.venv/**
+.agents/skills/slide-studio/node_modules
+.agents/skills/slide-studio/node_modules/**
+.agents/skills/slide-studio/.pytest_cache
+.agents/skills/slide-studio/.pytest_cache/**
+.agents/skills/slide-studio/.ruff_cache
+.agents/skills/slide-studio/.ruff_cache/**
+.agents/skills/slide-studio/.tmp
+.agents/skills/slide-studio/.tmp/**
+.agents/skills/slide-studio/**/__pycache__
+.agents/skills/slide-studio/**/__pycache__/**
 
-# conference-video スキルが実行時に作る成果物 (powerpoint-studio と同じ扱い)。
+# conference-video スキルが実行時に作る成果物 (slide-studio と同じ扱い)。
 # スキル本体 (SKILL.md / scripts / assets / references / tests / vendor / lock) は配布対象。
 # 成果物の保存先はスキルの外 (~/.conference-video/<slug>/) なので、ここに列挙するのはツールの作業領域だけ。
 .agents/skills/conference-video/.venv

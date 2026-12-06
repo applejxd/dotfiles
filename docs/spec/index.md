@@ -50,6 +50,7 @@
 | [sdd-docs（探索型 SDD の文書を整える）](sdd-docs.md) | `skill-lab` 正本からの配布手順と予備 Claude Code 版との区別 |
 | [conference-video（学会発表動画風の解説動画）](conference-video.md) | `skill-lab` 複製スキルの依存・成果物・配布除外 |
 | [readme-writer（README を作る・直す・点検する）](readme-writer.md) | `skill-lab` 複製スキルの事実抽出・実在検査・配布範囲 |
+| [slide-studio（スライド作成スキル）](slide-studio.md) | `skill-lab` 複製スキル（HTML / Typst / PPTX 3 モード・旧 `powerpoint-studio` 置換）の依存・配布除外 |
 
 ## トラブルシュート・一時対処・用語
 

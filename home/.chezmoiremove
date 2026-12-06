@@ -174,3 +174,6 @@
 .local/bin/pk
 .local/share/zsh/site-functions/_pk
 .config/powershell/modules/ShellPk
+
+# 2026-12: powerpoint-studio を slide-studio (HTML / Typst / PPTX の 3 モード統合) へ置換・廃止。
+.agents/skills/powerpoint-studio
