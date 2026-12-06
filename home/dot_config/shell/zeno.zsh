@@ -16,6 +16,13 @@ export ZENO_DISABLE_EXECUTE_CACHE_COMMAND=1
 # if disable it
 # export ZENO_DISABLE_SOCK=1
 
+# 未 mise trust のフォルダで bin/zeno-server (#!/usr/bin/env zsh) が shellenv.sh を再読込し
+# mise/shims/deno を踏んで即死するのを防ぐ専用ラッパーを指定する。
+# see docs/spec/shell.md#zenozsh-のソケットサーバ-zeno-server-wrapper
+if [[ -x "${HOME}/.local/bin/zeno-server-wrapper" ]]; then
+  export ZENO_SERVER_BIN="${HOME}/.local/bin/zeno-server-wrapper"
+fi
+
 # disable builtin completion
 export ZENO_DISABLE_BUILTIN_COMPLETION=1
 

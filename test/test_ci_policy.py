@@ -103,6 +103,7 @@ def test_protected_paths_are_detected(path: str):
         "home/dot_local/bin/executable_krun",
         "home/dot_local/bin/krun.cmd",
         "home/dot_local/bin/executable_pi-t3",
+        "home/dot_local/bin/executable_zeno-server-wrapper",
     ],
 )
 def test_non_protected_paths_allow_auto_merge(path: str):

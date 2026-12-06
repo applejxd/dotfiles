@@ -48,12 +48,12 @@ def chezmoi_bin() -> str:
     return found
 
 
-def render_script(tmp_path: Path) -> Path:
+def render_script(tmp_path: Path, os_name: str = "linux") -> Path:
     context = {
         "chezmoi": {
-            "os": "linux",
+            "os": os_name,
             "username": "tester",
-            "kernel": {"osrelease": "Linux"},
+            "kernel": {"osrelease": "Linux" if os_name == "linux" else os_name},
             "homeDir": str(tmp_path),
             "workingTree": str(ROOT),
         }
@@ -74,7 +74,7 @@ def render_script(tmp_path: Path) -> Path:
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    script = tmp_path / "modify_settings.json.py"
+    script = tmp_path / f"modify_settings_{os_name}.json.py"
     script.write_text(result.stdout, encoding="utf-8")
     return script
 
@@ -327,3 +327,45 @@ def test_chezmoi_apply_creates_nothing_when_t3_userdata_is_absent(tmp_path):
     )
     assert applied.returncode == 0, applied.stderr
     assert not (dest / ".t3").exists()
+
+
+@pytest.mark.parametrize("initial_binary", [None, "", "pi", "pi-t3"])
+def test_linux_fills_default_pi_binary_path_with_pi_t3(tmp_path, initial_binary):
+    """Linux / WSL では pi インスタンスの binaryPath が未設定・既定値なら ~/.local/bin/pi-t3 へ補完する。"""
+    script = render_script(tmp_path, os_name="linux")
+    expected_bin = f"{tmp_path}/.local/bin/pi-t3"
+    cfg = {} if initial_binary is None else {"binaryPath": initial_binary}
+    existing = {
+        "providerInstances": {
+            "pi": {"driver": "pi", "enabled": True, "config": cfg},
+            "codex": {"driver": "codex", "enabled": False, "config": {"binaryPath": "codex"}},
+        }
+    }
+    out = json.loads(run_script(script, json.dumps(existing)))
+    assert out["providerInstances"]["pi"]["config"]["binaryPath"] == expected_bin
+    assert out["providerInstances"]["codex"]["config"]["binaryPath"] == "codex"
+
+
+def test_linux_preserves_custom_pi_binary_path(tmp_path):
+    """利用者が独自の絶対パス等を binaryPath に設定している場合は上書きしない。"""
+    script = render_script(tmp_path, os_name="linux")
+    existing = {
+        "providerInstances": {
+            "pi": {"driver": "pi", "enabled": True, "config": {"binaryPath": "/opt/custom/pi"}},
+        }
+    }
+    out = json.loads(run_script(script, json.dumps(existing)))
+    assert out["providerInstances"]["pi"]["config"]["binaryPath"] == "/opt/custom/pi"
+
+
+@pytest.mark.parametrize("os_name", ["windows", "darwin"])
+def test_non_linux_does_not_rewrite_pi_binary_path(tmp_path, os_name):
+    """Windows / macOS では pi-t3 を配らないため binaryPath に触れない。"""
+    script = render_script(tmp_path, os_name=os_name)
+    existing = {
+        "providerInstances": {
+            "pi": {"driver": "pi", "enabled": True, "config": {"binaryPath": "pi"}},
+        }
+    }
+    out = json.loads(run_script(script, json.dumps(existing)))
+    assert out["providerInstances"]["pi"]["config"]["binaryPath"] == "pi"

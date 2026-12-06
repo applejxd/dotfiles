@@ -41,6 +41,8 @@
 # pi 本体と設定は Windows にも配る。prompts (/fleet など) は Windows では配らない
 .pi/agent/prompts/
 .pi/agent/prompts/**
+# Unix の zsh 用 zeno-server ラッパー (Windows には zsh / zeno.zsh を配らない)
+.local/bin/zeno-server-wrapper
 {{- else }}
 # windows のみで導入
 .chezmoiscripts/300_windows/

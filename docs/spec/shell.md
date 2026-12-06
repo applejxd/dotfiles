@@ -125,14 +125,24 @@ Nix 化・`rm` の alias 差し替え・環境変数の列挙による人間判�
 
 - **原因**（t3code 側の調べ。この repo では未確認）: Windows のデスクトップは `wsl.exe --exec env PATH=… <t3> --bootstrap-fd 0` で WSL のサーバを起動し、login シェルを通らない。サーバが起動時に 1 回だけ `$SHELL -ilc` から取り込むのは `PATH`・`__MISE_DIFF`・`JAVA_HOME` だけ。Pi の起動・状態確認・text generation は、binary path（既定は `pi`）をシェルを介さず直接起動する。上の契約表のどの入口も通らないので、`shellenv.sh` が作る環境（`LC_ALL`・`LD_LIBRARY_PATH`・条件つきの `AWS_REGION`・`userenv.sh` の変数）が pi に届かない。
   出典（2026-11-22 取得）: [pingdotgg/t3code#16703](https://github.com/pingdotgg/t3code/issues/16703)（Open。WSL のサーバに、シェルのプロファイルで export した `NODE_EXTRA_CA_CERTS` が届かない、という報告。同じ原因）、[#12494](https://github.com/pingdotgg/t3code/pull/12494)（Closed。login シェルの全環境を取り込む案）。メンテナの見解と、直った版は未確認。
-- **中身**: `#!/bin/bash -p`。`[ -r shellenv.sh ] && . shellenv.sh >&2 </dev/null` のあと `exec pi "$@"`。
+- **中身**: `#!/bin/bash -p`。`[ -r shellenv.sh ] && . shellenv.sh >&2 </dev/null` のあと、公式マネージドインストールの pi（`${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/install/current-version` + `releases/<ver>/node_modules/.bin/pi`）があれば `$HOME` 基準で解決した実体 `node`（`pi-node` → `(cd "$HOME" && MISE_OFFLINE=1 mise which node)` → `installs/node/{global,latest}/bin/node`、WSL の `/mnt/*` と `*/mise/shims/*` は除外）で直接 `exec` し、失敗時のみ従来の `exec pi "$@"` にフォールバックする。
+  - **脱 `mise/shims/node` と子プロセス互換の両立**: `shellenv.sh` が `PATH` 先頭へ押し上げる `mise/shims` は子プロセス（`bash` ツール等）向けにそのまま維持し、`MISE_IGNORED_CONFIG_PATHS` / `MISE_OFFLINE` も親環境へ漏らさない。これにより、未 `mise trust` フォルダでも Pi 本体は即死せず、trust 済みプロジェクトでは `mise.toml` の `node` 版指定や `[env]` が従来どおり効く。
+  - **未 trust フォルダでの安全性**: Pi 本体は `defaultProjectTrust: "ask"`（既定）の非対話 / RPC モードでは未信頼フォルダの `.pi/settings.json`・`.pi/extensions`・`.pi/mcp.json`・`.agents/skills` 等を自動ロードしない（T3 の `snapshotForCwd` / `discoverPiCommandsForCwd` も `--approve` を付けずに起動）。なお Pi 仕様上、コンテキストファイル（`AGENTS.md` 等）の読み込みや `sessionDir` 参照は project trust 前でも行われる。
   - stdout・stdin は pi との RPC なので、読み込みの出力（`userenv.sh` が出すものを含む）は stderr へ回し、stdin は読み込みに渡さない（`userenv.sh` が stdin を読んでも、pi 向けの入力を消費しない）。
   - `-p` で、継承した `BASH_ENV`（読まれると stdout へ出しうる）と `SHELLOPTS`（`errexit` など）を無視する（`pib-shell` と同じ。サンドボックスのためではなく、stdout の契約を守るため）。
-  - `HOME` が空・相対のときは、`shellenv.sh` を読まない。
+  - `HOME` が空・相対のときは、`shellenv.sh` を読まずマネージド起動も試行しない。
   - `set -e` は付けない（`userenv.sh` が非 0 を返しても、そこまでの変数で pi を起動する）。
   - `shellenv.sh` が無い機でも、何も足さずに pi を起動する。pi が PATH に無ければ、stdout に何も出さず 127 で終わる。
-  - `pi` は、読み込み後の PATH で探す（`~/bin/pi`。mise の shim に `pi` は無い）。
-- **設定（利用者が行う。この repo は配るだけ）**: T3 の Pi インスタンスの binary path に、絶対パス（`$HOME/.local/bin/pi-t3` を展開したもの）を指定する。T3 の起動環境で `~/.local/bin` が PATH に入る保証は無い（この repo では `.profile` が足すが、zsh と、`.bash_profile` がある bash は読まない）ので、名前でなく絶対パスにする。戻すときは空にする。複数の機へ配るときは、T3 の managed policy の `providers.instances.pi.binaryPath`（`locked: false`。root 権限が要る。`t3 policy check` で確認）でも配れる（t3code 側の調べ。任意。この repo では未検証）。
+- **設定**: Linux / WSL で `~/.t3/userdata/settings.json` が存在する場合、`modify_private_settings.json.py.tmpl` が既存の `providerInstances.pi.config.binaryPath`（未設定 / `null` / 空 / `"pi"` / `"pi-t3"` のときのみ）を `$HOME/.local/bin/pi-t3` の絶対パスへ自動補完する（利用者が独自パスを設定済みなら温存）。T3 の起動環境で `~/.local/bin` が PATH に入る保証は無い（この repo では `.profile` が足すが、zsh と、`.bash_profile` がある bash は読まない）ので、名前でなく絶対パスにする。
+
+## zeno.zsh のソケットサーバ zeno-server-wrapper
+
+2026-12-04。未 `mise trust` のフォルダ（例: WSL の `/mnt/c/...` 配下に未 trust の `.config/mise/config.toml` がある状態）で `zeno.zsh` の補完・スニペットを呼ぶと、5 秒後に `zeno: failed to start socket server` で失敗する問題への恒久対処。
+
+- **原因**: `zeno-start-server` が起動する upstream の `bin/zeno-server` は `#!/usr/bin/env zsh` のため、非対話 zsh が `~/.zshenv` → `~/.config/shell/shellenv.sh` を再読込し、`PATH` 先頭へ押し上げられた `~/.local/share/mise/shims/deno` を実行して未 trust 設定で `exit 1` 即死する。
+- **対策**: `home/dot_local/bin/executable_zeno-server-wrapper`（`#!/bin/bash -p`、Unix 専用）を配置し、`home/dot_config/shell/zeno.zsh` から `export ZENO_SERVER_BIN="${HOME}/.local/bin/zeno-server-wrapper"` で指定する。
+  - ラッパーは `.zshenv` / `shellenv.sh` を再読込せず、`$HOME` 基準（`(cd "$HOME" && MISE_OFFLINE=1 mise which deno)` → `installs/deno/{global,latest}/bin/deno` → `PATH` 上の非 shim `deno`、`/mnt/*` と `*/mise/shims/*` は除外。いずれも解決できない場合のみ従来の `deno` にフォールバック）で実体 `deno` を解決して `src/server.ts` を直接 `exec` する。
+  - `PATH` や `MISE_*` 環境変数を汚染しないため、シェルや子プロセスでの `mise/shims` によるプロジェクト設定解決には影響しない。
 - **実測**（2026-11-22。この機は WSL2。`shellenv.sh` は `chezmoi verify` で source と一致）:
 
   | 項目 | 結果 |

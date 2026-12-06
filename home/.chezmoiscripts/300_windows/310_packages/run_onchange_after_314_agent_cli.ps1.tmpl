@@ -1,32 +1,261 @@
 ﻿Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-# pi を確かめる。pi 本体は mise (aqua のバイナリ版。node 不要) が 313_mise で導入する。
-# 公式の install.ps1 は Read-Host で確認を聞くので apply では使えず、npm 版は node の解決順に左右される。
-# ここでは PATH で競合する npm 版を外し、起動できることを確かめる。
+# Windows の pi 本体を mise 非経由 (公式 GitHub Releases の単体バイナリ zip) で導入・更新する。
+# - mise の shim (mise\shims\pi.cmd) を経由すると、未 mise trust のフォルダで
+#   T3 Code 等から pi を起動した瞬間に `Config files ... are not trusted` で exit 1 即死する。
+# - 公式の install.ps1 は Node 依存かつ Read-Host で対話入力を要求し、非対話 apply に不向き。
+# - 公式リリースの Windows 単体バイナリ (pi-windows-{x64,arm64}.zip) を SHA-256 検証付きで
+#   %LOCALAPPDATA%\Programs\pi\current へ展開し、User PATH の先頭側 (mise\shims より前) に置く。
+# - 旧方式の npm 版や mise 管理版 (aqua:earendil-works/pi) が残っていれば撤去する。
 # see docs/spec/cli-management.md#windows-の-pi
 
+{{ includeTemplate "powershell/env-path.ps1" }}
+
+$piVersion = '1.8.0'
+$piChecksums = @{
+  'x64'   = '0281e77aa0f6f0c7d7dbdc06dd1506595641fc33668bade8ab5e319d686ed879'
+  'arm64' = 'd7360bf2c005df7c263385b7de5673f3cdc0cf3ec82aa4f19715f3ab8631f44c'
+}
+
+function Get-WindowsArch {
+  # ARM64 Windows 上の x64 PowerShell でも実機アーキテクチャを拾うためレジストリを参照する
+  $arch = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment').PROCESSOR_ARCHITECTURE
+  if ($arch -eq 'AMD64') { return 'x64' }
+  if ($arch -eq 'ARM64') { return 'arm64' }
+  throw "Unsupported Windows architecture for pi: $arch"
+}
+
+function Set-UserPathEntryBefore {
+  # 指定ディレクトリを User PATH の先頭側 (または $BeforeEntry より前) に配置する。
+  # REG_EXPAND_SZ を維持したまま更新する。
+  param(
+    [Parameter(Mandatory)][string]$Entry,
+    [string]$BeforeEntry
+  )
+
+  $normalized = $Entry.TrimEnd('\')
+  $beforeNorm = if ($BeforeEntry) { $BeforeEntry.TrimEnd('\') } else { '' }
+  $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+  $dirty = $false
+  try {
+    $current = [string]$key.GetValue(
+      'Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
+    )
+    $isExpand = $true
+    if ($null -ne $key.GetValue('Path', $null)) {
+      $isExpand = $key.GetValueKind('Path') -eq [Microsoft.Win32.RegistryValueKind]::ExpandString
+    }
+    $rawEntries = @($current -split ';' | Where-Object { $_ })
+    $filtered = [System.Collections.Generic.List[string]]::new()
+    foreach ($item in $rawEntries) {
+      $expanded = [Environment]::ExpandEnvironmentVariables($item).TrimEnd('\')
+      if ($expanded -ine $normalized) {
+        $filtered.Add($item)
+      }
+    }
+    $insertAt = -1
+    if ($beforeNorm) {
+      for ($i = 0; $i -lt $filtered.Count; $i++) {
+        $expanded = [Environment]::ExpandEnvironmentVariables($filtered[$i]).TrimEnd('\')
+        if ($expanded -ieq $beforeNorm) {
+          $insertAt = $i
+          break
+        }
+      }
+    }
+    if ($insertAt -ge 0) {
+      $filtered.Insert($insertAt, $normalized)
+    } else {
+      $filtered.Insert(0, $normalized)
+    }
+    $newValue = ($filtered -join ';')
+    if ($newValue -ne $current -or -not $isExpand) {
+      $key.SetValue('Path', $newValue, [Microsoft.Win32.RegistryValueKind]::ExpandString)
+      $dirty = $true
+    }
+  } finally {
+    $key.Dispose()
+  }
+  if ($dirty) { Send-EnvironmentChange }
+}
+
 function Use-MiseNode {
-  # npm は mise の node を使う。PATH 上の古い node (winget 版など) を避ける。
-  $mise = Get-Command mise -CommandType Application -ErrorAction SilentlyContinue
+  # 旧 npm 版の撤去時だけ mise の node を使う。PATH 上の古い node (winget 版など) を避ける。
+  $mise = Get-Command mise -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
   if (-not $mise) { throw 'mise not found (313_mise を先に実行してください)' }
   $nodeDir = (& $mise.Path where node).Trim()
   if ($LASTEXITCODE -ne 0 -or -not $nodeDir) { throw 'mise の node が未導入 (mise install を実行してください)' }
   $env:Path = "$nodeDir;$env:Path"
-  # mise の node (zip 版) の global prefix は node の版付きフォルダ。版を上げると消え、PATH にも出ないので固定する
   $npmPrefix = Join-Path $env:APPDATA 'npm'
   New-Item -ItemType Directory -Force -Path $npmPrefix | Out-Null
   $env:NPM_CONFIG_PREFIX = $npmPrefix
 }
 
+# 1. 旧 npm 版が残っていれば撤去する
 $npmPi = Join-Path $env:APPDATA 'npm\node_modules\@earendil-works\pi-coding-agent'
 if (Test-Path $npmPi) {
   Use-MiseNode
-  Write-Host 'Removing npm-installed pi (replaced by the mise binary)...'
+  Write-Host 'Removing npm-installed pi (replaced by standalone binary)...'
   & npm uninstall -g '@earendil-works/pi-coding-agent'
   if ($LASTEXITCODE -ne 0) { throw "npm uninstall -g @earendil-works/pi-coding-agent failed: $LASTEXITCODE" }
 }
-$mise = Get-Command mise -CommandType Application -ErrorAction SilentlyContinue
-if (-not $mise) { throw 'mise not found (313_mise を先に実行してください)' }
-& $mise.Path exec -- pi --version | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "mise の pi を起動できません: $LASTEXITCODE (mise install を確認してください)" }
+
+# 2. 公式単体バイナリ (pi-windows-{x64,arm64}.zip) を %LOCALAPPDATA%\Programs\pi\current へ展開する
+$arch = Get-WindowsArch
+$expectedHash = $piChecksums[$arch]
+$piRoot = Join-Path $env:LOCALAPPDATA 'Programs\pi'
+$currentDir = Join-Path $piRoot 'current'
+$currentExe = Join-Path $currentDir 'pi.exe'
+$versionFile = Join-Path $currentDir '.pi-version'
+
+$needsInstall = $true
+if ((Test-Path -LiteralPath $currentExe -PathType Leaf) -and (Test-Path -LiteralPath $versionFile -PathType Leaf)) {
+  $installedVersion = (Get-Content -LiteralPath $versionFile -ErrorAction SilentlyContinue | Select-Object -First 1)
+  if ($installedVersion -and $installedVersion.Trim() -eq $piVersion) {
+    $needsInstall = $false
+  }
+}
+
+if ($needsInstall) {
+  $assetName = "pi-windows-$arch.zip"
+  $downloadUrl = "https://github.com/earendil-works/pi/releases/download/v$piVersion/$assetName"
+  $stageDir = Join-Path $piRoot "staging-$PID-$([DateTime]::UtcNow.Ticks)"
+  $zipPath = Join-Path $stageDir $assetName
+  $extractDir = Join-Path $stageDir 'extract'
+  New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
+
+  try {
+    Write-Host "Downloading Pi v$piVersion ($assetName)..."
+    $downloaded = $false
+    $curlExe = Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($curlExe) {
+      # 会社プロキシ配下で schannel の失効検証が失敗するケースを考慮し、curl 失敗時は Invoke-WebRequest へフォールバックする
+      $savedPref = $ErrorActionPreference
+      try {
+        $ErrorActionPreference = 'Continue'
+        & $curlExe.Path -fsSL -o $zipPath $downloadUrl 2>$null
+        if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $zipPath -PathType Leaf)) {
+          $downloaded = $true
+        } else {
+          Write-Warning "curl.exe download failed ($LASTEXITCODE); falling back to Invoke-WebRequest..."
+        }
+      } finally {
+        $ErrorActionPreference = $savedPref
+      }
+    }
+    if (-not $downloaded) {
+      Invoke-WebRequest -UseBasicParsing -Uri $downloadUrl -OutFile $zipPath
+    }
+
+    $actualHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actualHash -ne $expectedHash) {
+      throw "SHA-256 mismatch for ${assetName}: expected $expectedHash, got $actualHash"
+    }
+
+    # Windows 10 1803+ 同梱の System32\tar.exe (bsdtar) は Expand-Archive より高速
+    $systemTar = Join-Path $env:SystemRoot 'System32\tar.exe'
+    if (Test-Path -LiteralPath $systemTar -PathType Leaf) {
+      & $systemTar -xf $zipPath -C $extractDir
+      if ($LASTEXITCODE -ne 0) { throw "tar.exe extraction failed: $LASTEXITCODE" }
+    } else {
+      Expand-Archive -LiteralPath $zipPath -DestinationPath $extractDir -Force
+    }
+
+    $foundExe = Get-ChildItem -LiteralPath $extractDir -Filter 'pi.exe' -File -Recurse | Select-Object -First 1
+    if (-not $foundExe) {
+      throw "pi.exe was not found in $assetName"
+    }
+    $sourcePayloadDir = $foundExe.Directory.FullName
+
+    # 展開済みバイナリを起動確認してから current へ切替 (PS 5.1 の stderr -> ErrorRecord 昇格を回避)
+    $savedPref = $ErrorActionPreference
+    try {
+      $ErrorActionPreference = 'Continue'
+      $stagedVersion = (& $foundExe.FullName --version 2>&1 | Out-String).Trim()
+      $stagedExitCode = $LASTEXITCODE
+    } finally {
+      $ErrorActionPreference = $savedPref
+    }
+    if ($stagedExitCode -ne 0 -or $stagedVersion -notmatch [regex]::Escape($piVersion)) {
+      throw "Downloaded pi.exe verification failed (exit=$stagedExitCode, output='$stagedVersion')"
+    }
+
+    $prevDir = Join-Path $piRoot 'previous'
+    if (Test-Path -LiteralPath $prevDir) {
+      Remove-Item -LiteralPath $prevDir -Recurse -Force -ErrorAction SilentlyContinue
+      if (Test-Path -LiteralPath $prevDir) {
+        throw "前回の退避ディレクトリ ($prevDir) を削除できないため更新を中断しました。"
+      }
+    }
+    if (Test-Path -LiteralPath $currentDir) {
+      try {
+        Move-Item -LiteralPath $currentDir -Destination $prevDir -Force
+      } catch {
+        throw "既存の pi.exe ($currentExe) が使用中のため更新できません。実行中の pi / T3 セッションを閉じて再実行してください: $_"
+      }
+    }
+    try {
+      # Move-Item で current へ直接配置し、ディスク二重消費を防ぐ (直後の Defender スキャンによる一時ロックは短時間リトライ)
+      $moved = $false
+      for ($attempt = 1; $attempt -le 10; $attempt++) {
+        try {
+          Move-Item -LiteralPath $sourcePayloadDir -Destination $currentDir -Force
+          $moved = $true
+          break
+        } catch {
+          if ($attempt -eq 10) { throw }
+          Start-Sleep -Milliseconds 500
+        }
+      }
+      if (-not $moved) { throw "Failed to move extracted pi into $currentDir" }
+      Set-Content -LiteralPath $versionFile -Value $piVersion -Encoding Ascii
+    } catch {
+      if (Test-Path -LiteralPath $currentDir) {
+        Remove-Item -LiteralPath $currentDir -Recurse -Force -ErrorAction SilentlyContinue
+      }
+      if (Test-Path -LiteralPath $prevDir) {
+        Move-Item -LiteralPath $prevDir -Destination $currentDir -Force -ErrorAction SilentlyContinue
+      }
+      throw
+    }
+    if (Test-Path -LiteralPath $prevDir) {
+      Remove-Item -LiteralPath $prevDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  } finally {
+    Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}
+
+# 3. User PATH へ %LOCALAPPDATA%\Programs\pi\current を mise\shims より前に保証する
+$miseShimsDir = Join-Path $env:LOCALAPPDATA 'mise\shims'
+Set-UserPathEntryBefore -Entry $currentDir -BeforeEntry $miseShimsDir
+Update-PathFromEnvironment
+
+# 4. 旧 mise 管理版 (aqua:earendil-works/pi) と残骸 shim をベストエフォートで撤去する
+$mise = Get-Command mise -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($mise) {
+  $miseDataDir = if ($env:MISE_DATA_DIR) { $env:MISE_DATA_DIR } else { Join-Path $env:LOCALAPPDATA 'mise' }
+  $oldMisePiDir = Join-Path $miseDataDir 'installs\aqua-earendil-works-pi'
+  $oldMiseShims = @(
+    (Join-Path $miseDataDir 'shims\pi'),
+    (Join-Path $miseDataDir 'shims\pi.cmd'),
+    (Join-Path $miseDataDir 'shims\pi.exe')
+  )
+  if ((Test-Path -LiteralPath $oldMisePiDir) -or ($oldMiseShims | Where-Object { Test-Path -LiteralPath $_ })) {
+    $savedPref = $ErrorActionPreference
+    try {
+      $ErrorActionPreference = 'Continue'
+      & $mise.Path uninstall --all 'aqua:earendil-works/pi' 2>$null | Out-Null
+      & $mise.Path reshim 2>$null | Out-Null
+    } catch {
+      Write-Warning "旧 mise 管理の pi (aqua:earendil-works/pi) の撤去に失敗しました (使用中の可能性): $_"
+    } finally {
+      $ErrorActionPreference = $savedPref
+    }
+  }
+}
+
+# 5. 最終起動確認 (mise\shims ではなく単体バイナリ実体を確認)
+& $currentExe --version | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "standalone pi ($currentExe) を起動できません: $LASTEXITCODE" }

@@ -978,6 +978,12 @@
   ["external_directory_read", "$HOME/AppData/Local/mise/installs2/x", "ask"],
   ["external_directory_read", "$HOME/AppData/Local/mise/downloads/x", "ask"],
   ["external_directory_read", "$HOME/AppData/Local/mise/installs/../downloads/x", "ask"],
+  ["external_directory_read", "$HOME/AppData/Local/Programs/pi/current/README.md", "allow"],
+  ["external_directory_write", "$HOME/AppData/Local/Programs/pi/current/README.md", "ask"],
+  ["external_directory_read", "$HOME/AppData/Local/Programs", "ask"],
+  ["external_directory_read", "$HOME/AppData/Local/Programs/pi", "ask"],
+  ["external_directory_read", "$HOME/AppData/Local/Programs/pi2/x", "ask"],
+  ["external_directory_read", "$HOME/AppData/Local/Programs/pi/../other/x", "ask"],
   ["external_directory_read", "$HOME/AppData/Local/Packages/x", "ask"],
   ["external_directory_read", "$HOME/Documents/x", "ask"],
   ["external_directory_read", "$HOME/.npmrc", "ask"]

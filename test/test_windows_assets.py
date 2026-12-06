@@ -608,17 +608,30 @@ def test_agent_cli_installer_only_checks_pi():
         / "run_onchange_after_314_agent_cli.ps1.tmpl"
     ).read_text(encoding="utf-8-sig")
 
-    # pi は mise (aqua のバイナリ版。node 不要) が入れる。ここでは npm 版を外して起動を確かめる
+    # pi は未 mise trust フォルダでの shim 即死を避けるため、公式 GitHub Releases の単体バイナリ zip を
+    # SHA-256 検証付きで %LOCALAPPDATA%\Programs\pi\current へ導入する (mise / npm 管理は撤去)
     assert "npm install -g --ignore-scripts '@earendil-works/pi-coding-agent'" not in script
     assert "npm uninstall -g '@earendil-works/pi-coding-agent'" in script
-    assert "exec -- pi --version" in script
     assert "pi.dev/install.ps1" not in script
+    assert "https://github.com/earendil-works/pi/releases/download/v$piVersion/$assetName" in script
+    assert "Get-FileHash -LiteralPath $zipPath -Algorithm SHA256" in script
+    assert "Set-UserPathEntryBefore -Entry $currentDir -BeforeEntry $miseShimsDir" in script
+    assert "uninstall --all 'aqua:earendil-works/pi'" in script
+    assert "& $currentExe --version" in script
+    # config.toml.tmpl 側から aqua:earendil-works/pi が外れていること
+    mise_config = (ROOT / "home" / "dot_config" / "mise" / "config.toml.tmpl").read_text(
+        encoding="utf-8"
+    )
+    assert "aqua:earendil-works/pi" not in mise_config
     # pi 以外の AI CLI (Claude Code・Copilot CLI・OpenCode) は入れない (ADR-0037)
     for retired in ("claude.ai/install", "GitHub.Copilot", "@opencode/cli"):
         assert retired not in script, retired
-    # npm の失敗を握り潰さない
-    assert script.count("$LASTEXITCODE -ne 0") == 3
-    # npm は mise の node で動かす (PATH 上の古い winget 版 node を避ける)
+    # 展開済みバイナリを起動確認してから current へ切替
+    assert "Move-Item -LiteralPath $sourcePayloadDir -Destination $currentDir" in script
+    # ダウンロード・展開・起動確認・npm 撤去の失敗を握り潰さない
+    assert script.count("$LASTEXITCODE -ne 0") >= 3
+    assert "$stagedExitCode -ne 0" in script
+    # 旧 npm 撤去は mise の node で動かす (PATH 上の古い winget 版 node を避ける)
     assert script.count("  Use-MiseNode") == 1
 
 

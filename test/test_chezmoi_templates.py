@@ -241,10 +241,13 @@ def test_pi_t3_is_linux_only(tmp_path, os_name, ignored):
     assert (".local/bin/pi-t3" in rendered) is ignored
 
 
-
-
-
-
+@pytest.mark.parametrize(
+    ("os_name", "ignored"), [("linux", False), ("darwin", False), ("windows", True)]
+)
+def test_zeno_server_wrapper_is_unix_only(tmp_path, os_name, ignored):
+    """zeno-server-wrapper は zsh の zeno.zsh 用なので Unix 専用。"""
+    rendered = render(home=str(tmp_path), os_name=os_name)
+    assert (".local/bin/zeno-server-wrapper" in rendered) is ignored
 
 
 @pytest.mark.parametrize("os_name", ["linux", "windows", "darwin"])
