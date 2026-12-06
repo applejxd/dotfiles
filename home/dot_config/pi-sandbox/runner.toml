@@ -66,6 +66,7 @@ dirs = [
   "~/.config/sops/age",
   "~/.config/Bitwarden CLI",
   "~/.grok",
+  "~/.t3/userdata/secrets",
 ]
 files = [
   "~/.netrc",

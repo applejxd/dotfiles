@@ -983,8 +983,12 @@ def test_permission_explain_local_config_example_is_valid():
 
 def test_permission_policy_matches_the_contract():
     perm = policy()["permission"]
-    for tool in ("read", "write", "edit", "grep", "find", "ls"):
+    for tool in ("write", "edit"):
         assert perm[tool] == "allow", tool
+    for tool in ("read", "grep", "find", "ls"):
+        assert isinstance(perm[tool], dict) and perm[tool]["*"] == "allow", tool
+        assert perm[tool]["~/.t3/userdata/secrets/files"]["action"] == "deny", tool
+        assert perm[tool]["~/.t3/userdata/secrets/files/*"]["action"] == "deny", tool
     # YOLO を切る前提。bash は既定 allow で、止めるものだけを後ろの規則で決める (個別の判定は test_pi_permission_decisions.py の表)
     assert perm["bash"]["*"] == "allow"
     assert next(iter(perm["bash"])) == "*"  # 後勝ち: 既定を先頭に置く
@@ -1076,9 +1080,27 @@ def test_permission_policy_matches_the_contract():
         "~/AppData/Local/gitea-cli/*",
         "~/Library/Application Support/gitea-cli/*",
         "~/.config/agents/websearch-keys.json",
+        "~/.grok/*",
+        "~/.t3/userdata/secrets/*",
         "*.pem",
     ):
         assert action(path[denied]) == "deny", denied
+    assert path["~/.t3/userdata/secrets/files/*"] == "ask"
+    files_idx = keys.index("~/.t3/userdata/secrets/files/*")
+    assert files_idx > keys.index("~/.t3/userdata/secrets/*")
+    for later in (
+        "*/.t3/userdata/secrets/files/../*",
+        "*/.t3/userdata/secrets/files/..",
+        "*/.t3/userdata/secrets/files/*/../*",
+        "*/.t3/userdata/secrets/files/*/..",
+        "~/.t3/userdata/secrets/*.bin",
+        "*.env",
+        "*.env.*",
+        "*.pem",
+        "~/.ssh/*",
+    ):
+        assert action(path[later]) == "deny", later
+        assert keys.index(later) > files_idx, later
     # 入れる拡張の自分のツールと、pi 組み込みの tool_search は、毎回の確認を出さない (子の起動・ToDo・利用者への質問・ツールの検索)
     for tool in (
         "todo",

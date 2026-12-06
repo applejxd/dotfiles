@@ -91,6 +91,7 @@
     "Read(~/.config/gh/**)",
     "Read(~/.config/agents/websearch-keys.json)",
     "Read(~/.grok/**)",
+    "Read(~/.t3/userdata/secrets/**)",
     "Read(~/.pi/agent/auth.json)",
     "Read(~/.pi/agent/oauth.json)",
     "Read(~/.pi/agent/trust.json)",
