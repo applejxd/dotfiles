@@ -985,6 +985,142 @@ def html_to_text(raw: str) -> tuple[str, str]:
     return re.sub(r"\s+", " ", parser.title).strip(), text
 
 
+def _parse_x_status_url(url: str) -> tuple[str, str] | None:
+    """x.com / twitter.com の単一投稿 URL なら (screen_name, status_id) を返す。該当しなければ None。"""
+    try:
+        parts = urllib.parse.urlsplit(url.strip())
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return None
+    if parts.username or parts.password:
+        return None
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    if port not in (None, 80, 443):
+        return None
+    host = parts.hostname.lower().rstrip(".")
+    if host not in {
+        "x.com",
+        "www.x.com",
+        "mobile.x.com",
+        "twitter.com",
+        "www.twitter.com",
+        "mobile.twitter.com",
+    }:
+        return None
+    match = re.fullmatch(r"/([A-Za-z0-9_]{1,30})/status(?:es)?/(\d{1,25})(?:/.*)?", parts.path)
+    if not match:
+        return None
+    return match.group(1), match.group(2)
+
+
+def _format_fxtwitter_tweet(tweet: dict[str, Any], *, is_quote: bool = False) -> str:
+    author = tweet.get("author") if isinstance(tweet.get("author"), dict) else {}
+    name = author.get("name") or ""
+    handle = author.get("screen_name") or ""
+    who = f"{name} (@{handle})" if name and handle else (f"@{handle}" if handle else name or "不明")
+    followers = author.get("followers")
+    if isinstance(followers, int):
+        who += f" / followers={followers:,}"
+    prefix = "[引用元] " if is_quote else ""
+    lines = [f"{prefix}{who}"]
+    created = tweet.get("created_at") or ""
+    url = tweet.get("url") or ""
+    meta_parts = [p for p in (created, url) if p]
+    if meta_parts:
+        lines.append(" / ".join(meta_parts))
+    stats = []
+    for key, label in (
+        ("likes", "likes"),
+        ("retweets", "RT"),
+        ("replies", "replies"),
+        ("quotes", "quotes"),
+        ("bookmarks", "bookmarks"),
+        ("views", "views"),
+    ):
+        val = tweet.get(key)
+        if isinstance(val, int):
+            stats.append(f"{label}={val:,}")
+    if stats:
+        lines.append("統計: " + ", ".join(stats))
+    text = (tweet.get("text") or "").strip()
+    if text:
+        lines.append("")
+        lines.append(text)
+    media = tweet.get("media") if isinstance(tweet.get("media"), dict) else {}
+    media_urls: list[str] = []
+    for kind in ("photos", "videos"):
+        items = media.get(kind)
+        if isinstance(items, list):
+            for item in items:
+                if isinstance(item, dict) and isinstance(item.get("url"), str):
+                    media_urls.append(item["url"])
+    if media_urls:
+        lines.append("")
+        lines.append("メディア: " + ", ".join(media_urls[:8]))
+    note = tweet.get("community_note")
+    if isinstance(note, dict) and isinstance(note.get("text"), str) and note["text"].strip():
+        lines.append("")
+        lines.append("[Community Note] " + note["text"].strip())
+    elif isinstance(note, str) and note.strip():
+        lines.append("")
+        lines.append("[Community Note] " + note.strip())
+    quote = tweet.get("quote")
+    if not is_quote and isinstance(quote, dict):
+        lines.append("")
+        lines.append(_format_fxtwitter_tweet(quote, is_quote=True))
+    return "\n".join(lines).strip()
+
+
+def _fetch_x_via_fxtwitter(
+    original_url: str,
+    screen_name: str,
+    status_id: str,
+    *,
+    resolver: Resolver,
+    transport: Transport,
+    max_chars: int,
+    timeout: float,
+) -> dict[str, Any]:
+    api_url = f"https://api.fxtwitter.com/{screen_name}/status/{status_id}"
+    parts, addresses = check_url(api_url, resolver)
+    for address in addresses[:MAX_ADDRESS_ATTEMPTS]:
+        try:
+            status, _headers, body = transport(parts, address, timeout)
+            break
+        except (OSError, http.client.HTTPException):
+            continue
+    else:
+        raise ProviderError("network", "FxTwitter へ接続できない") from None
+    if status == 404:
+        raise ProviderError("input", "投稿が見つからない (HTTP 404)")
+    if status == 429:
+        raise ProviderError("rate", "FxTwitter のレート制限 (HTTP 429)")
+    if not 200 <= status < 300:
+        raise ProviderError("server" if status >= 500 else "input", f"FxTwitter HTTP {status}")
+    try:
+        data = json.loads(body[:FETCH_BYTES].decode("utf-8", "replace"))
+    except ValueError:
+        raise ProviderError("parse", "FxTwitter の応答が JSON でない") from None
+    tweet = data.get("tweet") if isinstance(data, dict) else None
+    if not isinstance(tweet, dict):
+        raise ProviderError("parse", "FxTwitter の応答に tweet が無い")
+    rendered = _format_fxtwitter_tweet(tweet)
+    author = tweet.get("author") if isinstance(tweet.get("author"), dict) else {}
+    handle = author.get("screen_name") or screen_name
+    title = f"X post by @{handle} ({status_id})"
+    return {
+        "url": tweet.get("url") or original_url,
+        "title": title,
+        "text": rendered[:max_chars],
+        "truncated": len(rendered) > max_chars,
+        "content_type": "application/json",
+    }
+
+
 def fetch_page(
     url: str,
     *,
@@ -994,6 +1130,17 @@ def fetch_page(
     timeout: float = 20.0,
     max_redirects: int = 5,
 ) -> dict[str, Any]:
+    x_status = _parse_x_status_url(url)
+    if x_status is not None:
+        return _fetch_x_via_fxtwitter(
+            url,
+            x_status[0],
+            x_status[1],
+            resolver=resolver,
+            transport=transport,
+            max_chars=max_chars,
+            timeout=timeout,
+        )
     current = url
     for _ in range(max_redirects + 1):
         parts, addresses = check_url(current, resolver)

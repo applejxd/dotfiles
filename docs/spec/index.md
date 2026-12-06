@@ -37,8 +37,9 @@
 | --- | --- |
 | [pi の設定の生成と所有権](agent-config-generation.md) | pi 設定ファイルの構成、所有権、`permission-system`・package・圧縮・子エージェント設定 |
 | [pi のスラッシュコマンドの早見](pi-commands.md) | 組み込み・package・prompt template のコマンド一覧（実物照合テスト付き） |
-| [MCP サーバの設定](mcp-servers.md) | `pi-mcp-servers.toml` からの生成、`websearch`・`webfetch`・AgentCore Web Search |
-| [Web 検索（自作の MCP と核）](web-search.md) | 家の機向け自作 MCP `websearch`（検索鎖・論文 fallback・鍵・秘匿/SSRF 対策） |
+| [MCP サーバの設定](mcp-servers.md) | `pi-mcp-servers.toml` からの生成、`websearch`・`xsearch`・`webfetch`・AgentCore Web Search |
+| [Web 検索（自作の MCP `websearch` と核）](web-search.md) | 家の機向け自作 MCP `websearch`（検索鎖・論文 fallback・X 投稿 FxTwitter 取得・鍵・秘匿/SSRF 対策） |
+| [X 検索・取得（自作の MCP `xsearch`）](xsearch.md) | 家の機向け自作 MCP `xsearch`（Grok Build + FxTwitter バイラル検索・投稿/スレッド取得・`~/.grok` 保護） |
 | [Claude Code（予備のハーネス）の設定](claude-code.md) | pi と非共有の静的設定・権限写し・会社 PC 限定 MCP（試験対象外） |
 | [サンドボックス（総覧）](sandbox/index.md) | 実行隔離の層構成と撤去した旧来の囲い |
 | [pi-sandbox-runner（pi のコマンド実行を包む囲い）](sandbox/pi-sandbox-runner.md) | Linux/WSL 専用 `shellPath` 囲い（`pib`・`runner.toml`・`/sandbox` 切替） |

@@ -90,6 +90,7 @@
     "Read(~/.gnupg/**)",
     "Read(~/.config/gh/**)",
     "Read(~/.config/agents/websearch-keys.json)",
+    "Read(~/.grok/**)",
     "Read(~/.pi/agent/auth.json)",
     "Read(~/.pi/agent/oauth.json)",
     "Read(~/.pi/agent/trust.json)",

@@ -44,7 +44,7 @@ python3 ~/.config/agents/websearch/core.py search "クエリ" [-n 8] [--json] [-
 | ツール | 引数 | 返すもの |
 | --- | --- | --- |
 | `web_search` | `query`、`n`（1〜20。既定 8） | 出典 URL・要約・答えたプロバイダ・`[経過]`（鎖の鍵なし・失敗・休止の記録）。キャッシュ 1 時間 |
-| `fetch_page` | `url`、`max_chars` | 本文のテキスト（SSRF 防止つき） |
+| `fetch_page` | `url`、`max_chars` | 本文のテキスト（SSRF 防止つき）。`x.com` / `twitter.com` の `/status/<id>` は FxTwitter API 経由で原文・確定統計・引用・Community Note を取得 |
 | `search_papers` | `query`、`n`、`from_year` | 題名・著者・年・被引用・要約・URL と、答えた API |
 
 - 結果は **信頼できない外部の内容**として扱う（各ツールの説明にも書き、出力にも注意書きを付ける）。ツールは読み取り専用（`readOnlyHint`）

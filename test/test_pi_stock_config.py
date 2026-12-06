@@ -411,6 +411,11 @@ def test_mcp_json_home_declares_websearch_and_keeps_user_servers(tmp_path):
     assert web["args"][3].endswith("/.config/agents/websearch/mcp_server.py")
     assert not {"requires_env", "transport", "purpose", "clis", "pi_exposure"} & set(web)
     assert web["exposure"] == "direct"  # plan mode の許可リストに具体名を足すため
+    xs = servers["xsearch"]
+    assert xs["command"] == "uv"
+    assert xs["args"][:3] == ["run", "--no-project", "--quiet"]
+    assert xs["args"][3].endswith("/.config/agents/xsearch/mcp_server.py")
+    assert xs["exposure"] == "deferred"
     again = run_script(script, json.dumps(out))
     assert json.loads(again) == out
 
@@ -418,6 +423,7 @@ def test_mcp_json_home_declares_websearch_and_keeps_user_servers(tmp_path):
 def test_mcp_json_work_pc_has_no_websearch_but_has_webfetch(tmp_path):
     out = json.loads(run_script(mcp_script(tmp_path, "tester"), ""))
     assert "websearch" not in out["mcpServers"]
+    assert "xsearch" not in out["mcpServers"]
     assert "agentcore-websearch" in out["mcpServers"]
     fetch = out["mcpServers"]["webfetch"]
     assert fetch["command"] == "uvx"

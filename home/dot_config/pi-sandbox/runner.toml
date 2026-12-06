@@ -65,6 +65,7 @@ dirs = [
   "~/.pi/agent/state/workspace-history",
   "~/.config/sops/age",
   "~/.config/Bitwarden CLI",
+  "~/.grok",
 ]
 files = [
   "~/.netrc",
@@ -110,6 +111,7 @@ unset = [
   "TAVILY_API_KEY",
   "OPENALEX_API_KEY",
   "SEMANTICSCHOLAR_API_KEY",
+  "XAI_API_KEY",
   "BW_SESSION",
   "BW_CLIENTID",
   "BW_CLIENTSECRET",

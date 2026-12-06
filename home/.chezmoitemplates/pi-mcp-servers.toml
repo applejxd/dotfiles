@@ -41,6 +41,21 @@ args = [
   "run", "--no-project", "--quiet",
   '{{ .chezmoi.homeDir }}/.config/agents/websearch/mcp_server.py',
 ]
+
+# 家の機の X (Twitter) 検索・スレッド取得 (Grok Build CLI + FxTwitter ハイブリッド)。
+# 普段のコンテキストを肥大させず誤発火も避けるため deferred (必要時だけ tool_search でロード) にする。
+# grok 未導入機では検索ツールを隠し FxTwitter 読み取り専用で動く。会社 PC (is-work) には配らない。
+# see docs/spec/xsearch.md
+[[mcp]]
+id = "xsearch"
+purpose = "家の機の X 投稿バイラル検索・単一投稿/スレッド取得 (x_search / x_post / x_thread)"
+pi_exposure = "deferred"
+transport = "stdio"
+command = "uv"
+args = [
+  "run", "--no-project", "--quiet",
+  '{{ .chezmoi.homeDir }}/.config/agents/xsearch/mcp_server.py',
+]
 {{- end }}
 
 {{- if eq (includeTemplate "is-work" .) "true" }}
