@@ -646,6 +646,58 @@ def test_too_many_redirects_are_stopped():
         )
 
 
+def test_fetch_page_routes_x_status_url_to_fxtwitter():
+    seen: list[tuple[str, str]] = []
+
+    def transport(parts, address, timeout):
+        seen.append((parts.hostname, parts.path))
+        payload = {
+            "code": 200,
+            "tweet": {
+                "id": "1234567890",
+                "url": "https://x.com/alice/status/1234567890",
+                "text": "hello from x",
+                "created_at": "Mon Nov 20 10:00:00 +0000 2026",
+                "likes": 420,
+                "retweets": 55,
+                "bookmarks": 30,
+                "views": 12000,
+                "author": {"name": "Alice", "screen_name": "alice", "followers": 3000},
+                "community_note": {"text": "補足コンテキスト"},
+                "quote": {"text": "quoted body", "author": {"screen_name": "bob"}},
+            },
+        }
+        return 200, {"content-type": "application/json"}, json.dumps(payload).encode()
+
+    out = ws.fetch_page(
+        "https://x.com/alice/status/1234567890?s=20",
+        resolver=resolver_to("93.184.216.34"),
+        transport=transport,
+    )
+    assert seen == [("api.fxtwitter.com", "/alice/status/1234567890")]
+    assert out["title"] == "X post by @alice (1234567890)"
+    assert "hello from x" in out["text"]
+    assert "likes=420" in out["text"]
+    assert "[Community Note] 補足コンテキスト" in out["text"]
+    assert "[引用元] @bob" in out["text"]
+    assert "quoted body" in out["text"]
+
+
+def test_fetch_page_fxtwitter_enforces_public_ip_and_404():
+    with pytest.raises(ws.Blocked):
+        ws.fetch_page(
+            "https://x.com/alice/status/1234567890",
+            resolver=resolver_to("127.0.0.1"),
+            transport=lambda *a: pytest.fail("should not connect"),
+        )
+    with pytest.raises(ws.ProviderError, match="404"):
+        ws.fetch_page(
+            "https://x.com/alice/status/1234567890",
+            resolver=resolver_to("93.184.216.34"),
+            transport=lambda *a: (404, {"content-type": "application/json"}, b"{}"),
+        )
+
+
 def test_status_never_prints_a_key(tmp_path, capsys):
     deps = {"key_for": KEYS.get, "cache_dir": tmp_path, "now": lambda: 1.0}
     assert ws.main(["status"], deps) == 0

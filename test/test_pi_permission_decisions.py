@@ -33,7 +33,7 @@ CASES = json.loads((ROOT / "test" / "agents" / "pi_stock" / "permission_cases.js
 T3_FUTURE_TOOL = "a_future_tool_not_in_the_table"
 T3_TOOLS = [(t, "allow") for t in CASES["t3_mcp"]["allow"]] + [(t, "ask") for t in [*CASES["t3_mcp"]["ask"], T3_FUTURE_TOOL]]
 # mcp.json に宣言されたサーバ (T3 は宣言されない。宣言されないサーバの名前は、最初の ``__`` で分けられる)
-MCP_SERVERS = ["agentcore-websearch", "websearch", "webfetch"]
+MCP_SERVERS = ["agentcore-websearch", "websearch", "xsearch", "webfetch"]
 
 AGENT_DIR = Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi" / "agent")
 NODE_MODULES = AGENT_DIR / "npm" / "node_modules"

@@ -57,6 +57,7 @@ TOOLS: list[dict[str, Any]] = [
         "name": "fetch_page",
         "description": (
             "公開 URL (http / https。80・443 のみ) の本文をテキストで取得する。"
+            "x.com / twitter.com の単一投稿 URL (/status/<id>) は FxTwitter API 経由で原文・統計・引用・Community Note を取得する。"
             "内部アドレス・localhost・認証つき URL・バイナリは拒否する。" + UNTRUSTED_NOTE
         ),
         "inputSchema": {

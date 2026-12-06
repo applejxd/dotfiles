@@ -47,7 +47,21 @@ args = ["run", "--no-project", "--quiet", '{{ .chezmoi.homeDir }}/.config/agents
 - `pi_exposure = "direct"`: pi の `mcp.json` の `exposure` に補う（下の「`pi_exposure`」）。モデルに直接見えるツール名は `mcp__websearch__web_search`・`mcp__websearch__fetch_page`・`mcp__websearch__search_papers`。
 - **`is-work` が `true` の機では宣言しない**（`[[mcp]]` のブロックごと条件で囲む）。検索の送り先が限られる環境では登録しない、という一般論による。その機の検索は `agentcore-websearch` だけ。
 - 家の機の `mcp.json` には `agentcore-websearch` も出る。認証が無ければツールの無い空のサーバになる。受け入れる。
-- permission: `pi-permission-policy.json` の `mcp` は、`websearch`・`agentcore-websearch`・`webfetch` を allow（検索・取得は読み取りのため）、他の MCP は ask のまま。 T3 Code が足す MCP ツールは、ツールごとに決める（[T3 Code の MCP ツールの権限](agent-config-generation.md#t3-code-の-mcp-ツールの権限)）。
+- permission: `pi-permission-policy.json` の `mcp` は、`websearch`・`xsearch`・`agentcore-websearch`・`webfetch` を allow（検索・取得は読み取りのため）、他の MCP は ask のまま。 T3 Code が足す MCP ツールは、ツールごとに決める（[T3 Code の MCP ツールの権限](agent-config-generation.md#t3-code-の-mcp-ツールの権限)）。
+
+### xsearch（家の機の X バイラル検索・投稿/スレッド取得）
+
+```toml
+[[mcp]]
+id = "xsearch"
+pi_exposure = "deferred"
+transport = "stdio"
+command = "uv"
+args = ["run", "--no-project", "--quiet", '{{ .chezmoi.homeDir }}/.config/agents/xsearch/mcp_server.py']
+```
+
+- 自作の stdio サーバ（ツール `x_search`・`x_post`・`x_thread`。仕様は [X 検索・取得](xsearch.md)）。**`is-work` が `true` の機では宣言しない**。
+- `pi_exposure = "deferred"`: 普段のツール一覧には出さず、X 検索が必要なときだけ `tool_search` で読み込む（Grok 枠の意図しない消費とコンテキスト肥大を避ける）。`grok` 未導入または未認証の端末では `x_search` を隠し、FxTwitter の `x_post` / `x_thread` だけを公開する。
 
 ### webfetch（会社 PC のページ取得）
 

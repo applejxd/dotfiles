@@ -135,6 +135,11 @@ RULES: tuple[Rule, ...] = (
         ("test_websearch", "test_websearch_mcp"),
     ),
     Rule(
+        "xsearch の核と MCP サーバ",
+        ("home/dot_config/agents/xsearch/**",),
+        ("test_xsearch",),
+    ),
+    Rule(
         "websearch の鍵スクリプト",
         ("home/.chezmoiscripts/*_websearch_keys.*",),
         ("test_websearch",),

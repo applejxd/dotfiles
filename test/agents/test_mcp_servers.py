@@ -63,8 +63,12 @@ def test_declared_servers_pass_validation(common):
 
 
 def test_home_has_the_own_search_and_work_has_agentcore_and_webfetch():
-    """個人の機には自作の検索 MCP (websearch) が入る。会社 PC は AgentCore (検索) と webfetch (取得) の 2 つだけ。"""
-    assert [name for name, _ in gen.mcp_servers(HOME)] == ["agentcore-websearch", "websearch"]
+    """個人の機には自作の検索 MCP (websearch / xsearch) が入る。会社 PC は AgentCore (検索) と webfetch (取得) の 2 つだけ。"""
+    assert [name for name, _ in gen.mcp_servers(HOME)] == [
+        "agentcore-websearch",
+        "websearch",
+        "xsearch",
+    ]
     assert [name for name, _ in gen.mcp_servers(WORK)] == ["agentcore-websearch", "webfetch"]
 
 
@@ -186,7 +190,9 @@ def test_pi_mcp_search_servers_are_direct_so_plan_mode_can_allow_them():
     for common in (HOME, WORK):
         servers = gen.merge_pi_mcp({}, common)["mcpServers"]
         assert servers["agentcore-websearch"]["exposure"] == "direct"
-    assert gen.merge_pi_mcp({}, HOME)["mcpServers"]["websearch"]["exposure"] == "direct"
+    home_servers = gen.merge_pi_mcp({}, HOME)["mcpServers"]
+    assert home_servers["websearch"]["exposure"] == "direct"
+    assert home_servers["xsearch"]["exposure"] == "deferred"
 
 
 def test_pi_exposure_fills_only_when_missing():
@@ -200,8 +206,10 @@ def test_pi_exposure_fills_only_when_missing():
 
 
 def test_pi_mcp_websearch_only_on_personal_machine():
-    assert "websearch" in gen.merge_pi_mcp({}, HOME)["mcpServers"]
-    assert "websearch" not in gen.merge_pi_mcp({}, WORK)["mcpServers"]
+    home_servers = gen.merge_pi_mcp({}, HOME)["mcpServers"]
+    work_servers = gen.merge_pi_mcp({}, WORK)["mcpServers"]
+    assert "websearch" in home_servers and "xsearch" in home_servers
+    assert "websearch" not in work_servers and "xsearch" not in work_servers
 
 
 def test_pi_mcp_keeps_user_servers_and_keys_and_drops_pi_unknown_keys():

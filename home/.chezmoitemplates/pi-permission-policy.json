@@ -46,6 +46,8 @@
       "~/.config/ai-pr": { "action": "deny", "reason": "汎用 ai-pr パイプラインの認証情報（App 鍵・Bot PAT）は直接読まない・書かない。PR 操作は ai_pr_cli.py 経由で行う" },
       "~/.config/ai-pr/*": { "action": "deny", "reason": "汎用 ai-pr パイプラインの認証情報（App 鍵・Bot PAT）は直接読まない・書かない。PR 操作は ai_pr_cli.py 経由で行う" },
       "~/.config/agents/websearch-keys.json": { "action": "deny", "reason": "検索 API の鍵は読まない・書かない。検索は web_search ツールを使う。必要なら利用者に依頼する" },
+      "~/.grok": { "action": "deny", "reason": "Grok Build CLI の認証情報（auth.json 等）は直接読まない・書かない。X 検索は xsearch MCP（x_search 等）経由で行う" },
+      "~/.grok/*": { "action": "deny", "reason": "Grok Build CLI の認証情報（auth.json 等）は直接読まない・書かない。X 検索は xsearch MCP（x_search 等）経由で行う" },
       "~/.pi/agent/auth.json": { "action": "deny", "reason": "pi の認証情報は読まない・書かない。必要なら利用者に依頼する" },
       "~/.pi/agent/trust.json": { "action": "deny", "reason": "pi の信頼の設定はいじらない。必要なら利用者に依頼する" },
       "~/.pi/agent/models.json": { "action": "deny", "reason": "pi のモデル設定（鍵を含む）は読まない・書かない。必要なら利用者に依頼する" },
@@ -509,6 +511,7 @@
     "mcp": {
       "*": "ask",
       "websearch": "allow",
+      "xsearch": "allow",
       "agentcore-websearch": "allow",
       "webfetch": "allow",
       "t3-code:orchestrator_capabilities": "allow",

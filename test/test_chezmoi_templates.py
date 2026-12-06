@@ -608,6 +608,7 @@ def test_search_core_and_imozuru_are_not_deployed_to_bedrock_users(tmp_path, use
     rendered = render(home=str(tmp_path), username=username)
 
     assert (".config/agents/websearch/" in rendered) is ignored
+    assert (".config/agents/xsearch/" in rendered) is ignored
     assert (".agents/skills/imozuru/" in rendered) is ignored
     assert (".agents/skills/imozuru/**" in rendered) is ignored
 
