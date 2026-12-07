@@ -29,9 +29,16 @@ target_hook=""
 for candidate_base in "$git_dir" "$common_dir"; do
     [ -n "$candidate_base" ] || continue
     local_hook="${candidate_base}/hooks/commit-msg"
-    [ -f "$local_hook" ] && [ -x "$local_hook" ] || continue
-    hook_dir=$(CDPATH='' cd -- "$(dirname -- "$local_hook")" 2>/dev/null && pwd -P || true)
-    [ -n "$hook_dir" ] && [ "$hook_dir" != "$self_dir" ] || continue
+    if [ ! -f "$local_hook" ] || [ ! -x "$local_hook" ]; then
+        continue
+    fi
+    hook_dir=""
+    if hook_dir_tmp=$(CDPATH='' cd -- "$(dirname -- "$local_hook")" 2>/dev/null && pwd -P); then
+        hook_dir="$hook_dir_tmp"
+    fi
+    if [ -z "$hook_dir" ] || [ "$hook_dir" = "$self_dir" ]; then
+        continue
+    fi
     target_hook="$local_hook"
     break
 done

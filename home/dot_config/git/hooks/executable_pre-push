@@ -13,9 +13,16 @@ target_hook=""
 for candidate_base in "$git_dir" "$common_dir"; do
     [ -n "$candidate_base" ] || continue
     local_hook="${candidate_base}/hooks/pre-push"
-    [ -f "$local_hook" ] && [ -x "$local_hook" ] || continue
-    hook_dir=$(CDPATH='' cd -- "$(dirname -- "$local_hook")" 2>/dev/null && pwd -P || true)
-    [ -n "$hook_dir" ] && [ "$hook_dir" != "$self_dir" ] || continue
+    if [ ! -f "$local_hook" ] || [ ! -x "$local_hook" ]; then
+        continue
+    fi
+    hook_dir=""
+    if hook_dir_tmp=$(CDPATH='' cd -- "$(dirname -- "$local_hook")" 2>/dev/null && pwd -P); then
+        hook_dir="$hook_dir_tmp"
+    fi
+    if [ -z "$hook_dir" ] || [ "$hook_dir" = "$self_dir" ]; then
+        continue
+    fi
     target_hook="$local_hook"
     break
 done
@@ -52,7 +59,11 @@ if [ -f ".pre-commit-config.yaml" ]; then
             */mise/shims/*|*\\mise\\shims\\*)
                 if command -v mise >/dev/null 2>&1; then
                     uv_real=$(mise which uv 2>/dev/null || true)
-                    [ -n "$uv_real" ] && [ -x "$uv_real" ] && uv_cand="$uv_real" || uv_cand=""
+                    if [ -n "$uv_real" ] && [ -x "$uv_real" ]; then
+                        uv_cand="$uv_real"
+                    else
+                        uv_cand=""
+                    fi
                 else
                     uv_cand=""
                 fi
@@ -61,7 +72,9 @@ if [ -f ".pre-commit-config.yaml" ]; then
         if [ -n "$uv_cand" ] && [ -f "pyproject.toml" ]; then
             case "$(uname -s 2>/dev/null || true)" in
                 MINGW*|MSYS*|CYGWIN*|Windows_NT)
-                    [ -z "${UV_PROJECT_ENVIRONMENT:-}" ] && [ -d ".venv-windows" ] && export UV_PROJECT_ENVIRONMENT=".venv-windows"
+                    if [ -z "${UV_PROJECT_ENVIRONMENT:-}" ] && [ -d ".venv-windows" ]; then
+                        export UV_PROJECT_ENVIRONMENT=".venv-windows"
+                    fi
                     ;;
             esac
             if "$uv_cand" run --no-sync pre-commit --version >/dev/null 2>&1; then
