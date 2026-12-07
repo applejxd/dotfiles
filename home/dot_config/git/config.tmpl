@@ -23,6 +23,10 @@
 	quotepath = false
 	# ~/.config/git/ignore (chezmoi管理) をグローバルgitignoreとして有効化
 	excludesfile = {{ .chezmoi.destDir }}/.config/git/ignore
+	# 全リポジトリ共通の軽量ガード（秘密ファイル名・コンフリクトマーカー・gitleaks・AI 署名拒否）+
+	# 各リポジトリの <git-dir>/hooks/<hook> へのチェイン委譲ディスパッチャ
+	# see docs/spec/security.md#全リポジトリ共通の-git-hook
+	hooksPath = {{ .chezmoi.destDir }}/.config/git/hooks
 	# set case-sensitivity according to OS
 	# (Windows filesystems are usually case-insensitive)
 {{- if eq .chezmoi.os "windows" }}

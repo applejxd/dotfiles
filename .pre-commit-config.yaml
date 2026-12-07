@@ -125,6 +125,24 @@ repos:
         always_run: true
         stages: [pre-commit]
 
+      # PowerShell 5.1 の CP932 誤読を防ぐため、*.ps1 / *.ps1.tmpl 等に UTF-8 BOM を強制する。
+      - id: powershell-utf8-bom
+        name: Require UTF-8 BOM on PowerShell sources
+        entry: mise exec -- uv run --no-project python scripts/check_ps1_bom.py
+        language: system
+        files: ^(home|scripts)/.*\.(ps1|ps1\.tmpl|psm1|psd1)$
+        exclude: ^home/\.chezmoitemplates/
+        stages: [pre-commit]
+
+      # 実 git commit 時のみ main / develop への直接コミットを止める（push CI や verify:all は素通り）。
+      - id: block-protected-branch-commit
+        name: Block direct commits to main and develop
+        entry: mise exec -- uv run --no-project python scripts/check_protected_branch.py
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-commit]
+
       # push する範囲の内容を印と照合する。警告のみ (常に 0)
       - id: verify-stamp-push
         name: Warn when pushed content lacks a verify:all stamp

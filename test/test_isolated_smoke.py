@@ -35,6 +35,10 @@ def _write_minimal_valid_dest(dest: Path) -> None:
     git_cfg = dest / ".config" / "git" / "config"
     git_cfg.parent.mkdir(parents=True, exist_ok=True)
     git_cfg.write_text("[core]\n\tautocrlf = false\n", encoding="utf-8")
+    git_hooks = dest / ".config" / "git" / "hooks"
+    git_hooks.mkdir(parents=True, exist_ok=True)
+    for hook_name in ("pre-commit", "commit-msg"):
+        (git_hooks / hook_name).write_text("#!/usr/bin/env sh\nexit 0\n", encoding="utf-8")
 
     (dest / ".vimrc").write_text(
         "set encoding=utf-8\n"

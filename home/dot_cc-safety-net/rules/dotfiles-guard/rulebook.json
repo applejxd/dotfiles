@@ -1,8 +1,8 @@
 {
   "rulebook_version": 1,
   "name": "dotfiles-guard",
-  "version": "1.0.0",
-  "description": "git push は利用者が行う。block_args に push を入れるのは、サブコマンド自身を必ず現れる引数にして、全ての push を止めるため。git -C / -c / --git-dir などの前置きは cc-safety-net が読み飛ばす。see docs/spec/agent-config-generation.md#cc-safety-net-の規則",
+  "version": "1.1.0",
+  "description": "git push と Git hook 回避（--no-verify / -n / core.hooksPath 無効化）を全て止める。block_args に push を入れるのはサブコマンド自身を必ず現れる引数にするため。git -C / -c / --git-dir などの前置きは cc-safety-net が読み飛ばす。see docs/spec/agent-config-generation.md#cc-safety-net-の規則",
   "allowed_commands": ["git"],
   "rules": [
     {
@@ -12,11 +12,30 @@
       "block_args": ["push"],
       "intent": "manual_only",
       "reason": "push は利用者が行う"
+    },
+    {
+      "name": "git-commit-no-verify",
+      "command": "git",
+      "subcommand": "commit",
+      "block_args": ["--no-verify", "-n"],
+      "intent": "hard_stop",
+      "reason": "Git hook を回避する --no-verify / -n は使わない"
+    },
+    {
+      "name": "git-hooks-override",
+      "command": "git",
+      "block_args": ["core.hooksPath=/dev/null", "core.hookspath=/dev/null", "core.hooksPath=", "core.hookspath="],
+      "intent": "hard_stop",
+      "reason": "core.hooksPath の無効化による Git hook 回避は使わない"
     }
   ],
   "tests": [
     { "command": "git push origin x", "expect": "blocked", "rule": "git-push" },
     { "command": "git -C /tmp/r push origin x", "expect": "blocked", "rule": "git-push" },
-    { "command": "git log --grep push", "expect": "allowed" }
+    { "command": "git log --grep push", "expect": "allowed" },
+    { "command": "git commit --no-verify -m x", "expect": "blocked", "rule": "git-commit-no-verify" },
+    { "command": "git commit -nm x", "expect": "blocked", "rule": "git-commit-no-verify" },
+    { "command": "git -c core.hooksPath=/dev/null commit -m x", "expect": "blocked", "rule": "git-hooks-override" },
+    { "command": "git commit -m 'fix -n handling'", "expect": "allowed" }
   ]
 }

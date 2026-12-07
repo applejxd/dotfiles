@@ -62,6 +62,5 @@ allowed-tools: Read, Grep, Glob, Bash(git status:*), Bash(git diff:*), Bash(git 
 
 ## 禁止事項
 
-- `--no-verify` 等による hook・検証の回避
-- `git add .` / `git add -A` / `git commit -a` による無関係な変更の混入（`feature-orchestration` の工程等、リポジトリのスキルが明示する場合を除く）
-- 明示依頼のない `git commit --amend`、共同著者タグ・生成ツールリンクの追加、未測定の数値主張
+- `git add .` / `git add -A` / `git commit -a` による無関係な変更の混入（`feature-orchestration` 等の工程が明示する場合を除く）
+- 明示依頼のない `git commit --amend`、未測定の数値主張（hook 回避 `--no-verify` / `-n` と AI 共同著者タグ・生成ツール宣伝リンクは権限層および Git hook でも拒否される）

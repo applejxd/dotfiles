@@ -180,14 +180,16 @@ def test_dotfiles_ai_is_deployed_once_on_windows(tmp_path):
 
 
 def test_git_user_and_ignore_are_deployed_on_windows(tmp_path):
-    """★~/.config/git/config が [include] で読む ~/.config/git/ を Windows でも配る。
+    """★~/.config/git/config が読む ~/.config/git/ と共通 hooks を Windows でも配る。
 
-    Windows は .config/* を丸ごと除外しているので、戻さないと user.name / email と
-    global ignore が無いままになる (b414b54 で [user] を分けたときの退行)。
+    Windows は .config/* を丸ごと除外しているので、戻さないと user.name / email・
+    global ignore・共通 hooks ディスパッチャが無いままになる (b414b54 で [user] を分けたときの退行)。
     """
     rendered = render(home=str(tmp_path), os_name="windows", bw_session="session")
     assert "!.config/git/" in rendered
-    # /** で戻すと Bitwarden 由来の user を毎回描画してしまう
+    assert "!.config/git/hooks/" in rendered
+    assert "!.config/git/hooks/**" in rendered
+    # /** で .config/git 全体を戻すと Bitwarden 由来の user を毎回描画してしまう
     assert "!.config/git/**" not in rendered
 
 

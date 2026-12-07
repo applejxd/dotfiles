@@ -27,13 +27,16 @@ chezmoi apply
 
 # mise が uv を提供し、uv が pyproject.toml に従って Python 3.13 以上を選ぶ
 uv sync                    # 依存関係のインストール
-uv run pre-commit install  # commit / push の hook の設定 (default_install_hook_types で両方入る)
+# chezmoi apply 後は共通 core.hooksPath ディスパッチャが自動で .pre-commit-config.yaml を実行する。
+# リポジトリ固有の .git/hooks にも明示設置したい場合は global config を一時無効化して実行する:
+GIT_CONFIG_GLOBAL=/dev/null uv run pre-commit install  # Unix (commit / push 両方入る)
+# PowerShell: $env:GIT_CONFIG_GLOBAL='NUL'; uv run pre-commit install; Remove-Item Env:GIT_CONFIG_GLOBAL
 ```
 
 版は `mise.toml` と `uv.lock` で固定している。以後は `git commit` のたびに速い hook が、
 `git push` のたびに重い hook と検証の印の警告が走る
 ([hook の stage の分け方](#hook-の-stage-の分け方))。
-すでに install 済みの環境では `uv run pre-commit install` をもう一度実行して pre-push を入れる。
+すでに install 済みの環境では上記と同じく `GIT_CONFIG_GLOBAL` を一時無効化して `uv run pre-commit install` を実行すれば pre-push も更新できる。
 
 Windows native と WSL で同じ worktree を共有する場合、mise が
 `UV_PROJECT_ENVIRONMENT` を切り替え、Windows は `.venv-windows`、
@@ -111,11 +114,11 @@ python3 scripts/verify.py [--changed | --all] [--dry-run] [--list]
 速いものは commit、重いものと検証の印の警告は push に置く。`.pre-commit-config.yaml` は
 `default_stages: [pre-commit]` を既定にし、push に回す hook だけ `stages: [pre-push]` を付ける
 (`stages` を省くと全 stage で走り、push でも二重に走るため)。
-`default_install_hook_types` で `pre-commit install` だけで両方の hook が入る。
+`default_install_hook_types` で 1 回の `pre-commit install`（`core.hooksPath` 適用済み環境では `GIT_CONFIG_GLOBAL` 一時無効化付き、または共通ディスパッチャの `hook-impl` 自動フォールバック）で両方の hook が効く。
 
 | stage | hook |
 | --- | --- |
-| commit | gitleaks・YAML・ruff・frontmatter・`pi-mcp-servers-local`・docs の索引・`verify-stamp`・空白・Markdown lint など（速いもの） |
+| commit | gitleaks・YAML・ruff・frontmatter・`pi-mcp-servers-local`・docs の索引・`staged-emptied-files`・`powershell-utf8-bom`（`scripts/check_ps1_bom.py`）・`block-protected-branch-commit`（`scripts/check_protected_branch.py`、実 `git commit` 時のみ `main`/`develop` 直コミット拒否）・`verify-stamp`・空白・Markdown lint など（速いもの） |
 | push | `lint-templates-local` (テンプレートの描画 lint)、`raspi-regression-local` (Raspberry Pi の回帰テスト)、`verify-stamp-push` (印の警告)、`gitleaks-prepush` (push する範囲の全履歴の秘密検出。`scripts/gitleaks_prepush.py`) |
 
 hook ごとの所要時間は [開発ガイドの実測メモ](../research/testing/development-timing-notes.md)。

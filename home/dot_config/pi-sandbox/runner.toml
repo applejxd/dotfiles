@@ -23,6 +23,7 @@ read = [
   "~/.config/git/config.local",
   "~/.config/git/ignore",
   "~/.config/git/attributes",
+  "~/.config/git/hooks",
   "~/.cargo",
   "~/.rustup",
   # WSL2 では /etc/resolv.conf が /mnt/wsl/resolv.conf へのリンク。/mnt を覆うと名前解決が壊れる (内側の npm・pip・curl が失敗する)。

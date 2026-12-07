@@ -320,11 +320,14 @@ def check_destination(dest: Path, *, min_entries: int = 1) -> list[StepResult]:
     else:
         results.append(StepResult("pi-json", "passed", f"{checked_json} files valid"))
 
-    # 2. git 設定ファイルの構文検査
+    # 2. git 設定ファイルの構文検査と共通 hooks ディスパッチャ配置
     git_bin = shutil.which("git")
     git_cfg = dest / ".config" / "git" / "config"
+    git_hooks = dest / ".config" / "git" / "hooks"
     if not git_cfg.is_file():
         results.append(StepResult("git-config", "failed", ".config/git/config が存在しません"))
+    elif not (git_hooks / "pre-commit").is_file() or not (git_hooks / "commit-msg").is_file():
+        results.append(StepResult("git-config", "failed", ".config/git/hooks/{pre-commit,commit-msg} が存在しません"))
     elif not git_bin:
         results.append(StepResult("git-config", "skipped", "git が PATH にありません"))
     else:
@@ -333,7 +336,7 @@ def check_destination(dest: Path, *, min_entries: int = 1) -> list[StepResult]:
             results.append(StepResult("git-config", "failed", format_error_detail(proc.stderr, max_chars=300)))
         else:
             count = len([ln for ln in proc.stdout.splitlines() if ln.strip()])
-            results.append(StepResult("git-config", "passed", f"{count} entries"))
+            results.append(StepResult("git-config", "passed", f"{count} entries + global hooks"))
 
     # 3. Vim 起動スモーク（ローカル設定と SSH 接続時の unnamedplus 抑止の両方）
     vimrc = dest / ".vimrc"

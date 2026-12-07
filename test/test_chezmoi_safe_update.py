@@ -61,6 +61,10 @@ def _create_mini_dotfiles_repo(repo: Path, *, marker: str = "v1") -> str:
     git_cfg = home / "dot_config" / "git" / "config"
     git_cfg.parent.mkdir(parents=True, exist_ok=True)
     git_cfg.write_text("[core]\n\tautocrlf = false\n", encoding="utf-8")
+    git_hooks = home / "dot_config" / "git" / "hooks"
+    git_hooks.mkdir(parents=True, exist_ok=True)
+    for hook_name in ("executable_pre-commit", "executable_commit-msg"):
+        (git_hooks / hook_name).write_text("#!/usr/bin/env sh\nexit 0\n", encoding="utf-8")
 
     # dot_vimrc.tmpl で .chezmoi.workingTree を埋め込み、一時 worktree パスが実機 dest に焼き込まれないこと（P0 回帰）も検証する
     (home / "dot_vimrc.tmpl").write_text(
