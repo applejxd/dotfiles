@@ -338,3 +338,348 @@ def test_approvals_cli_reads_review_log(tmp_path, capsys):
     assert scan.main(["--root", str(tmp_path / "none"), "--review-log", str(log), "--approvals", "--json"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["rules"]["bash:git config*"]["counts"] == {"承認": 1}
+
+
+# --- モデル別・subagent 役別の集計 (--models) ---
+
+
+def _assistant_turn(
+    provider: str,
+    model: str,
+    calls: list[dict],
+    *,
+    thinking: str | None = "high",
+    stamp: str = "2026-12-06T01:00:00.000Z",
+) -> dict:
+    extra: dict = {"provider": provider, "model": model}
+    if thinking is not None:
+        extra["thinkingLevel"] = thinking
+    return _message("assistant", calls, stamp=stamp, **extra)
+
+
+def test_models_metrics_transitions_subagents_and_redaction(tmp_path):
+    scan = _load()
+    settings = tmp_path / "settings.json"
+    settings.write_text(
+        json.dumps(
+            {
+                "subagents": {
+                    "agentOverridesByProvider": {
+                        "github-copilot": {
+                            "reviewer": {"model": "github-copilot/claude-sonnet-5.5:high"},
+                            "worker": {"model": "github-copilot/gpt-6.2-sol:xhigh"},
+                        }
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    secret_token = "ghp_" + "Z" * 30
+    parent_events = [
+        {"type": "session", "version": 3, "id": "p1", "timestamp": "2026-12-06T00:00:00.000Z", "cwd": "/repo"},
+        {"type": "thinking_level_change", "timestamp": "2026-12-06T00:00:01.000Z", "thinkingLevel": "medium"},
+        _message("user", [{"type": "text", "text": "実装して"}], stamp="2026-12-06T00:01:00.000Z"),
+        # Model A: 3 連続エラー + ユーザー訂正 + モデル切替
+        _assistant_turn(
+            "github-copilot",
+            "gemini-4-neon",
+            [
+                {"type": "toolCall", "id": "c1", "name": "bash", "arguments": {"command": "cmd1"}},
+                {"type": "toolCall", "id": "c2", "name": "bash", "arguments": {"command": "cmd2"}},
+                {"type": "toolCall", "id": "c3", "name": "bash", "arguments": {"command": "cmd3"}},
+            ],
+            thinking=None,  # thinking_level_change の medium が引き継がれること
+            stamp="2026-12-06T00:02:00.000Z",
+        ),
+        _result("c1", "bash", f"fail 1 token={secret_token}", True),
+        _result("c2", "bash", "fail 2", True),
+        _result("c3", "bash", "fail 3", True),
+        _message(
+            "user",
+            [{"type": "text", "text": f"ちょっと待って、そうじゃなくて別の方針にして ({secret_token})"}],
+            stamp="2026-12-06T00:03:00.000Z",
+        ),
+        {
+            "type": "model_change",
+            "timestamp": "2026-12-06T00:04:00.000Z",
+            "provider": "github-copilot",
+            "modelId": "claude-sonnet-5.5",
+        },
+        # Model B: subagent 起動 (既定モデル解決 + 同一セッション再呼び出し + 並列起動 + エラー/完了通知)
+        _assistant_turn(
+            "github-copilot",
+            "claude-sonnet-5.5",
+            [
+                {"type": "toolCall", "id": "s1", "name": "subagent", "arguments": {"agent": "reviewer", "task": "t1"}},
+                {"type": "toolCall", "id": "s2", "name": "subagent", "arguments": {"agent": "reviewer", "task": "t2"}},
+                {
+                    "type": "toolCall",
+                    "id": "s3",
+                    "name": "subagent",
+                    "arguments": {
+                        "workflow": "parallel",
+                        "args": {
+                            "tasks": [
+                                {"agent": "scout", "task": "a", "model": "github-copilot/gemini-4-flash:low"},
+                                {"agent": "worker", "task": "b"},
+                            ]
+                        },
+                    },
+                },
+                # 管理アクション (status) は subagent 起動数に数えないこと
+                {"type": "toolCall", "id": "s4", "name": "subagent", "arguments": {"action": "status", "id": "x"}},
+            ],
+            thinking="high",
+            stamp="2026-12-06T00:05:00.000Z",
+        ),
+        _result("s1", "subagent", "Async: reviewer [r1]\nDetached.", False),
+        _result("s2", "subagent", "Launch error", True),
+        _result("s3", "subagent", "Async: parallel [r2]\nDetached.", False),
+        _result("s4", "subagent", "Status: running", False),
+        # pi-subagents の自動通知 (user ロールに化けた <pi_subagents_notice> は人間の発話数・CUES に数えないこと)
+        _message(
+            "user",
+            [
+                {
+                    "type": "text",
+                    "text": (
+                        '<pi_subagents_notice type="subagent-notify" origin="automated">\n'
+                        "Background task completed: **reviewer**\n\n"
+                        "ちょっと待って (子の本文中の語はユーザー発話に数えない)\n"
+                        "</pi_subagents_notice>"
+                    ),
+                }
+            ],
+            stamp="2026-12-06T00:06:00.000Z",
+        ),
+        {
+            "type": "custom_message",
+            "customType": "subagent-notify",
+            "timestamp": "2026-12-06T00:07:00.000Z",
+            "content": "Background task failed: **worker**\n\nError: boom",
+        },
+        {
+            "type": "custom_message",
+            "customType": "subagent-notify",
+            "timestamp": "2026-12-06T00:08:00.000Z",
+            "content": "Background tasks completed (1): **scout**\n\n1. scout",
+        },
+    ]
+
+    # 子セッション (良好完了セッション: ツール 12 回・エラー 0 回)
+    child_calls = [
+        {"type": "toolCall", "id": f"k{i}", "name": "read", "arguments": {"path": f"f{i}.py"}}
+        for i in range(12)
+    ]
+    child_events = [
+        {"type": "session", "version": 3, "id": "c1", "timestamp": "2026-12-06T01:00:00.000Z", "cwd": "/repo"},
+        _assistant_turn("github-copilot", "gpt-6.2-sol", child_calls, thinking="xhigh"),
+        *[_result(f"k{i}", "read", "ok", False) for i in range(12)],
+    ]
+
+    sessions_root = tmp_path / "sessions"
+    proj_dir = sessions_root / "--repo--"
+    proj_dir.mkdir(parents=True)
+    _write(proj_dir, parent_events, name="2026-12-06_parent.jsonl")
+    child_dir = proj_dir / "2026-12-06_parent" / "child-uuid" / "run-0"
+    child_dir.mkdir(parents=True)
+    _write(child_dir, child_events, name="session.jsonl")
+    # subagent-artifacts 配下の jsonl があっても誤読しないこと
+    art_dir = proj_dir / "subagent-artifacts"
+    art_dir.mkdir(parents=True)
+    _write(art_dir, child_events, name="ignored.jsonl")
+
+    defaults = scan.load_subagent_defaults(settings)
+    files = scan.discover_session_files(sessions_root)
+    assert len(files) == 2
+
+    merged = scan.merge_models(
+        [
+            scan.scan_models_session(
+                p, "", defaults, is_child=scan.is_child_session_path(p, sessions_root)
+            )
+            for p in files
+        ]
+    )
+
+    assert merged["session_counts"] == {"parent": 1, "child": 1, "total": 2}
+    neon = merged["models"]["github-copilot/gemini-4-neon"]
+    assert neon["sessions"] == 1 and neon["child_sessions"] == 0
+    assert neon["thinking_levels"] == {"medium": 1}
+    assert neon["tool_calls"] == 3 and neon["tool_errors"] == 3
+    assert neon["error_streaks"] == 1
+    assert neon["user_turns"] == 2 and neon["cued_user_turns"] == 1
+    assert neon["switches_away"] == 1 and neon["switches_away_after_friction"] == 1
+    assert neon["enough"] is False
+
+    sonnet = merged["models"]["github-copilot/claude-sonnet-5.5"]
+    assert sonnet["switches_to"] == 1
+    assert sonnet["tool_calls"] == 4 and sonnet["tool_errors"] == 1
+    assert sonnet["user_turns"] == 0  # 自動通知はユーザー発話に数えない
+
+    sol = merged["models"]["github-copilot/gpt-6.2-sol"]
+    assert sol["sessions"] == 0 and sol["child_sessions"] == 1
+    assert sol["smooth_sessions"] == 1
+    assert merged["examples"]["smooth_count"] == 1
+
+    assert merged["model_transitions"] == [
+        {
+            "from": "github-copilot/gemini-4-neon",
+            "to": "github-copilot/claude-sonnet-5.5",
+            "count": 1,
+            "after_friction": 1,
+        }
+    ]
+
+    subs = merged["subagents"]
+    rev = subs["reviewer@github-copilot/claude-sonnet-5.5:high"]
+    assert rev["launches"] == 2
+    assert rev["sessions"] == 1
+    assert rev["repeat_launches"] == 1
+    assert rev["completed"] == 1
+    assert rev["tool_errors"] == 1
+    assert rev["origins"] == {"configured": 2}
+
+    wk = subs["worker@github-copilot/gpt-6.2-sol:xhigh"]
+    assert wk["launches"] == 1 and wk["failed"] == 1 and wk["failure_rate"] == 1.0
+
+    sc = subs["scout@github-copilot/gemini-4-flash:low"]
+    assert sc["launches"] == 1 and sc["completed"] == 1 and sc["origins"] == {"explicit": 1}
+
+    md = scan.render_models(merged, "2026-12-06")
+    assert secret_token not in md
+    assert secret_token not in json.dumps(merged, ensure_ascii=False)
+    assert "<token>" in md or "<redacted>" in md
+    assert "参考値 (少数)" in md
+
+
+def test_models_cli_json_and_mutual_exclusion(tmp_path, capsys):
+    scan = _load()
+    proj = tmp_path / "--p--"
+    proj.mkdir()
+    _write(
+        proj,
+        [
+            _assistant_turn(
+                "github-copilot",
+                "gemini-4-neon",
+                [{"type": "toolCall", "id": "1", "name": "read", "arguments": {"path": "a"}}],
+            ),
+            _result("1", "read", "ok", False),
+        ],
+    )
+    assert (
+        scan.main(["--root", str(tmp_path), "--settings", "none", "--models", "--json"]) == 0
+    )
+    out = json.loads(capsys.readouterr().out)
+    assert out["models"]["github-copilot/gemini-4-neon"]["assistant_turns"] == 1
+
+    assert scan.main(["--root", str(tmp_path), "--approvals", "--models"]) == 2
+    capsys.readouterr()
+
+
+def test_redaction_patterns_linear_time_and_report_integration(tmp_path):
+    """MAJOR/MINOR 回帰: 巨大エラー出力で O(n^2) ハングせず、全秘密種別・U+2028・二重通知・通常 report 同梱を検証する。"""
+    import time
+
+    scan = _load()
+    # 1. 秘密鍵・URL 資格情報・Bearer/Basic・AWS_SECRET_ACCESS_KEY=・メールの伏せ字（小文字 basic prose は非誤爆）
+    sample = (
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nSECRETKEYBODY\n-----END OPENSSH PRIVATE KEY-----\n"
+        "https://user:my_super_secret@example.com/api "
+        "Authorization: Bearer abcdefghijklmnopqrstuv "
+        "Authorization: Basic dXNlcjpwYXNzd29yZA== "
+        "basic configuration_with_long_identifier "
+        "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY "
+        "mail is alice.bob@example.org"
+    )
+    redacted = scan.redact(sample)
+    assert "basic configuration_with_long_identifier" in redacted
+    for leaked in (
+        "SECRETKEYBODY",
+        "my_super_secret",
+        "abcdefghijklmnopqrstuv",
+        "dXNlcjpwYXNzd29yZA==",
+        "wJalrXUtnFEMI",
+        "alice.bob@example.org",
+    ):
+        assert leaked not in redacted, leaked
+
+    # 2. @ を含まない 60,000 文字の連続語を含むエラーでも一瞬で終わること (O(n^2) 退行防止)
+    huge_blob = "a" * 60_000
+    t0 = time.monotonic()
+    head = scan.error_head(huge_blob + "\nsecond line")
+    elapsed = time.monotonic() - t0
+    assert elapsed < 0.5, f"error_head took {elapsed:.2f}s"
+    assert len(head) == 100
+
+    # 3. U+2028 を含む行、同一 subagent 完了通知の二重記録、通常 report.md への models 同梱
+    sessions_root = tmp_path / "sessions"
+    proj = sessions_root / "--p--"
+    proj.mkdir(parents=True)
+    notice_body = "Background task completed: **scout**\n\nFound files."
+    _write(
+        proj,
+        [
+            _assistant_turn(
+                "github-copilot",
+                "gemini-4-neon",
+                [{"type": "toolCall", "id": "s1", "name": "subagent", "arguments": {"agent": "scout", "task": "t"}}],
+            ),
+            _result("s1", "subagent", "Async: scout [r1]\nDetached.", False),
+            {
+                "type": "custom_message",
+                "customType": "subagent-notify",
+                "timestamp": "2026-12-06T01:01:00.000Z",
+                "content": notice_body,
+            },
+            _message(
+                "user",
+                [{"type": "text", "text": f'<pi_subagents_notice type="subagent-notify">\n{notice_body}\n</pi_subagents_notice>'}],
+                stamp="2026-12-06T01:01:01.000Z",
+            ),
+            # 同じ custom_message ソースから連続で届いた別の正当な通知は消えないこと
+            _assistant_turn(
+                "github-copilot",
+                "gemini-4-neon",
+                [
+                    {"type": "toolCall", "id": "s2", "name": "subagent", "arguments": {"agent": "scout", "task": "t2"}},
+                    {"type": "toolCall", "id": "s3", "name": "subagent", "arguments": {"agent": "scout", "task": "t3"}},
+                ],
+                stamp="2026-12-06T01:01:10.000Z",
+            ),
+            _result("s2", "subagent", "Async: scout [r2]\nDetached.", False),
+            _result("s3", "subagent", "Async: scout [r3]\nDetached.", False),
+            {
+                "type": "custom_message",
+                "customType": "subagent-notify",
+                "timestamp": "2026-12-06T01:01:20.000Z",
+                "content": notice_body,
+            },
+            {
+                "type": "custom_message",
+                "customType": "subagent-notify",
+                "timestamp": "2026-12-06T01:01:21.000Z",
+                "content": notice_body,
+            },
+            _message(
+                "user",
+                [{"type": "text", "text": "ちょっと待って\u2028改行セパレータ入りでも1行のJSONLとして読める"}],
+                stamp="2026-12-06T01:02:00.000Z",
+            ),
+        ],
+    )
+    out_dir = tmp_path / "out"
+    assert scan.main(["--root", str(sessions_root), "--settings", "none", "--out", str(out_dir)]) == 0
+    report_dirs = list(out_dir.iterdir())
+    assert len(report_dirs) == 1
+    report_json = json.loads((report_dirs[0] / "report.json").read_text(encoding="utf-8"))
+    report_md = (report_dirs[0] / "report.md").read_text(encoding="utf-8")
+    assert "## モデル別・subagent 役別の集計" in report_md
+    # 同一通知が custom_message と改行付き user ラッパーの両方にあった場合は 1 回、
+    # 同一ソースの連続 2 件と合わせて completed == 3 かつ窓外バケットなし
+    assert report_json["models"]["subagents"]["scout@github-copilot/gemini-4-neon"]["completed"] == 3
+    assert not any("窓外起動" in k for k in report_json["models"]["subagents"])
+    assert report_json["models"]["models"]["github-copilot/gemini-4-neon"]["cued_user_turns"] == 1
