@@ -527,5 +527,9 @@ def test_cc_safety_net_rulebook_files_are_wellformed():
     assert {"name": "bg_run", "cwd": "cwd"} in rule["command_tools"]  # bg_run の中身も解析させる
     book = json.loads((CSN_RULES / "dotfiles-guard" / "rulebook.json").read_text(encoding="utf-8"))
     assert book["name"] == "dotfiles-guard" and book["rulebook_version"] == 1
-    assert [r["name"] for r in book["rules"]] == ["git-push"]
+    assert [r["name"] for r in book["rules"]] == [
+        "git-push",
+        "git-commit-no-verify",
+        "git-hooks-override",
+    ]
     assert all(r["command"] in book["allowed_commands"] for r in book["rules"])

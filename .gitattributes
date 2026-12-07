@@ -2,6 +2,7 @@
 *.yml text eol=lf
 *.sh text eol=lf
 *.sh.tmpl text eol=lf
+home/dot_config/git/hooks/executable_* text eol=lf
 home/dot_local/bin/executable_* text eol=lf
 home/dot_local/bin/*.cmd text eol=crlf
 home/dot_local/share/zsh/site-functions/* text eol=lf

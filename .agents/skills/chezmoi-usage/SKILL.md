@@ -1,6 +1,6 @@
 ---
 name: chezmoi-usage
-description: "chezmoi 本体の使い方と落とし穴。source state の編集・属性接頭辞（dot_・private_・exact_・modify_・create_・run_once_・run_onchange_・symlink_・remove_）・テンプレート（.chezmoi.* 変数・関数・execute-template）・特殊ファイル（.chezmoiignore・.chezmoiremove・.chezmoiexternal・.chezmoidata・.chezmoiroot・.chezmoitemplates）・scripts の実行条件と適用順序・hooks・chezmoi update / apply / diff / init / doctor / managed / unmanaged / verify の挙動と限界を扱う。「chezmoi のスクリプトが走らない」「inconsistent state が出る」「.chezmoiignore が効かない」「modify_ の書き方」「chezmoi update で設定が変わらない」「このテンプレートを検査して」で使う。このリポジトリ固有の規約（番号体系・docs・試験の登録）は dotfiles-conventions を使う。chezmoi を使わないリポジトリや、dotfiles 以外の一般的なシェル・git の質問には使わない。"
+description: "chezmoi 本体の使い方と落とし穴（source state・属性接頭辞・テンプレート・.chezmoiignore / .chezmoiremove / .chezmoiexternal / .chezmoiroot・scripts の実行条件と適用順序・hooks・update / apply / diff / verify の限界）。「chezmoi のスクリプトが走らない」「inconsistent state が出る」「.chezmoiignore が効かない」「modify_ の書き方」「テンプレートを検査して」で使う。このリポジトリ固有の規約は dotfiles-conventions を使う。"
 ---
 
 # chezmoi-usage

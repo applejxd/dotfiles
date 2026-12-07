@@ -14,6 +14,7 @@
 
 - [秘密情報の管理](#秘密情報の管理)（[保護対象と置き場所](#保護対象と置き場所) / [SSH 公開鍵の追加](#ssh-公開鍵の-authorized_keys-への追加) / [Hugging Face login](#hugging-face-のトークンの-login) / [脅威と守らないもの](#脅威と守らないもの)）
 - [Bitwarden連携](#bitwarden連携)（[age 秘密鍵の扱い](#age-秘密鍵の扱い) / [廃止した仕組み](#廃止した仕組み-chezmoi-本体の-age-暗号化)）
+- [全リポジトリ共通の Git hook](#全リポジトリ共通の-git-hook)
 - [AI エージェントの実行境界（Ubuntu / WSL）](#ai-エージェントの実行境界ubuntu--wsl)（[何を守り、何を守らないか](#何を守り何を守らないか) / [`chezmoi apply` は人間が行う](#chezmoi-apply-は人間が行う)）
 
 ## 秘密情報の管理
@@ -192,6 +193,15 @@ Bitwarden Secrets Manager の `bws` は使用しない。
 chezmoi 本体の age 暗号化（`~/.config/chezmoi/key.txt` と `.chezmoi.toml.tmpl` の `encryption = "age"`）は使わない。
 既存マシンに `~/.config/chezmoi/key.txt` が残っていても `chezmoi apply` は削除しないので、不要であれば手動で削除する。
 廃止の経緯は [セキュリティ仕様の経緯メモ](../research/chezmoi/security-spec-notes.md)。
+
+## 全リポジトリ共通の Git hook
+
+`pre-commit install` 未実施のスクラッチ・新規リポジトリでも秘密混入を防ぐため、`~/.config/git/config` の `core.hooksPath = ~/.config/git/hooks` で共通ディスパッチャ（`home/dot_config/git/hooks/`）を配備する（Windows も `.chezmoiignore.tmpl` の `!.config/git/hooks/**` で配布）。
+
+- **`pre-commit`**: ① 秘密・鍵ファイル名（`.env` / `.env.*` / `*.env` / `*.pem` / `*.key` / `*.p12` / `*.pfx` / `.netrc` / `.pypirc` / SSH 秘密鍵。`*.example`・`*.sample`・`*.template`・`*.dist`・`*.schema` 接尾辞は除外）のステージ拒否、② 追加行のマージコンフリクトマーカー（`<<<<<<<` / `>>>>>>>`）検出、③ `gitleaks` 導入時はステージ差分の秘密スキャン（未 `mise trust` ディレクトリで shim が落ちないよう `mise which gitleaks` 等で実体バイナリを解決）。
+- **`commit-msg`**: AI ツールの典型共同著者タグ・noreply メール・宣伝フッターの混入拒否（人間の `Co-Authored-By` は通す）。
+- **ローカル hook と `.pre-commit-config.yaml` へのチェイン委譲**: `core.hooksPath` 単独では各リポジトリの `.git/hooks/` が無視され、`pre-commit install` も `core.hooksPath` 設定下では拒否されるため、クライアント/サーバー標準 21 種のディスパッチャを用意して `<git-dir>/hooks/<hook>`（worktree では `<git-common-dir>/hooks/<hook>` も）へ `exec` 委譲し、`pre-commit` / `pre-push` でローカル hook 未設置かつ `.pre-commit-config.yaml` がある場合は `pre-commit hook-impl` へ自動フォールバックする（`pre-commit` 未導入時は警告を出して続行。明示インストールしたい場合は Unix: `GIT_CONFIG_GLOBAL=/dev/null uv run pre-commit install`、PowerShell: `$env:GIT_CONFIG_GLOBAL='NUL'; uv run pre-commit install; Remove-Item Env:GIT_CONFIG_GLOBAL`）。なお Husky v9 等のリポジトリローカル `core.hooksPath` が設定されているリポジトリでは Git の仕様上ローカル設定が優先される（既知の限界）。
+- **改ざん・回避防止**: `~/.config/git/hooks` は `runner.toml` の `visible.read` と `pi-permission-policy.json` の `path_write` deny に入れ、AI による `git commit --no-verify` / `-n`（メッセージ本文に `' -n '` を含む場合は `-F <file>` を使う）および `git -c core.hooksPath=...` の回避も `pi-permission-policy.json` と `cc-safety-net` で止める（`git config` 書き込み自体は既存の `git config*` deny でブロック済み。Git の parse-options 省略形 `--no-veri` 等や環境変数 `GIT_CONFIG_COUNT` / `--config-env` 経由のオーバーライドは未網羅の残余リスクとして受容）。ブランチ保護や `.ps1` BOM などリポジトリ固有の規約は共通 hook には入れず、各リポジトリの `.pre-commit-config.yaml` に置く。
 
 ## AI エージェントの実行境界（Ubuntu / WSL）
 

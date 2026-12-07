@@ -97,6 +97,7 @@ RULES: tuple[Rule, ...] = (
             ".pre-commit-config.yaml",
             "mise.toml",
             "conftest.py",
+            "test/conftest.py",
             "uv.lock",
             "test/agents/agents_common.py",
             "test/agents/conftest.py",
@@ -183,16 +184,18 @@ RULES: tuple[Rule, ...] = (
         ("templates",),
     ),
     Rule(
-        "chezmoi データ・mise 設定",
+        "chezmoi データ・mise・git 設定",
         (
             "home/.chezmoiignore.tmpl",
             "home/.chezmoi.toml.tmpl",
             "home/dot_config/mise/config.toml.tmpl",
             "home/dot_config/git/config.tmpl",
+            "home/dot_config/git/hooks/**",
             "home/dot_config/dotfiles-ai/**",
         ),
         (
             "test_chezmoi_templates",
+            "test_git_global_hooks",
             "test_pi_stock_config",
             "test_raspi_detection",
             "test_python_requirement",
@@ -336,7 +339,13 @@ RULES: tuple[Rule, ...] = (
     ),
     Rule("push 前の秘密検出", ("scripts/gitleaks_prepush.py",), ("test_gitleaks_prepush",)),
     Rule(
-        "ステージの空ファイル検査", ("scripts/check_staged_drop.py",), ("test_check_staged_drop",)
+        "ステージの空ファイル・BOM・保護ブランチ検査",
+        (
+            "scripts/check_staged_drop.py",
+            "scripts/check_ps1_bom.py",
+            "scripts/check_protected_branch.py",
+        ),
+        ("test_check_staged_drop", "test_git_global_hooks", "test_windows_assets"),
     ),
     Rule("skill-lab のスキル同期", ("scripts/sync_skill_lab.py",), ("test_sync_skill_lab",)),
     Rule(

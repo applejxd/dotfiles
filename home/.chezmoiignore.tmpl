@@ -17,9 +17,11 @@
 # X 検索・取得の MCP サーバ (自宅機限定。is-work の機は下で除外)
 !.config/agents/xsearch/
 !.config/agents/xsearch/**
-# Git の user (Bitwarden 由来) と global ignore。~/.config/git/config が [include] で読む。
+# Git の user (Bitwarden 由来)・global ignore・共通 hooks ディスパッチャ。~/.config/git/config が読む。
 # ディレクトリだけを戻す。/** で戻すと、下の「一度だけ展開する」除外まで打ち消す
 !.config/git/
+!.config/git/hooks/
+!.config/git/hooks/**
 # 専用 GitHub App（applejxd-dotfiles-ai）の設定と秘密鍵（Bitwarden 由来・初回のみ展開）
 # ディレクトリだけを戻す（/** で戻すと下の初回除外を打ち消す）
 !.config/dotfiles-ai/

@@ -1,0 +1,151 @@
+#!/usr/bin/env sh
+# 全リポジトリ共通の pre-commit ディスパッチャ（core.hooksPath = ~/.config/git/hooks）。
+# 1) 秘密ファイル名のステージ拒否、2) マージコンフリクトマーカー検出、3) gitleaks（導入時）を実行し、
+# 通過後にリポジトリ固有の <git-dir>/hooks/pre-commit または pre-commit hook-impl へチェイン委譲する。
+# see docs/spec/security.md#全リポジトリ共通の-git-hook
+
+set -eu
+
+# 1. 秘密ファイル・鍵ファイル自体のステージ拒否（追加・コピー・変更・リネーム先）
+blocked_files=""
+while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    # core.quotepath=true 環境でも末尾の `"` で拡張子判定が狂わないよう外す
+    clean_path="${path%\"}"
+    clean_path="${clean_path#\"}"
+    base="${clean_path##*/}"
+    low=$(printf '%s' "$base" | tr '[:upper:]' '[:lower:]')
+    is_secret=0
+    case "$low" in
+        *.example|*.sample|*.template|*.dist|*.schema)
+            is_secret=0
+            ;;
+        .env|.env.*|*.env|*.pem|*.key|*.p12|*.pfx|.netrc|.pypirc|id_rsa|id_dsa|id_ecdsa|id_ed25519|id_ed25519_sk|id_ecdsa_sk)
+            is_secret=1
+            ;;
+    esac
+    if [ "$is_secret" -eq 1 ]; then
+        blocked_files="${blocked_files}  - ${path}
+"
+    fi
+done <<EOF
+$(git -c core.quotepath=false diff --cached --name-only --diff-filter=ACMR)
+EOF
+
+if [ -n "$blocked_files" ]; then
+    printf '%s\n%s%s\n' \
+        "[global pre-commit] 秘密・鍵ファイルのステージを拒否しました:" \
+        "$blocked_files" \
+        "テンプレートは *.example 等の接尾辞にし、実秘密は Bitwarden / sops 等で管理してください。" >&2
+    exit 1
+fi
+
+# 2. 追加行のマージコンフリクトマーカー残存チェック（Markdown の ======= 見出し下線は除外し <<<<<<< / >>>>>>> を検査）
+conflict_lines=$(git -c core.quotepath=false diff --cached -U0 --diff-filter=ACMR | grep -E '^\+(<{7} |>{7} )' || true)
+if [ -n "$conflict_lines" ]; then
+    printf '%s\n' "[global pre-commit] マージコンフリクトマーカー（<<<<<<< / >>>>>>>）が残っています。" >&2
+    exit 1
+fi
+
+# 3. ハードコードされた秘密の検出（未 trust ディレクトリで mise/shims が即死しないよう実体バイナリを優先解決）
+gitleaks_bin=""
+if command -v mise >/dev/null 2>&1; then
+    resolved=$(mise which gitleaks 2>/dev/null || true)
+    if [ -n "$resolved" ] && [ -x "$resolved" ]; then
+        gitleaks_bin="$resolved"
+    fi
+fi
+if [ -z "$gitleaks_bin" ] && command -v gitleaks >/dev/null 2>&1; then
+    cand=$(command -v gitleaks)
+    case "$cand" in
+        */mise/shims/*|*\\mise\\shims\\*) ;;
+        *) gitleaks_bin="$cand" ;;
+    esac
+fi
+
+if [ -n "$gitleaks_bin" ]; then
+    "$gitleaks_bin" git --pre-commit --redact --staged --no-banner
+fi
+
+# 4. リポジトリ固有の pre-commit hook（無ければ .pre-commit-config.yaml の hook-impl）へチェイン委譲
+git_dir=$(git rev-parse --git-dir 2>/dev/null || true)
+common_dir=$(git rev-parse --git-common-dir 2>/dev/null || true)
+self_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+
+target_hook=""
+for candidate_base in "$git_dir" "$common_dir"; do
+    [ -n "$candidate_base" ] || continue
+    local_hook="${candidate_base}/hooks/pre-commit"
+    if [ ! -f "$local_hook" ] || [ ! -x "$local_hook" ]; then
+        continue
+    fi
+    hook_dir=""
+    if hook_dir_tmp=$(CDPATH='' cd -- "$(dirname -- "$local_hook")" 2>/dev/null && pwd -P); then
+        hook_dir="$hook_dir_tmp"
+    fi
+    if [ -z "$hook_dir" ] || [ "$hook_dir" = "$self_dir" ]; then
+        continue
+    fi
+    target_hook="$local_hook"
+    break
+done
+if [ -n "$target_hook" ]; then
+    exec "$target_hook" "$@"
+fi
+
+# core.hooksPath 設定下では `pre-commit install` が拒否されるため、未 install でも .pre-commit-config.yaml があれば自動実行する
+if [ -f ".pre-commit-config.yaml" ]; then
+    hook_dir_arg="${common_dir:-${git_dir:-.git}}/hooks"
+    if command -v mise >/dev/null 2>&1; then
+        pc_real=$(mise which pre-commit 2>/dev/null || true)
+        if [ -n "$pc_real" ] && [ -x "$pc_real" ]; then
+            exec "$pc_real" hook-impl --config=.pre-commit-config.yaml --hook-type=pre-commit --hook-dir "$hook_dir_arg" -- "$@"
+        fi
+    fi
+    old_ifs="$IFS"
+    IFS=:
+    for path_dir in ${PATH:-}; do
+        [ -n "$path_dir" ] || continue
+        case "$path_dir" in
+            */mise/shims|*/mise/shims/*|*\\mise\\shims|*\\mise\\shims\\*) continue ;;
+        esac
+        for pc_cand in "${path_dir}/pre-commit" "${path_dir}/pre-commit.exe"; do
+            if [ -f "$pc_cand" ] && [ -x "$pc_cand" ]; then
+                IFS="$old_ifs"
+                exec "$pc_cand" hook-impl --config=.pre-commit-config.yaml --hook-type=pre-commit --hook-dir "$hook_dir_arg" -- "$@"
+            fi
+        done
+    done
+    IFS="$old_ifs"
+    if command -v uv >/dev/null 2>&1; then
+        uv_cand=$(command -v uv)
+        case "$uv_cand" in
+            */mise/shims/*|*\\mise\\shims\\*)
+                if command -v mise >/dev/null 2>&1; then
+                    uv_real=$(mise which uv 2>/dev/null || true)
+                    if [ -n "$uv_real" ] && [ -x "$uv_real" ]; then
+                        uv_cand="$uv_real"
+                    else
+                        uv_cand=""
+                    fi
+                else
+                    uv_cand=""
+                fi
+                ;;
+        esac
+        if [ -n "$uv_cand" ] && [ -f "pyproject.toml" ]; then
+            case "$(uname -s 2>/dev/null || true)" in
+                MINGW*|MSYS*|CYGWIN*|Windows_NT)
+                    if [ -z "${UV_PROJECT_ENVIRONMENT:-}" ] && [ -d ".venv-windows" ]; then
+                        export UV_PROJECT_ENVIRONMENT=".venv-windows"
+                    fi
+                    ;;
+            esac
+            # プロジェクト環境に pre-commit が入っている場合のみ走らせる（無ければ警告して続行）
+            if "$uv_cand" run --no-sync pre-commit --version >/dev/null 2>&1; then
+                exec "$uv_cand" run --no-sync pre-commit hook-impl --config=.pre-commit-config.yaml --hook-type=pre-commit --hook-dir "$hook_dir_arg" -- "$@"
+            fi
+        fi
+    fi
+    printf '%s\n' "[global pre-commit] 警告: pre-commit が見つからないため .pre-commit-config.yaml の実行をスキップしました。" >&2
+fi

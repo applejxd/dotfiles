@@ -42,8 +42,7 @@ chezmoi 一般の知識と落とし穴は [chezmoi-usage](../chezmoi-usage/SKILL
 
 - `home/.chezmoiscripts/` の `run_once_` / `run_onchange_` / `run_after_` と 3 桁番号体系を崩さない。対話入力必須や長時間実行スクリプトは追加しない。
 - シェルスクリプト先頭に `set -eu`。`.tmpl` は OS 分岐・chezmoi データ・秘密が必要なときだけ付け、変数確認は `{{- if and (hasKey . "var") .var }}`。
-- `.ps1` / `.ps1.tmpl` は UTF-8 BOM 付き（無いと PowerShell 5.1 が CP932 誤読し日本語コメントが次行を飲み込む）。
-- `SKILL.md` frontmatter は `name` = ディレクトリ名、`:` や `#` を含む `description` は二重引用符で囲む（囲まないと黙って読み飛ばされる）。
+- `.ps1` / `.ps1.tmpl` の UTF-8 BOM（`powershell-utf8-bom` hook）と `SKILL.md` frontmatter（`skill-frontmatter-local` hook）は pre-commit で機械検査される。`:` や `#` を含む `description` は二重引用符で囲む。
 - **コメントは「その行を編集するときに要る注記」だけ**。仕組み・判断・経緯・実測値は `docs/` を正本にし参照先だけ示す（`# see docs/spec/...`）。正本対応は [コメントの書き分け](../../../docs/spec/agent-config-generation.md#コメントの書き分け)。
 - 秘密は Bitwarden / sops + age。sudo パスワードは保存せず実行時に端末で尋ねる。
 - `chezmoi init` 前提は可（[ADR-0038](../../../docs/adr/0038-allow-chezmoi-init-dependency.md)。更新は `chezmoi update --init`）。ただしマシン判定は `.chezmoitemplates/` の共有テンプレートに置き `apply` ごとに評価させる（`[data]` は `init` 時のみ更新）。

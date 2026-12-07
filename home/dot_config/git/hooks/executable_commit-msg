@@ -1,0 +1,47 @@
+#!/usr/bin/env sh
+# 全リポジトリ共通の commit-msg ディスパッチャ（core.hooksPath = ~/.config/git/hooks）。
+# AI ツール署名・宣伝フッターの混入を拒否し、リポジトリ固有の commit-msg へチェイン委譲する。
+# see docs/spec/security.md#全リポジトリ共通の-git-hook
+
+set -eu
+
+msg_file="${1:-}"
+if [ -n "$msg_file" ] && [ -f "$msg_file" ]; then
+    # コメント行（# 始まり）を除き、AI ツールの典型署名・noreply メール・宣伝フッターのみを拒否（人間の Devin 等に誤爆しない）
+    non_comment=$(grep -v '^[[:space:]]*#' "$msg_file" || true)
+    bad_line=$(printf '%s\n' "$non_comment" | grep -i -E \
+        '(^[[:space:]]*co-authored-by:.*(noreply@anthropic\.com|copilot@users\.noreply\.github\.com|noreply@openai\.com|cursoragent@cursor\.com|devin-ai-integration|claude([[:space:]]+(code|sonnet|opus|haiku))?[[:space:]]*<|github copilot[[:space:]]*<|chatgpt[[:space:]]*<|openai codex[[:space:]]*<|gemini[[:space:]]*<(noreply|gemini))|generated with \[?(claude code|cursor|github copilot|codex)|🤖 generated with)' \
+        || true)
+    if [ -n "$bad_line" ]; then
+        printf '%s\n  %s\n%s\n' \
+            "[global commit-msg] AI 共同著者タグ・生成ツール宣伝フッターの混入を拒否しました:" \
+            "$bad_line" \
+            "該当行をコミットメッセージから削除して再実行してください。" >&2
+        exit 1
+    fi
+fi
+
+git_dir=$(git rev-parse --git-dir 2>/dev/null || true)
+common_dir=$(git rev-parse --git-common-dir 2>/dev/null || true)
+self_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+
+target_hook=""
+for candidate_base in "$git_dir" "$common_dir"; do
+    [ -n "$candidate_base" ] || continue
+    local_hook="${candidate_base}/hooks/commit-msg"
+    if [ ! -f "$local_hook" ] || [ ! -x "$local_hook" ]; then
+        continue
+    fi
+    hook_dir=""
+    if hook_dir_tmp=$(CDPATH='' cd -- "$(dirname -- "$local_hook")" 2>/dev/null && pwd -P); then
+        hook_dir="$hook_dir_tmp"
+    fi
+    if [ -z "$hook_dir" ] || [ "$hook_dir" = "$self_dir" ]; then
+        continue
+    fi
+    target_hook="$local_hook"
+    break
+done
+if [ -n "$target_hook" ]; then
+    exec "$target_hook" "$@"
+fi
