@@ -1,6 +1,6 @@
 ---
 name: friction-review
-description: "これまでのセッションログから、利用者の不満・摩擦(訂正の頻発、二重承認、ツールのエラーの繰り返し、承認の拒否・時間切れ、手間)を洗い出し、解決する新機能・改善を優先度つきで提案する。「不満点を洗い出して」「使いにくいところを調べて」「摩擦を調べて」「friction review」「ユーザ体験の改善案を出して」で使う。「askが多い」「確認が出すぎる」「許可に足すべき?」で、確認(ask)の件数を数えるときも使う(`--approvals`)。pi の権限設定には阻まれず、確認なしで動く(スクリプトの中の読み取りは権限の判定の対象外)。単発の不具合の調査(oss-research)、規約の追記(agents-md)、案件の記録(sdd-docs)、コード・差分のレビュー(review-loop)には使わない。"
+description: "これまでのセッションログから、利用者の不満・摩擦(訂正の頻発、二重承認、ツールのエラーの繰り返し、承認の拒否・時間切れ、手間)やモデル・subagent 役別の相性を洗い出し、解決する改善を優先度つきで提案する。「不満点を洗い出して」「使いにくいところを調べて」「摩擦を調べて」「friction review」「ユーザ体験の改善案を出して」「モデル相性・ラインナップを監査して」(`--models`)で使う。「askが多い」「確認が出すぎる」「許可に足すべき?」で、確認(ask)の件数を数えるときも使う(`--approvals`)。pi の権限設定には阻まれず、確認なしで動く(スクリプトの中の読み取りは権限の判定の対象外)。単発の不具合の調査(oss-research)、規約の追記(agents-md)、案件の記録(sdd-docs)、コード・差分のレビュー(review-loop)には使わない。"
 ---
 
 # friction-review
@@ -25,6 +25,20 @@ python3 ~/.agents/skills/friction-review/scripts/friction_scan.py --approvals [-
 - 既定で審査ログ（`~/.pi/agent/extensions/pi-permission-system/logs/pi-permission-system-permission-review.jsonl`）を読む（`--review-log <パス>`、`none` で無効）。規則単位は `<surface>:<matchedPattern>` で、`<surface>:*` が既定の ask に落ちた項目。
 - **承認の件数・割合を許可追加の根拠にしない**（内容未確認で押されることがあるため、摩擦の大きさ把握に限る）。許可追加の判断は dotfiles リポジトリの `dotfiles-conventions`（「権限ポリシーを変えるとき」）と `docs/spec/agent-config-generation.md` に照合する。
 - 規則あたり 20 件未満は統計判断には不足だが、1 日のログで「何が ask になったか」を見る用途には使える。報告には件数のみ載せ、コマンド文面は載せない。
+
+## モデル別・subagent 役別の集計（`--models`）
+
+```sh
+python3 ~/.agents/skills/friction-review/scripts/friction_scan.py --models [--json] [--since 2026-12-01] [--settings ~/.pi/agent/settings.json]
+# Windows: py -3 ~/.agents/skills/friction-review/scripts/friction_scan.py --models [--json] ...
+```
+
+- 親セッションと subagent 子セッション（`run-*/session.jsonl`）を走査し、以下をファイル書き込みなしで標準出力へ出す（通常の `report.md` / `report.json` にも `models` セクションとして同梱される）:
+  - **モデル別指標**: 親/子セッション数、`thinkingLevel` 内訳、`assistant` ターン数、ツール呼出数・エラー数（率）・3連続失敗回数、利用者手戻り手がかり（`CUES`）件数（率）、途中切替離脱数（うち直前摩擦あり）、良好完了セッション数。
+  - **モデル切替遷移**: `model_change` イベントによる `from → to` の回数（および直前にエラーや手戻り発話があった件数）。
+  - **subagent 役×モデル別**: `subagent` 呼び出し（単発・`parallel`）と完了通知（`subagent-notify`）から、役名・解決モデル（明示指定または `settings.json` の `subagents.agentOverridesByProvider` / `agentOverrides` 既定、`--settings none` で無効化）ごとの起動回数・同一セッション内再呼出回数・完了通知数・失敗/ツールエラー数（率）を集計。
+  - **代表事例**: モデル切替・手戻り/連続失敗・良好完了（ツール呼出 10 回以上かつエラー 1 回以下・手戻り 0・途中切替なし）の伏せ字（`redact()`）済み抜粋。
+- **サンプル数の注意**: `--approvals` と同様、モデルあたり `assistant` 20 ターン未満・subagent 役あたり起動 10 回未満は「参考値（少数）」であり、**少数件だけでモデルの優劣やラインナップ変更を断定しない**（タスク難易度の偏りや一時的な API 障害も考慮し、傾向把握と仮説出しに留める）。
 
 ## 注意
 
