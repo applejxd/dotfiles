@@ -26,6 +26,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 HOME_SRC = ROOT / "home"
 SETTINGS_MODIFY = HOME_SRC / "dot_t3" / "userdata" / "modify_private_settings.json.py.tmpl"
+CLIENT_SETTINGS_MODIFY = HOME_SRC / "dot_t3" / "userdata" / "modify_private_client-settings.json.py.tmpl"
 
 EXPECTED_STORAGE_CLEANUP = {
     "worktreeOnDelete": True,
@@ -451,3 +452,148 @@ def test_work_windows_sets_background_activity_default_only_when_unset(tmp_path)
     for os_name, username in (("windows", "applejxd"), ("linux", "tester"), ("darwin", "tester")):
         other = render_script(tmp_path, os_name=os_name, username=username)
         assert "backgroundActivity" not in json.loads(run_script(other, ""))
+
+
+# ─── T3 Code Desktop クライアント設定 (~/.t3/userdata/client-settings.json) ───
+
+
+def render_client_script(
+    tmp_path: Path,
+    *,
+    os_name: str = "windows",
+    osrelease: str = "",
+    headless: bool | None = None,
+) -> Path:
+    context: dict[str, object] = {
+        "chezmoi": {
+            "os": os_name,
+            "username": "tester",
+            "kernel": {"osrelease": osrelease or ("Linux" if os_name == "linux" else os_name)},
+            "homeDir": str(tmp_path),
+            "workingTree": str(ROOT),
+        }
+    }
+    if headless is not None:
+        context["headless"] = headless
+    wrapped = (
+        "{{ with "
+        + json.dumps(json.dumps(context))
+        + " | fromJson }}"
+        + CLIENT_SETTINGS_MODIFY.read_text(encoding="utf-8")
+        + "{{ end }}"
+    )
+    result = subprocess.run(
+        [chezmoi_bin(), "--source", str(ROOT), "execute-template"],
+        input=wrapped,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    tag = f"{os_name}_{osrelease}_{headless}".replace("/", "_").replace(" ", "_")
+    script = tmp_path / f"modify_client_settings_{tag}.json.py"
+    script.write_text(result.stdout, encoding="utf-8")
+    return script
+
+
+def test_client_settings_desktop_creates_and_merges_math_rendering(tmp_path):
+    """Desktop 利用 OS (Windows / macOS / GUI Linux) では mathRenderingEnabled: true を設定し他キーを完全温存する。"""
+    for os_name, headless in (("windows", None), ("darwin", None), ("linux", False)):
+        script = render_client_script(tmp_path, os_name=os_name, headless=headless)
+        # 1. 空入力からの新規作成
+        empty_out = run_script(script, "")
+        assert empty_out.endswith("\n")
+        assert json.loads(empty_out) == {"mathRenderingEnabled": True}
+        assert run_script(script, empty_out) == empty_out
+
+        # 2. 既存フラット JSON の部分マージと他キー温存
+        existing = {
+            "language": "ja",
+            "fontSizeInterface": 16,
+            "browserProfiles": [{"id": "default", "name": "Default"}],
+            "mathRenderingEnabled": False,
+        }
+        merged_text = run_script(script, json.dumps(existing, ensure_ascii=False))
+        merged = json.loads(merged_text)
+        assert merged == {
+            **existing,
+            "mathRenderingEnabled": True,
+        }
+        assert run_script(script, merged_text) == merged_text
+
+        # 3. 旧ラッパー形式 {"settings": {...}} の部分マージ
+        legacy = {
+            "version": 1,
+            "settings": {
+                "language": "ja",
+                "mathRenderingEnabled": False,
+            },
+        }
+        legacy_out = json.loads(run_script(script, json.dumps(legacy, ensure_ascii=False)))
+        assert legacy_out == {
+            "version": 1,
+            "settings": {
+                "language": "ja",
+                "mathRenderingEnabled": True,
+            },
+        }
+
+
+def test_client_settings_wsl_and_headless_linux_do_not_create_empty_file(tmp_path):
+    """WSL およびヘッドレス Linux では未作成 (空入力) 時にファイルを作らず、既存ファイルがあればマージする。"""
+    for osrelease, headless in (
+        ("5.15.167.4-microsoft-standard-WSL2", False),
+        ("6.8.0-generic", True),
+    ):
+        script = render_client_script(tmp_path, os_name="linux", osrelease=osrelease, headless=headless)
+        assert run_script(script, "") == ""
+        assert run_script(script, "  \n ") == ""
+        existing = json.dumps({"language": "ja", "mathRenderingEnabled": False})
+        assert json.loads(run_script(script, existing)) == {"language": "ja", "mathRenderingEnabled": True}
+
+
+@pytest.mark.parametrize(
+    "broken",
+    ["{broken", "[1, 2]", '"str"', "null", '{"settings": "not-a-dict"}', '{"settings": null}'],
+)
+def test_client_settings_broken_or_invalid_wrapper_is_passed_through(tmp_path, broken):
+    script = render_client_script(tmp_path, os_name="windows")
+    assert run_script(script, broken) == broken
+
+
+def test_chezmoi_apply_updates_existing_client_settings_with_zero_residual_diff(tmp_path):
+    """一時宛先の ~/.t3/userdata/client-settings.json に対し apply と残差分 0 を満たす。"""
+    chezmoi = chezmoi_bin()
+    dest = tmp_path / "dest"
+    userdata = dest / ".t3" / "userdata"
+    userdata.mkdir(parents=True)
+    client_path = userdata / "client-settings.json"
+    client_path.write_text(
+        json.dumps({"language": "ja", "wordWrap": True, "mathRenderingEnabled": False}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    base, env = _init_temp_chezmoi(chezmoi, tmp_path / "work", dest)
+    applied = subprocess.run(
+        [*base, "apply", "--exclude", "scripts,externals", "--", str(client_path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        check=False,
+    )
+    assert applied.returncode == 0, applied.stderr
+    updated = json.loads(client_path.read_text(encoding="utf-8"))
+    assert updated == {"language": "ja", "wordWrap": True, "mathRenderingEnabled": True}
+
+    diff = subprocess.run(
+        [*base, "diff", "--exclude", "scripts,externals", "--", str(client_path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        check=False,
+    )
+    assert diff.returncode == 0, diff.stderr
+    assert diff.stdout.strip() == "", diff.stdout
