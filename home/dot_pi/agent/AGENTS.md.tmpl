@@ -1,5 +1,8 @@
 {{ includeTemplate "agent-instructions-stock.md" . | trim }}
-{{- if ne (includeTemplate "is-work" .) "true" }}
+{{- if eq (includeTemplate "is-work" .) "true" }}
+
+{{ includeTemplate "agent-instructions-work.md" . | trim }}
+{{- else }}
 
 {{ includeTemplate "agent-instructions-home.md" . | trim }}
 {{- end }}

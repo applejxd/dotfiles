@@ -1490,7 +1490,7 @@ def test_313_mise_powershell_51_and_7_syntax_and_winget_lock_fallback(tmp_path):
         assert mise_log.is_file(), f"{shell}: mise.cmd が呼ばれていません"
         calls = [line.strip() for line in mise_log.read_text(encoding="utf-8").splitlines() if line.strip()]
         assert any(c.endswith("install") and fake_home_posix in c for c in calls), calls
-        assert any(c == "reshim" for c in calls), calls
+        assert any(c == "reshim --force" for c in calls), calls
 
         # 3. 直後の mise install が失敗した場合は従来通り非 0 で確実に失敗すること
         (fake_bin / "mise.cmd").write_text("@echo off\r\nexit /b 42\r\n", encoding="ascii")

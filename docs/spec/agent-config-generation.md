@@ -24,7 +24,8 @@ home/.chezmoitemplates/
     modify_pi_permission_config.py.tmpl      permission-system の config.json の変換
     modify_json.py.tmpl                      generate.py を呼ぶ modify_ の共通ラッパー（Python 3.11 以上を選び直す）
     agent-instructions-stock.md              ~/.pi/agent/AGENTS.md の本文（ツール非依存の指示）
-    agent-instructions-home.md               家の機（is-work でない）だけに足す節（開発中の Web サービスは tailnet だけに公開する）
+    agent-instructions-home.md               家の機（is-work でない）だけに足す節（開発中の Web サービスは tailnet だけに公開する・膠着時の診断手順）
+    agent-instructions-work.md               会社の機（is-work）だけに足す節（個人用 dotfiles への Issue・PR 作成禁止）
     is-work                                  会社 PC かどうかの判定（検索 MCP の出し分け）
 scripts/agents/
     generate.py                              pi-mcp-servers.toml から mcp.json を生成する（pi の MCP だけ）
@@ -107,7 +108,7 @@ pi の設定は、1 か所にまとまっていない。これは pi の標準�
 
 | 対象 | 配り方 |
 | --- | --- |
-| `~/.pi/agent/AGENTS.md` | `agent-instructions-stock.md`（ツール非依存の短い指示）。委譲の常設の指示を含む。**家の機（`is-work` が `false`）だけ**、末尾に `agent-instructions-home.md` を足す（開発中の Web サービスを tailnet だけに公開する指示と、複雑な不具合の修正が膠着したときの診断手順）。会社 PC には出さない。`AGENTS.md.tmpl` が出し分ける。`tailscale serve` の手順・WSL での扱いは、家の機だけに配るスキル `tailscale-serve`（[tailscale.md](tailscale.md)）。 経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#tailscale-の指示の経緯) |
+| `~/.pi/agent/AGENTS.md` | `agent-instructions-stock.md`（ツール非依存の短い指示）。委譲の常設の指示を含む。`AGENTS.md.tmpl` が `is-work` に応じて末尾の節を出し分ける: **家の機（`is-work` が `false`）** には `agent-instructions-home.md`（開発中の Web サービスを tailnet だけに公開する指示と、複雑な不具合の修正が膠着したときの診断手順）、**会社の機（`is-work` が `true`）** には `agent-instructions-work.md`（個人用公開リポジトリ `applejxd/dotfiles` への Issue・PR 作成・push 禁止）を足す。`tailscale serve` の手順・WSL での扱いは、家の機だけに配るスキル `tailscale-serve`（[tailscale.md](tailscale.md)）。経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#tailscale-の指示の経緯) |
 | `~/.pi/agent/settings.json` | `modify_pi_stock_settings.py.tmpl`。`packages` を `pi-stock-packages` にし、`defaultTools` を `["+grep", "+find", "+ls"]`（pi の既定 read・bash・edit・write に読み取り専用の探索ツールを足す増分指定。plan mode の探索にも使う。利用者が `+`/`-` だけの増分指定にしたら保つ）にする。撤去した自作ハーネスの `extensions`・`skills` の項目は取り除く。`skills` には、Orca が入れたスキル 3 本の除外（`!computer-use`・`!orca-cli`・`!orchestration`）を毎回そろえる（利用者の他の項目は保つ。戻すときは `+skills/<名前>`。[手動起動と除外](skill-frontmatter.md#手動起動disable-model-invocation)）。テーマなど利用者のキーは保つ。起動モデルと子の既定配分は[プロファイルの説明](#pi-subagents-の設定)を参照。自宅の `enabledModels` は未設定なら `["github-copilot/*"]` を補う。これは起動・モデル循環の候補であり、別プロバイダの手動選択や Pi 本体のフォールバックを禁止しない。 |
 | `~/.pi/agent/mcp.json` | `modify_mcp.json.py.tmpl` が `generate.py --target pi-mcp` で配る（下の「MCP 設定」） |
 | `~/.pi/agent/extensions/pi-permission-system/config.json` | `modify_` で配る（下の「permission-system の設定」） |

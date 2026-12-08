@@ -106,10 +106,11 @@ mise 管理版が使われません**。削除後は `hash -r` を実行しま�
 
 | 設定 | 対象 | 理由 |
 | --- | --- | --- |
-| `experimental = true` | 全 OS | task runner を使うため |
-| `sops.age_key_file` | 全 OS | API キーの復号先を固定するため |
-| `[settings.python] compile = true` | raspi 以外 | プリコンパイル済みバイナリは Tkinter を含まないため。[参照](https://www.python.jp/install/ubuntu/index.html) |
-| `[settings.ruby] compile = false` | raspi のみ | [ruby はプレビルドで入れる](platform-raspberry-pi.md#ruby-はプレビルドで入れる)を参照 |
+| `experimental = true` | 全 OS | task runner を使うため（Windows も含め `[settings]` を共通出力） |
+| `sops.age_key_file` | 全 OS | API キーの復号先を固定するため（Windows も共通出力） |
+| `windows_shim_mode = "hardlink"` | Windows のみ | WinGet 版 `jdx.mise` には `mise-shim.exe` が同梱されないため、既定 `"exe"` では `%LOCALAPPDATA%\mise\shims\*.cmd` へ落ちて Node 等の子プロセス起動で `cmd.exe` 多段起動・パイプ孤児化を招く（[mise #8067](https://github.com/jdx/mise/discussions/8067)）。`mise.exe` と `%LOCALAPPDATA%\mise\shims` が同一ボリューム上にある前提でネイティブ `.exe` shim を作る `hardlink` を指定し、`313_mise` では `mise reshim --force` で既存 `.cmd` shim を一掃する（手動で `winget upgrade jdx.mise` した後は hardlink を新 `mise.exe` へ張り替えるため再度 `mise reshim --force` を実行する） |
+| `[settings.python] compile = true` | Windows・raspi 以外 | プリコンパイル済みバイナリは Tkinter を含まないため。[参照](https://www.python.jp/install/ubuntu/index.html) |
+| `[settings.ruby] compile = false` | Windows 以外の raspi のみ | [ruby はプレビルドで入れる](platform-raspberry-pi.md#ruby-はプレビルドで入れる)を参照 |
 
 **`all_compile` は使いません。** この設定は「**全言語で**プリコンパイル済み
 バイナリを使わない」という意味で、Tkinter という目的に対して範囲が広すぎます。
@@ -182,7 +183,7 @@ Windows の pi は、`314_agent_cli`（`home/.chezmoiscripts/300_windows/310_pac
 | 観点 | Linux / WSL / macOS | Windows |
 | --- | --- | --- |
 | pi の実体 | Node 製。launcher が `~/.pi/agent/install/releases/<版>/node_modules/.bin/pi` を実行する | 公式 GitHub Releases の bun 製単体バイナリ（node 不要、`%LOCALAPPDATA%\Programs\pi\current\pi.exe`） |
-| 実行時の node / shim 回避 | T3 Code からは `~/.local/bin/pi-t3` が `$HOME` 基準の実体 `node` で直接 `exec`（`mise/shims/node` を回避） | `pi.exe` を `mise\shims` より前の User PATH に配置し、T3 Code からも `%USERPROFILE%\.local\bin\pi-t3.cmd` が単体 `pi.exe` を優先起動（shim 非経由） |
+| 実行時の node / shim 回避 | T3 Code からは `~/.local/bin/pi-t3` が `$HOME` 基準の実体 `node` で直接 `exec`（`mise/shims/node` を回避） | `pi.exe` を `mise\shims` より前の User PATH に配置し、T3 Code の `settings.json` でも `.cmd` を介さず単体 `%LOCALAPPDATA%\Programs\pi\current\pi.exe` を直接指定（手動互換用 `%USERPROFILE%\.local\bin\pi-t3.cmd` も併用配置） |
 | PATH の作り方 | `shellenv.sh` が mise の shims を先頭に置く（zsh は `.zshenv`、bash は `.bash_profile`）。優先順位は 1 本 | レジストリは Machine → User の順。`%LOCALAPPDATA%\Programs\pi\current` を `mise\shims` より前へ配置 |
 | 導入時の確認入力 | `/dev/tty` が開けなければ飛ばす。node が無ければ失敗にして次の apply で再実行 | 非対話で zip 取得・SHA-256 検証・展開・起動確認まで完結 |
 | bash | OS 標準 | Git Bash が必要 |

@@ -14,8 +14,11 @@ Linux / WSL・Windows 環境における Pi インスタンスの `binaryPath` �
 - providerInstances.pi.config.binaryPath（Linux / WSL・Windows のみ）:
   `providerInstances` が dict で、既存の `pi` エントリ（`driver == "pi"`）の `config.binaryPath` が
   未設定 / null / 空 / 既定値 `"pi"` / `"pi-t3"` / `"pi-t3.cmd"`（非絶対パス）、
-  または Windows の旧 `mise/shims/pi*` のときだけ、OS 別の `pi-t3`（Linux: `~/.local/bin/pi-t3`、
-  Windows: `%USERPROFILE%\.local\bin\pi-t3.cmd`）の絶対パスへ補完する。
+  または Windows の `pi-t3.cmd` 絶対パス・旧 `mise/shims/pi*`・旧 `mise/installs/aqua-earendil-works-pi/*` のときだけ、
+  Linux は `~/.local/bin/pi-t3`、Windows は `.cmd`（`cmd.exe` 多段起動・孤児化要因）を介さない
+  実体バイナリ `%LOCALAPPDATA%\Programs\pi\current\pi.exe`（単体版未展開機で旧 mise 実体が
+  実在する間は semver 最大の `mise\installs\aqua-earendil-works-pi\<版>\pi.exe`）の絶対パスへ補完する
+  （Windows でどちらの実体 `.exe` もまだ存在しない場合は、存在しない絶対パスを書いて壊さないよう変更せず温存する）。
   利用者が独自の絶対パスや別名を設定している場合は温存する。
   `providerInstances` が無い・list 等の別形式・他のインスタンス（codex 等）には触れない。
 - backgroundActivity（会社 Windows のみ・未設定時の補完）:
@@ -34,6 +37,8 @@ from __future__ import annotations
 
 import json
 import ntpath
+import os
+import re
 import sys
 
 STORAGE_CLEANUP_FORCED = {
@@ -55,11 +60,49 @@ HOME_DIR = {{ .chezmoi.homeDir | toJson }}
 IS_WORK_WINDOWS = {{ if and $isWork (eq .chezmoi.os "windows") }}True{{ else }}False{{ end }}
 
 
+def _windows_localappdata() -> str:
+    # Windows 実機かつ HOME_DIR と実 USERPROFILE が一致するときだけ LOCALAPPDATA 環境変数を優先し、
+    # 隔離テスト（HOME_DIR が一時ディレクトリ）や Linux CI 上では HOME_DIR\AppData\Local を使う。
+    home_win = HOME_DIR.replace("/", "\\").rstrip("\\")
+    env_local = os.environ.get("LOCALAPPDATA", "").strip()
+    env_prof = os.environ.get("USERPROFILE", "").strip().replace("/", "\\").rstrip("\\")
+    if env_local and env_prof and env_prof.lower() == home_win.lower():
+        return env_local.replace("/", "\\").rstrip("\\")
+    return ntpath.join(home_win, "AppData", "Local")
+
+
+def _fs_path(win_path: str) -> str:
+    # POSIX 上の単体テストで tmp_path 配下の実ファイルを検査できるよう、非 Windows では区切りを / に揃える。
+    return win_path if os.name == "nt" else win_path.replace("\\", "/")
+
+
+def _semver_key(name: str) -> tuple[int, ...]:
+    parts = re.findall(r"\d+", name)
+    return tuple(int(p) for p in parts) if parts else (0,)
+
+
 def _default_pi_t3_binary_path() -> str:
     if OS_NAME == "linux":
         return f"{HOME_DIR.rstrip('/')}/.local/bin/pi-t3"
     if OS_NAME == "windows":
-        return ntpath.join(HOME_DIR.replace("/", "\\").rstrip("\\"), ".local", "bin", "pi-t3.cmd")
+        local_app = _windows_localappdata()
+        standalone = ntpath.join(local_app, "Programs", "pi", "current", "pi.exe")
+        if os.path.isfile(_fs_path(standalone)):
+            return standalone
+        # 314_agent_cli 未実行環境で旧 mise 管理の pi.exe 実体があれば直接指す (.cmd は使わない)
+        mise_pi_root = ntpath.join(local_app, "mise", "installs", "aqua-earendil-works-pi")
+        mise_pi_root_fs = _fs_path(mise_pi_root)
+        if os.path.isdir(mise_pi_root_fs):
+            try:
+                versions = sorted(os.listdir(mise_pi_root_fs), key=_semver_key)
+            except OSError:
+                versions = []
+            for ver in reversed(versions):
+                cand = ntpath.join(mise_pi_root, ver, "pi.exe")
+                if os.path.isfile(_fs_path(cand)):
+                    return cand
+        # どちらの実体 .exe もまだ存在しない機では PATH 解決等を壊さないよう書き換えない
+        return ""
     return ""
 
 
@@ -93,7 +136,12 @@ def _is_replaceable_pi_binary_path(current: object) -> bool:
         return True
     if OS_NAME == "windows":
         norm = lowered.replace("/", "\\")
-        if "\\mise\\shims\\" in norm and ntpath.basename(norm) in ("pi", "pi.cmd", "pi.exe", "pi.bat", "pi.ps1"):
+        base = ntpath.basename(norm)
+        if "\\mise\\shims\\" in norm and base in ("pi", "pi.cmd", "pi.exe", "pi.bat", "pi.ps1"):
+            return True
+        if norm.endswith("\\.local\\bin\\pi-t3.cmd"):
+            return True
+        if "\\mise\\installs\\aqua-earendil-works-pi\\" in norm and base in ("pi.exe", "pi.cmd"):
             return True
     return False
 

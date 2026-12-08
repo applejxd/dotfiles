@@ -39,8 +39,12 @@ def _powershells() -> list[str]:
     return [path for path in found if path]
 
 
-def _render_wslconfig(username: str) -> str:
-    data = {"chezmoi": {"os": "windows", "username": username}}
+def _render_wslconfig(username: str, *, num_processors: str | None = None, override_processors: bool = False) -> str:
+    data: dict[str, object] = {"chezmoi": {"os": "windows", "username": username}}
+    if override_processors:
+        # Windows 版 Go / chezmoi は CreateProcess 時に NUMBER_OF_PROCESSORS をカーネル論理 CPU 数で再設定しうるため、
+        # 任意のコア数を検証するテストでは wsl_host_processors キーで注入する。
+        data["wsl_host_processors"] = "" if num_processors is None else num_processors
     template = (
         "{{ with " + json.dumps(json.dumps(data)) + " | fromJson }}\n"
         + WSLCONFIG.read_text(encoding="utf-8")
@@ -103,6 +107,33 @@ def test_wslconfig_rendered_for_all_windows_users(username, has_memory_cap):
         assert parser.get("wsl2", "memory") == "48GB"
     else:
         assert not parser.has_option("wsl2", "memory")
+
+
+@pytest.mark.parametrize(
+    ("raw_procs", "expected_procs"),
+    [
+        (None, None),
+        ("", None),
+        ("invalid", None),
+        ("2", None),
+        ("4", "2"),
+        ("8", "6"),
+        ("12", "9"),
+        ("16", "12"),
+        ("24", "18"),
+        ("32", "24"),
+    ],
+)
+def test_wslconfig_reserves_host_cpu_cores_dynamically(raw_procs, expected_procs):
+    """ホスト論理プロセッサ数に応じて Windows ホスト側に 25%（最低 2 論理プロセッサ）を残す上限を設定する。"""
+    rendered = _render_wslconfig("worker", num_processors=raw_procs, override_processors=True)
+    rendered.encode("ascii")
+    parser = configparser.ConfigParser(inline_comment_prefixes=())
+    parser.read_string(rendered)
+    if expected_procs is None:
+        assert not parser.has_option("wsl2", "processors")
+    else:
+        assert parser.get("wsl2", "processors") == expected_procs
 
 
 # ---- run_after_355_wsl_autostart.ps1 (static) ----
