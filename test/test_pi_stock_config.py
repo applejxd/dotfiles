@@ -314,6 +314,53 @@ def test_stock_settings_leaves_broken_input_alone(tmp_path):
     assert run_script(stock_settings_script(tmp_path), "{broken") == "{broken"
 
 
+def test_work_windows_filters_only_t3_dead_packages_and_disables_workspace_history(tmp_path):
+    """会社 Windows (is-work かつ windows) のみ、T3 Code で 100% 死に機能となる 2 パッケージの拡張読込を止め、他はすべて維持する。"""
+    work_win = stock_settings_script(tmp_path, os_name="windows", username="tester")
+    out = json.loads(run_script(work_win, ""))
+
+    filtered_entries = [entry for entry in out["packages"] if isinstance(entry, dict)]
+    assert len(filtered_entries) == 2
+    assert {
+        next(p for p in ("npm:pi-workspace-history@", "npm:@narumitw/pi-btw@") if entry["source"].startswith(p))
+        for entry in filtered_entries
+    } == {"npm:pi-workspace-history@", "npm:@narumitw/pi-btw@"}
+    for entry in filtered_entries:
+        assert entry["extensions"] == []
+
+    # 生きている拡張パッケージ (show-token-rate, plan-mode, goal, t3-usage-status 等) はすべて通常文字列のまま残る
+    plain_pkgs = [entry for entry in out["packages"] if isinstance(entry, str)]
+    for must_keep in (
+        "npm:pi-show-token-rate@",
+        "npm:@narumitw/pi-plan-mode@",
+        "npm:@narumitw/pi-goal@",
+        "./local-packages/t3-usage-status",
+        "npm:pi-subagents@",
+        "npm:@gotgenes/pi-permission-system@",
+        "npm:cc-safety-net@",
+    ):
+        assert any(p.startswith(must_keep) for p in plain_pkgs), must_keep
+
+    # 二重防衛として workspaceHistory.enabled = false が補完され、利用者設定があれば温存される
+    assert out["workspaceHistory"] == {"enabled": False}
+    assert json.loads(run_script(work_win, json.dumps(out))) == out
+
+    user_ws = {"workspaceHistory": {"enabled": True, "maxWorkspaces": 5}}
+    merged_ws = json.loads(run_script(work_win, json.dumps(user_ws)))["workspaceHistory"]
+    assert merged_ws == {"enabled": True, "maxWorkspaces": 5}
+
+    # 自宅 Windows・会社 Linux・自宅 Linux では一切フィルタせず workspaceHistory も足さない
+    for os_name, username in (
+        ("windows", "applejxd"),
+        ("linux", "tester"),
+        ("linux", "applejxd"),
+    ):
+        other = stock_settings_script(tmp_path, os_name=os_name, username=username)
+        other_out = json.loads(run_script(other, ""))
+        assert all(isinstance(entry, str) for entry in other_out["packages"]), (os_name, username)
+        assert "workspaceHistory" not in other_out, (os_name, username)
+
+
 
 
 

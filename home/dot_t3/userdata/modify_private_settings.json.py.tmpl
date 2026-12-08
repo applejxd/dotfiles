@@ -1,19 +1,28 @@
+{{- $isWork := eq (includeTemplate "is-work" .) "true" -}}
 #!/usr/bin/env python3
-"""T3 Code サーバーの ~/.t3/userdata/settings.json。標準入力の現状を変換して出す。
+r"""T3 Code サーバーの ~/.t3/userdata/settings.json。標準入力の現状を変換して出す。
 
 全ホスト（自宅・会社・全 OS 共通）で揃えたい基本セット 4 項目と、
-Linux / WSL 環境における Pi インスタンスの `binaryPath` 補完だけを安全に部分マージする。
+Linux / WSL・Windows 環境における Pi インスタンスの `binaryPath` 補完、
+および会社 Windows 環境におけるバックグラウンド定期 I/O 抑制の推奨設定だけを安全に部分マージする。
 - storageCleanup: 既存 dict 内の他キー（logsAfterDays / browserArtifactsAfterDays 等）を温存し、
   worktree 自動掃除の 5 キー（worktreeOnDelete / worktreeOnMerge / worktreeSettledAfterDays /
   worktreeUnchanged / worktreeKeepWhen）を設定する
 - sidebarAutoSettleOnMerge: true（develop 向け Squash Merge で worktreeSettledAfterDays: 0 が効く前提）
 - ghqCloneLayout: true（clone 先を ~/src/<host>/<owner>/<repo> に統一）
 - linkedEnvironmentsEnabled: true（自宅・会社とも利用）
-- providerInstances.pi.config.binaryPath（Linux / WSL のみ）:
+- providerInstances.pi.config.binaryPath（Linux / WSL・Windows のみ）:
   `providerInstances` が dict で、既存の `pi` エントリ（`driver == "pi"`）の `config.binaryPath` が
-  未設定 / null / 空 / 既定値 `"pi"` / `"pi-t3"`（非絶対パス）のときだけ、`~/.local/bin/pi-t3` の
-  絶対パスへ補完する。利用者が独自の絶対パスや別名を設定している場合は温存する。
+  未設定 / null / 空 / 既定値 `"pi"` / `"pi-t3"` / `"pi-t3.cmd"`（非絶対パス）、
+  または Windows の旧 `mise/shims/pi*` のときだけ、OS 別の `pi-t3`（Linux: `~/.local/bin/pi-t3`、
+  Windows: `%USERPROFILE%\.local\bin\pi-t3.cmd`）の絶対パスへ補完する。
+  利用者が独自の絶対パスや別名を設定している場合は温存する。
   `providerInstances` が無い・list 等の別形式・他のインスタンス（codex 等）には触れない。
+- backgroundActivity（会社 Windows のみ・未設定時の補完）:
+  `backgroundActivity` / `backgroundActivityProfile` / `automaticGitFetchInterval` /
+  `providerHealthRefreshInterval` のいずれも未設定のときだけ、機能を落とさず（`pauseWhenOnBattery` 等は
+  `"balanced"` のまま）裏の 30 秒おき `git fetch` を停止（`0`）しヘルスチェック間隔を 15 分（`900000`）へ
+  延ばす `profile: "custom"` を補完する。利用者が既に設定済みなら温存する。
 
 上記以外のキー（projectSettingsOverrides・favorites・worktreesDirectory・environmentIcon・
 秘密系セクション等）には一切触れない。
@@ -24,6 +33,7 @@ see docs/spec/t3code-remote-access.md#t3-code-サーバー設定の部分マー�
 from __future__ import annotations
 
 import json
+import ntpath
 import sys
 
 STORAGE_CLEANUP_FORCED = {
@@ -40,13 +50,56 @@ TOP_LEVEL_FORCED = {
     "linkedEnvironmentsEnabled": True,
 }
 
-# Linux / WSL でのみ ~/.local/bin/pi-t3 の絶対パスを補完する（Windows / macOS は空文字で無効）
-PI_T3_BINARY_PATH = {{ if eq .chezmoi.os "linux" }}{{ printf "%s/.local/bin/pi-t3" (trimSuffix "/" .chezmoi.homeDir) | toJson }}{{ else }}""{{ end }}
-PI_DEFAULT_BINARY_PATHS = ("", "pi", "pi-t3")
+OS_NAME = {{ .chezmoi.os | toJson }}
+HOME_DIR = {{ .chezmoi.homeDir | toJson }}
+IS_WORK_WINDOWS = {{ if and $isWork (eq .chezmoi.os "windows") }}True{{ else }}False{{ end }}
+
+
+def _default_pi_t3_binary_path() -> str:
+    if OS_NAME == "linux":
+        return f"{HOME_DIR.rstrip('/')}/.local/bin/pi-t3"
+    if OS_NAME == "windows":
+        return ntpath.join(HOME_DIR.replace("/", "\\").rstrip("\\"), ".local", "bin", "pi-t3.cmd")
+    return ""
+
+
+PI_T3_BINARY_PATH = _default_pi_t3_binary_path()
+PI_DEFAULT_BINARY_PATHS = ("", "pi", "pi-t3", "pi.exe", "pi.cmd", "pi-t3.cmd")
+WORK_WINDOWS_BACKGROUND_ACTIVITY = {
+    "schemaVersion": 1,
+    "profile": "custom",
+    "baseProfile": "balanced",
+    "overrides": {
+        "automaticGitFetchInterval": 0,
+        "providerHealthRefreshInterval": 900000,
+    },
+}
+BACKGROUND_ACTIVITY_GUARD_KEYS = (
+    "backgroundActivity",
+    "backgroundActivityProfile",
+    "automaticGitFetchInterval",
+    "providerHealthRefreshInterval",
+)
+
+
+def _is_replaceable_pi_binary_path(current: object) -> bool:
+    if current is None:
+        return True
+    if not isinstance(current, str):
+        return False
+    stripped = current.strip()
+    lowered = stripped.lower()
+    if lowered in PI_DEFAULT_BINARY_PATHS:
+        return True
+    if OS_NAME == "windows":
+        norm = lowered.replace("/", "\\")
+        if "\\mise\\shims\\" in norm and ntpath.basename(norm) in ("pi", "pi.cmd", "pi.exe", "pi.bat", "pi.ps1"):
+            return True
+    return False
 
 
 def ensure_pi_t3_binary_path(data: dict) -> None:
-    """Linux / WSL で既定の pi インスタンスの binaryPath が未設定・既定値なら pi-t3 絶対パスを補完する。"""
+    """Linux / WSL・Windows で既定の pi インスタンスの binaryPath が未設定・既定値・旧 shim なら pi-t3 絶対パスを補完する。"""
     if not PI_T3_BINARY_PATH:
         return
     instances = data.get("providerInstances")
@@ -63,9 +116,20 @@ def ensure_pi_t3_binary_path(data: dict) -> None:
         pi_entry["config"] = cfg
     if not isinstance(cfg, dict):
         return
-    current = cfg.get("binaryPath")
-    if current is None or (isinstance(current, str) and current.strip() in PI_DEFAULT_BINARY_PATHS):
+    if _is_replaceable_pi_binary_path(cfg.get("binaryPath")):
         cfg["binaryPath"] = PI_T3_BINARY_PATH
+
+
+def ensure_work_windows_background_activity(data: dict) -> None:
+    """会社 Windows でバックグラウンド設定が未指定なら、機能を殺さず定期ポーリング I/O のみ抑える推奨値を補う。"""
+    if not IS_WORK_WINDOWS:
+        return
+    if any(key in data for key in BACKGROUND_ACTIVITY_GUARD_KEYS):
+        return
+    data["backgroundActivity"] = {
+        **WORK_WINDOWS_BACKGROUND_ACTIVITY,
+        "overrides": dict(WORK_WINDOWS_BACKGROUND_ACTIVITY["overrides"]),
+    }
 
 
 def read_stdin() -> str:
@@ -101,6 +165,7 @@ def main() -> int:
     data["storageCleanup"] = storage_cleanup
     data.update(TOP_LEVEL_FORCED)
     ensure_pi_t3_binary_path(data)
+    ensure_work_windows_background_activity(data)
 
     json.dump(data, sys.stdout, indent=2, ensure_ascii=False)
     sys.stdout.write("\n")

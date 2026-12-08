@@ -71,7 +71,7 @@
 | `pi-permission-explain` フォーク（`local-packages/pi-permission-explain`） | `Ctrl+E` で説明表示時に未回答タイマーを止めたい | 約 443 行（上流 0.1.1 への改変 3 点） | 上流が同等修正を取り込んだとき | 2026-11-15 |
 | `t3-usage-status`（`local-packages/t3-usage-status`） | T3 Code 入力欄バナーに費用・CH%・使用率を出す既製品が無い | 拡張 約 100 行・試験 約 300 行 | T3 Code 本体が費用・CH%・使用率を表示したとき | 2026-11-19 |
 | `pi-copilot-image-guard`（`local-packages/pi-copilot-image-guard`） | Pi 設定だけでは枚数制限できず既製拡張は現在画像も省く | 拡張 1 ファイル・依存なし・単体/模擬試験 | Pi と Copilot 経路に同等対策が入ったとき | 2026-11-27 |
-| T3 用ラッパー `pi-t3`（`home/dot_local/bin/executable_pi-t3`、旧 ADR-0042） | T3 の WSL サーバが `shellenv.sh` の任意変数を渡さない | スクリプト 12 行・試験 13 件（Linux/WSL 専用） | T3 上流（#16703 相当）が login shell 環境を取り込んだとき | 2026-11-22 |
+| T3 用ラッパー `pi-t3` / `pi-t3.cmd`（`home/dot_local/bin/executable_pi-t3`・`pi-t3.cmd`、旧 ADR-0042） | WSL サーバに `shellenv.sh` の任意変数が届かず、Windows では旧 `mise\shims` 経由の多段起動・未 trust 即死を避け単体 `pi.exe` へ直結するため | bash スクリプト＋CRLF バッチ各 1 ファイル・単体試験 | Linux は T3 上流（#16703 相当）が login shell 環境を取り込んだとき、Windows は全機の単体 `pi.exe` 移行完了時 | 2026-11-22（2026-12-08 Windows 追加） |
 | 運用 CLI 群（`tachy`・`scripts/ai_pr.py`・`isolated_smoke.py`・`chezmoi_safe_update.py`、[ADR-0044](0044-github-app-auto-merge-and-3os-ci.md)・[ADR-0045](0045-stage3-smoke-promotion-and-safe-update.md)） | `gh` に App/Bot 認証＋保護検査入口が無く、chezmoi に隔離スモーク＋自動切り戻しが無い | Python 標準ライブラリのみ＋単体・状態遷移試験 | `gh` / pi / chezmoi 本体が同等機能を標準提供したとき | 2026-11-27〜29 |
 
 ### T3 用ラッパー `pi-t3`（旧 ADR-0042）の要点

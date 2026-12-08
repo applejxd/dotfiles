@@ -1290,6 +1290,96 @@ def test_krun_waits_for_the_child_and_ships_windows_cmd_wrapper():
     assert b"exit /b %errorlevel%" in krun_cmd
 
 
+PI_T3_CMD = ROOT / "home/dot_local/bin/pi-t3.cmd"
+
+
+def test_pi_t3_cmd_crlf_and_windows_shim_avoidance(tmp_path):
+    """pi-t3.cmd は CRLF・単体 pi.exe 優先・mise\\shims 回避・stdout 無汚染を満たす（Windows 実機では実起動も検証）。"""
+    raw = PI_T3_CMD.read_bytes()
+    assert b"\r\n" in raw and b"\n" not in raw.replace(b"\r\n", b"")
+    text = raw.decode("utf-8")
+    assert text.startswith("@echo off\r\n")
+    assert r"%LOCALAPPDATA%\Programs\pi\current\pi.exe" in text
+    assert "\\mise\\shims\\" in text
+    assert "exit /b %errorlevel%" in text
+    assert "exit /b 127" in text
+
+    if os.name != "nt":
+        return
+
+    sys_root = os.environ.get("SYSTEMROOT", r"C:\Windows")
+    sys32 = str(Path(sys_root) / "System32")
+
+    # 悪意・誤爆確認用の mise\shims\pi.cmd (これが呼ばれたら失敗)
+    shim_dir = tmp_path / "Local" / "mise" / "shims"
+    shim_dir.mkdir(parents=True)
+    (shim_dir / "pi.cmd").write_text("@echo off\r\necho SHIM_CALLED\r\nexit /b 99\r\n", encoding="ascii")
+
+    # 1. 実機に単体バイナリ (%LOCALAPPDATA%\Programs\pi\current\pi.exe) があれば最優先起動・stdout 純粋性を確認する
+    real_pi = Path(os.path.expandvars(r"%LOCALAPPDATA%\Programs\pi\current\pi.exe"))
+    if real_pi.is_file():
+        p_real = subprocess.run(
+            ["cmd.exe", "/c", str(PI_T3_CMD), "--version"],
+            env=dict(os.environ, PATH=f"{shim_dir};{sys32}"),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        assert p_real.returncode == 0, p_real.stderr
+        assert p_real.stderr == ""
+        assert "SHIM_CALLED" not in p_real.stdout
+        assert p_real.stdout.strip() != ""
+
+    # 2. 単体 pi.exe 不在時は %LOCALAPPDATA%\mise\installs\aqua-earendil-works-pi\<ver> へフォールバックし shim を踏まない
+    #    同一ディレクトリ内に pi.exe と pi.cmd が両方ある場合は pi.exe 側が優先されることも検証する
+    installs_root = tmp_path / "Local" / "mise" / "installs" / "aqua-earendil-works-pi"
+    for ver in ("1.6.1", "1.8.0"):
+        ver_dir = installs_root / ver
+        ver_dir.mkdir(parents=True)
+        (ver_dir / "pi.cmd").write_text(
+            f"@echo off\r\nset /p _IN=\r\necho ver={ver} in=[%_IN%] args=[%*]\r\nexit /b 7\r\n",
+            encoding="ascii",
+        )
+    env_mise = dict(
+        os.environ,
+        LOCALAPPDATA=str(tmp_path / "Local"),
+        PATH=f"{shim_dir};{sys32}",
+    )
+    p_mise = subprocess.run(
+        ["cmd.exe", "/c", str(PI_T3_CMD), "--mode", "rpc", "hello world"],
+        input="rpc-line\n",
+        env=env_mise,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert p_mise.returncode == 7, p_mise.stderr
+    assert p_mise.stderr == ""
+    assert p_mise.stdout.strip() == 'ver=1.8.0 in=[rpc-line] args=[--mode rpc "hello world"]'
+
+    # 3. 単体も mise installs も無く PATH に mise\shims しか無い場合は shim を起動せず stderr + exit 127 で終わる
+    empty_local = tmp_path / "EmptyLocal"
+    empty_local.mkdir()
+    env_missing = dict(
+        os.environ,
+        LOCALAPPDATA=str(empty_local),
+        PATH=f"{shim_dir};{sys32}",
+    )
+    p_missing = subprocess.run(
+        ["cmd.exe", "/c", str(PI_T3_CMD), "--mode", "rpc"],
+        env=env_missing,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert p_missing.returncode == 127
+    assert p_missing.stdout == ""
+    assert "pi-t3:" in p_missing.stderr
+
+
 MISE_SCRIPT_TMPL = (
     ROOT / "home/.chezmoiscripts/300_windows/310_packages/run_onchange_after_313_mise.ps1.tmpl"
 )

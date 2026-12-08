@@ -182,7 +182,7 @@ Windows の pi は、`314_agent_cli`（`home/.chezmoiscripts/300_windows/310_pac
 | 観点 | Linux / WSL / macOS | Windows |
 | --- | --- | --- |
 | pi の実体 | Node 製。launcher が `~/.pi/agent/install/releases/<版>/node_modules/.bin/pi` を実行する | 公式 GitHub Releases の bun 製単体バイナリ（node 不要、`%LOCALAPPDATA%\Programs\pi\current\pi.exe`） |
-| 実行時の node / shim 回避 | T3 Code からは `~/.local/bin/pi-t3` が `$HOME` 基準の実体 `node` で直接 `exec`（`mise/shims/node` を回避） | `pi.exe` を `mise\shims` より前の User PATH に配置（shim 非経由） |
+| 実行時の node / shim 回避 | T3 Code からは `~/.local/bin/pi-t3` が `$HOME` 基準の実体 `node` で直接 `exec`（`mise/shims/node` を回避） | `pi.exe` を `mise\shims` より前の User PATH に配置し、T3 Code からも `%USERPROFILE%\.local\bin\pi-t3.cmd` が単体 `pi.exe` を優先起動（shim 非経由） |
 | PATH の作り方 | `shellenv.sh` が mise の shims を先頭に置く（zsh は `.zshenv`、bash は `.bash_profile`）。優先順位は 1 本 | レジストリは Machine → User の順。`%LOCALAPPDATA%\Programs\pi\current` を `mise\shims` より前へ配置 |
 | 導入時の確認入力 | `/dev/tty` が開けなければ飛ばす。node が無ければ失敗にして次の apply で再実行 | 非対話で zip 取得・SHA-256 検証・展開・起動確認まで完結 |
 | bash | OS 標準 | Git Bash が必要 |
