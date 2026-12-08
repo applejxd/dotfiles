@@ -690,6 +690,17 @@ def test_stock_agents_md_asks_for_absolute_cd_until_upstream_fix(tmp_path):
     assert "## pi-permission-system の cd 先の誤判定" in doc
 
 
+@pytest.mark.parametrize("os_name", ["linux", "windows"])
+def test_stock_agents_md_includes_anti_anchoring_guidance_at_home_and_work(tmp_path, os_name):
+    """家・会社とも、例示への固着（アンカリング）防止と確定仕様時の抑制条件を共通節に含む。"""
+    for username in ("applejxd", "tester"):
+        text = render_file("dot_pi/agent/AGENTS.md.tmpl", tmp_path, os_name=os_name, username=username)
+        section = text.split("## 応答・書式・検証\n", 1)[1].split("\n## ", 1)[0]
+        assert "例示への固着（アンカリング）防止" in section
+        assert "解きたい課題や方向性の例" in section
+        assert "仕様や手段が確定形で指定されたときは余計な別案を出さずそのまま従う" in section
+
+
 def test_project_scope_forbids_dotfiles_issues_prs_on_work_profile_without_polluting_global_instructions(tmp_path):
     """applejxd/dotfiles の Issue・PR 禁止はプロジェクト指示だけに置き、グローバル指示には混ぜない。"""
     assert not (HOME_SRC / ".chezmoitemplates" / "agent-instructions-work.md").exists()
