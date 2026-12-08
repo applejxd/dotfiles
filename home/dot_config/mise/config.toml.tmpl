@@ -98,22 +98,20 @@ aws-cli = "latest"
 experimental = true
 # for API keys
 sops.age_key_file = "~/.config/sops/age/keys.txt"
-{{- if eq .chezmoi.os "windows" }}
-# winget 版 mise には mise-shim.exe が無く既定 "exe" では *.cmd へ落ちて cmd.exe 多段起動・孤児化の原因になるため、
-# 同一ボリューム上でネイティブ .exe shim を作る hardlink にする (docs/spec/cli-management.md#mise-の-settings)
-windows_shim_mode = "hardlink"
-{{- else if not $raspi }}
+{{- if ne .chezmoi.os "windows" }}
+{{-   if not $raspi }}
 
 # プリコンパイル済みバイナリは Tkinter を含まない
 # (all_compile を使わない理由は docs/spec/cli-management.md#mise-の-settings)
 [settings.python]
 compile = true
-{{- else }}
+{{-   else }}
 
 # プレビルドが無いとき ruby-build へ落ちるのを止める
 # (docs/spec/platform-raspberry-pi.md#ruby-はプレビルドで入れる)
 [settings.ruby]
 compile = false
+{{-   end }}
 {{- end }}
 
 {{- if or (eq .chezmoi.os "linux") (eq .chezmoi.os "windows") }}

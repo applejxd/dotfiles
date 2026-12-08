@@ -26,9 +26,8 @@ def test_winget_installer_uses_supported_detection_and_package_ids():
     # Keyhac v2 は msstore の ID で入れる (msstore は制約のある環境で遅いので applejxd のみ)
     assert "winst 9P8H1PG6PRHH --source msstore" in script
     assert 'applejxd$" .chezmoi.username' in script
-    assert "winst jdx.mise -CheckCommand mise" in script
-    # node / uv / fzf / jq は mise が管理する
-    for moved in ("OpenJS.NodeJS", "astral-sh.uv", "junegunn.fzf", "jqlang.jq"):
+    # mise 自体は 313_mise が公式 mise.run/powershell で ~/.local/bin に導入・更新するため winget からは外す
+    for moved in ("jdx.mise", "OpenJS.NodeJS", "astral-sh.uv", "junegunn.fzf", "jqlang.jq"):
         assert moved not in script, moved
     assert "winst Bitwarden.CLI" in script
     # プロファイルから参照していないモジュールは導入しない。posh-git は、interactive.ps1 の git の Tab 補完が読む
@@ -1403,30 +1402,74 @@ def _render_313_mise_script(home_dir: str = "C:/Users/tester") -> str:
     return rendered
 
 
-def test_313_mise_script_is_utf8_bom_and_warns_instead_of_throwing_on_winget_failure():
-    """313_mise.ps1.tmpl は UTF-8 BOM 付きで、winget 失敗時は警告のみで mise install へ続行する。"""
+def test_313_mise_script_is_utf8_bom_and_uses_official_mise_run_installer():
+    """313_mise.ps1.tmpl は UTF-8 BOM 付きで、旧 winget 版撤去・公式 mise.run/powershell 導入・self-update を行う。"""
     raw = MISE_SCRIPT_TMPL.read_bytes()
     assert raw.startswith(b"\xef\xbb\xbf"), "313_mise.ps1.tmpl は UTF-8 BOM 付きである必要がある"
     script = raw.decode("utf-8-sig")
-    assert "winget upgrade --id jdx.mise" in script
-    # winget 事前更新の失敗では throw せず Write-Warning で手動更新手順を案内して後続へ進む
-    winget_block = script.split("$miseCommand = Get-Command mise", 1)[0]
+    assert "winget upgrade --id jdx.mise" not in script
+    assert "winget uninstall --id jdx.mise --exact" in script
+    assert "https://mise.run/powershell" in script
+    assert "mise-shim.exe" in script
+    assert "self-update --yes" in script
+    assert r"Add-UserPathEntry -Path '%USERPROFILE%\.local\bin'" in script
+    assert "DOTFILES_" not in script, "本番スクリプトにテスト用環境変数フックを入れない（dot-source + 引数注入で試験する）"
+    # 旧 winget 版の撤去失敗では throw せず Write-Warning で手動撤去手順を案内して後続へ進む
+    winget_block = script.split("if (-not (Test-Path -LiteralPath $miseExe", 1)[0]
     assert "Write-Warning" in winget_block
     assert "throw " not in winget_block
-    assert "winget upgrade --id jdx.mise --exact" in winget_block
     assert "0x{0:X8}" in winget_block
+    # profile.ps1 でも Get-CachedInitScript (mise 探索) より前に ~/.local/bin が追加されること
+    profile = (ROOT / "home/dot_config/powershell/profile.ps1.tmpl").read_text(encoding="utf-8-sig")
+    assert profile.index('Add-EnvPathEntry "$env:USERPROFILE\\.local\\bin"') < profile.index(
+        "Get-CachedInitScript -Name 'mise'"
+    )
+    # 314_agent_cli の Use-MiseNode が先に Update-PathFromEnvironment を呼ぶこと
+    agent_cli = (
+        ROOT / "home/.chezmoiscripts/300_windows/310_packages/run_onchange_after_314_agent_cli.ps1.tmpl"
+    ).read_text(encoding="utf-8-sig")
+    use_mise_body = agent_cli.split("function Use-MiseNode {", 1)[1].split("\n}", 1)[0]
+    assert use_mise_body.index("Update-PathFromEnvironment") < use_mise_body.index("Get-Command mise")
     # 直後の mise install / mise reshim の失敗は従来通り throw で止める
-    mise_block = script.split("$miseCommand = Get-Command mise", 1)[1]
+    mise_block = script.split("& $miseExe -C $HomeDir install", 1)[1]
     assert 'throw "mise install failed' in mise_block
     assert 'throw "mise reshim failed' in mise_block
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell 専用試験")
 def test_313_mise_powershell_51_and_7_syntax_and_winget_lock_fallback(tmp_path):
-    """展開済み 313_mise.ps1 が PowerShell 5.1 / pwsh 7 両方で構文正当かつ winget ロック失敗時に警告続行する。"""
+    """展開済み 313_mise.ps1 が PS 5.1 / pwsh 7 で構文正当かつ公式導入・self-update・User PATH 重複排除・ロック警告続行を満たす。"""
     shells = [(name, shutil.which(name)) for name in ("powershell", "pwsh")]
     available = [(name, exe) for name, exe in shells if exe]
     assert available, "powershell または pwsh が見つかりません"
+
+    csc_candidates = list(Path(os.environ.get("SYSTEMROOT", r"C:\Windows")).glob("Microsoft.NET/Framework*/v4.*/csc.exe"))
+    assert csc_candidates, ".NET Framework csc.exe が見つかりません"
+    csc_exe = csc_candidates[-1]
+    wrapper_cs = tmp_path / "FakeMise.cs"
+    wrapper_exe = tmp_path / "FakeMise.exe"
+    wrapper_cs.write_text(
+        "using System; using System.IO;\n"
+        "class Program {\n"
+        "  static int Main(string[] args) {\n"
+        "    string log = Environment.GetEnvironmentVariable(\"FAKE_MISE_LOG\");\n"
+        "    if (!string.IsNullOrEmpty(log)) File.AppendAllText(log, string.Join(\" \", args) + Environment.NewLine);\n"
+        "    string code = Environment.GetEnvironmentVariable(\"FAKE_MISE_EXIT\") ?? \"0\";\n"
+        "    return int.Parse(code);\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    csc_proc = subprocess.run(
+        [str(csc_exe), "/nologo", "/target:exe", f"/out:{wrapper_exe}", str(wrapper_cs)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=30,
+    )
+    assert csc_proc.returncode == 0, csc_proc.stdout + "\n" + csc_proc.stderr
 
     for shell, exe in available:
         work = tmp_path / shell
@@ -1435,6 +1478,8 @@ def test_313_mise_powershell_51_and_7_syntax_and_winget_lock_fallback(tmp_path):
         fake_bin = work / "bin"
         fake_bin.mkdir(parents=True)
         mise_log = work / "mise_calls.log"
+        installer_ps1 = work / "fake-install.ps1"
+        reg_subkey = f"Software\\ChezmoiTest313_{os.getpid()}_{shell}"
 
         rendered_path = work / "313_mise.ps1"
         fake_home_posix = fake_home.as_posix()
@@ -1458,51 +1503,123 @@ def test_313_mise_powershell_51_and_7_syntax_and_winget_lock_fallback(tmp_path):
         )
         assert parse_proc.returncode == 0, f"{shell} parse failed: {parse_proc.stdout}\n{parse_proc.stderr}"
 
-        # 2. 偽 winget.cmd: 実行中 mise.exe ロック相当 (0x8A150052 = -1978335150) で終了
+        # 2. 初回導入経路: 偽 winget.cmd は list=0 (旧版あり), uninstall=-1978335150 (0x8A150052 ロック失敗)
         (fake_bin / "winget.cmd").write_text(
-            "@echo off\r\necho remove_all: Access is denied. 1>&2\r\nexit /b -1978335150\r\n",
+            "@echo off\r\n"
+            'if "%1"=="list" exit /b 0\r\n'
+            "echo remove_all: Access is denied. 1>&2\r\n"
+            "exit /b -1978335150\r\n",
             encoding="ascii",
         )
-        # 偽 mise.cmd: 呼ばれた引数をログに残して成功する
-        (fake_bin / "mise.cmd").write_text(
-            f'@echo off\r\necho %*>> "{mise_log}"\r\nexit /b 0\r\n',
-            encoding="ascii",
+        local_bin = fake_home / ".local" / "bin"
+        installer_ps1.write_text(
+            "if ($env:MISE_INSTALL_MODIFY_PATH -ne '0') { throw 'MISE_INSTALL_MODIFY_PATH must be 0' }\n"
+            "$dir = Split-Path -Parent $env:MISE_INSTALL_PATH\n"
+            "New-Item -ItemType Directory -Path $dir -Force | Out-Null\n"
+            f"Copy-Item -LiteralPath '{wrapper_exe}' -Destination $env:MISE_INSTALL_PATH -Force\n"
+            "Set-Content -LiteralPath (Join-Path $dir 'mise-shim.exe') -Value 'shim' -Encoding Ascii\n",
+            encoding="utf-8-sig",
         )
+
+        run_cmd = (
+            "$k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($env:TEST_REG_SUBKEY); "
+            "try { "
+            "  . $env:TARGET_SCRIPT; "
+            "  Invoke-MiseSetup -HomeDir $env:TEST_HOME_POSIX "
+            "    -FetchInstaller { Get-Content -LiteralPath $env:TEST_INSTALLER -Raw -Encoding UTF8 } "
+            "    -UserPathSubKey $env:TEST_REG_SUBKEY -NoBroadcast; "
+            "  $rawPath = [string]$k.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); "
+            "  Write-Output \"REG_PATH=$rawPath\" "
+            "} finally { "
+            "  $k.Dispose() "
+            "}"
+        )
+        cleanup_cmd = "[Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($env:TEST_REG_SUBKEY, $false)"
 
         env = dict(os.environ)
         env["PATH"] = f"{fake_bin};{env.get('PATH', '')}"
-        proc = subprocess.run(
-            [exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(rendered_path)],
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-            timeout=60,
-        )
-        combined = proc.stdout + "\n" + proc.stderr
-        # PowerShell 5.1 はコンソール幅（既定 80 列）で Write-Warning を折り返すため、空白を正規化して検証する
-        normalized = re.sub(r"\s+", " ", combined)
-        assert proc.returncode == 0, f"{shell} failed unexpectedly: {combined}"
-        assert "0x8A150052" in normalized, combined
-        assert "winget upgrade --id jdx.mise --exact" in normalized, combined
-        assert mise_log.is_file(), f"{shell}: mise.cmd が呼ばれていません"
-        calls = [line.strip() for line in mise_log.read_text(encoding="utf-8").splitlines() if line.strip()]
-        assert any(c.endswith("install") and fake_home_posix in c for c in calls), calls
-        assert any(c == "reshim --force" for c in calls), calls
+        env["USERPROFILE"] = str(fake_home)
+        env["TARGET_SCRIPT"] = str(rendered_path)
+        env["TEST_HOME_POSIX"] = fake_home_posix
+        env["TEST_INSTALLER"] = str(installer_ps1)
+        env["TEST_REG_SUBKEY"] = reg_subkey
+        env["FAKE_MISE_LOG"] = str(mise_log)
+        env["FAKE_MISE_EXIT"] = "0"
+        try:
+            proc = subprocess.run(
+                [exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", run_cmd],
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+                timeout=60,
+            )
+            combined = proc.stdout + "\n" + proc.stderr
+            normalized = re.sub(r"\s+", " ", combined)
+            assert proc.returncode == 0, f"{shell} failed unexpectedly: {combined}"
+            assert "0x8A150052" in normalized, combined
+            assert "winget uninstall --id jdx.mise --exact" in normalized, combined
+            assert r"REG_PATH=%USERPROFILE%\.local\bin" in combined, combined
+            assert (local_bin / "mise.exe").is_file()
+            assert (local_bin / "mise-shim.exe").is_file()
+            calls = [line.strip() for line in mise_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+            assert any(c.endswith("install") and fake_home_posix in c for c in calls), calls
+            assert any(c == "reshim --force" for c in calls), calls
+            assert not any(c.startswith("self-update") for c in calls), calls
 
-        # 3. 直後の mise install が失敗した場合は従来通り非 0 で確実に失敗すること
-        (fake_bin / "mise.cmd").write_text("@echo off\r\nexit /b 42\r\n", encoding="ascii")
-        proc_fail = subprocess.run(
-            [exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(rendered_path)],
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-            timeout=60,
-        )
-        assert proc_fail.returncode != 0
-        assert "mise install failed with exit code 42" in (proc_fail.stdout + "\n" + proc_fail.stderr)
+            # 3. 2 回目実行経路 + 既に展開済みパスが登録されているケースでも重複追記されないことを検証
+            mise_log.unlink()
+            (fake_bin / "winget.cmd").write_text("@echo off\r\nexit /b 1\r\n", encoding="ascii")
+            preset_expanded = (
+                "$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($env:TEST_REG_SUBKEY, $true); "
+                f"$k.SetValue('Path', '{local_bin};C:\\Tools', [Microsoft.Win32.RegistryValueKind]::ExpandString); "
+                "$k.Dispose(); " + run_cmd
+            )
+            proc_second = subprocess.run(
+                [exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", preset_expanded],
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+                timeout=60,
+            )
+            out_second = proc_second.stdout + "\n" + proc_second.stderr
+            assert proc_second.returncode == 0, out_second
+            # 展開済み C:\...\home\.local\bin が既にあるため %USERPROFILE%\.local\bin を二重追記しない
+            assert f"REG_PATH={local_bin};C:\\Tools" in out_second, out_second
+            calls_second = [line.strip() for line in mise_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+            assert calls_second[0] == "self-update --yes", calls_second
+            assert any(c.endswith("install") and fake_home_posix in c for c in calls_second), calls_second
+            assert any(c == "reshim --force" for c in calls_second), calls_second
+
+            # 4. 直後の mise install が失敗した場合は従来通り非 0 で確実に失敗すること (self-update 非 0 は警告通過)
+            env["FAKE_MISE_EXIT"] = "42"
+            proc_fail = subprocess.run(
+                [exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", run_cmd],
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+                timeout=60,
+            )
+            assert proc_fail.returncode != 0
+            fail_out = proc_fail.stdout + "\n" + proc_fail.stderr
+            assert "self-update --yes failed with exit code 42" in fail_out
+            assert "mise install failed with exit code 42" in fail_out
+        finally:
+            subprocess.run(
+                [exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", cleanup_cmd],
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+                timeout=15,
+            )

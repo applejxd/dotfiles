@@ -62,7 +62,7 @@ winget の既定は user scope なので、user 版があるものは UAC なし
 | 両 scope 対応だが machine を維持 | Chrome（`Google.Chrome.EXE`） | `309_admin` が `--scope machine` で導入。**検出は `winget list` ではなく `Program Files` の `chrome.exe`**（自己更新するので、Id の一致に頼らない）。下の「Chrome の Id」 |
 | scope 未宣言の MSI | Python Launcher（`launcher.msi`） | `309_admin` が `--scope` なしで導入。付けると `No applicable installer` になる。MSI の既定が全ユーザーかは**未確認**（導入後に UAC が出るか・導入先で確かめる） |
 | machine 版しかない・特定の PC だけ | Elgato Stream Deck（`wix` の MSI。user 版なし）・Wacom ドライバー・Steam・iTunes | `309_admin` が `--scope machine` で導入。**applejxd かつ hostname が一致する PC だけ**（下の「hostname で限定するもの」） |
-| 両 scope 対応 | PowerShell・Obsidian・Oh My Posh・PowerToys・Git・mise・Python 3.12・Bitwarden（本体・CLI） | 既定（user）のまま `310_winget` |
+| 両 scope 対応 | PowerShell・Obsidian・Oh My Posh・PowerToys・Git・Python 3.12・Bitwarden（本体・CLI） | 既定（user）のまま `310_winget` |
 | user 版しかない | QuickLook・Spotify・Discord | `310_winget` |
 | scope 未宣言の NSIS | Orca | `310_winget`。Electron の NSIS は既定が per-user のはずだが**未確認**。UAC が出たら 309 へ移す |
 | Microsoft Store | Keyhac・iCloud・Kindle | `310_winget`（Store 版はユーザー単位） |

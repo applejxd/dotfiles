@@ -57,6 +57,9 @@ function Remove-DuplicateEnvPathEntry {
 # init のキャッシュ #
 #-------------------#
 
+# mise 本体 (mise.run/powershell)・tachy・krun・Claude Code の置き場を、mise の探索より前に通す
+Add-EnvPathEntry "$env:USERPROFILE\.local\bin"
+
 # Get-CachedInitScript を定義する。関数内から読むとスコープが変わるためトップレベルに置く
 . "$PSScriptRoot/cache.ps1"
 
@@ -93,9 +96,6 @@ if ($miseInit) {
     }
   }
 }
-
-# for Claude Code
-Add-EnvPathEntry "$env:USERPROFILE\.local\bin"
 
 # OneDrive の MyDocuments 同期は非推奨（パスが変更されるため）
 # see https://ohmyposh.dev/docs/installation/customize

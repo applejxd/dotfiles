@@ -88,8 +88,7 @@ winst QL-Win.QuickLook
 
 # Development
 winst Git.Git
-# node / uv / fzf / jq は mise が管理する (313_mise)。mise 自体は bootstrap のため winget
-winst jdx.mise -CheckCommand mise
+# node / uv / fzf / jq は mise が管理し、mise 自体も 313_mise が公式 mise.run/powershell で ~/.local/bin に導入する
 winst Python.Python.3.12  # needed by chezmoi
 
 {{- if regexMatch "(?i)(^|\\\\)applejxd$" .chezmoi.username }}

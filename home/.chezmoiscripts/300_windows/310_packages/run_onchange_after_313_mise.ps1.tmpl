@@ -3,41 +3,101 @@ $ErrorActionPreference = 'Stop'
 
 # mise config: {{ include "dot_config/mise/config.toml.tmpl" | sha256sum }}
 
-$homeDir = {{ .chezmoi.homeDir | toJson }}
-
 {{ includeTemplate "powershell/env-path.ps1" }}
 
-# 310_winget は導入済みなら更新しない。古い mise の registry には新しいツールが無い
-# ただし mise run safe-update 等のように実行中の mise.exe 自身から呼ばれると Windows の
-# ファイルロック (Access is denied / 0x8A150052) で失敗するため、事前更新はベストエフォートとする
-# (docs/spec/cli-management.md#windows-の-mise-の更新)
-if (Get-Command winget -CommandType Application -ErrorAction SilentlyContinue) {
-  & winget upgrade --id jdx.mise --exact --silent --disable-interactivity `
-      --accept-package-agreements --accept-source-agreements
-  $wingetExitCode = $LASTEXITCODE
-  # 0x8A15002B: 更新なし / 0x8A150014: winget 以外で導入
-  $noUpgrade = @(0, -1978335189, -1978335212)
-  if ($noUpgrade -notcontains $wingetExitCode) {
-    $wingetHex = '0x{0:X8}' -f ([int32]$wingetExitCode)
-    Write-Warning (
-      "winget upgrade jdx.mise failed with exit code $wingetExitCode ($wingetHex). " +
-      "mise 外のシェルから 'winget upgrade --id jdx.mise --exact' を実行して手動更新してください。" +
-      "このまま後続の mise install / mise reshim を続行します。"
-    )
+function Invoke-MiseSetup {
+  param(
+    [string]$HomeDir = {{ .chezmoi.homeDir | toJson }},
+    [scriptblock]$FetchInstaller = { Invoke-RestMethod -UseBasicParsing -Uri 'https://mise.run/powershell' },
+    [string]$UserPathSubKey = 'Environment',
+    [switch]$NoBroadcast
+  )
+
+  $homeWin = $HomeDir.Replace('/', '\').TrimEnd('\')
+  $localBinDir = Join-Path $homeWin '.local\bin'
+  $miseExe = Join-Path $localBinDir 'mise.exe'
+  $miseShimExe = Join-Path $localBinDir 'mise-shim.exe'
+
+  # 旧方式で入った WinGet 版 jdx.mise が残っていれば撤去する。
+  # WinGet 版は mise-shim.exe が欠落して .cmd shim にフォールバックし、self-update も効かないため。
+  # ただし mise run safe-update 等で実行中のプロセスがロックしている場合 (0x8A150052 等) は
+  # 警告のみで続行する (手動撤去まで新しいシェルでは旧 WinGet Links 側が先に解決されうる。
+  # see docs/spec/cli-management.md#windows-の-mise-の導入と更新)。
+  if (Get-Command winget -CommandType Application -ErrorAction SilentlyContinue) {
+    $savedPref = $ErrorActionPreference
+    try {
+      $ErrorActionPreference = 'Continue'
+      & winget list --id jdx.mise --exact --disable-interactivity `
+          --accept-source-agreements 2>$null | Out-Null
+      $hasLegacyWingetMise = $LASTEXITCODE -eq 0
+    } finally {
+      $ErrorActionPreference = $savedPref
+    }
+    if ($hasLegacyWingetMise) {
+      Write-Host 'Removing legacy winget package jdx.mise...'
+      & winget uninstall --id jdx.mise --exact --silent --disable-interactivity `
+          --accept-source-agreements
+      $wingetExitCode = $LASTEXITCODE
+      # 0x8A150014 (-1978335212): 既に未導入
+      if (@(0, -1978335212) -notcontains $wingetExitCode) {
+        $wingetHex = '0x{0:X8}' -f ([int32]$wingetExitCode)
+        Write-Warning (
+          "winget uninstall jdx.mise failed with exit code $wingetExitCode ($wingetHex). " +
+          "mise 外のシェルから 'winget uninstall --id jdx.mise --exact' を実行して手動撤去してください。" +
+          "このまま ~/.local/bin/mise.exe への移行を続行します。"
+        )
+      }
+    }
+  }
+
+  if (-not (Test-Path -LiteralPath $miseExe -PathType Leaf) -or `
+      -not (Test-Path -LiteralPath $miseShimExe -PathType Leaf)) {
+    # 公式 https://mise.run/powershell で mise.exe と mise-shim.exe を ~/.local/bin へ揃えて導入する。
+    # User PATH の書き換えは env-path.ps1 側の Add-UserPathEntry に一元化するため MISE_INSTALL_MODIFY_PATH=0 を渡す。
+    [Net.ServicePointManager]::SecurityProtocol = `
+        [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $prevInstallPath = $env:MISE_INSTALL_PATH
+    $prevModifyPath = $env:MISE_INSTALL_MODIFY_PATH
+    try {
+      $env:MISE_INSTALL_PATH = $miseExe
+      $env:MISE_INSTALL_MODIFY_PATH = '0'
+      $installerScript = & $FetchInstaller
+      Invoke-Expression $installerScript
+    } finally {
+      $env:MISE_INSTALL_PATH = $prevInstallPath
+      $env:MISE_INSTALL_MODIFY_PATH = $prevModifyPath
+    }
+  } else {
+    # Linux (125_mise) と同じく公式バイナリの self-update を使う。
+    # mise-shim.exe も同時に更新される。失敗時は警告に留めて install / reshim へ進む。
+    & $miseExe self-update --yes
+    $selfUpdateExitCode = $LASTEXITCODE
+    if ($selfUpdateExitCode -ne 0) {
+      Write-Warning "mise.exe self-update --yes failed with exit code $selfUpdateExitCode; continuing with installed mise.exe."
+    }
+  }
+
+  if (-not (Test-Path -LiteralPath $miseExe -PathType Leaf)) {
+    throw "mise.exe was not installed at $miseExe"
+  }
+  if (-not (Test-Path -LiteralPath $miseShimExe -PathType Leaf)) {
+    throw "mise-shim.exe was not installed at $miseShimExe"
+  }
+
+  [void](Add-UserPathEntry -Path '%USERPROFILE%\.local\bin' -RegistrySubKey $UserPathSubKey -NoBroadcast:$NoBroadcast)
+  Update-PathFromEnvironment
+  $env:Path = "$localBinDir;$env:Path"
+
+  & $miseExe -C $HomeDir install
+  if ($LASTEXITCODE -ne 0) {
+    throw "mise install failed with exit code $LASTEXITCODE"
+  }
+  & $miseExe reshim --force
+  if ($LASTEXITCODE -ne 0) {
+    throw "mise reshim failed with exit code $LASTEXITCODE"
   }
 }
 
-$miseCommand = Get-Command mise -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-if (-not $miseCommand) {
-  Update-PathFromEnvironment
-  $miseCommand = Get-Command mise -CommandType Application -ErrorAction Stop | Select-Object -First 1
-}
-
-& $miseCommand.Path -C $homeDir install
-if ($LASTEXITCODE -ne 0) {
-  throw "mise install failed with exit code $LASTEXITCODE"
-}
-& $miseCommand.Path reshim --force
-if ($LASTEXITCODE -ne 0) {
-  throw "mise reshim failed with exit code $LASTEXITCODE"
+if ($MyInvocation.InvocationName -ne '.') {
+  Invoke-MiseSetup
 }

@@ -82,6 +82,8 @@ function Set-UserPathEntryBefore {
 
 function Use-MiseNode {
   # 旧 npm 版の撤去時だけ mise の node を使う。PATH 上の古い node (winget 版など) を避ける。
+  # 同一 apply 内で 313_mise が User PATH に ~/.local/bin を新規追加した直後でも拾えるよう先に再読込する。
+  Update-PathFromEnvironment
   $mise = Get-Command mise -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
   if (-not $mise) { throw 'mise not found (313_mise を先に実行してください)' }
   $nodeDir = (& $mise.Path where node).Trim()
