@@ -10,7 +10,7 @@ pi の設定とは共有しない。pi の指示・権限方針・プロンプ�
 
 | 配る先 | ソース | 内容 |
 | --- | --- | --- |
-| `~/.claude/CLAUDE.md` | `home/dot_claude/CLAUDE.md` | **最低限**の常設の指示（説明と報告・検証・書式と秘密・拒否されたとき・`git config` の deny・個人用 `applejxd/dotfiles` への Issue / PR 作成禁止）。会社用の前提なので、家の機だけの指示は無い。ファイル全体を chezmoi が持つ |
+| `~/.claude/CLAUDE.md` | `home/dot_claude/CLAUDE.md` | **最低限**の常設の指示（説明と報告・検証・書式と秘密・拒否されたとき・`git config` の deny）。会社用の前提なので、家の機だけの指示は無い。ファイル全体を chezmoi が持つ |
 | `~/.claude/settings.json` の `permissions.deny` と `permissions.ask` | `home/dot_claude/modify_private_settings.json`（`chezmoi:modify-template`）と、データ `home/.chezmoitemplates/claude-permissions.json` | この 2 つのリストだけを、データの内容に置き換える。ほかのキーは保つ（下）。会社 PC（`is-work`）だけ、`permissions.allow` に MCP のサーバ名 `mcp__<名前>` を足す（置き換えない） |
 | `~/.claude.json` の `mcpServers`（会社 PC だけ） | `home/modify_private_dot_claude.json`（`chezmoi:modify-template`）と、データ `home/.chezmoitemplates/claude-mcp-servers.json` | 宣言した 2 サーバ（`agentcore-websearch`・`webfetch`）の定義だけを置き、ほかのキーを保つ（[MCP](#mcp会社-pc-だけ)） |
 | `~/.claude/commands/stepback.md` | `home/dot_claude/commands/stepback.md` | pi の prompt `stepback` の写し（`$ARGUMENTS` の書式が同じ）。`/stepback` で使う |

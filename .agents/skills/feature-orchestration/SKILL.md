@@ -9,7 +9,7 @@ description: "ai/* worktree を起票して worker に実装を切り出し、�
 詳細は資料を参照: [pi-facts.md](references/pi-facts.md)（権限・子の事実）・[worker-contract.md](references/worker-contract.md)（依頼契約）・[bundle-and-stack.md](references/bundle-and-stack.md)（束ねる・積み重ねる）・[pi-subagents.md](references/pi-subagents.md)（起動と運用）・[plan-contract.md](references/plan-contract.md)（計画契約）。
 
 委譲の可否・並列条件・利用者の禁止優先は、グローバル指示（`agent-instructions-stock.md`）に従う。調査・レビュー・計画だけなら worktree を切らない。
-**会社プロファイルの機（`~/.pi/agent/AGENTS.md` に「会社の機だけの指示」がある環境）では、`applejxd/dotfiles` に対する PR・Issue の作成（`tachy finish` / `submit` 等）は行わず、ローカル調査・変更案の報告までに留める。**
+**会社プロファイルの機（`chezmoi execute-template '{{ includeTemplate "is-work" . }}'` が `true`、または `~/.pi/agent/AGENTS.md` に「自宅の機だけの指示」が無い環境）では、`applejxd/dotfiles` に対する PR・Issue の作成（`tachy finish` / `submit` 等）は行わず、ローカル調査・変更案の報告までに留める。**
 
 ## 工程
 

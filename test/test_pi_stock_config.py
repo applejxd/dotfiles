@@ -567,22 +567,17 @@ def test_stock_agents_md_has_no_harness_words(tmp_path):
 
 
 def test_stock_agents_md_adds_the_tailnet_policy_only_on_personal_machines(tmp_path):
-    """開発中の Web サービスを tailnet だけに公開する指示は、家の機 (is-work でない) にだけ足す。会社 PC には会社専用の節を足す。"""
+    """開発中の Web サービスを tailnet だけに公開する指示は、家の機 (is-work でない) にだけ足す。会社 PC には出さない。"""
     personal = render_file("dot_pi/agent/AGENTS.md.tmpl", tmp_path, username="applejxd")
     work = render_file("dot_pi/agent/AGENTS.md.tmpl", tmp_path, username="tester")
-    common = render('{{ includeTemplate "agent-instructions-stock.md" . | trim }}', tmp_path, username="tester")
     assert "tailscale serve --bg" in personal and "tailscale funnel" in personal
     assert "tailscale-serve" in personal  # 手順はスキルへ案内する
     assert "事前の確認・警告は要らない" in personal
     assert "# 自宅の機だけの指示" in personal and "# 自宅の機だけの指示" not in work
-    assert "# 会社の機だけの指示" in work and "# 会社の機だけの指示" not in personal
-    assert "applejxd/dotfiles" in work and "Issue や Pull Request の作成" in work
-    assert "applejxd/dotfiles" not in personal
     assert "tailscale" not in work.lower()
-    assert personal.startswith(common) and work.startswith(common)
+    assert personal.startswith(work.rstrip("\n"))  # 共通の指示は同じで、家の機は末尾に節を足すだけ
     for word in HARNESS_WORDS:
         assert word not in personal, word
-        assert word not in work, word
 
 
 @pytest.mark.parametrize("os_name", ["linux", "windows"])
@@ -640,16 +635,15 @@ def test_stock_agents_md_adds_debug_stalemate_guidance_only_on_personal_machines
     template = "dot_pi/agent/AGENTS.md.tmpl"
     personal = render_file(template, tmp_path, os_name=os_name, username="applejxd")
     work = render_file(template, tmp_path, os_name=os_name, username="tester")
-    expected_work = render(
-        '{{ includeTemplate "agent-instructions-stock.md" . | trim }}\n\n'
-        '{{ includeTemplate "agent-instructions-work.md" . | trim }}\n',
+    common = render(
+        '{{ includeTemplate "agent-instructions-stock.md" . | trim }}\n',
         tmp_path,
         os_name=os_name,
         username="tester",
     )
-    assert work == expected_work
+    assert work == common  # 会社側には見出しも本文も追加しない
     heading = "## 複雑な不具合の修正が膠着したとき"
-    assert heading in personal and heading not in work
+    assert heading in personal
     section = personal.split(heading, 1)[1].split("\n## ", 1)[0]
     for marker in (
         "2 回",
@@ -696,39 +690,22 @@ def test_stock_agents_md_asks_for_absolute_cd_until_upstream_fix(tmp_path):
     assert "## pi-permission-system の cd 先の誤判定" in doc
 
 
-@pytest.mark.parametrize(
-    ("username", "data", "expect_work"),
-    [
-        ("applejxd", None, False),
-        (r"DOMAIN\applejxd", None, False),
-        ("tester", None, True),
-        (r"CORP\tester", None, True),
-        ("applejxd", {"work": True}, True),
-        ("tester", {"work": False}, False),
-    ],
-)
-def test_work_profile_forbids_dotfiles_issues_prs_across_agent_instructions(tmp_path, username, data, expect_work):
-    """会社プロファイル (is-work == true) では applejxd/dotfiles への Issue・PR・push 禁止を指示層に明記する。"""
-    rendered = render_file("dot_pi/agent/AGENTS.md.tmpl", tmp_path, username=username, data=data)
-    if expect_work:
-        assert "# 会社の機だけの指示" in rendered
-        assert "## 個人用 dotfiles リポジトリへの Issue・PR 作成禁止" in rendered
-        assert "`applejxd/dotfiles`" in rendered
-        assert "tachy finish" in rendered and "pull_request_create" in rendered and "create_issue" in rendered
-        assert "# 自宅の機だけの指示" not in rendered
-    else:
-        assert "# 会社の機だけの指示" not in rendered
-        assert "# 自宅の機だけの指示" in rendered
+def test_project_scope_forbids_dotfiles_issues_prs_on_work_profile_without_polluting_global_instructions(tmp_path):
+    """applejxd/dotfiles の Issue・PR 禁止はプロジェクト指示だけに置き、グローバル指示には混ぜない。"""
+    assert not (HOME_SRC / ".chezmoitemplates" / "agent-instructions-work.md").exists()
+    for username, data in (("applejxd", None), ("tester", None), ("applejxd", {"work": True})):
+        global_pi = render_file("dot_pi/agent/AGENTS.md.tmpl", tmp_path, username=username, data=data)
+        assert "applejxd/dotfiles" not in global_pi
+        assert "# 会社の機だけの指示" not in global_pi
+    claude_md = (HOME_SRC / "dot_claude" / "CLAUDE.md").read_text(encoding="utf-8")
+    assert "applejxd/dotfiles" not in claude_md
 
-    # ルート AGENTS.md / feature-orchestration / ~/.claude/CLAUDE.md にも同制約が含まれること
     repo_agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     feat_skill = (ROOT / ".agents" / "skills" / "feature-orchestration" / "SKILL.md").read_text(encoding="utf-8")
-    claude_md = (HOME_SRC / "dot_claude" / "CLAUDE.md").read_text(encoding="utf-8")
     for content in (repo_agents, feat_skill):
         assert "applejxd/dotfiles" in content
-        assert "会社プロファイル" in content
-    assert "applejxd/dotfiles" in claude_md
-    assert "Issue や Pull Request の作成・push を行わない" in claude_md
+        assert "会社プロファイルの機" in content
+        assert 'includeTemplate "is-work"' in content
 
 
 # --- permission-system の設定 ------------------------------------------
