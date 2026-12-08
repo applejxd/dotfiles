@@ -238,9 +238,18 @@ def test_pi_sandbox_runner_is_linux_only(tmp_path, os_name, ignored):
     ("os_name", "ignored"), [("linux", False), ("windows", True), ("darwin", True)]
 )
 def test_pi_t3_is_linux_only(tmp_path, os_name, ignored):
-    """pi-t3 は shellenv.sh を読む。T3 Code の WSL のサーバ用なので Linux 専用 (Windows は .config/* を配らない)。"""
+    """bash 版 pi-t3 は shellenv.sh を読むため Linux 専用 (Windows は pi-t3.cmd を配る)。"""
     rendered = render(home=str(tmp_path), os_name=os_name)
     assert (".local/bin/pi-t3" in rendered) is ignored
+
+
+@pytest.mark.parametrize(
+    ("os_name", "ignored"), [("windows", False), ("linux", True), ("darwin", True)]
+)
+def test_pi_t3_cmd_is_windows_only(tmp_path, os_name, ignored):
+    """Windows 版 pi-t3.cmd は Windows にだけ配り、Unix では除外する。"""
+    rendered = render(home=str(tmp_path), os_name=os_name)
+    assert (".local/bin/pi-t3.cmd" in rendered) is ignored
 
 
 @pytest.mark.parametrize(

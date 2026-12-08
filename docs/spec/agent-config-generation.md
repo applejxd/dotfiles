@@ -324,6 +324,7 @@ T3 Code 内で pi を起動すると、T3 の MCP ツール（91 本、`mcp__t3-
 ### Windows
 
 pi 本体と設定（`~/.pi/agent/`）は Windows にも配る。`prompts/`（`/fleet`・`/stepback`）と、囲い（`pib`・`pi-sandbox-runner`）は Unix（Linux / WSL）だけ。
+会社 Windows（`is-work` が `true` かつ `.chezmoi.os == "windows"`）では、T3 Code（常時 `--mode rpc`）使用時に 100% 死に機能となり常駐ファイルフックの負荷源になる 2 パッケージ（`npm:pi-workspace-history@*`・`npm:@narumitw/pi-btw@*`）に限り、`settings.json` の `packages` を `{"source": "<pkg>", "extensions": []}` にして拡張読込を止め、あわせて `workspaceHistory.enabled: false`（未設定時のみ）を補う。T3 Code 上で稼働している他の拡張（`pi-show-token-rate`・`t3-usage-status`・`pi-plan-mode`・`pi-goal`・`pi-subagents`・`pi-permission-system`・`cc-safety-net` 等）は一切無効化しない（撤去条件: 会社 Windows での常駐ファイルフック運用が解消されたとき、または各パッケージ側が RPC モード時の無負荷化に対応したとき）。
 `~/.config/pi`（撤去した自作ハーネス）は、どの OS でも配らず、`.chezmoiremove` が配備済みを消す。除外を外す記述（`!.config/pi/`）を足してはならない:
 ソースと削除が同じ対象を指すと、`chezmoi: .config/pi: inconsistent state` で apply が止まる（2026-11-11 に Windows の機で発生。試験 `test_ignore_never_unignores_config_pi`）。
 

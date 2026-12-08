@@ -133,7 +133,8 @@ Nix 化・`rm` の alias 差し替え・環境変数の列挙による人間判�
   - `HOME` が空・相対のときは、`shellenv.sh` を読まずマネージド起動も試行しない。
   - `set -e` は付けない（`userenv.sh` が非 0 を返しても、そこまでの変数で pi を起動する）。
   - `shellenv.sh` が無い機でも、何も足さずに pi を起動する。pi が PATH に無ければ、stdout に何も出さず 127 で終わる。
-- **設定**: Linux / WSL で `~/.t3/userdata/settings.json` が存在する場合、`modify_private_settings.json.py.tmpl` が既存の `providerInstances.pi.config.binaryPath`（未設定 / `null` / 空 / `"pi"` / `"pi-t3"` のときのみ）を `$HOME/.local/bin/pi-t3` の絶対パスへ自動補完する（利用者が独自パスを設定済みなら温存）。T3 の起動環境で `~/.local/bin` が PATH に入る保証は無い（この repo では `.profile` が足すが、zsh と、`.bash_profile` がある bash は読まない）ので、名前でなく絶対パスにする。
+- **設定**: Linux / WSL および Windows で `~/.t3/userdata/settings.json` が存在する場合、`modify_private_settings.json.py.tmpl` が既存の `providerInstances.pi.config.binaryPath`（未設定 / `null` / 空 / `"pi"` / `"pi.exe"` / `"pi.cmd"` / `"pi-t3"` / `"pi-t3.cmd"`、および Windows の旧 `mise\shims\pi*` のときのみ）を OS 別の絶対パス（Linux: `$HOME/.local/bin/pi-t3`、Windows: `%USERPROFILE%\.local\bin\pi-t3.cmd`）へ自動補完する（利用者が独自パスを設定済みなら温存）。T3 の起動環境で `~/.local/bin` が PATH に入る保証は無い（この repo では `.profile` が足すが、zsh と、`.bash_profile` がある bash は読まない）ので、名前でなく絶対パスにする。
+- **Windows 版 `pi-t3.cmd`（`home/dot_local/bin/pi-t3.cmd`）**: Windows では `.chezmoiignore.tmpl` で bash 版 `pi-t3` を除外し、代わりに CRLF バッチラッパー `%USERPROFILE%\.local\bin\pi-t3.cmd` を配る。解決順は `%LOCALAPPDATA%\Programs\pi\current\pi.exe`（公式単体バイナリ最優先、`.exe` 直接起動で `call` による再展開なし）→ `%LOCALAPPDATA%\mise\installs\aqua-earendil-works-pi\<版>\pi.{exe,cmd}`（`dir /on` の辞書順末尾・同一版内は `pi.exe` 優先）→ `PATH` 上の `\mise\shims\` を除く `pi.exe` とし、`mise\shims\pi.cmd` の多段起動と未 `mise trust` フォルダでの即死を防ぐ（見つからない場合は stdout を汚さず stderr に出して exit `127`）。T3 Code 側は `@t3tools/shared/shell` の `resolveSpawnCommand` 経由で `.cmd` を起動する。撤去条件: 全 Windows 機で `314_agent_cli` の単体 `pi.exe` 移行が完了し旧 `mise\shims\pi*` 指定が残らなくなったとき。検査は `test/test_windows_assets.py` と `test/test_chezmoi_templates.py`。
 
 ## zeno.zsh のソケットサーバ zeno-server-wrapper
 

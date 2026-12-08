@@ -375,6 +375,7 @@ RULES: tuple[Rule, ...] = (
         (
             "home/.chezmoiscripts/300_windows/**",
             "home/dot_config/powershell/**",
+            "home/dot_local/bin/pi-t3.cmd",
             "home/dot_wslconfig.tmpl",
             "scripts/windows/**",
             "*.ps1",
@@ -385,6 +386,7 @@ RULES: tuple[Rule, ...] = (
             "test_powershell_functions",
             "test_powershell_interactive",
             "test_wsl_persistence",
+            "test_chezmoi_templates",
         ),
         windows=True,
     ),

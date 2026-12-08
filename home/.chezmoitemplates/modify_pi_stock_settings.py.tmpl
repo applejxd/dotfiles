@@ -18,6 +18,9 @@ SEARCH_AGENT_PROMPTS = {
 }
 # 会社 PC (is-work) か。検索の MCP が機で違う (家は websearch、会社 PC は agentcore-websearch)
 IS_WORK = {{ if eq .isWork "true" }}True{{ else }}False{{ end }}
+IS_WORK_WINDOWS = IS_WORK and {{ if eq (.osName | default "") "windows" }}True{{ else }}False{{ end }}
+# 会社 Windows (T3 Code 利用前提) で完全に死に機能となり ISM CloudOne のファイルフック負荷を生む 2 パッケージのみ拡張読込を無効化する
+WORK_WINDOWS_FILTERED_PACKAGES = ("npm:pi-workspace-history@", "npm:@narumitw/pi-btw@")
 WORK_PI_PROFILE = {{ .workProfile | default "copilot" | toJson }}
 WORK_COPILOT_MODEL_STATE = "dotfilesWorkCopilotModels"
 WORK_PARENT_MODELS = {
@@ -291,9 +294,24 @@ def is_incremental(value: object) -> bool:
     )
 
 
-def packages() -> list[str]:
-    lines = (line.strip() for line in PACKAGES_TEXT.splitlines())
-    return [line for line in lines if line and not line.startswith("#")]
+def packages() -> list[str | dict[str, object]]:
+    lines = [stripped for line in PACKAGES_TEXT.splitlines() if (stripped := line.strip()) and not stripped.startswith("#")]
+    if not IS_WORK_WINDOWS:
+        return lines
+    return [
+        {"source": line, "extensions": []} if line.startswith(WORK_WINDOWS_FILTERED_PACKAGES) else line
+        for line in lines
+    ]
+
+
+def ensure_work_windows_workspace_history(data: dict) -> None:
+    if not IS_WORK_WINDOWS:
+        return
+    ws = data.get("workspaceHistory")
+    if ws is None:
+        data["workspaceHistory"] = {"enabled": False}
+    elif isinstance(ws, dict):
+        ws.setdefault("enabled", False)
 
 
 def drop_marked(items: object, marks: tuple[str, ...]) -> list[object]:
@@ -443,6 +461,7 @@ def main() -> int:
     subagents["agentOverrides"] = overrides
     data["subagents"] = subagents
     add_compaction_overrides(data)
+    ensure_work_windows_workspace_history(data)
     json.dump(data, sys.stdout, indent=2, ensure_ascii=False)
     sys.stdout.write("\n")
     return 0

@@ -48,11 +48,11 @@ def chezmoi_bin() -> str:
     return found
 
 
-def render_script(tmp_path: Path, os_name: str = "linux") -> Path:
+def render_script(tmp_path: Path, os_name: str = "linux", username: str = "tester") -> Path:
     context = {
         "chezmoi": {
             "os": os_name,
-            "username": "tester",
+            "username": username,
             "kernel": {"osrelease": "Linux" if os_name == "linux" else os_name},
             "homeDir": str(tmp_path),
             "workingTree": str(ROOT),
@@ -74,7 +74,8 @@ def render_script(tmp_path: Path, os_name: str = "linux") -> Path:
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    script = tmp_path / f"modify_settings_{os_name}.json.py"
+    safe_user = username.replace("\\", "_")
+    script = tmp_path / f"modify_settings_{os_name}_{safe_user}.json.py"
     script.write_text(result.stdout, encoding="utf-8")
     return script
 
@@ -358,10 +359,56 @@ def test_linux_preserves_custom_pi_binary_path(tmp_path):
     assert out["providerInstances"]["pi"]["config"]["binaryPath"] == "/opt/custom/pi"
 
 
-@pytest.mark.parametrize("os_name", ["windows", "darwin"])
-def test_non_linux_does_not_rewrite_pi_binary_path(tmp_path, os_name):
-    """Windows / macOS では pi-t3 を配らないため binaryPath に触れない。"""
-    script = render_script(tmp_path, os_name=os_name)
+@pytest.mark.parametrize(
+    "initial_binary",
+    [
+        None,
+        "",
+        "pi",
+        "pi.exe",
+        "pi.cmd",
+        "pi-t3",
+        "pi-t3.cmd",
+        r"C:\Users\worker\AppData\Local\mise\shims\pi.cmd",
+        "C:/Users/worker/AppData/Local/mise/shims/pi",
+    ],
+)
+def test_windows_fills_default_or_shim_pi_binary_path_with_pi_t3_cmd(tmp_path, initial_binary):
+    """Windows では既定値または旧 mise\\shims\\pi* を %USERPROFILE%\\.local\\bin\\pi-t3.cmd へ補完する。"""
+    for username in ("tester", "applejxd"):
+        script = render_script(tmp_path, os_name="windows", username=username)
+        expected_bin = str(tmp_path).replace("/", "\\").rstrip("\\") + r"\.local\bin\pi-t3.cmd"
+        cfg = {} if initial_binary is None else {"binaryPath": initial_binary}
+        existing = {
+            "providerInstances": {
+                "pi": {"driver": "pi", "enabled": True, "config": cfg},
+                "codex": {"driver": "codex", "enabled": False, "config": {"binaryPath": "codex"}},
+            }
+        }
+        out = json.loads(run_script(script, json.dumps(existing)))
+        assert out["providerInstances"]["pi"]["config"]["binaryPath"] == expected_bin
+        assert out["providerInstances"]["codex"]["config"]["binaryPath"] == "codex"
+
+
+def test_windows_preserves_custom_pi_binary_path_and_non_pi_shim(tmp_path):
+    """Windows で利用者が独自パスを指定している場合や mise\\shims 配下の別コマンドは上書きしない。"""
+    script = render_script(tmp_path, os_name="windows", username="tester")
+    for custom in (
+        r"D:\tools\pi\pi.exe",
+        r"C:\Users\worker\AppData\Local\mise\shims\custom-pi.cmd",
+    ):
+        existing = {
+            "providerInstances": {
+                "pi": {"driver": "pi", "enabled": True, "config": {"binaryPath": custom}},
+            }
+        }
+        out = json.loads(run_script(script, json.dumps(existing)))
+        assert out["providerInstances"]["pi"]["config"]["binaryPath"] == custom
+
+
+def test_darwin_does_not_rewrite_pi_binary_path(tmp_path):
+    """macOS では pi-t3 を配らないため binaryPath に触れない。"""
+    script = render_script(tmp_path, os_name="darwin")
     existing = {
         "providerInstances": {
             "pi": {"driver": "pi", "enabled": True, "config": {"binaryPath": "pi"}},
@@ -369,3 +416,38 @@ def test_non_linux_does_not_rewrite_pi_binary_path(tmp_path, os_name):
     }
     out = json.loads(run_script(script, json.dumps(existing)))
     assert out["providerInstances"]["pi"]["config"]["binaryPath"] == "pi"
+
+
+def test_work_windows_sets_background_activity_default_only_when_unset(tmp_path):
+    """会社 Windows のみ未設定時に backgroundActivity の定期 I/O 抑制既定を補い、自宅や設定済みは触らない。"""
+    work_win = render_script(tmp_path, os_name="windows", username="tester")
+    out_empty = json.loads(run_script(work_win, ""))
+    assert out_empty["backgroundActivity"] == {
+        "schemaVersion": 1,
+        "profile": "custom",
+        "baseProfile": "balanced",
+        "overrides": {
+            "automaticGitFetchInterval": 0,
+            "providerHealthRefreshInterval": 900000,
+        },
+    }
+    # 冪等性
+    assert json.loads(run_script(work_win, json.dumps(out_empty))) == out_empty
+
+    # 利用者が既に backgroundActivity や関連キーを設定していれば温存する
+    for user_cfg in (
+        {"backgroundActivity": {"schemaVersion": 1, "profile": "performance", "overrides": {}}},
+        {"backgroundActivityProfile": "balanced"},
+        {"automaticGitFetchInterval": 60000},
+        {"providerHealthRefreshInterval": 300000},
+    ):
+        merged = json.loads(run_script(work_win, json.dumps(user_cfg)))
+        for k, v in user_cfg.items():
+            assert merged[k] == v
+        if "backgroundActivity" not in user_cfg:
+            assert "backgroundActivity" not in merged
+
+    # 自宅 Windows・会社 Linux・macOS では backgroundActivity を補わない
+    for os_name, username in (("windows", "applejxd"), ("linux", "tester"), ("darwin", "tester")):
+        other = render_script(tmp_path, os_name=os_name, username=username)
+        assert "backgroundActivity" not in json.loads(run_script(other, ""))
