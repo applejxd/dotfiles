@@ -250,3 +250,35 @@ def test_uv_migration_description_names_uv_lock_and_mise():
     assert "のみ" not in data["description"]
     assert "uv.lock" in data["description"]
     assert "mise" in data["description"]
+
+
+def test_instruction_audit_skill_covers_ablation_and_non_destructive_default():
+    """AGENTS.md セクション単位と SKILL.md の複数モデル Ablation 監査を扱い、無断書き換えを禁じる。"""
+    data, body = load_skill("instruction-audit")
+    assert not (CLAUDE_SKILLS / "instruction-audit" / "scripts").exists()
+    for word in (
+        "AGENTS.md",
+        "SKILL.md",
+        "Ablation",
+        "KEEP",
+        "PRUNE",
+        "REWRITE",
+        "agents-md",
+        "skill-creator",
+        "friction-review",
+        "review-loop",
+    ):
+        assert word in data["description"], word
+    for marker in (
+        'agent: "delegate"',
+        "oracle",
+        'cwd: "/tmp"',
+        "Full",
+        "Ablated",
+        "Positive",
+        "Negative",
+        "承認なしに対象ファイルを削除・書き換えない",
+    ):
+        assert marker in body, marker
+    _, creator_body = load_skill("skill-creator")
+    assert "`instruction-audit`" in creator_body
