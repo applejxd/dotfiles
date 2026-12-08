@@ -1293,8 +1293,8 @@ def test_krun_waits_for_the_child_and_ships_windows_cmd_wrapper():
 PI_T3_CMD = ROOT / "home/dot_local/bin/pi-t3.cmd"
 
 
-def test_pi_t3_cmd_static_crlf_and_shim_avoidance():
-    """pi-t3.cmd は CRLF・stdout 汚染なし・単体 pi.exe 優先・mise\\shims 回避を満たす。"""
+def test_pi_t3_cmd_crlf_and_windows_shim_avoidance(tmp_path):
+    """pi-t3.cmd は CRLF・単体 pi.exe 優先・mise\\shims 回避・stdout 無汚染を満たす（Windows 実機では実起動も検証）。"""
     raw = PI_T3_CMD.read_bytes()
     assert b"\r\n" in raw and b"\n" not in raw.replace(b"\r\n", b"")
     text = raw.decode("utf-8")
@@ -1304,11 +1304,8 @@ def test_pi_t3_cmd_static_crlf_and_shim_avoidance():
     assert "exit /b %errorlevel%" in text
     assert "exit /b 127" in text
 
-
-def test_windows_pi_t3_cmd_resolves_standalone_and_avoids_mise_shims(tmp_path):
-    """Windows 実機で pi-t3.cmd が単体 pi.exe 優先 → mise installs → 非 shim PATH → 127 の順で解決し stdout を汚さないこと。"""
     if os.name != "nt":
-        pytest.skip("Windows 専用試験")
+        return
 
     sys_root = os.environ.get("SYSTEMROOT", r"C:\Windows")
     sys32 = str(Path(sys_root) / "System32")
