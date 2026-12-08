@@ -49,6 +49,7 @@ flowchart TD
 | 対象 | スクリプト | 内容 | 入る機 |
 | --- | --- | --- | --- |
 | T3 Code サーバー設定 `~/.t3/userdata/settings.json` | `dot_t3/userdata/modify_private_settings.json.py.tmpl` | 基本セット 4 項目（`storageCleanup` の 5 キー・`sidebarAutoSettleOnMerge`・`ghqCloneLayout`・`linkedEnvironmentsEnabled`）＋ Linux / WSL・Windows の既定 `providerInstances.pi.config.binaryPath` を `pi-t3` / `pi-t3.cmd` 絶対パスへ補完 ＋ 会社 Windows の未設定 `backgroundActivity` 定期 I/O 抑制（権限 `0600`） | `~/.t3/userdata` が存在する全機（自宅・会社・全 OS） |
+| T3 Code Desktop クライアント設定 `~/.t3/userdata/client-settings.json` | `dot_t3/userdata/modify_private_client-settings.json.py.tmpl` | LaTeX 数式レンダリング `mathRenderingEnabled: true` を部分マージ（権限 `0600`） | `~/.t3/userdata` が存在する Desktop 利用機（Windows / macOS / GUI Linux。WSL・ヘッドレス Linux は未作成時は生成しない） |
 | Ubuntu 23.10+ の T3 Code ブラウザ用 AppArmor プロファイル `/etc/apparmor.d/t3-chrome-headless-shell` | `100_linux/run_once_after_121_ubuntu.sh.tmpl` | `kernel.apparmor_restrict_unprivileged_userns = 1` かつ未配置のときに `t3 browser setup` 相当のプロファイルを配置・ロード（既存ファイルは温存） | 新規 Ubuntu 23.10+ マシン |
 | WSL の `~/.t3/service.env` | `100_linux/run_after_127_t3code_service_env.sh.tmpl` | `T3CODE_PORT=3776` と `T3CODE_HOST=127.0.0.1` を書く | 全機の WSL |
 | Windows のユーザー環境変数 | `300_windows/run_after_353_t3code_port.ps1` | `T3CODE_PORT=3773` を書く | 全機の Windows |
@@ -84,6 +85,20 @@ flowchart TD
 - **温存するキー**: `providerInstances` の他インスタンス・利用者が設定した独自 `binaryPath`・`projectSettingsOverrides`・`favorites`・`worktreesDirectory`・`environmentIcon`・秘密系セクション（`cloudSpeechCredentials`・`sourceControlHosts`・`textGenerators`・`usageLimitSources`・`secretProviders`、伏せ字マーカー含む）・`storageCleanup` 内の他キーには一切触れない。
 - **壊れた入力への防御**: JSON パース失敗またはルートがオブジェクト以外の場合は、元の内容を無変更でそのまま返す。空/空白入力なら基本セット 4 項目を生成する。`storageCleanup` が非オブジェクトだった場合は安全に dict 化して設定する。
 - **再起動不要（設計前提・実機での自動リロードは未確認）**: T3 Code サーバーは `settings.json` を `fs.watch` して自動リロードし、自身の書き込みも毎回ディスクを読み直してマージ＋アトミック書込する設計のため、稼働中の `chezmoi apply` でも再起動不要とする（ただし T3 側の同時書き込みと完全には排他されないため、T3 の設定画面操作と同時に `apply` を走らせないこと）。
+
+### T3 Code Desktop クライアント設定の部分マージ
+
+`home/dot_t3/userdata/modify_private_client-settings.json.py.tmpl` が、T3 Code Desktop（Electron 版: Windows / macOS / GUI Linux）が読み書きする `~/.t3/userdata/client-settings.json`（`ClientSettingsSchema`）に LaTeX 数式レンダリング設定だけを安全に部分マージする（`mathRenderingEnabled` は `ServerSettings` ではなくクライアント設定のため `settings.json` 側に書いても効かない）。
+
+| キー | 設定値 | 意図 |
+| --- | --- | --- |
+| `mathRenderingEnabled` | `true` | スレッドの送受信メッセージおよび Markdown プレビューで LaTeX 数式（`$…$`・`$$…$$`・`\(…\)`・`\[…\]`・`` ```math ``）の組版表示を有効化する（入力欄は TeX ソースのまま維持） |
+
+- **部分マージにする理由**: Desktop アプリは UI から任意の設定を変更すると `ClientSettings` の全キーを展開したフラット JSON を `client-settings.json` へ書き戻すため、静的ファイルで配ると毎回上書き確認が発生する。`modify_private_` で既存キー（`language`・`fontSize*`・`browserProfiles`・`wordWrap` 等）をすべて温存したまま `mathRenderingEnabled: true` のみを更新する（旧ラッパー形式 `{"settings": {...}}` も保持して更新し、壊れた JSON や非オブジェクトは無変更で素通しする）。
+- **適用範囲とクライアント種別の境界**:
+  - `~/.t3/userdata` が存在しない未導入機は `.chezmoiignore.tmpl` で `.t3` ごと除外する。さらに Desktop アプリを使わない WSL およびヘッドレス Linux（`is-headless == "true"`）では、ファイル未作成（空入力）のときに空出力を返して不要なファイル作成を行わない。
+  - **Web ブラウザ版**（`localStorage["t3code:client-settings:v1"]`）および **モバイルアプリ版**（アプリ内ストレージ `t3code.preferences`）はファイルベースではないため dotfiles 配布の対象外であり、各端末の `Settings → Appearance → Render math` で設定する。
+- **反映タイミング**: Desktop アプリは起動時のハイドレーションで `client-settings.json` を読み込むため、`chezmoi apply` 後に Desktop アプリを再起動する（稼働中に UI 設定を操作するとメモリ上のスナップショットで上書きされ得るため、設定操作と同時に `apply` しない）。
 
 ### Linux（非 WSL、Ubuntu 23.10+）の AppArmor 設定
 
