@@ -14,7 +14,8 @@ chezmoi で Windows / Ubuntu / WSL / macOS の dotfiles を管理する個人用
 ## 常に守ること
 
 - 公開リポジトリ。私物の環境以外の具体（勤務先・組織の情報）と秘密は、コード・docs・コミットのどこにも書かない。
-- 実装は `tachy start <slug>` で作った `ai/<slug>` worktree（`.tmp/worktrees/<slug>/`）で行い、検証・独立監査の後はローカルコミットに個別承認を求めない。`tachy finish` で PR 提出・3 OS CI 通過後に Squash Auto-Merge する（[ADR-0044](docs/adr/0044-github-app-auto-merge-and-3os-ci.md)。`main` / `develop` 直接コミットは hook で拒否）。保護パス（`.github/CODEOWNERS`）は PR Approve を待ち、`.github/workflows/**` は人手 push。
+- **会社プロファイルの機（`chezmoi execute-template '{{ includeTemplate "is-work" . }}'` が `true`、または `~/.pi/agent/AGENTS.md` に「自宅の機だけの指示」が無い環境）では、この `applejxd/dotfiles` に対する Issue・PR の作成・push（`tachy finish` / `submit`・`gh pr/issue create`・`pull_request_create`・`create_issue` 等）を行わない**（ローカルでの切り分けや変更案の提示までに留め、PR・Issue 化は個人環境で行う）。
+- 個人環境の機では、実装は `tachy start <slug>` で作った `ai/<slug>` worktree（`.tmp/worktrees/<slug>/`）で行い、検証・独立監査の後はローカルコミットに個別承認を求めない。`tachy finish` で PR 提出・3 OS CI 通過後に Squash Auto-Merge する（[ADR-0044](docs/adr/0044-github-app-auto-merge-and-3os-ci.md)。`main` / `develop` 直接コミットは hook で拒否）。保護パス（`.github/CODEOWNERS`）は PR Approve を待ち、`.github/workflows/**` は人手 push。
 - `tachy promote`・`tachy init --apply`・`chezmoi apply` は人間専用。明示指示があるまで扱いも許可確認もせず「準備ができた」と報告する。
 - 生成先（`~/.pi/agent/mcp.json` 等）は触らず source state（MCP は `home/.chezmoitemplates/pi-mcp-servers.toml`）を編集する。
 - docs・コメント・コミットメッセージは日本語（Conventional Commits、件名 + 1〜3 行の要約）。

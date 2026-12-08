@@ -370,15 +370,20 @@ def test_linux_preserves_custom_pi_binary_path(tmp_path):
         "pi.cmd",
         "pi-t3",
         "pi-t3.cmd",
+        r"C:\Users\worker\.local\bin\pi-t3.cmd",
         r"C:\Users\worker\AppData\Local\mise\shims\pi.cmd",
         "C:/Users/worker/AppData/Local/mise/shims/pi",
+        r"C:\Users\worker\AppData\Local\mise\installs\aqua-earendil-works-pi\1.6.1\pi.exe",
     ],
 )
-def test_windows_fills_default_or_shim_pi_binary_path_with_pi_t3_cmd(tmp_path, initial_binary):
-    """Windows では既定値または旧 mise\\shims\\pi* を %USERPROFILE%\\.local\\bin\\pi-t3.cmd へ補完する。"""
+def test_windows_fills_default_or_shim_pi_binary_path_with_direct_pi_exe(tmp_path, initial_binary):
+    """Windows では単体 Programs\\pi\\current\\pi.exe が実在するとき .cmd を介さず実体へ直接補完する（cmd.exe 孤児化防止）。"""
+    standalone = tmp_path / "AppData" / "Local" / "Programs" / "pi" / "current" / "pi.exe"
+    standalone.parent.mkdir(parents=True, exist_ok=True)
+    standalone.write_text("", encoding="utf-8")
     for username in ("tester", "applejxd"):
         script = render_script(tmp_path, os_name="windows", username=username)
-        expected_bin = str(tmp_path).replace("/", "\\").rstrip("\\") + r"\.local\bin\pi-t3.cmd"
+        expected_bin = str(tmp_path).replace("/", "\\").rstrip("\\") + r"\AppData\Local\Programs\pi\current\pi.exe"
         cfg = {} if initial_binary is None else {"binaryPath": initial_binary}
         existing = {
             "providerInstances": {
@@ -389,6 +394,38 @@ def test_windows_fills_default_or_shim_pi_binary_path_with_pi_t3_cmd(tmp_path, i
         out = json.loads(run_script(script, json.dumps(existing)))
         assert out["providerInstances"]["pi"]["config"]["binaryPath"] == expected_bin
         assert out["providerInstances"]["codex"]["config"]["binaryPath"] == "codex"
+
+
+def test_windows_leaves_pi_binary_path_untouched_when_no_pi_exe_installed_yet(tmp_path):
+    """Windows で単体 pi.exe も mise installs の pi.exe もまだ存在しない間は、存在しない絶対パスを書かず温存する。"""
+    script = render_script(tmp_path, os_name="windows", username="tester")
+    existing = {"providerInstances": {"pi": {"driver": "pi", "enabled": True, "config": {"binaryPath": "pi"}}}}
+    out = json.loads(run_script(script, json.dumps(existing)))
+    assert out["providerInstances"]["pi"]["config"]["binaryPath"] == "pi"
+
+
+def test_windows_falls_back_to_highest_mise_pi_exe_when_standalone_not_yet_installed(tmp_path):
+    """314_agent_cli 未実行環境で単体 pi.exe が無く旧 mise installs の実体がある場合は semver 最大の pi.exe を指す。"""
+    for ver in ("1.6.1", "1.10.0", "1.8.0"):
+        ver_dir = tmp_path / "AppData" / "Local" / "mise" / "installs" / "aqua-earendil-works-pi" / ver
+        ver_dir.mkdir(parents=True)
+        (ver_dir / "pi.exe").write_text("", encoding="utf-8")
+    script = render_script(tmp_path, os_name="windows", username="tester")
+    expected_mise = (
+        str(tmp_path).replace("/", "\\").rstrip("\\")
+        + r"\AppData\Local\mise\installs\aqua-earendil-works-pi\1.10.0\pi.exe"
+    )
+    existing = {"providerInstances": {"pi": {"driver": "pi", "enabled": True, "config": {"binaryPath": "pi"}}}}
+    out = json.loads(run_script(script, json.dumps(existing)))
+    assert out["providerInstances"]["pi"]["config"]["binaryPath"] == expected_mise
+
+    # 単体 pi.exe が展開された後は単体側へ移行する
+    standalone = tmp_path / "AppData" / "Local" / "Programs" / "pi" / "current" / "pi.exe"
+    standalone.parent.mkdir(parents=True)
+    standalone.write_text("", encoding="utf-8")
+    out_after = json.loads(run_script(script, json.dumps(out)))
+    expected_standalone = str(tmp_path).replace("/", "\\").rstrip("\\") + r"\AppData\Local\Programs\pi\current\pi.exe"
+    assert out_after["providerInstances"]["pi"]["config"]["binaryPath"] == expected_standalone
 
 
 def test_windows_preserves_custom_pi_binary_path_and_non_pi_shim(tmp_path):

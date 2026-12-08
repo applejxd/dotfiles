@@ -56,6 +56,7 @@ def render(
     *,
     os_name: str = "linux",
     username: str = "tester",
+    data: dict | None = None,
 ) -> str:
     context = {
         "chezmoi": {
@@ -64,7 +65,8 @@ def render(
             "kernel": {"osrelease": "Linux"},
             "homeDir": str(home),
             "workingTree": str(ROOT),
-        }
+        },
+        **(data or {}),
     }
     wrapped = (
         "{{ with " + json.dumps(json.dumps(context)) + " | fromJson }}" + template + "{{ end }}"
@@ -688,6 +690,22 @@ def test_stock_agents_md_asks_for_absolute_cd_until_upstream_fix(tmp_path):
     assert "## pi-permission-system の cd 先の誤判定" in doc
 
 
+def test_project_scope_forbids_dotfiles_issues_prs_on_work_profile_without_polluting_global_instructions(tmp_path):
+    """applejxd/dotfiles の Issue・PR 禁止はプロジェクト指示だけに置き、グローバル指示には混ぜない。"""
+    assert not (HOME_SRC / ".chezmoitemplates" / "agent-instructions-work.md").exists()
+    for username, data in (("applejxd", None), ("tester", None), ("applejxd", {"work": True})):
+        global_pi = render_file("dot_pi/agent/AGENTS.md.tmpl", tmp_path, username=username, data=data)
+        assert "applejxd/dotfiles" not in global_pi
+        assert "# 会社の機だけの指示" not in global_pi
+    claude_md = (HOME_SRC / "dot_claude" / "CLAUDE.md").read_text(encoding="utf-8")
+    assert "applejxd/dotfiles" not in claude_md
+
+    repo_agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    feat_skill = (ROOT / ".agents" / "skills" / "feature-orchestration" / "SKILL.md").read_text(encoding="utf-8")
+    for content in (repo_agents, feat_skill):
+        assert "applejxd/dotfiles" in content
+        assert "会社プロファイルの機" in content
+        assert 'includeTemplate "is-work"' in content
 
 
 # --- permission-system の設定 ------------------------------------------

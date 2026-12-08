@@ -829,6 +829,19 @@ def test_mise_omits_gitea_cli_on_work_machines(os_name, username, data):
     assert GITEA_CLI_TOOL not in parsed["tools"]
 
 
+def test_mise_sets_windows_shim_mode_hardlink_only_on_windows():
+    """Windows のみ [settings] に windows_shim_mode = 'hardlink' を設定し、共通キーも出力されること。"""
+    for username in ("applejxd", "worker"):
+        win = render_mise_config(os_name="windows", username=username)
+        assert win["settings"].get("experimental") is True
+        assert win["settings"].get("sops", {}).get("age_key_file") == "~/.config/sops/age/keys.txt"
+        assert win["settings"].get("windows_shim_mode") == "hardlink"
+        assert "python" not in win["settings"]
+        for unix_os in ("linux", "darwin"):
+            ux = render_mise_config(os_name=unix_os, username=username)
+            assert "windows_shim_mode" not in ux["settings"]
+
+
 # ─── T3 Code サーバー設定 (~/.t3/userdata/settings.json) ─────────────────
 
 

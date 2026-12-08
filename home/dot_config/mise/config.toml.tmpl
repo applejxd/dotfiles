@@ -91,13 +91,18 @@ yt-dlp = "latest"
 aws-cli = "latest"
 {{- end }}
 
+{{- end }}
+
 [settings]
 # for task runner
 experimental = true
 # for API keys
 sops.age_key_file = "~/.config/sops/age/keys.txt"
-
-{{- if not $raspi }}
+{{- if eq .chezmoi.os "windows" }}
+# winget 版 mise には mise-shim.exe が無く既定 "exe" では *.cmd へ落ちて cmd.exe 多段起動・孤児化の原因になるため、
+# 同一ボリューム上でネイティブ .exe shim を作る hardlink にする (docs/spec/cli-management.md#mise-の-settings)
+windows_shim_mode = "hardlink"
+{{- else if not $raspi }}
 
 # プリコンパイル済みバイナリは Tkinter を含まない
 # (all_compile を使わない理由は docs/spec/cli-management.md#mise-の-settings)
@@ -110,11 +115,10 @@ compile = true
 [settings.ruby]
 compile = false
 {{- end }}
-{{- end }}
 
 {{- if or (eq .chezmoi.os "linux") (eq .chezmoi.os "windows") }}
 
-# Windows は先頭の [tools] と、この末尾のブロックだけを描画する (途中は ne windows の中)。macOS は未確認なので宣言しない
+# Windows は先頭の [tools]・共通の [settings]・この末尾ブロックを描画する (途中は ne windows の中)。macOS は未確認なので宣言しない
 # git flow (git-flow-next)。利用者が feature を起票・クローズする道具。版とチェックサムを固定する
 # (docs/spec/cli-management.md#git-flowgit-flow-next, docs/change/0047-gitflow.md)
 [tools."github:gittower/git-flow-next"]

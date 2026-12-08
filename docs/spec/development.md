@@ -359,6 +359,7 @@ chezmoi apply --exclude=scripts
 
 `main`（リリース・他マシンの更新先）・`develop`（日常統合）・`ai/<slug>`（専用 worktree）の 3 層で運用する（[ADR-0044](../adr/0044-github-app-auto-merge-and-3os-ci.md)）。
 全体の流れとインタラクティブ仕様図は [全体パイプライン仕様](automation-pipeline.md)（[仕様図 HTML](automation-pipeline.html)）を参照。
+なお会社プロファイル（`is-work` が `true`）の環境からは、勤務先情報の混入を防ぐため `applejxd/dotfiles` への Issue・PR 作成や push は行わない（個人環境からのみ提出する）。
 
 ### `develop` への統合（専用 GitHub App + 3 OS `ci-gate`）
 

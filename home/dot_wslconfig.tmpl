@@ -15,6 +15,24 @@ vmIdleTimeout=-1
 # Share IP and loopback with the Windows host (localhost reaches both ways).
 networkingMode=mirrored
 
+{{- $rawProcs := "" }}
+{{- if hasKey . "wsl_host_processors" }}
+{{- /* Test seam: Windows Go/chezmoi resets NUMBER_OF_PROCESSORS on subprocess spawn. */ -}}
+{{-   $rawProcs = printf "%v" (index . "wsl_host_processors") | trim }}
+{{- else }}
+{{-   $rawProcs = env "NUMBER_OF_PROCESSORS" | trim }}
+{{- end }}
+{{- if regexMatch "^[0-9]+$" $rawProcs }}
+{{-   $totalProcs := int $rawProcs }}
+{{-   if ge $totalProcs 4 }}
+# Leave at least a quarter of logical processors (minimum 2) for the Windows host
+# so WSL builds/tests cannot starve Windows desktop apps and endpoint hooks.
+{{-     $quarter := div $totalProcs 4 }}
+{{-     $reserve := ternary $quarter 2 (gt $quarter 2) }}
+processors={{ sub $totalProcs $reserve }}
+{{-   end }}
+{{- end }}
+
 {{- if regexMatch "(?i)(^|\\\\)applejxd$" .chezmoi.username }}
 # Memory cap for the whole WSL VM. Also the basis of ComfyUI's pinned-memory limit.
 memory=48GB
