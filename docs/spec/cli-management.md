@@ -27,27 +27,22 @@ AWS CLI（`aws-cli`、aqua の `aws/aws-cli`）は Unix で `applejxd` 以外の
 
 | 環境 | mise の一括導入 | 後続の設定 |
 | --- | --- | --- |
-| Linux / WSL | OS 依存パッケージの後、`100_linux/125_mise` | `100_linux/126_agent_cli`（pi） |
-| macOS | Homebrew の後、`200_mac/225_mise` | `200_mac/226_agent_cli`（pi） |
-| Windows | `310_winget` で mise を導入し、設定配備後に `310_packages/313_mise` | `310_packages/314_agent_cli`（公式単体バイナリ版 pi の導入と旧 npm / mise 版の撤去） |
+| Linux / WSL | OS 依存パッケージの後、`100_linux/125_mise`（`https://mise.run`） | `100_linux/126_agent_cli`（pi） |
+| macOS | Homebrew の後、`200_mac/225_mise`（`https://mise.run`） | `200_mac/226_agent_cli`（pi） |
+| Windows | 設定配備後に `310_packages/313_mise`（`https://mise.run/powershell` で `~/.local/bin/{mise,mise-shim}.exe` を導入し旧 WinGet 版を撤去） | `310_packages/314_agent_cli`（公式単体バイナリ版 pi の導入と旧 npm / mise 版の撤去） |
 
 mise の各スクリプトは `run_onchange_after_` とし、設定テンプレートのハッシュを
 含めます。ツール宣言が変われば一括導入が再実行されます。
 
-### Windows の mise の更新
+### Windows の mise の導入と更新
 
-Windows の `313_mise` は `mise install` の前に `winget upgrade --id jdx.mise` を
-実行します。`310_winget` は導入済みのパッケージを更新しないため、初回に入れた
-古い mise が残り続け、その版の registry に無いツール（例: 2026.3.17 時点の
-`herdr`）で `mise install` が `not found in mise tool registry` で失敗したためです。
+Windows の `mise` 本体は、Linux / macOS と同じく公式インストーラ（`https://mise.run/powershell`）を使って `313_mise` が `%USERPROFILE%\.local\bin\mise.exe` および `%USERPROFILE%\.local\bin\mise-shim.exe` へ揃えて導入します（`310_winget` では入れません）。
 
-winget の終了コードのうち、更新が無い（`0x8A15002B`）と winget 以外で導入された
-（`0x8A150014`）は成功として扱い、`mise install` へ進みます。
-その他の非 0 終了コード（`mise run safe-update` 経由で実行中の `mise.exe` 自身が
-ロックされる `0x8A150052` 等）も事前更新のベストエフォート失敗として扱い、
-`Write-Warning` で手動更新手順（mise 外のシェルから `winget upgrade --id jdx.mise --exact`）を
-案内しつつ `mise install` へ続行します（mise が古すぎて新ツールが入らない場合は
-直後の `mise install` で確実に失敗します）。
+- **WinGet 版（`jdx.mise`）を使わない理由**: WinGet パッケージは環境によって `mise-shim.exe` が欠落して既定の `windows_shim_mode = "exe"` から `.cmd` バッチ shim へフォールバックし（`cmd.exe` 多段起動・パイプ孤児化の原因）、さらに `mise self-update` が無効化され実行中ロック（`0x8A150052`）で更新も失敗しやすいためです。公式インストーラ版は GitHub Releases の `SHASUMS256.txt` 照合付きで `mise.exe` と軽量ネイティブランチャー `mise-shim.exe`（約 270 KB）を隣り合わせに配置し、実行中でも旧バイナリのリネーム退避で更新できます。
+- **導入・更新の流れ（`313_mise`）**:
+  1. 旧方式で入った WinGet 版 `jdx.mise` が残っていれば `winget uninstall --id jdx.mise --exact` で撤去します（実行中ロック等で非 0 の場合は `Write-Warning` で手動撤去手順を案内して続行します。旧 WinGet 版が残ったままの間は、手動撤去が完了するまで新しいシェルで WinGet Links 側の旧 `mise` が先に解決されえます）。
+  2. `~/.local/bin/mise.exe` または `~/.local/bin/mise-shim.exe` が未配置なら `https://mise.run/powershell`（`MISE_INSTALL_PATH` 指定、`MISE_INSTALL_MODIFY_PATH=0`）を実行し、両方揃っていれば `mise.exe self-update --yes` を実行します（`self-update` 失敗時は警告のみで続行）。
+  3. `env-path.ps1` の `Add-UserPathEntry` で `%USERPROFILE%\.local\bin` を User PATH に追記保証し（既に展開済みパスで登録されていても重複追記しない。`profile.ps1` でも `Get-CachedInitScript` の探索より前に `~/.local/bin` を通す）、`mise install` と `mise reshim --force`（純正 `exe` モードで `.exe` shim へ再生成）を実行します。後続の `314_agent_cli` も `Use-MiseNode` 冒頭で `Update-PathFromEnvironment` を呼ぶため、同一 `chezmoi apply` 内で新しく追加された `~/.local/bin/mise.exe` を即座に解決できます。
 
 ### Windows の PATH の扱い
 
@@ -71,8 +66,8 @@ PATH を読み直す・永続化する処理は、`home/.chezmoitemplates/powers
 Windows でも `node` / `uv` / `fzf` / `jq` は mise が管理します（`310_winget` からは外しました）。
 winget 版 node は `run_once_` で初回の版のまま残り、PATH 上で mise 版より先に解決されて
 pi の導入（Node.js 22.19 以上が必要）が失敗したためです。`314_agent_cli` は `mise where node`
-の場所を PATH の先頭に置いてから npm を実行します。winget に残るのは mise 自体（bootstrap）、
-Git・Python 3.12（chezmoi が要る）、GUI アプリです。既に winget 版が入っている PC は
+の場所を PATH の先頭に置いてから npm を実行します。winget（`310_winget`）に残るのは
+Git・Python 3.12（chezmoi が要る）と GUI アプリです（`mise` 自体も `313_mise` が公式インストーラで入れます）。既に winget 版が入っている PC は
 `winget uninstall OpenJS.NodeJS astral-sh.uv junegunn.fzf jqlang.jq` で外せます。
 mise の node（zip 版）の npm の global prefix は node の版付きフォルダなので、そのままだと npm で入れる CLI（opencode）は PATH に出ず、版を上げると消えます（Sandbox で確認）。`314` は `NPM_CONFIG_PREFIX=%APPDATA%\npm` を設定してから npm を実行し、そのフォルダを User PATH に保証します。
 
@@ -106,9 +101,8 @@ mise 管理版が使われません**。削除後は `hash -r` を実行しま�
 
 | 設定 | 対象 | 理由 |
 | --- | --- | --- |
-| `experimental = true` | 全 OS | task runner を使うため（Windows も含め `[settings]` を共通出力） |
+| `experimental = true` | 全 OS | task runner を使うため（Windows も含め `[settings]` を共通出力。Windows の shim は `313_mise` が `mise-shim.exe` を同梱導入するため既定の `windows_shim_mode = "exe"` がそのまま使われる） |
 | `sops.age_key_file` | 全 OS | API キーの復号先を固定するため（Windows も共通出力） |
-| `windows_shim_mode = "hardlink"` | Windows のみ | WinGet 版 `jdx.mise` には `mise-shim.exe` が同梱されないため、既定 `"exe"` では `%LOCALAPPDATA%\mise\shims\*.cmd` へ落ちて Node 等の子プロセス起動で `cmd.exe` 多段起動・パイプ孤児化を招く（[mise #8067](https://github.com/jdx/mise/discussions/8067)）。`mise.exe` と `%LOCALAPPDATA%\mise\shims` が同一ボリューム上にある前提でネイティブ `.exe` shim を作る `hardlink` を指定し、`313_mise` では `mise reshim --force` で既存 `.cmd` shim を一掃する（手動で `winget upgrade jdx.mise` した後は hardlink を新 `mise.exe` へ張り替えるため再度 `mise reshim --force` を実行する） |
 | `[settings.python] compile = true` | Windows・raspi 以外 | プリコンパイル済みバイナリは Tkinter を含まないため。[参照](https://www.python.jp/install/ubuntu/index.html) |
 | `[settings.ruby] compile = false` | Windows 以外の raspi のみ | [ruby はプレビルドで入れる](platform-raspberry-pi.md#ruby-はプレビルドで入れる)を参照 |
 

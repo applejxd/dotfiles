@@ -46,12 +46,17 @@ function Add-UserPathEntry {
   # [Environment]::SetEnvironmentVariable と setx は REG_EXPAND_SZ を REG_SZ に降格させ、
   # PATH 内の %VAR% が展開されなくなるため、レジストリへ ExpandString で直接書く。
   # 既に降格している場合は、追記が無くても同じ値を ExpandString で書き直して直す。
-  param([Parameter(Mandatory)][string]$Path)
+  param(
+    [Parameter(Mandatory)][string]$Path,
+    [string]$RegistrySubKey = 'Environment',
+    [switch]$NoBroadcast
+  )
 
-  $normalized = $Path.TrimEnd('\')
+  $rawEntry = $Path.TrimEnd('\')
+  $normalized = [Environment]::ExpandEnvironmentVariables($Path).TrimEnd('\')
   $appended = $false
   $dirty = $false
-  $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+  $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($RegistrySubKey, $true)
   try {
     $current = [string]$key.GetValue(
       'Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
@@ -63,7 +68,7 @@ function Add-UserPathEntry {
     $entries = @($current -split ';' | Where-Object { $_ })
     $known = @($entries | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') })
     if ($known -notcontains $normalized) {
-      $entries = @($entries + $normalized)
+      $entries = @($entries + $rawEntry)
       $appended = $true
       $dirty = $true
     } elseif (-not $isExpand) {
@@ -75,6 +80,6 @@ function Add-UserPathEntry {
   } finally {
     $key.Dispose()
   }
-  if ($dirty) { Send-EnvironmentChange }
+  if ($dirty -and -not $NoBroadcast) { Send-EnvironmentChange }
   return $appended
 }
