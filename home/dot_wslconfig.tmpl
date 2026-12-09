@@ -15,6 +15,7 @@ vmIdleTimeout=-1
 # Share IP and loopback with the Windows host (localhost reaches both ways).
 networkingMode=mirrored
 
+{{- $isWork := eq (includeTemplate "is-work" .) "true" }}
 {{- $rawProcs := "" }}
 {{- if hasKey . "wsl_host_processors" }}
 {{- /* Test seam: Windows Go/chezmoi resets NUMBER_OF_PROCESSORS on subprocess spawn. */ -}}
@@ -25,11 +26,16 @@ networkingMode=mirrored
 {{- if regexMatch "^[0-9]+$" $rawProcs }}
 {{-   $totalProcs := int $rawProcs }}
 {{-   if ge $totalProcs 4 }}
-# Leave at least a quarter of logical processors (minimum 2) for the Windows host
-# so WSL builds/tests cannot starve Windows desktop apps and endpoint hooks.
 {{-     $quarter := div $totalProcs 4 }}
 {{-     $reserve := ternary $quarter 2 (gt $quarter 2) }}
-processors={{ sub $totalProcs $reserve }}
+{{-     $wslProcs := sub $totalProcs $reserve }}
+{{-     if and $isWork (gt $wslProcs 16) }}
+{{-       $wslProcs = 16 }}
+{{-     end }}
+# Leave at least a quarter of logical processors (minimum 2) for the Windows host,
+# capped at 16 on work PCs to keep Windows-side T3/Pi and endpoint file hooks responsive.
+# Requires `wsl --shutdown` to apply.
+processors={{ $wslProcs }}
 {{-   end }}
 {{- end }}
 
