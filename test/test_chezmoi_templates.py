@@ -266,6 +266,7 @@ def test_t3_usage_status_package_is_never_ignored(tmp_path, os_name):
     """T3 Code に費用とキャッシュヒット率を出す拡張は OS を問わず配る (pi-sandbox-toggle と違い、除外しない)。"""
     rendered = render(home=str(tmp_path), os_name=os_name)
     assert not [line for line in rendered if "t3-usage-status" in line]
+    assert not [line for line in rendered if "pi-worktree-trust" in line]
 
 
 SHELL_PLUGINS = {

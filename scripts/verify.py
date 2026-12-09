@@ -275,6 +275,14 @@ RULES: tuple[Rule, ...] = (
         ),
         ("test_pi_copilot_image_guard",),
     ),
+    Rule(
+        "Pi の worktree trust 継承",
+        (
+            "home/dot_pi/agent/local-packages/pi-worktree-trust/**",
+            "test/agents/pi_stock/worktree_trust.test.mjs",
+        ),
+        ("test_pi_worktree_trust",),
+    ),
     Rule("env-check", ("home/dot_agents/skills/env-check/**",), ("test_env_check",)),
     Rule(
         "ai-pr-pipeline スキルと汎用 CLI",

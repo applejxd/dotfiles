@@ -24,6 +24,7 @@ LOCAL_PACKAGES = {
     "./local-packages/pi-copilot-image-guard",
     "./local-packages/pi-permission-explain",
     "./local-packages/pi-sandbox-toggle",
+    "./local-packages/pi-worktree-trust",
     "./local-packages/t3-usage-status",
 }
 HOME_SRC = ROOT / "home"
@@ -337,6 +338,8 @@ def test_work_windows_filters_only_t3_dead_packages_and_disables_workspace_histo
         "npm:@narumitw/pi-plan-mode@",
         "npm:@narumitw/pi-goal@",
         "./local-packages/t3-usage-status",
+        "./local-packages/pi-copilot-image-guard",
+        "./local-packages/pi-worktree-trust",
         "npm:pi-subagents@",
         "npm:@gotgenes/pi-permission-system@",
         "npm:cc-safety-net@",
@@ -915,6 +918,18 @@ def test_copilot_image_guard_local_package_is_wired_everywhere(tmp_path, os_name
     text = render('{{ includeTemplate "pi-stock-packages" . }}', tmp_path, os_name=os_name, username=username)
     assert text.splitlines().count("./local-packages/pi-copilot-image-guard") == 1
     package = HOME_SRC / "dot_pi" / "agent" / "local-packages" / "pi-copilot-image-guard"
+    manifest = json.loads((package / "package.json").read_text(encoding="utf-8"))
+    assert manifest["pi"]["extensions"] == ["./src/index.js"]
+    assert (package / "src" / "index.js").is_file()
+    assert "dependencies" not in manifest
+
+
+@pytest.mark.parametrize("os_name", ["linux", "darwin", "windows"])
+@pytest.mark.parametrize("username", ["applejxd", "tester"])
+def test_worktree_trust_local_package_is_wired_everywhere(tmp_path, os_name, username):
+    text = render('{{ includeTemplate "pi-stock-packages" . }}', tmp_path, os_name=os_name, username=username)
+    assert text.splitlines().count("./local-packages/pi-worktree-trust") == 1
+    package = HOME_SRC / "dot_pi" / "agent" / "local-packages" / "pi-worktree-trust"
     manifest = json.loads((package / "package.json").read_text(encoding="utf-8"))
     assert manifest["pi"]["extensions"] == ["./src/index.js"]
     assert (package / "src" / "index.js").is_file()

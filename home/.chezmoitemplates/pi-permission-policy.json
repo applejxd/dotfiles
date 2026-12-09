@@ -601,6 +601,7 @@
       "t3-code:t3_background_wait": "allow",
       "t3-code:t3_thread_launch": "allow",
       "t3-code:create_threads": "allow",
+      "t3-code:t3_thread_send": "allow",
       "t3-code:delegate_task": "allow",
       "t3-code:task_cancel": "allow"
     },

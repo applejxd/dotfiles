@@ -1,0 +1,29 @@
+{
+  "name": "pi-worktree-trust-local",
+  "version": "0.1.0",
+  "private": true,
+  "description": "信頼済み本体リポジトリの Git worktree へ Pi project trust を一時継承する (このリポジトリだけが配る自作)",
+  "type": "module",
+  "keywords": [
+    "pi-package",
+    "pi",
+    "pi-extension"
+  ],
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    }
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/index.js"
+    ]
+  }
+}

@@ -10,7 +10,7 @@ pi の設定（`~/.pi/agent/`・`~/.cc-safety-net`・囲い）の配布範囲、
 | 構成・生成規則 | [ファイル構成](#ファイル構成) / [コメントの書き分け](#コメントの書き分け) / [modify スクリプトの文字コード](#modify-スクリプトの文字コード) |
 | 設定の所有権 | [設定の置き場](#設定の置き場pi-の標準の形と機械ごとの上書き) / [配るもの](#配るもの) / [Windows](#windows) / [会社のモデルプロファイル切替](#会社の-pi-のモデルプロファイルを切り替える) |
 | 権限・安全ガード | [permission-system の設定](#permission-system-の設定) / [cc-safety-net の規則](#cc-safety-net-の規則) / [権限の方針の試験](#権限の方針の試験) / [データセット読取専用許可](#プロジェクト単位でデータセットを読み取り専用にする) |
-| MCP・拡張 | [MCP 設定](#mcp-設定) / [T3 Code の MCP ツールの権限](#t3-code-の-mcp-ツールの権限) / [追加 package](#追加の-4-つの-packagebackgroundplan-modegoalrewind) / [拡張の追加と削除](#拡張の追加と削除) / [自作拡張の置き場](#自作の拡張の置き場) / [Copilot Gemini 画像ガード](#copilot-gemini-の画像ガード) |
+| MCP・拡張 | [MCP 設定](#mcp-設定) / [T3 Code の MCP ツールの権限](#t3-code-の-mcp-ツールの権限) / [追加 package](#追加の-4-つの-packagebackgroundplan-modegoalrewind) / [拡張の追加と削除](#拡張の追加と削除) / [自作拡張の置き場](#自作の拡張の置き場) / [worktree への project trust 継承](#worktree-への-project-trust-継承) / [Copilot Gemini 画像ガード](#copilot-gemini-の画像ガード) |
 | 体験・サブエージェント | [テーマ（iceberg）](#テーマiceberg) / [圧縮の設定](#圧縮の設定) / [プロンプトテンプレート](#プロンプトテンプレートfleetstepback) / [pi-subagents の設定](#pi-subagents-の設定) |
 
 ## ファイル構成
@@ -151,7 +151,7 @@ stock の確認画面は package `@gotgenes/pi-permission-system` を使用す�
 | `bash`（後勝ち・tree-sitter 分解） | `allow` | 一般開発コマンド・読み取り系 `git config` / `git -C * config`・`gh`/`gt` 読み取り系（`pr list/view/checks` 等）・完全一致の安全な `--dry-run` / `-n`（任意で `-v` / `--verbose` のみ）の `chezmoi apply`・`.tmp/worktrees/` 下の安全な `git worktree remove` | 外部変更（`gh`/`gt` 変更系・`gh`/`gt api` 書込近似・`gt auth`/`config set`/`upgrade`/`extension` 等）・統合/配布（グローバルの `git flow * finish\|integrate`・`publish`・`docker push`）・履歴改変（`git rebase` 等）・外部転送/永続化（`ssh`/`scp`/`rsync`/`systemctl` 変更系）・`git config` / `git -C * config` 名乗り鍵・ラッパーの床（`bash -c`/`eval`/`env`/`xargs` 等） | `sudo`・`git push`・`git flow … publish`・`nohup *`・パイプ先 `sh`/`bash`・秘密取得コマンド（`gh`/`gt auth token`・`gh`/`gt secret`・`gt runner token`・`gt api registration-token`・`gt webhook --reveal-url`・`bw get\|list\|export`・`chezmoi secret` 等）・保護規則/ラベル/管理者操作（`gh`/`gt pr merge --admin`・`gh`/`gt label *`・`gt branch/tag protect\|unprotect`・`gt admin`/`--sudo`・保護 API 等）・単独 `env`/`printenv`・グローバル導入（`pip`/`npm -g`/`brew install` 等）・`git config` / `git -C * config` 書き込み/埋め込み迂回/否定オプション・`chezmoi apply\|update`（完全一致の安全な `--dry-run` / `-n` 形を除く。隔離検証は `mise run smoke:isolated` へ誘導）・Windows 限定の素の `python3` / `python3 *`（`py -3` / `uv run --no-project python` へ誘導）。なお `dotfiles` リポジトリ内ではプロジェクト設定 `.pi/extensions/pi-permission-system/config.json` が `git flow * finish*` / `integrate*` 等を `tachy` 誘導付き deny に上書きする |
 | `path`（全ツール共通の読取・書込禁止） | — | `*.env.example` | `~/.t3/userdata/secrets/files/*`（`request_secret(delivery: "file")` の一時秘密ファイル。`path_write` と `read`/`grep`/`find`/`ls` は別途 `deny`） | `.env`・`*.env.*`・`~/.ssh`・`~/.aws`・`~/.gnupg`・`~/.netrc`・`~/.grok`・`~/.t3/userdata/secrets`（永続平文 `.bin` 等）・`~/.config/{gh,gitea-cli,sops/age,Bitwarden CLI,dotfiles-ai,ai-pr}`・`~/AppData/Local/gitea-cli`・`~/Library/Application Support/gitea-cli`・`websearch-keys.json`・シェル履歴・秘密鍵（`*.pem`/`*.key`）・`~/.pi/agent` 認証/信頼/設定/`ayu/`/`state/workspace-history/`（`runner.toml` の `hide` と同期） |
 | `path_write`（書込のみ禁止） | — | — | — | `~/.pi/agent/` 配下の実行・設定ファイル（`settings.json`/`AGENTS.md`/`extensions/`/`local-packages/` 等）・`~/.config/pi-sandbox/`・`~/.t3/userdata/secrets/files/*`・`runner.toml` の `visible.read`（`~/.local/bin/` 等） |
-| `mcp` / 拡張ツール（トップレベル規則含む） | `ask` | `websearch`・`xsearch`・`agentcore-websearch`・`webfetch`・T3 Code MCP 52 本（[詳細](#t3-code-の-mcp-ツールの権限)）・`skill`・`tool_search`・`list_mcp_resource*`・拡張管理ツール（`todo`/`ask_user_question`/`subagent*`/`bg_wait`/`bg_status`/`bg_kill`/`plan_mode_*`/`goal_*`/`contact_supervisor`/`intercom`） | 上記以外の MCP・`read_mcp_resource`・`codemode`・`bg_run`（`shellTools` で `bash` 判定へ回す） | `watchdog_diff`（トップレベルツール規則。上流が `--no-textconv` 対応で見直し） |
+| `mcp` / 拡張ツール（トップレベル規則含む） | `ask` | `websearch`・`xsearch`・`agentcore-websearch`・`webfetch`・T3 Code MCP 53 本（[詳細](#t3-code-の-mcp-ツールの権限)）・`skill`・`tool_search`・`list_mcp_resource*`・拡張管理ツール（`todo`/`ask_user_question`/`subagent*`/`bg_wait`/`bg_status`/`bg_kill`/`plan_mode_*`/`goal_*`/`contact_supervisor`/`intercom`） | 上記以外の MCP・`read_mcp_resource`・`codemode`・`bg_run`（`shellTools` で `bash` 判定へ回す） | `watchdog_diff`（トップレベルツール規則。上流が `--no-textconv` 対応で見直し） |
 
 #### 運用上の要点と既知の制約
 
@@ -231,15 +231,15 @@ package `cc-safety-net` は、破壊的なコマンド（`git reset --hard`・`r
 
 T3 Code 内で pi を起動すると、T3 の MCP ツール（91 本、`mcp__t3-code__<名前>`）が追加される。既定は `ask`（`"*": "ask"`）で、サーバ単位の `t3-code` allow は置かず**ツール名ごとに個別許可**（`t3-code:<名前>`）する（名前単位のため引数の中身は区別しない）。
 
-#### 分類一覧（全 91 本: allow 52 / ask 39）
+#### 分類一覧（全 91 本: allow 53 / ask 38）
 
 | 区分 | 件数 | 主なツール・方針 |
 | --- | --- | --- |
 | allow: 読み取り・PR/Issue/リンク参照 | 25 | `orchestrator_capabilities`, `task_status`, `t3_thread_list/search/read/wait`, `t3_worktree_list/status`, `list_thread_pull_requests`, `read_pull_request_guide`, `t3_project_list/read`, `t3_environment_read/links`, `list_scheduled_tasks`, `t3_preview_list`, `preview_status`, `t3_theme_read`, `device_list`, `pull_request_read/list`, `ci_logs`, `list_issues`, `read_issue`, `list_thread_issues` |
 | allow: 表示・ブラウザ閲覧・HTML 描画 | 12 | `send_to_user`, `preview_open/navigate/snapshot/wait_for/resize/set_appearance`, `preview_recording_start/stop`, `t3_preview_close`, `html_preview`, `html_render` |
 | allow: 元に戻せる整理・監視 | 11 | `t3_thread_update/organize`, `link/unlink_pull_request(s)`, `watch/unwatch_pull_request`, `link/unlink_issue`, `t3_background_wait` |
-| allow: 新規スレッド・子の起動と取消 | 4 | `t3_thread_launch`, `create_threads`, `delegate_task`, `task_cancel` |
-| ask: 既存スレッド送信・停止・変更 | 7 | `t3_thread_send`, `t3_thread_send_attachments`, `t3_thread_interrupt`, `t3_workflow_stop`, `t3_thread_transfer`, `t3_thread_configure`, `t3_queue` |
+| allow: 新規スレッド・送信・子の起動と取消 | 5 | `t3_thread_launch`, `create_threads`, `t3_thread_send`, `delegate_task`, `task_cancel` |
+| ask: 既存スレッド添付送信・停止・変更 | 6 | `t3_thread_send_attachments`, `t3_thread_interrupt`, `t3_workflow_stop`, `t3_thread_transfer`, `t3_thread_configure`, `t3_queue` |
 | ask: GitHub 書き込み系 | 9 | `pull_request_create/update/respond/review/merge`, `ci_rerun`, `create_issue`, `comment_on_issue`, `set_issue_state` |
 | ask: スケジュール・設定・環境変更 | 12 | `schedule_task`, `delete_scheduled_task`, `run_scheduled_task_now`, `t3_project_*`（4 本）, `t3_environment_preferences_update`, `t3_theme_set`, `t3_environment_link/unlink`, `t3_worktree_handoff` |
 | ask: ブラウザ操作系 | 3 | `preview_act`, `preview_evaluate`, `preview_dialog` |
@@ -261,6 +261,7 @@ T3 Code 内で pi を起動すると、T3 の MCP ツール（91 本、`mcp__t3-
 - **実測済みの境界と未確認・利用者受容の事項**:
   - `delegate_task`（2026-12-01、Windows / WSL 実機実測。`pi-subagents@0.87.0`・`@gotgenes/pi-permission-system@42.0.0`・`cc-safety-net@2.7.6` 時点。[詳細](../research/agents/subagent-safety-boundary-t0-2026-12.md)）: Pi 子スレッドは親と同等の通常 Pi セッションとして起動されるため、グローバルの `pi-permission-system`（`bash`/`path` deny・`ask` の 300 秒自動拒否を含む）と `cc-safety-net` は適用される一方、`pi-subagents` の agent frontmatter（`permission: { external_directory: deny }`）と Linux/WSL の `pib` 囲い（`PIB_SANDBOX`）は引き継がない（Windows 実機では親相当の `external_directory_read` 許可で `~/.pi/agent/settings.json` を読めた）。親相当の実行経路としてリスクを受容し、`t3-code:delegate_task` は `allow` を維持する（最新版 `0.90.0` / `46.1.0` / `2.9.0` 反映後の再実測と、Pi 以外のプロバイダ指定時の境界は未確認）。
   - `t3_thread_launch`・`create_threads`・`watch_pull_request`: ツール定義上は既存スレッド不干渉／親以下の権限／監視設定のみだが T3 ソース未確認・利用者受容（起動系は初回ターンでトークン消費あり）。
+  - `t3_thread_send`: 既存・完了スレッドへのメッセージ送信・操舵・再起動を行える。呼び手より広い権限モードのスレッドへは送れない制約がある一方、呼び手自身が `full-access` の場合は他スレッドへの送信・再起動が通る点と相手ターンのトークン消費は利用者受容（2026-12-09）。
   - `t3_thread_read`（他スレッドの子の結果を「配信済み」にし得る）・`t3_environment_read`・`send_to_user`（外部画像取得の有無）。
   - 会社方針が T3 のブラウザ・描画ツールを禁じていないか、サーバ側ブラウザのプロファイルにログイン情報があるかは未確認。
 - **囲いの外で動く**: T3 のツールは `pib` サンドボックスの外で動くため、`pib --offline` では止まらない。完全オフラインが要る作業では T3 ツールを使わない（または deny にする。deny にした MCP ツールはモデルから隠れる）。
@@ -312,6 +313,16 @@ T3 Code 内で pi を起動すると、T3 の MCP ツール（91 本、`mcp__t3-
 - **保護**: 配備先は `path_write` で deny（`~/.pi/agent/local-packages`。[判定表](#権限の方針の試験)）。囲いの外の pi 本体で実行されるコードなので、ファイルの道具で書き換えさせない。
 - **試験の登録**: `test/test_<名前>.py` を作り、`scripts/verify.py` の `Rule` に `home/dot_pi/agent/local-packages/<名前>/**` を登録する。配線（`pi-stock-packages` の 1 行）は `test/test_pi_stock_config.py` の `LOCAL_PACKAGES` と配線の試験で固定する。
 
+### worktree への project trust 継承
+
+自宅・会社・全 OS の標準 Pi で [`pi-worktree-trust`](../../home/dot_pi/agent/local-packages/pi-worktree-trust/README.md) を既定で読み込む。
+Pi の `trust.json` は `cwd` とその親階層しか探索しないため、T3 Code 等が別パス（`~/.t3/worktrees/…` 等）に切った Git worktree では、本体リポジトリが信頼済みでも未信頼扱いとなりプロジェクト配下の `.pi/` 設定・スキルが読まれない（RPC モードでは確認ダイアログも出せない）。
+
+- **使う API と性能境界**: `pi.on("project_trust")` と `@earendil-works/pi-coding-agent` の `ProjectTrustStore` / `getAgentDir` を使う（単体バイナリ版 Pi で jiti alias を確実に通すため入口 `src/index.js` は静的 namespace import とし、個別 export 不在・例外時は `src/core.js` 側で `{ trusted: "undecided" }` へ落とす）。会社 Windows のファイル/プロセス監視フック負荷を増やさないよう `git` 等の子プロセスは一切起動せず、`node:fs` の読み取りだけで判定する（通常の `.git` ディレクトリや非 Git フォルダでは `ProjectTrustStore` も開かず `{ trusted: "undecided" }` を返す）。
+- **明示設定の優先と本体検証**: `event.cwd`（および `realpath` 正規化パス）に対する `store.getEntry(...)` が既に非 `null` の場合は介入せず `{ trusted: "undecided" }` を返し、worktree 側や親フォルダの明示拒否（`decision: false`）を上書きしない。未登録のときだけ、最初に見つかる `.git` 通常ファイル（8 KiB 以下、非 symlink）の `gitdir:` → `<gitdirReal>`（`<commonGitDirReal>/worktrees/<entry>` 直下、実 Git が書く逆リンク `<gitdirReal>/gitdir` が存在する場合は一致必須とし最小合成フィクスチャ互換のため `ENOENT` のみ許容）→ `commondir` → `<commonGitDirReal>`（basename `.git`）から本体 `<mainRepo>` を特定し、`store.getEntry(mainRepo)?.decision === true` のときだけ `{ trusted: "yes", remember: false }` を返す（`trust.json` を短命な worktree パスで肥大化させない）。破損・巨大ファイル・例外時はすべて `{ trusted: "undecided" }` にフェイルクローズする。
+- **受容するリスク**: 信頼境界は本体リポジトリ単位となるため、信頼済みリポジトリで外部 PR ブランチ等の worktree を開いた場合もそのブランチ内の `.pi/` 設定・拡張・スキルが確認なしで読まれる（利用者受容。未信頼の外部ブランチを検疫したい場合は対象 worktree または親ディレクトリに `/trust` で拒否を保存するとそちらが優先される）。
+- **撤去条件**: Pi 本体または T3 Code 側が信頼済みリポジトリの Git worktree への project trust 継承を標準提供したとき。撤去時は `pi-stock-packages`・ローカル package・試験・検証規則を外し、`.chezmoiremove` で配備済みを削除する。
+
 ### Copilot Gemini の画像ガード
 
 自宅・会社の標準 Pi で [`pi-copilot-image-guard`](../../home/dot_pi/agent/local-packages/pi-copilot-image-guard/README.md) を既定で読み込む。
@@ -324,7 +335,7 @@ T3 Code 内で pi を起動すると、T3 の MCP ツール（91 本、`mcp__t3-
 ### Windows
 
 pi 本体と設定（`~/.pi/agent/`）は Windows にも配る。`prompts/`（`/fleet`・`/stepback`）と、囲い（`pib`・`pi-sandbox-runner`）は Unix（Linux / WSL）だけ。
-会社 Windows（`is-work` が `true` かつ `.chezmoi.os == "windows"`）では、T3 Code（常時 `--mode rpc`）使用時に 100% 死に機能となり常駐ファイルフックの負荷源になる 2 パッケージ（`npm:pi-workspace-history@*`・`npm:@narumitw/pi-btw@*`）に限り、`settings.json` の `packages` を `{"source": "<pkg>", "extensions": []}` にして拡張読込を止め、あわせて `workspaceHistory.enabled: false`（未設定時のみ）を補う。T3 Code 上で稼働している他の拡張（`pi-show-token-rate`・`t3-usage-status`・`pi-plan-mode`・`pi-goal`・`pi-subagents`・`pi-permission-system`・`cc-safety-net` 等）は一切無効化しない（撤去条件: 会社 Windows での常駐ファイルフック運用が解消されたとき、または各パッケージ側が RPC モード時の無負荷化に対応したとき）。
+会社 Windows（`is-work` が `true` かつ `.chezmoi.os == "windows"`）では、T3 Code（常時 `--mode rpc`）使用時に 100% 死に機能となり常駐ファイルフックの負荷源になる 2 パッケージ（`npm:pi-workspace-history@*`・`npm:@narumitw/pi-btw@*`）に限り、`settings.json` の `packages` を `{"source": "<pkg>", "extensions": []}` にして拡張読込を止め、あわせて `workspaceHistory.enabled: false`（未設定時のみ）を補う。T3 Code 上で稼働している他の拡張（`pi-show-token-rate`・`t3-usage-status`・`pi-worktree-trust`・`pi-plan-mode`・`pi-goal`・`pi-subagents`・`pi-permission-system`・`cc-safety-net` 等）は一切無効化しない（撤去条件: 会社 Windows での常駐ファイルフック運用が解消されたとき、または各パッケージ側が RPC モード時の無負荷化に対応したとき）。
 `~/.config/pi`（撤去した自作ハーネス）は、どの OS でも配らず、`.chezmoiremove` が配備済みを消す。除外を外す記述（`!.config/pi/`）を足してはならない:
 ソースと削除が同じ対象を指すと、`chezmoi: .config/pi: inconsistent state` で apply が止まる（2026-11-11 に Windows の機で発生。試験 `test_ignore_never_unignores_config_pi`）。
 
