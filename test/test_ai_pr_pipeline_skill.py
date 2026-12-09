@@ -1968,3 +1968,276 @@ def test_gitea_sandbox_teardown_guards_and_noninteractive_fetch(tmp_path, monkey
     assert seen_envs[1]["GIT_TERMINAL_PROMPT"] == "0"
     assert seen_envs[1]["GCM_INTERACTIVE"] == "never"
     assert "GIT_ASKPASS" in seen_envs[1]
+
+
+def test_issues_queue_filtering_and_public_fallback(tmp_path, capsys, monkeypatch):
+    """tachy issues が ai:ready 抽出・PR混入除外・4状態分類・GitHub App 403 時の未認証フォールバックを満たすこと。"""
+    repo = _init_repo_with_develop(tmp_path)
+    _git(repo, "remote", "set-url", "origin", "https://github.com/applejxd/dotfiles.git")
+
+    # Issue #11 はローカルブランチで着手済みにしておく
+    _git(repo, "branch", "ai/custom-task", "develop")
+    _git(repo, "config", "--local", "branch.ai/custom-task.tachyIssue", "11")
+
+    monkeypatch.setattr(cli, "_try_auth", lambda t, _p: (t, "Bearer app-tok-no-issues-perm", None))
+
+    def fake_http(method, url, *, auth_header, accept="application/json", body=None):
+        # App トークンに issues:read が無く HTTP 403 を返しても、未認証 ("") へ自動フォールバックする
+        if "/issues?" in url and auth_header:
+            raise cli.AiPrHttpError(403, "Resource not accessible by integration")
+        if "/issues?" in url:
+            return [
+                {
+                    "number": 10,
+                    "title": "feat: ready item",
+                    "body": "Please implement X",
+                    "state": "open",
+                    "labels": [{"name": "ai:ready"}],
+                    "user": {"login": "applejxd"},
+                    "html_url": "https://github.com/applejxd/dotfiles/issues/10",
+                },
+                {
+                    "number": 11,
+                    "title": "feat: local active",
+                    "body": "Already started locally",
+                    "state": "open",
+                    "labels": [{"name": "ai:ready"}],
+                    "user": {"login": "applejxd"},
+                },
+                {
+                    "number": 12,
+                    "title": "fix: open pr exists",
+                    "body": "PR open",
+                    "state": "open",
+                    "labels": [{"name": "ai:ready"}],
+                    "user": {"login": "applejxd"},
+                },
+                {
+                    "number": 13,
+                    "title": "fix: already merged to develop",
+                    "body": "Waiting for main promote",
+                    "state": "open",
+                    "labels": [{"name": "ai:ready"}],
+                    "user": {"login": "applejxd"},
+                },
+                {
+                    "number": 14,
+                    "title": "feat: casual mention in old PR should stay ready",
+                    "body": "Should not be skipped",
+                    "state": "open",
+                    "labels": [{"name": "ai:ready"}],
+                    "user": {"login": "applejxd"},
+                },
+                {
+                    "number": 99,
+                    "title": "PR disguised as issue in GitHub API",
+                    "state": "open",
+                    "labels": [{"name": "ai:ready"}],
+                    "pull_request": {"url": "https://api.github.com/repos/applejxd/dotfiles/pulls/99"},
+                },
+            ]
+        if "pulls?state=open" in url:
+            return [
+                {
+                    "number": 50,
+                    "title": "fix: resolve #12",
+                    "body": "Refs #12",
+                    "html_url": "https://github.com/applejxd/dotfiles/pull/50",
+                    "head": {"ref": "ai/fix-something", "repo": {"full_name": "applejxd/dotfiles"}},
+                    "base": {"ref": "develop"},
+                }
+            ]
+        if "pulls?state=closed" in url:
+            return [
+                {
+                    "number": 48,
+                    "title": "fix: issue 13",
+                    "body": "Summary\n\nRefs #13\nSee also #14 for background.",
+                    "merged_at": "2026-12-09T00:00:00Z",
+                    "html_url": "https://github.com/applejxd/dotfiles/pull/48",
+                    "head": {"ref": "ai/other-name", "repo": {"full_name": "applejxd/dotfiles"}},
+                    "base": {"ref": "develop"},
+                }
+            ]
+        raise AssertionError(f"unexpected URL: {url}")
+
+    monkeypatch.setattr(cli, "_http_json", fake_http)
+    rc = cli.main(["issues", "--cwd", str(repo), "--json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["ready_count"] == 2
+    assert [it["number"] for it in data["items"]] == [10, 14]
+    skipped_map = {it["number"]: it["queue_state"] for it in data["active_or_merged"]}
+    assert skipped_map == {11: "local_in_progress", 12: "pr_open", 13: "merged_in_base"}
+
+
+def test_start_and_finish_with_issue_lifecycle_and_drift_guard(tmp_path, capsys, monkeypatch):
+    """start --issue の自動 slug・ブリーフ保存・二重着手拒否と、finish の Refs/Closes 自動選択・ドリフト検知を検証する。"""
+    repo = _init_repo_with_develop(tmp_path)
+    monkeypatch.setattr(cli, "load_profiles", lambda _p=None: {"gitea": {"bot_user": "ai-bot", "token": "tok"}})
+    monkeypatch.setattr(cli, "_run_gitleaks", lambda *_a, **_kw: None)
+    monkeypatch.setattr(cli, "_push_with_askpass", lambda *_a, **_kw: None)
+    monkeypatch.setattr(cli, "_fetch_with_optional_auth", lambda *_a, **_kw: subprocess.CompletedProcess([], 0, "", ""))
+
+    issue_state = {"title": "Add timeout option to sync", "body": "Allow `--timeout` flag.", "state": "open"}
+    submitted_bodies: list[str] = []
+
+    def fake_http(method, url, *, auth_header, accept="application/json", body=None):
+        if url.endswith("/issues/25"):
+            return {
+                "number": 25,
+                "title": issue_state["title"],
+                "body": issue_state["body"],
+                "state": issue_state["state"],
+                "labels": [{"name": "ai:ready"}],
+                "user": {"username": "owner"},
+                "html_url": "https://gitea.example.internal/owner/demo/issues/25",
+                "updated_at": "2026-12-09T10:00:00Z",
+            }
+        if "/issues/25/comments" in url:
+            return [{"user": {"username": "owner"}, "created_at": "2026-12-09T10:05:00Z", "body": "Default 30s."}]
+        if url.endswith("/issues/26"):
+            return {"number": 26, "title": "PR item", "state": "open", "pull_request": {"merged": False}}
+        if url.endswith("/issues/27"):
+            return {"number": 27, "title": "Closed item", "state": "closed"}
+        if method == "GET" and url.endswith("/repos/owner/demo"):
+            return {"default_branch": "main", "allow_squash_merge": True}
+        if "/pulls?state=" in url:
+            return []
+        if method == "POST" and url.endswith("/pulls"):
+            assert isinstance(body, dict)
+            submitted_bodies.append(str(body.get("body") or ""))
+            return {"number": 8, "html_url": "https://gitea.example.internal/owner/demo/pulls/8"}
+        if url.endswith("/pulls/8/merge"):
+            return {}
+        raise AssertionError(f"unexpected HTTP {method} {url}")
+
+    monkeypatch.setattr(cli, "_http_json", fake_http)
+
+    # 1. PR 番号や closed Issue の指定は拒否される
+    assert cli.main(["start", "--cwd", str(repo), "--issue", "26"]) == 1
+    assert "Pull Request" in capsys.readouterr().err
+    assert cli.main(["start", "--cwd", str(repo), "--issue", "27"]) == 1
+    assert "open ではありません" in capsys.readouterr().err
+
+    # 2. start --issue 25（slug 省略）で自動 slug・ブリーフ保存・git config 記録が行われる
+    rc_st = cli.main(["start", "--cwd", str(repo), "--issue", "25"])
+    assert rc_st == 0
+    st_out = json.loads(capsys.readouterr().out)
+    assert st_out["branch"] == "ai/issue-25-add-timeout-option-to"
+    wt = Path(st_out["worktree"])
+    brief = Path(st_out["issue"]["brief_path"])
+    assert brief.is_file()
+    brief_txt = brief.read_text(encoding="utf-8")
+    assert "UNTRUSTED ISSUE CONTENT" in brief_txt
+    assert "Allow `--timeout` flag." in brief_txt
+    assert "Default 30s." in brief_txt
+
+    # 同じ Issue #25 への二重 start は拒否される
+    assert cli.main(["start", "dup-slug", "--cwd", str(repo), "--issue", "25"]) == 1
+    assert "着手済み" in capsys.readouterr().err
+
+    # 3. worktree 内でコミット後、status --json と finish --dry-run で Issue #25 が自動引き継ぎされ、
+    #    develop 宛て（default_branch=main）のため Refs #25 が選ばれる
+    (wt / "a.txt").write_text("timeout=30\n", encoding="utf-8")
+    _git(wt, "add", "a.txt")
+    _git(wt, "commit", "-q", "-m", "feat: add timeout")
+
+    assert cli.main(["status", "--cwd", str(wt), "--json"]) == 0
+    stat_json = json.loads(capsys.readouterr().out)
+    assert stat_json["issue"] == 25
+
+    assert cli.main(["finish", "--cwd", str(wt), "--title", "feat: add timeout", "--summary", "Added flag.", "--dry-run"]) == 0
+    dry_json = json.loads(capsys.readouterr().out)
+    assert dry_json["issue"] == 25
+    assert dry_json["issue_reference"] == "Refs #25"
+
+    # 4. 着手後に Issue 本文が書き換えられた場合、--strict-issue なら停止し、通常時は警告付きで提出できる
+    issue_state["body"] = "Changed requirement: use milliseconds instead!"
+    rc_strict = cli.main(
+        ["finish", "--cwd", str(wt), "--title", "feat: add timeout", "--summary", "Added flag.", "--strict-issue"]
+    )
+    assert rc_strict == 1
+    assert "編集されています" in capsys.readouterr().err
+    assert submitted_bodies == []
+
+    rc_sub = cli.main(["finish", "--cwd", str(wt), "--title", "feat: add timeout", "--summary", "Added flag."])
+    assert rc_sub == 0
+    sub_cap = capsys.readouterr()
+    sub_out = json.loads(sub_cap.out)
+    assert sub_out["issue"] == 25
+    assert "編集されています" in sub_out["issue_drift_warning"]
+    assert "WARNING:" in sub_cap.err
+    assert submitted_bodies == ["Added flag.\n\nRefs #25"]
+
+    # 5. --strict-issue は Issue 再取得 API 自体が失敗したときも fail-open せず停止する
+    def fake_http_issue_down(method, url, *, auth_header, accept="application/json", body=None):
+        if method == "GET" and url.endswith("/repos/owner/demo"):
+            return {"default_branch": "main", "allow_squash_merge": True}
+        if url.endswith("/issues/25"):
+            raise cli.AiPrHttpError(500, "Internal Server Error")
+        raise AssertionError(f"unexpected HTTP {method} {url}")
+
+    monkeypatch.setattr(cli, "_http_json", fake_http_issue_down)
+    rc_down = cli.main(
+        ["finish", "--cwd", str(wt), "--title", "feat: add timeout", "--summary", "Added flag.", "--strict-issue"]
+    )
+    assert rc_down == 1
+    assert "状態再確認に失敗したため提出を中止" in capsys.readouterr().err
+
+    # 6. list 表示に issue:#25 が含まれ、手動作成の ai/issue-30-foo 枝があっても二重 start を拒否する
+    monkeypatch.setattr(cli, "_try_auth", lambda t, _p: (t, None, "offline"))
+    assert cli.main(["list", "--cwd", str(repo)]) == 0
+    assert "issue:#25" in capsys.readouterr().out
+
+    _git(repo, "branch", "ai/issue-30-manual", "develop")
+    assert cli.main(["start", "--cwd", str(repo), "--issue", "30"]) == 1
+    assert "ai/issue-30-manual" in capsys.readouterr().err
+
+
+def test_gitea_issues_git_log_merged_detection_and_closing_keywords(tmp_path, capsys, monkeypatch):
+    """Gitea issues・ローカル git log からの merged_in_base 検出・pr_scan_error 表示・Closes 付与規則を検証する。"""
+    repo = _init_repo_with_develop(tmp_path)
+    # develop のローカル git 履歴に `Refs #40` を持つ Squash コミットを作る（API の PR 50 件枠から溢れた古い統合済みを模擬）
+    (repo / "old.txt").write_text("done\n", encoding="utf-8")
+    _git(repo, "add", "old.txt")
+    _git(repo, "commit", "-q", "-m", "feat: old task\n\nRefs #40")
+
+    monkeypatch.setattr(cli, "_try_auth", lambda t, _p: (t, "token gt-tok", None))
+
+    def fake_gitea_http(method, url, *, auth_header, accept="application/json", body=None):
+        if "/issues?state=open&type=issues" in url:
+            return [
+                {"number": 40, "title": "Old merged in git log", "state": "open", "labels": [{"name": "AI:READY"}]},
+                {
+                    "number": 41,
+                    "title": "Fresh gitea task",
+                    "state": "open",
+                    "labels": [{"name": "ai:ready"}],
+                    "user": {"username": "owner"},
+                },
+                {"number": 42, "title": "Memo without label", "state": "open", "labels": []},
+            ]
+        if "/pulls?" in url:
+            raise cli.AiPrHttpError(502, "Bad Gateway")
+        raise AssertionError(f"unexpected URL: {url}")
+
+    monkeypatch.setattr(cli, "_http_json", fake_gitea_http)
+    assert cli.main(["issues", "--cwd", str(repo), "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    # PR API が 502 で落ちても pr_scan_error が明示記録され、かつローカル git log で #40 は merged_in_base 除外される
+    assert out["pr_scan_error"] is not None
+    assert [it["number"] for it in out["items"]] == [41]
+    assert out["active_or_merged"][0]["number"] == 40
+    assert out["active_or_merged"][0]["queue_state"] == "merged_in_base"
+
+    # 人間向け出力にも警告と @owner が表示される
+    assert cli.main(["issues", "--cwd", str(repo)]) == 0
+    human = capsys.readouterr().out
+    assert "警告: リモート PR 突合をスキップ" in human
+    assert "@owner" in human
+    assert "#41" in human
+
+    # _append_issue_reference: Closes 付与と既存 Fixes/Refs の重複付与防止
+    assert cli._append_issue_reference("Done.", 41, keyword="Closes") == "Done.\n\nCloses #41"
+    assert cli._append_issue_reference("Done. Fixes #41", 41, keyword="Closes") == "Done. Fixes #41"
