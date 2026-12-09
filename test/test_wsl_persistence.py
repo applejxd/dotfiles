@@ -39,8 +39,16 @@ def _powershells() -> list[str]:
     return [path for path in found if path]
 
 
-def _render_wslconfig(username: str, *, num_processors: str | None = None, override_processors: bool = False) -> str:
+def _render_wslconfig(
+    username: str,
+    *,
+    num_processors: str | None = None,
+    override_processors: bool = False,
+    work: bool | None = None,
+) -> str:
     data: dict[str, object] = {"chezmoi": {"os": "windows", "username": username}}
+    if work is not None:
+        data["work"] = work
     if override_processors:
         # Windows 版 Go / chezmoi は CreateProcess 時に NUMBER_OF_PROCESSORS をカーネル論理 CPU 数で再設定しうるため、
         # 任意のコア数を検証するテストでは wsl_host_processors キーで注入する。
@@ -51,7 +59,7 @@ def _render_wslconfig(username: str, *, num_processors: str | None = None, overr
         + "\n{{ end }}"
     )
     result = subprocess.run(
-        [_chezmoi(), "--source", str(ROOT), "execute-template"],
+        [_chezmoi(), "--source", str(ROOT / "home"), "execute-template"],
         input=template,
         capture_output=True,
         text=True,
@@ -110,29 +118,57 @@ def test_wslconfig_rendered_for_all_windows_users(username, has_memory_cap):
 
 
 @pytest.mark.parametrize(
-    ("raw_procs", "expected_procs"),
+    ("username", "work_override", "raw_procs", "expected_procs"),
     [
-        (None, None),
-        ("", None),
-        ("invalid", None),
-        ("2", None),
-        ("4", "2"),
-        ("8", "6"),
-        ("12", "9"),
-        ("16", "12"),
-        ("24", "18"),
-        ("32", "24"),
+        # 自宅 PC (applejxd, is-work == false): 従来の 25% 予約（最低 2）を上限キャップなしで維持
+        ("applejxd", None, None, None),
+        ("applejxd", None, "", None),
+        ("applejxd", None, "invalid", None),
+        ("applejxd", None, "2", None),
+        ("applejxd", None, "3", None),
+        ("applejxd", None, "4", "2"),
+        ("applejxd", None, "8", "6"),
+        ("applejxd", None, "12", "9"),
+        ("applejxd", None, "16", "12"),
+        ("applejxd", None, "20", "15"),
+        ("applejxd", None, "22", "17"),
+        ("applejxd", None, "24", "18"),
+        ("applejxd", None, "32", "24"),
+        ("applejxd", None, "64", "48"),
+        # 会社 PC (is-work == true): min(16, 現行計算値) となり小 CPU 機を悪化させず 32 CPU 機は 16 になる
+        ("worker", None, None, None),
+        ("worker", None, "3", None),
+        ("worker", None, "4", "2"),
+        ("worker", None, "8", "6"),
+        ("worker", None, "12", "9"),
+        ("worker", None, "16", "12"),
+        ("worker", None, "20", "15"),
+        ("worker", None, "21", "16"),
+        ("worker", None, "22", "16"),
+        ("worker", None, "24", "16"),
+        ("worker", None, "32", "16"),
+        ("worker", None, "64", "16"),
+        # chezmoi.toml [data] work = true / false による明示上書きにも追従する
+        ("applejxd", True, "32", "16"),
+        ("worker", False, "32", "24"),
     ],
 )
-def test_wslconfig_reserves_host_cpu_cores_dynamically(raw_procs, expected_procs):
-    """ホスト論理プロセッサ数に応じて Windows ホスト側に 25%（最低 2 論理プロセッサ）を残す上限を設定する。"""
-    rendered = _render_wslconfig("worker", num_processors=raw_procs, override_processors=True)
+def test_wslconfig_reserves_host_cpu_cores_dynamically(username, work_override, raw_procs, expected_procs):
+    """自宅機は 25%（最低 2）予約を維持し、会社機は min(16, 現行計算値) に抑えてホスト応答性を確保する。"""
+    rendered = _render_wslconfig(
+        username,
+        num_processors=raw_procs,
+        override_processors=True,
+        work=work_override,
+    )
     rendered.encode("ascii")
+    assert "wsl --shutdown" in rendered
     parser = configparser.ConfigParser(inline_comment_prefixes=())
     parser.read_string(rendered)
     if expected_procs is None:
         assert not parser.has_option("wsl2", "processors")
     else:
+        assert "T3/Pi" in rendered and "endpoint" in rendered
         assert parser.get("wsl2", "processors") == expected_procs
 
 

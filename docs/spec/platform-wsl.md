@@ -9,7 +9,7 @@ WSL（Windows Subsystem for Linux）に関する仕様: `.wslconfig` の常駐�
 - **`.wslconfig`（`home/dot_wslconfig.tmpl`）**: 全 Windows 機向けに以下をセットで設定する（WSL 2.5.4+ で有効、古い WSL では未知キーとして無視される。全ディストロに適用。反映には `wsl --shutdown` が 1 回必要）
   - `[general] instanceIdleTimeout=-1`: ディストロインスタンスのアイドル停止を無効化
   - `[wsl2] vmIdleTimeout=-1`: WSL2 VM 本体のアイドル停止を無効化
-  - `[wsl2] processors=<上限>`（論理プロセッサ数 4 以上の機のみ動的出力）: `NUMBER_OF_PROCESSORS` の 25%（最低 2 論理プロセッサ）を Windows ホスト側へ予約した上限（例: 16 スレッド機なら `12`、8 スレッド機なら `6`）を設定する。WSL 内の並列ビルド・テストがホスト全コアを飽和させて Windows デスクトップやエンドポイントフックを飢餓化させるのを防ぐ
+  - `[wsl2] processors=<上限>`（論理プロセッサ数 4 以上の機のみ動的出力）: `NUMBER_OF_PROCESSORS` の 25%（最低 2 論理プロセッサ）を Windows ホスト側へ予約した上限を設定し、さらに会社 PC（`includeTemplate "is-work"` が `"true"`）では `min(16, 上記計算値)` で最大 `16` に制限する（例: 自宅 32 スレッド機は `24`、会社 32 スレッド機は `16`、会社・自宅とも 16 スレッド機は `12`、8 スレッド機は `6`）。WSL 内の並列ビルド・テストがホスト全コアを飽和させるのを防ぎつつ、会社 PC では常駐エンドポイントファイルフックと Windows 側 T3 Code / Pi プロセスの応答性を確保する（小 CPU 機では従来計算値を維持して悪化させない）
   - 既存の `[wsl2] networkingMode=mirrored`・`applejxd` 限定の `memory=48GB`・`[experimental] autoMemoryReclaim=gradual` はそのまま維持する。ファイルは ASCII のみ・コメントは独立行
 - **ログオン時自動起動タスク（`300_windows/run_after_355_wsl_autostart.ps1`）**: `.wslconfig` の設定は「起動済み WSL をアイドル停止させない」だけで、Windows 再起動・ログオン直後に WSL を自動起動しない。そこで chezmoi が管理者権限不要のユーザーログオンタスク `DotfilesWslAutostart` を冪等に登録する
   - 実行コマンド: `conhost.exe --headless wsl.exe -- true`（ウィンドウを出さずに既定ディストロを 1 回起動して終了する。`instanceIdleTimeout=-1` により systemd の `sshd`・`t3code.service` 等ごと常駐し続けるため、`sleep infinity` を抱え続ける必要がない）

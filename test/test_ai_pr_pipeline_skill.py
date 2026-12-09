@@ -1622,3 +1622,204 @@ def test_run_gitleaks_untrusted_mise_fallback_and_secret_detection(tmp_path, mon
     )
     sanitized_env = cli._build_mise_ignored_env(tmp_path, weird_output)
     assert sanitized_env["MISE_IGNORED_CONFIG_PATHS"].split(os.pathsep) == [str(tmp_path)]
+
+
+@pytest.mark.parametrize(
+    "bad_remote",
+    [
+        "",
+        "-u",
+        "--upload-pack=evil",
+        "https://evil.example/o/r.git",
+        "git@evil.example:o/r.git",
+        "origin/sub",
+        "a..b",
+        "origin.",
+    ],
+)
+def test_validate_remote_name_rejects_unsafe_inputs(bad_remote: str):
+    with pytest.raises(cli.AiPrCliError):
+        cli.validate_remote_name(bad_remote)
+
+
+def test_remote_selection_single_non_origin_and_zero_remotes(tmp_path, capsys):
+    """remote が 0 個なら停止し、origin 以外の単一 remote (gitea) なら指定不要で自動採用されること。"""
+    # 1. remote 0 個
+    empty_repo = tmp_path / "no_remote"
+    empty_repo.mkdir()
+    _git(empty_repo, "init", "-q", "-b", "main")
+    rc0 = cli.main(["detect", "--cwd", str(empty_repo)])
+    assert rc0 == 1
+    assert "Git remote が登録されていません" in capsys.readouterr().err
+
+    # 2. origin が存在せず gitea 1 個だけのリポジトリ
+    bare_gt = tmp_path / "gitea.git"
+    _git(tmp_path, "init", "--bare", "-q", "-b", "main", str(bare_gt))
+    single_gt = tmp_path / "single_gt"
+    single_gt.mkdir()
+    _git(single_gt, "init", "-q", "-b", "main")
+    _git(single_gt, "remote", "add", "gitea", str(bare_gt))
+    (single_gt / "README.md").write_text("hello\n", encoding="utf-8")
+    _git(single_gt, "add", "README.md")
+    _git(single_gt, "commit", "-q", "-m", "chore: init")
+    _git(single_gt, "push", "-q", "-u", "gitea", "main")
+    _git(single_gt, "remote", "set-url", "gitea", "https://gitea.example.internal/myuser/app.git")
+
+    rc_det = cli.main(["detect", "--cwd", str(single_gt)])
+    assert rc_det == 0
+    det = json.loads(capsys.readouterr().out)
+    assert det["remote"] == "gitea"
+    assert det["platform"] == "gitea"
+    assert det["owner"] == "myuser"
+    assert det["repo"] == "app"
+    assert det["base_branch"] == "main"
+
+
+def test_multi_remote_fail_closed_and_branch_persistence_lifecycle(tmp_path, capsys, monkeypatch):
+    """複数 remote 時は未指定で停止し、--remote / branch.<name>.tachyRemote / git config tachy.remote と cleanup 隔離が効くこと。"""
+    bare_origin = tmp_path / "origin.git"
+    bare_gitea = tmp_path / "gitea.git"
+    _git(tmp_path, "init", "--bare", "-q", "-b", "develop", str(bare_origin))
+    _git(tmp_path, "init", "--bare", "-q", "-b", "main", str(bare_gitea))
+
+    repo = tmp_path / "multi"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "develop")
+    _git(repo, "remote", "add", "origin", str(bare_origin))
+    _git(repo, "remote", "add", "gitea", str(bare_gitea))
+    (repo / "app.txt").write_text("v1\n", encoding="utf-8")
+    _git(repo, "add", "app.txt")
+    _git(repo, "commit", "-q", "-m", "chore: base")
+    _git(repo, "push", "-q", "-u", "origin", "develop")
+    _git(repo, "branch", "main", "develop")
+    _git(repo, "push", "-q", "gitea", "main:main")
+    # URL を API 判別用のホストにしつつ、push/fetch 先の実体は tmp_path の bare を使う場合は set-url で切替検証する
+    _git(repo, "remote", "set-url", "origin", "https://github.com/applejxd/fork-repo.git")
+    _git(repo, "remote", "set-url", "gitea", "https://gitea.example.internal/applejxd/mirror-repo.git")
+
+    # 1. 複数 remote + 設定なし + --remote なし -> origin に暗黙フォールバックせず fail-closed で停止
+    rc_ambig = cli.main(["detect", "--cwd", str(repo)])
+    assert rc_ambig == 1
+    err_ambig = capsys.readouterr().err
+    assert "複数の Git remote が登録されています" in err_ambig
+    assert "origin" in err_ambig and "gitea" in err_ambig
+
+    # 存在しない remote 名や URL 直指定も拒否
+    rc_nonexist = cli.main(["detect", "--cwd", str(repo), "--remote", "upstream"])
+    assert rc_nonexist == 1
+    assert "存在しません" in capsys.readouterr().err
+    rc_url = cli.main(["detect", "--cwd", str(repo), "--remote", "https://evil.example/x/y.git"])
+    assert rc_url == 1
+    assert "形式が不正" in capsys.readouterr().err
+
+    # 2. サブコマンドの前後どちらに --remote を置いても解釈できる
+    rc_before = cli.main(["--remote", "origin", "detect", "--cwd", str(repo)])
+    assert rc_before == 0
+    det_origin = json.loads(capsys.readouterr().out)
+    assert det_origin["remote"] == "origin"
+    assert det_origin["platform"] == "github"
+    assert det_origin["base_branch"] == "develop"
+
+    rc_after = cli.main(["detect", "--cwd", str(repo), "--remote", "gitea"])
+    assert rc_after == 0
+    det_gitea = json.loads(capsys.readouterr().out)
+    assert det_gitea["remote"] == "gitea"
+    assert det_gitea["platform"] == "gitea"
+    assert det_gitea["base_branch"] == "main"
+
+    # 3. tachy start --remote gitea で worktree 作成 + branch.ai/gt-feat.tachyRemote が記録され、gitea/main 基点になる
+    rc_start_gt = cli.main(["start", "gt-feat", "--cwd", str(repo), "--remote", "gitea"])
+    assert rc_start_gt == 0
+    st_gt = json.loads(capsys.readouterr().out)
+    assert st_gt["remote"] == "gitea"
+    assert st_gt["base"] == "refs/remotes/gitea/main"
+    wt_gt = Path(st_gt["worktree"])
+    assert _git(repo, "config", "--local", "--get", "branch.ai/gt-feat.tachyRemote").strip() == "gitea"
+
+    # worktree 内では --remote を省略しても記録済みの gitea が自動で選ばれる（status / finish --dry-run）
+    (wt_gt / "app.txt").write_text("v2-gitea\n", encoding="utf-8")
+    _git(wt_gt, "add", "app.txt")
+    _git(wt_gt, "commit", "-q", "-m", "feat: gitea edit")
+
+    monkeypatch.setenv("AI_PR_PROFILES", str(tmp_path / "missing-profiles.json"))
+    monkeypatch.setenv("DOTFILES_AI_APP_DIR", str(tmp_path / "missing-legacy"))
+    rc_stat = cli.main(["status", "--cwd", str(wt_gt), "--json"])
+    assert rc_stat == 0
+    stat_data = json.loads(capsys.readouterr().out)
+    assert stat_data["remote"] == "gitea"
+    assert stat_data["repo"] == "applejxd/mirror-repo"
+    assert stat_data["base_branch"] == "main"
+    assert stat_data["ahead"] == 1
+
+    rc_sub_dry = cli.main(["finish", "--cwd", str(wt_gt), "--title", "feat: gitea edit", "--summary", "s", "--dry-run"])
+    assert rc_sub_dry == 0
+    sub_dry = json.loads(capsys.readouterr().out)
+    assert sub_dry["remote"] == "gitea"
+    assert sub_dry["repo"] == "applejxd/mirror-repo"
+    assert sub_dry["base"] == "main"
+    assert sub_dry["changed_count"] == 1
+
+    # 4. ai/gt-feat の worktree の中から新しい別枝を start / list / status --branch develop するとき、
+    #    現在枝の gitea を暗黙継承せず曖昧なら停止する
+    rc_nested_ambig = cli.main(["start", "other-feat", "--cwd", str(wt_gt)])
+    assert rc_nested_ambig == 1
+    assert "複数の Git remote が登録されています" in capsys.readouterr().err
+
+    rc_list_ambig = cli.main(["list", "--cwd", str(wt_gt)])
+    assert rc_list_ambig == 1
+    assert "複数の Git remote が登録されています" in capsys.readouterr().err
+
+    rc_stat_non_ai = cli.main(["status", "--cwd", str(wt_gt), "--branch", "develop"])
+    assert rc_stat_non_ai == 1
+    assert "複数の Git remote が登録されています" in capsys.readouterr().err
+
+    # start 時は --no-track のため push 前は upstream が未設定であること
+    assert _git(repo, "for-each-ref", "--format=%(upstream:short)", "refs/heads/ai/gt-feat").strip() == ""
+
+    # 5. git config --local tachy.remote origin を設定すれば、未指定時のリポジトリ既定は origin になりつつ、
+    #    既に gitea が記録された ai/gt-feat 上では引き続き gitea が優先される
+    _git(repo, "config", "--local", "tachy.remote", "origin")
+    rc_repo_def = cli.main(["detect", "--cwd", str(repo)])
+    assert rc_repo_def == 0
+    assert json.loads(capsys.readouterr().out)["remote"] == "origin"
+
+    rc_branch_wins = cli.main(["finish", "--cwd", str(wt_gt), "--title", "feat: gitea edit", "--summary", "s", "--dry-run"])
+    assert rc_branch_wins == 0
+    assert json.loads(capsys.readouterr().out)["remote"] == "gitea"
+
+    # 6. cleanup での別リモート枝保護と --branch 指定時の記録リモート追従
+    # fetch が実ファイルパスで通るよう url.<bare>.insteadOf を設定し、gitea 側は push -> リモート枝削除（[gone] 化）を再現
+    _git(repo, "remote", "set-url", "origin", "http://127.0.0.1:9/applejxd/fork-repo.git")
+    _git(repo, "config", "--local", f"url.{bare_origin.as_posix()}.insteadOf", "http://127.0.0.1:9/applejxd/fork-repo.git")
+    _git(repo, "remote", "set-url", "gitea", "http://127.0.0.1:9/applejxd/mirror-repo.git")
+    _git(repo, "config", "--local", f"url.{bare_gitea.as_posix()}.insteadOf", "http://127.0.0.1:9/applejxd/mirror-repo.git")
+
+    _git(wt_gt, "push", "-q", "-u", "gitea", "ai/gt-feat")
+    head_gt = _git(wt_gt, "rev-parse", "HEAD").strip()
+    # bare_gitea 上で ai/gt-feat ブランチを削除して Squash マージ後の [gone] 状態を模擬
+    _git(bare_gitea, "branch", "-D", "ai/gt-feat")
+
+    # origin 向けの全体 cleanup では、gitea に紐付く ai/gt-feat を誤削除せずスキップする
+    rc_cl_origin = cli.main(["cleanup", "--cwd", str(repo), "--dry-run"])
+    assert rc_cl_origin == 0
+    cl_origin = json.loads(capsys.readouterr().out)
+    assert cl_origin["remote"] == "origin"
+    assert cl_origin["deleted_branches"] == []
+    assert any("ai/gt-feat" in s and "gitea" in s for s in cl_origin["skipped"]), cl_origin
+
+    # --branch ai/gt-feat を指定した cleanup --verify では、記録された gitea が自動選択され API 照合の上で削除される
+    monkeypatch.setattr(cli, "load_profiles", lambda _p=None: {"gitea": {"bot_user": "bot", "token": "tok"}})
+    monkeypatch.setattr(
+        cli,
+        "_verify_pr_merged_on_remote",
+        lambda target, br, sha, _auth: (
+            target.remote_name == "gitea" and br == "ai/gt-feat" and sha == head_gt,
+            f"PR #99 merged ({sha[:8]})",
+        ),
+    )
+    rc_cl_gt = cli.main(["cleanup", "--cwd", str(repo), "--branch", "ai/gt-feat", "--verify"])
+    assert rc_cl_gt == 0
+    cl_gt = json.loads(capsys.readouterr().out)
+    assert cl_gt["remote"] == "gitea"
+    assert cl_gt["deleted_branches"] == ["ai/gt-feat"]
+    assert not wt_gt.exists()

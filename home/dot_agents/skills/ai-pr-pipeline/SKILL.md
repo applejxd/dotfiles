@@ -1,6 +1,6 @@
 ---
 name: ai-pr-pipeline
-description: "GitHub / Gitea リポジトリへ AI 駆動の自律 PR・CODEOWNERS 0 承認ゲート・Auto-Merge・workflow 改ざん物理防御のパイプラインを一括セットアップ・運用する。「AI の自動マージ環境をセットアップして」「CODEOWNERS で保護パスだけ承認待ちにしたい」「Gitea に ai/* PR パイプラインを入れて」「他リポジトリにも自動 PR・Auto-Merge を導入して」「ai-pr-pipeline」で使う。このリポジトリ（dotfiles）自身の日常の ai/* PR 提出は feature-orchestration、単発の Issue/PR 操作は github-operations を使う。"
+description: "GitHub / Gitea リポジトリへ AI 駆動の自律 PR・CODEOWNERS 0 承認ゲート・Auto-Merge・workflow 改ざん物理防御のパイプラインを一括セットアップ・運用する（tachy CLI の使い方・複数 remote 指定を含む）。「AI の自動マージ環境をセットアップして」「CODEOWNERS で保護パスだけ承認待ちにしたい」「Gitea に ai/* PR パイプラインを入れて」「他リポジトリにも自動 PR・Auto-Merge を導入して」「tachy の使い方」「tachy で別リモートに出したい」「ai-pr-pipeline」で使う。このリポジトリ（dotfiles）自身の日常の ai/* PR 提出は feature-orchestration、単発の Issue/PR 操作は github-operations を使う。"
 ---
 
 # ai-pr-pipeline
@@ -80,6 +80,10 @@ tachy promote          # テストのみなら tachy promote --dry-run
 ```
 
 - 既定プロファイルは `~/.config/ai-pr/profiles.json`（GitHub は既存の `~/.config/dotfiles-ai/app.json` にもフォールバック可能）。
+- **Git remote の決定規則（`--remote` / 複数 remote 時の fail-closed）**:
+  - 単一 remote のリポジトリでは指定不要（`origin` 以外の名前でも自動採用）。
+  - 複数 remote（例: `origin` + `upstream`、`github` + `gitea`）があるリポジトリでは暗黙の `origin` 決め打ちを行わず、`--remote <name>`（サブコマンド前後どちらでも指定可）またはリポジトリ設定 `git config --local tachy.remote <name>` が無ければエラーで停止する。
+  - `tachy start <slug> [--remote <name>]` は選択した remote を `branch.ai/<slug>.tachyRemote` に記録するため、その枝上での `tachy status` / `tachy finish` / `tachy cleanup --branch ai/<slug>` は同じ remote を自動引き継ぎし、`tachy cleanup` も別 remote に紐付く枝を誤って削除しない。
 - **PR 作成後の監視（T3 Code 環境）**: `tachy finish` 後に `link_pull_request`、続けてトップレベルスレッドから `watch_pull_request(url: <PR URL>, until: "merged")` を呼んでターンを終える（各 wake 後も継続するため再呼び出し不要。子エージェントからは呼ばない）。非 T3 環境は PR URL を報告し、必要なら `tachy status` で確認する。
   - **CI 失敗の wake**: `ci_logs` で原因特定して自動修正（下の 2 ラウンド上限に従う）。
   - **保護パスで CI 通過・Approve 待ちの wake**: PR URL を報告し、watch を維持したまま待機する。
