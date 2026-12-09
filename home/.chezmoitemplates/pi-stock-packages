@@ -24,3 +24,4 @@ npm:pi-show-token-rate@0.3.0
 npm:pi-workspace-history@0.5.3
 npm:@thgilciffart/pi-compaction@0.3.1
 ./local-packages/pi-copilot-image-guard
+./local-packages/pi-worktree-trust

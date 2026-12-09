@@ -71,6 +71,7 @@
 | `pi-permission-explain` フォーク（`local-packages/pi-permission-explain`） | `Ctrl+E` で説明表示時に未回答タイマーを止めたい | 約 443 行（上流 0.1.1 への改変 3 点） | 上流が同等修正を取り込んだとき | 2026-11-15 |
 | `t3-usage-status`（`local-packages/t3-usage-status`） | T3 Code 入力欄バナーに費用・CH%・使用率を出す既製品が無い | 拡張 約 100 行・試験 約 300 行 | T3 Code 本体が費用・CH%・使用率を表示したとき | 2026-11-19 |
 | `pi-copilot-image-guard`（`local-packages/pi-copilot-image-guard`） | Pi 設定だけでは枚数制限できず既製拡張は現在画像も省く | 拡張 1 ファイル・依存なし・単体/模擬試験 | Pi と Copilot 経路に同等対策が入ったとき | 2026-11-27 |
+| `pi-worktree-trust`（`local-packages/pi-worktree-trust`） | Pi 本体の `trust.json` は親階層探索のみで外部 Git worktree（`~/.t3/worktrees/…` 等）へ信頼を引き継げず、RPC モードでは対話確認も出せない | 拡張 2 ファイル・依存なし・子プロセス起動なし・Node 単体試験 | Pi 本体または T3 Code が信頼済みリポジトリの Git worktree への trust 継承を標準提供したとき | 2026-12-09 |
 | T3 用ラッパー `pi-t3` / `pi-t3.cmd`（`home/dot_local/bin/executable_pi-t3`・`pi-t3.cmd`、旧 ADR-0042） | WSL サーバに `shellenv.sh` の任意変数が届かず、Windows では旧 `mise\shims` 経由の多段起動・未 trust 即死を避け単体 `pi.exe` へ直結するため | bash スクリプト＋CRLF バッチ各 1 ファイル・単体試験 | Linux は T3 上流（#16703 相当）が login shell 環境を取り込んだとき、Windows は全機の単体 `pi.exe` 移行完了時 | 2026-11-22（2026-12-08 Windows 追加） |
 | 運用 CLI 群（`tachy`・`scripts/ai_pr.py`・`isolated_smoke.py`・`chezmoi_safe_update.py`、[ADR-0044](0044-github-app-auto-merge-and-3os-ci.md)・[ADR-0045](0045-stage3-smoke-promotion-and-safe-update.md)） | `gh` に App/Bot 認証＋保護検査入口が無く、chezmoi に隔離スモーク＋自動切り戻しが無い | Python 標準ライブラリのみ＋単体・状態遷移試験 | `gh` / pi / chezmoi 本体が同等機能を標準提供したとき | 2026-11-27〜29 |
 
@@ -123,6 +124,7 @@
 - 例外の自作が 3 件を超えたとき（既製品への置き換え可否を再評価する）。
   - 2026-11-18: 4 件時点で再評価し維持を決定した（[監査記録](../research/agents/harness-optimization-audit-2026-11.md)）。
   - 2026-12-01: 8 件時点で全体再評価を実施し、全 8 件の維持を決定した（上の「例外 8 件の再評価（2026-12-01）」）。
+  - 2026-12-09: `pi-worktree-trust` を 9 件目の例外として追加した（全体再評価は次の 10 件到達または定期トリガーで実施する）。
 - 次回の全体再評価トリガー: 例外が **10 件に達したとき**、または **前回評価（2026-12-01）から 3 か月経過したとき**（2027-03 目途）、または Pi / T3 Code のメジャー更新時。
 
 ## 関連 ADR
