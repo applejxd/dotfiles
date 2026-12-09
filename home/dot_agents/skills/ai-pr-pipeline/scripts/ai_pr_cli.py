@@ -3308,6 +3308,9 @@ def cmd_start(args: argparse.Namespace) -> int:
     if wt_path.exists():
         raise AiPrCliError(f"worktree が既に存在します: {wt_path}")
     wt_path.parent.mkdir(parents=True, exist_ok=True)
+    main_tmp_ignore = main_root / ".tmp" / ".gitignore"
+    if not main_tmp_ignore.exists():
+        main_tmp_ignore.write_text("*\n", encoding="utf-8", newline="\n")
     if args.from_ref:
         start_ref = args.from_ref
     else:
@@ -3322,11 +3325,16 @@ def cmd_start(args: argparse.Namespace) -> int:
         "base": start_ref,
     }
     if issue_detail is not None and issue_num is not None:
-        brief_path = wt_path / ".tmp" / "keep" / f"issue-{issue_num}.md"
-        brief_path.parent.mkdir(parents=True, exist_ok=True)
-        brief_path.write_text(_render_issue_brief_markdown(target, issue_detail), encoding="utf-8", newline="\n")
         _git(main_root, "config", "--local", f"branch.{branch}.tachyIssue", str(issue_num))
         _git(main_root, "config", "--local", f"branch.{branch}.tachyIssueDigest", str(issue_detail["digest"]))
+        wt_tmp = wt_path / ".tmp"
+        wt_tmp_ignore = wt_tmp / ".gitignore"
+        brief_path = wt_tmp / "keep" / f"issue-{issue_num}.md"
+        brief_path.parent.mkdir(parents=True, exist_ok=True)
+        # リポジトリ側の .gitignore に .tmp/ が無くても git status を汚さないよう自己完結 .gitignore を置く
+        if not wt_tmp_ignore.exists():
+            wt_tmp_ignore.write_text("*\n", encoding="utf-8", newline="\n")
+        brief_path.write_text(_render_issue_brief_markdown(target, issue_detail), encoding="utf-8", newline="\n")
         out["issue"] = {
             "number": issue_num,
             "title": issue_detail["title"],

@@ -2132,6 +2132,8 @@ def test_start_and_finish_with_issue_lifecycle_and_drift_guard(tmp_path, capsys,
     assert "UNTRUSTED ISSUE CONTENT" in brief_txt
     assert "Allow `--timeout` flag." in brief_txt
     assert "Default 30s." in brief_txt
+    # グローバル excludesFile が無い素の CI 環境でも .tmp/.gitignore (*) により未追跡扱いにならないこと
+    assert _git(wt, "-c", "core.excludesFile=", "status", "--porcelain").strip() == ""
 
     # 同じ Issue #25 への二重 start は拒否される
     assert cli.main(["start", "dup-slug", "--cwd", str(repo), "--issue", "25"]) == 1
