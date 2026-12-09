@@ -30,7 +30,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -1744,11 +1745,11 @@ def _run_gitleaks(root: Path, base_branch: str, *, remote_name: str = "origin") 
     )
 
 
-def _push_with_askpass(root: Path, target: RepoTarget, branch: str, git_user: str, token: str) -> None:
-    """認証トークンをプロセス引数・URL に露出させず一時 GIT_ASKPASS で非強制 push する。"""
+@contextmanager
+def _git_askpass_env(git_user: str, token: str) -> Iterator[dict[str, str]]:
+    """認証トークンをプロセス引数・URL・対話プロンプトに露出させず GIT_ASKPASS 環境変数を一時構成する。"""
     if not SAFE_USER_RE.match(git_user):
         raise AiPrCliError(f"git_user の形式が不正です: {git_user!r}")
-    push_url = f"{target.web_base}/{target.owner}/{target.repo}.git"
     with tempfile.TemporaryDirectory(prefix="ai-pr-askpass-") as tmp:
         tmp_dir = Path(tmp)
         user_file = tmp_dir / "user"
@@ -1790,7 +1791,14 @@ def _push_with_askpass(root: Path, target: RepoTarget, branch: str, git_user: st
         env["GIT_ASKPASS"] = str(askpass)
         env["GIT_TERMINAL_PROMPT"] = "0"
         env["GCM_INTERACTIVE"] = "never"
-        refspec = f"refs/heads/{branch}:refs/heads/{branch}"
+        yield env
+
+
+def _push_with_askpass(root: Path, target: RepoTarget, branch: str, git_user: str, token: str) -> None:
+    """認証トークンをプロセス引数・URL に露出させず一時 GIT_ASKPASS で非強制 push する。"""
+    push_url = f"{target.web_base}/{target.owner}/{target.repo}.git"
+    refspec = f"refs/heads/{branch}:refs/heads/{branch}"
+    with _git_askpass_env(git_user, token) as env:
         proc = subprocess.run(
             ["git", "-c", "credential.helper=", "push", push_url, refspec],
             cwd=root,
@@ -1804,6 +1812,45 @@ def _push_with_askpass(root: Path, target: RepoTarget, branch: str, git_user: st
         if proc.returncode != 0:
             safe_err = proc.stderr.replace(token, "***") if token else proc.stderr
             raise AiPrCliError(f"git push ({branch}) に失敗しました:\n{safe_err.strip()[:500]}")
+
+
+def _fetch_with_optional_auth(
+    root: Path,
+    remote_name: str,
+    *extra_args: str,
+    git_user: str | None = None,
+    token: str | None = None,
+    check: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    """プライベートリポジトリでも GCM ポップアップでハングしないよう GIT_TERMINAL_PROMPT=0 (+ 任意 askpass) で fetch する。"""
+    env_noninteractive = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never")
+    if git_user and token:
+        with _git_askpass_env(git_user, token) as env:
+            proc = subprocess.run(
+                ["git", "-c", "credential.helper=", "fetch", remote_name, *extra_args],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+    else:
+        proc = subprocess.run(
+            ["git", "fetch", remote_name, *extra_args],
+            cwd=root,
+            env=env_noninteractive,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    if check and proc.returncode != 0:
+        safe_err = proc.stderr.replace(token, "***") if token else proc.stderr
+        raise AiPrCliError(f"git fetch {remote_name} {' '.join(extra_args)} が失敗しました:\n{safe_err.strip()[:500]}")
+    return proc
 
 
 # --- Platform-specific PR API helpers ---
@@ -2088,11 +2135,14 @@ def _render_codeowners_content(
     *,
     protect_paths: Sequence[str] = (),
     include_agent_docs: bool = True,
+    gitea_path: str = "CODEOWNERS",
 ) -> tuple[str, str]:
     """(配置相対パス, CODEOWNERS 本文) を返す。"""
     clean_owner = owner.lstrip("@").strip()
     if not SAFE_USER_RE.match(clean_owner):
         raise AiPrCliError(f"--owner の形式が不正です（英数字と ._- のみ許可）: {owner!r}")
+    if gitea_path not in ("CODEOWNERS", ".gitea/CODEOWNERS"):
+        raise AiPrCliError(f"Gitea CODEOWNERS 配置先は CODEOWNERS または .gitea/CODEOWNERS にしてください: {gitea_path!r}")
 
     def _dedupe_patterns(defaults: Sequence[str], extras: Sequence[str], *, prefix_slash: bool) -> list[str]:
         seen: set[str] = set()
@@ -2125,7 +2175,7 @@ def _render_codeowners_content(
         ]
         return ".github/CODEOWNERS", "\n".join(lines) + "\n"
 
-    # Gitea (Go regexp, ルート最優先)
+    # Gitea (Go regexp。単独運用はルート CODEOWNERS、GitHub 併用リポは .gitea/CODEOWNERS を使用可)
     defaults = [
         "(docs/|\\.gitea/)?CODEOWNERS",
         "\\.(gitea|github)/(workflows|actions)/.*",
@@ -2133,11 +2183,16 @@ def _render_codeowners_content(
     if include_agent_docs:
         defaults.extend(["AGENTS\\.md", "CLAUDE\\.md"])
     patterns = _dedupe_patterns(defaults, protect_paths, prefix_slash=False)
+    loc_note = (
+        "ルート CODEOWNERS（最優先パス）"
+        if gitea_path == "CODEOWNERS"
+        else ".gitea/CODEOWNERS（GitHub 併用リポ向け分離配置: ルート CODEOWNERS と docs/CODEOWNERS は置かないこと）"
+    )
     lines = [
-        "# Gitea 用 CODEOWNERS（最優先パス ルート CODEOWNERS・Go 正規表現。末尾に .* は書かない）",
+        f"# Gitea 用 CODEOWNERS（{loc_note}・Go 正規表現。末尾に .* は書かない）",
         *(f"{pat} @{clean_owner}" for pat in patterns),
     ]
-    return "CODEOWNERS", "\n".join(lines) + "\n"
+    return gitea_path, "\n".join(lines) + "\n"
 
 
 def _github_ruleset_payload(
@@ -2415,11 +2470,15 @@ def cmd_init(args: argparse.Namespace) -> int:
 
     owner = args.owner or target.owner
     required_check = args.check.strip()
+    has_github_co = (cwd / ".github" / "CODEOWNERS").is_file() and not (cwd / "CODEOWNERS").is_file()
+    default_gitea_co = ".gitea/CODEOWNERS" if (target.platform == "gitea" and has_github_co) else "CODEOWNERS"
+    gitea_co_path = getattr(args, "codeowners_path", None) or default_gitea_co
     co_rel, co_content = _render_codeowners_content(
         target.platform,
         owner,
         protect_paths=args.protect or [],
         include_agent_docs=not args.no_agent_docs,
+        gitea_path=gitea_co_path if target.platform == "gitea" else "CODEOWNERS",
     )
     co_path = cwd / co_rel
     co_exists = co_path.exists()
@@ -2578,15 +2637,23 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     profiles = load_profiles(Path(args.profiles) if args.profiles else None)
     checks: list[dict[str, object]] = []
 
-    # 1. ローカル CODEOWNERS の配置確認
-    expected_co = ".github/CODEOWNERS" if target.platform == "github" else "CODEOWNERS"
-    checks.append(
-        {
-            "name": "local-codeowners",
-            "ok": (cwd / expected_co).is_file(),
-            "detail": f"{expected_co} {'あり' if (cwd / expected_co).is_file() else '未配置'}",
-        }
-    )
+    # 1. ローカル CODEOWNERS の配置確認（Gitea は優先順 CODEOWNERS -> docs/CODEOWNERS -> .gitea/CODEOWNERS）
+    if target.platform == "github":
+        co_ok = (cwd / ".github/CODEOWNERS").is_file()
+        co_detail = f".github/CODEOWNERS {'あり' if co_ok else '未配置'}"
+    else:
+        gitea_candidates = ("CODEOWNERS", "docs/CODEOWNERS", ".gitea/CODEOWNERS")
+        found_co = [rel for rel in gitea_candidates if (cwd / rel).is_file()]
+        if not found_co:
+            co_ok = False
+            co_detail = "CODEOWNERS / .gitea/CODEOWNERS 未配置"
+        elif len(found_co) > 1 and found_co[0] != ".gitea/CODEOWNERS" and ".gitea/CODEOWNERS" in found_co:
+            co_ok = False
+            co_detail = f"{found_co[0]} が .gitea/CODEOWNERS より優先されて隠蔽しています ({', '.join(found_co)})"
+        else:
+            co_ok = True
+            co_detail = f"{found_co[0]} あり"
+    checks.append({"name": "local-codeowners", "ok": co_ok, "detail": co_detail})
 
     # 2. プロファイル認証 + リモート読み取り診断
     try:
@@ -2824,7 +2891,7 @@ def cmd_submit(args: argparse.Namespace) -> int:
     git_user, token, auth_header = mint_auth(target, profile)
 
     _push_with_askpass(root, target, branch, git_user, token)
-    _git(root, "fetch", target.remote_name, "--", branch, check=False)
+    _fetch_with_optional_auth(root, target.remote_name, "--", branch, git_user=git_user, token=token, check=False)
     _git(root, "branch", f"--set-upstream-to={target.remote_name}/{branch}", branch, check=False)
     _git(root, "config", "--local", f"branch.{branch}.tachyRemote", target.remote_name, check=False)
     head_sha = _git(root, "rev-parse", "HEAD").stdout.strip()
@@ -2871,7 +2938,24 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
         use_branch_config=bool(explicit_branch),
     )
     remote_name = target.remote_name
-    _git(main_root, "fetch", remote_name, "--prune")
+    auth_cache: str | None = None
+    # まず既存の匿名/保存済み資格情報で非対話 fetch を試行し、失敗した場合のみプロファイル認証 askpass にフォールバックする
+    # （GitHub App での不要なトークン発行や、App 未導入リポでの dry-run 失敗を避けつつプライベート Gitea にも対応）
+    first_fetch = _fetch_with_optional_auth(main_root, remote_name, "--prune", check=False)
+    if first_fetch.returncode != 0:
+        fetch_user: str | None = None
+        fetch_token: str | None = None
+        try:
+            profiles = load_profiles(Path(args.profiles) if args.profiles else None)
+            profile = resolve_platform_profile(target, profiles)
+            target = apply_profile_base_url(target, profile)
+            fetch_user, fetch_token, auth_cache = mint_auth(target, profile)
+        except (AiPrCliError, OSError, ValueError, KeyError, TypeError):
+            pass
+        if fetch_user and fetch_token:
+            _fetch_with_optional_auth(main_root, remote_name, "--prune", git_user=fetch_user, token=fetch_token)
+        else:
+            raise AiPrCliError(f"git fetch {remote_name} --prune が失敗しました:\n{first_fetch.stderr.strip()[:500]}")
 
     updated_base = False
     cur_branch = _git(main_root, "branch", "--show-current").stdout.strip()
@@ -2908,8 +2992,6 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
         targets = [explicit_branch]
 
     wt_map = _worktree_map(main_root)
-
-    auth_cache: str | None = None
 
     def get_auth() -> tuple[RepoTarget, str]:
         nonlocal auth_cache, target
@@ -3010,7 +3092,7 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
 
 def _summarize_promote_diff(cwd: Path, from_branch: str, to_branch: str, *, remote_name: str = "origin") -> str:
     """昇格前後の差分概要（コミット数・SHA・FF 可否）をローカル git から取得する。"""
-    _git(cwd, "fetch", remote_name, "--", from_branch, to_branch, check=False)
+    _fetch_with_optional_auth(cwd, remote_name, "--", from_branch, to_branch, check=False)
     p_from = _git(cwd, "rev-parse", "--short", f"{remote_name}/{from_branch}", check=False)
     p_to = _git(cwd, "rev-parse", "--short", f"{remote_name}/{to_branch}", check=False)
     if p_from.returncode != 0 or p_to.returncode != 0:
@@ -3270,6 +3352,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--merge-queue",
         action="store_true",
         help="GitHub Ruleset に merge_queue ルール（SQUASH/ALLGREEN）を含める（Organization 所有リポジトリ向け）",
+    )
+    p_init.add_argument(
+        "--codeowners-path",
+        choices=["CODEOWNERS", ".gitea/CODEOWNERS"],
+        default=None,
+        help="Gitea 用 CODEOWNERS の出力先（既定: .github/CODEOWNERS があれば .gitea/CODEOWNERS、無ければ CODEOWNERS）",
     )
     p_init.add_argument("--force", action="store_true", help="既存の CODEOWNERS を上書きする")
     p_init.add_argument("--dry-run", action="store_true", help="ファイルを変更せず生成予定内容のみ表示する")

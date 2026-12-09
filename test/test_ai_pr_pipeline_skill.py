@@ -16,6 +16,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SKILL_DIR = ROOT / "home" / "dot_agents" / "skills" / "ai-pr-pipeline"
 SCRIPT = SKILL_DIR / "scripts" / "ai_pr_cli.py"
+SANDBOX_SCRIPT = SKILL_DIR / "scripts" / "gitea_sandbox.py"
 HOOK_SCRIPT = SKILL_DIR / "assets" / "pre-receive-block-workflows.sh"
 
 _spec = importlib.util.spec_from_file_location("ai_pr_cli", SCRIPT)
@@ -23,6 +24,12 @@ assert _spec is not None and _spec.loader is not None
 cli = importlib.util.module_from_spec(_spec)
 sys.modules["ai_pr_cli"] = cli
 _spec.loader.exec_module(cli)
+
+_sbx_spec = importlib.util.spec_from_file_location("gitea_sandbox", SANDBOX_SCRIPT)
+assert _sbx_spec is not None and _sbx_spec.loader is not None
+sbx = importlib.util.module_from_spec(_sbx_spec)
+sys.modules["gitea_sandbox"] = sbx
+_sbx_spec.loader.exec_module(sbx)
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -1799,7 +1806,8 @@ def test_multi_remote_fail_closed_and_branch_persistence_lifecycle(tmp_path, cap
     # bare_gitea 上で ai/gt-feat ブランチを削除して Squash マージ後の [gone] 状態を模擬
     _git(bare_gitea, "branch", "-D", "ai/gt-feat")
 
-    # origin 向けの全体 cleanup では、gitea に紐付く ai/gt-feat を誤削除せずスキップする
+    # origin 向けの全体 cleanup では、実機の profiles.json を踏まないよう隔離した上で gitea に紐付く ai/gt-feat をスキップする
+    monkeypatch.setattr(cli, "load_profiles", lambda _p=None: {})
     rc_cl_origin = cli.main(["cleanup", "--cwd", str(repo), "--dry-run"])
     assert rc_cl_origin == 0
     cl_origin = json.loads(capsys.readouterr().out)
@@ -1823,3 +1831,140 @@ def test_multi_remote_fail_closed_and_branch_persistence_lifecycle(tmp_path, cap
     assert cl_gt["remote"] == "gitea"
     assert cl_gt["deleted_branches"] == ["ai/gt-feat"]
     assert not wt_gt.exists()
+
+
+def test_gitea_parallel_codeowners_separation_and_doctor(tmp_path, capsys, monkeypatch):
+    """GitHub 併用時に tachy init --remote gitea が .gitea/CODEOWNERS へ分離し doctor が認識・遮蔽警告すること。"""
+    repo = _init_repo_with_develop(tmp_path)
+    bare_gt = tmp_path / "gitea-dual.git"
+    _git(tmp_path, "init", "--bare", "-q", "-b", "develop", str(bare_gt))
+    _git(repo, "remote", "set-url", "origin", "https://github.com/applejxd/dual.git")
+    _git(repo, "remote", "add", "gitea", str(bare_gt))
+    _git(repo, "push", "-q", "gitea", "develop:develop")
+    _git(repo, "remote", "set-url", "gitea", "https://gitea.example.internal/owner/dual.git")
+    (repo / ".github").mkdir(exist_ok=True)
+    (repo / ".github" / "CODEOWNERS").write_text("/scripts/ @applejxd\n", encoding="utf-8")
+
+    # 1. .github/CODEOWNERS がある状態で Gitea 用 init を行うと自動で .gitea/CODEOWNERS が選ばれる
+    rc_init = cli.main(["init", "--cwd", str(repo), "--remote", "gitea", "--owner", "owner"])
+    assert rc_init == 0
+    init_out = json.loads(capsys.readouterr().out)
+    assert init_out["codeowners_path"] == ".gitea/CODEOWNERS"
+    assert init_out["codeowners_status"] == "written"
+    assert (repo / ".gitea" / "CODEOWNERS").is_file()
+    assert not (repo / "CODEOWNERS").exists()
+
+    # 2. doctor --remote gitea が .gitea/CODEOWNERS を valid と判定する
+    monkeypatch.setattr(cli, "load_profiles", lambda _p=None: {"gitea": {"bot_user": "ai-bot", "token": "tok"}})
+
+    def fake_http(method, url, *, auth_header, accept="application/json", body=None):
+        if url.endswith("/repos/owner/dual"):
+            return {"allow_squash_merge": True, "default_delete_branch_after_merge": True}
+        if url.endswith("/branch_protections"):
+            return [{"rule_name": "develop", "block_on_codeowner_reviews": True}]
+        raise AssertionError(f"unexpected url: {url}")
+
+    monkeypatch.setattr(cli, "_http_json", fake_http)
+    rc_doc_ok = cli.main(["doctor", "--cwd", str(repo), "--remote", "gitea"])
+    assert rc_doc_ok == 0
+    doc_ok = json.loads(capsys.readouterr().out)
+    assert doc_ok["ok"] is True
+    co_chk = next(c for c in doc_ok["checks"] if c["name"] == "local-codeowners")
+    assert co_chk["ok"] is True
+    assert ".gitea/CODEOWNERS" in co_chk["detail"]
+
+    # 3. もし誤ってルート CODEOWNERS も置かれていると .gitea/CODEOWNERS が隠蔽されるため doctor が NG を出す
+    (repo / "CODEOWNERS").write_text("# accidental root file\n", encoding="utf-8")
+    rc_doc_shadow = cli.main(["doctor", "--cwd", str(repo), "--remote", "gitea"])
+    assert rc_doc_shadow == 1
+    doc_shadow = json.loads(capsys.readouterr().out)
+    co_shadow = next(c for c in doc_shadow["checks"] if c["name"] == "local-codeowners")
+    assert co_shadow["ok"] is False
+    assert "隠蔽" in co_shadow["detail"]
+
+
+def test_gitea_sandbox_user_commands_and_safety_guards(tmp_path):
+    """gitea_sandbox.py のユーザー作成コマンドが Gitea v28+ の罠と docker exec -u 語順をすべて満たし、非ローカル URL を拒否すること。"""
+    cmds = sbx.build_gitea_admin_user_commands(
+        container_name="tachy-gitea-test",
+        exec_user="git",
+        config_path="/data/gitea/conf/app.ini",
+        owner_user="owner",
+        owner_password="Secret!Password123",
+        bot_user="ai-bot",
+    )
+    # 罠1・2: `docker exec -u git <container> gitea --config ...` の語順を厳守（container の後ろに -u を置かない）
+    for key, argv in cmds.items():
+        assert argv[:7] == ["exec", "-u", "git", "tachy-gitea-test", "gitea", "--config", "/data/gitea/conf/app.ini"], (key, argv)
+
+    # 罠3: 人間管理者 (--admin) には --password と --must-change-password=false が付く
+    co = cmds["create_owner"]
+    assert "--admin" in co
+    assert "--password" in co
+    assert "--must-change-password=false" in co
+    assert "--user-type" not in co
+
+    # 罠4: Bot (--user-type Bot) にはパスワード系フラグを一切付けない
+    cb = cmds["create_bot"]
+    assert "--user-type" in cb and cb[cb.index("--user-type") + 1] == "Bot"
+    for forbidden in ("--password", "--random-password", "--must-change-password", "--must-change-password=false"):
+        assert forbidden not in cb, f"Bot command must not contain {forbidden}: {cb}"
+
+    # トークン生成はどちらも --raw 付きで Bot は最小スコープ
+    assert "--raw" in cmds["token_owner"]
+    assert "--raw" in cmds["token_bot"]
+    tb = cmds["token_bot"]
+    assert tb[tb.index("--scopes") + 1] == "write:repository,write:issue,write:user"
+
+    # owner と bot_user の同一名指定や不正名、非ループバック URL へのアクセスを拒否
+    with pytest.raises(sbx.GiteaSandboxError):
+        sbx._http_json("GET", "https://gitea.example.com/api/v1/version")
+    with pytest.raises(sbx.GiteaSandboxError):
+        sbx._validate_name("--evil", "owner")
+
+    # CLI パーサが allow_abbrev=False で up / attach / smoke / down を備えること
+    parser = sbx.build_parser()
+    parsed = parser.parse_args(["smoke", "--work-dir", str(tmp_path / "w")])
+    assert parsed.cmd == "smoke"
+    with pytest.raises(SystemExit):
+        parser.parse_args(["smoke", "--wor", "x"])
+
+
+def test_gitea_sandbox_teardown_guards_and_noninteractive_fetch(tmp_path, monkeypatch):
+    """down が無関係なディレクトリ・コンテナを削除拒否し、_fetch_with_optional_auth が GCM 非対話 env を渡すこと。"""
+    # 1. instance.json の無いディレクトリは絶対に削除しない
+    important_dir = tmp_path / "important"
+    important_dir.mkdir()
+    (important_dir / "keep.txt").write_text("do not delete\n", encoding="utf-8")
+    with pytest.raises(sbx.GiteaSandboxError, match=r"instance\.json"):
+        sbx.teardown_gitea_instance(state_dir=important_dir)
+    assert (important_dir / "keep.txt").is_file()
+
+    # 2. ラベルも tachy-gitea- 接頭辞も持たない無関係コンテナは削除拒否する
+    monkeypatch.setattr(sbx, "_ensure_docker_available", lambda: ["docker"])
+
+    def fake_docker_run(cmd, **_kwargs):
+        if "inspect" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout='[{"Config": {"Labels": {}}}]', stderr="")
+        raise AssertionError(f"docker rm must not be called for unlabeled container: {cmd}")
+
+    monkeypatch.setattr(sbx, "_run", fake_docker_run)
+    with pytest.raises(sbx.GiteaSandboxError, match="ラベルが無いため削除を拒否"):
+        sbx.teardown_gitea_instance(container_name="myservers-web-1")
+
+    # 3. _fetch_with_optional_auth が未認証・認証付きの両方で GIT_TERMINAL_PROMPT=0 / GCM_INTERACTIVE=never を設定すること
+    seen_envs: list[dict[str, str]] = []
+
+    def fake_subproc_run(cmd, **kwargs):
+        seen_envs.append(dict(kwargs.get("env") or {}))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_subproc_run)
+    cli._fetch_with_optional_auth(tmp_path, "origin", "--prune")
+    cli._fetch_with_optional_auth(tmp_path, "gitea", "--", "ai/x", git_user="ai-bot", token="secret-tok")
+    assert len(seen_envs) == 2
+    assert seen_envs[0]["GIT_TERMINAL_PROMPT"] == "0"
+    assert seen_envs[0]["GCM_INTERACTIVE"] == "never"
+    assert seen_envs[1]["GIT_TERMINAL_PROMPT"] == "0"
+    assert seen_envs[1]["GCM_INTERACTIVE"] == "never"
+    assert "GIT_ASKPASS" in seen_envs[1]
