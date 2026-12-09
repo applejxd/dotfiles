@@ -2,8 +2,9 @@
 """GitHub / Gitea 両対応の汎用 ai/* PR 提出・状態確認・片付け CLI（標準ライブラリのみ・Python 3.11+）。
 
 各リポジトリへ独自スクリプトを複製せず、以下を共通入口として強制する:
-- 対象リポジトリの origin URL からプラットフォーム（github / gitea）・ホスト・owner/repo・
-  既定ベースブランチを自動判別する。
+- 対象リポジトリの Git remote URL からプラットフォーム（github / gitea）・ホスト・owner/repo・
+  既定ベースブランチを自動判別する（単一 remote なら自動採用、複数 remote がある場合は
+  `--remote <name>` または `git config tachy.remote` / ブランチ記録による明示選択を要求する）。
 - 作業枝は ai/<slug> のみ、push は非強制、.github/workflows/**・.gitea/workflows/** の変更は
   入口で即座に拒否する。
 - push 前に gitleaks（利用可能な場合）で秘密スキャンを実行する。
@@ -39,6 +40,7 @@ CONVENTIONAL_TITLE_RE = re.compile(
 )
 WORKFLOW_PATH_RE = re.compile(r"^\.(github|gitea)/(workflows|actions)/", re.IGNORECASE)
 SAFE_USER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+SAFE_REMOTE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 SAFE_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
 SAFE_WORKFLOW_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.ya?ml$")
 DEFAULT_PROFILE_PATH = Path.home() / ".config" / "ai-pr" / "profiles.json"
@@ -66,6 +68,7 @@ class RepoTarget:
     repo: str
     base_branch: str
     remote_url: str
+    remote_name: str = "origin"
 
     @property
     def full_name(self) -> str:
@@ -92,6 +95,15 @@ def validate_ai_branch(branch: str) -> str:
     name = branch.strip()
     if not AI_BRANCH_RE.match(name) or ".." in name or name.endswith("."):
         raise AiPrCliError(f"ブランチ名は ai/<英小文字・数字・._-> の形式にしてください: {branch!r}")
+    return name
+
+
+def validate_remote_name(remote: str) -> str:
+    name = remote.strip()
+    if "://" in name or not SAFE_REMOTE_RE.match(name) or ".." in name or name.endswith("."):
+        raise AiPrCliError(
+            f"リモート名の形式が不正です（URL 直指定や先頭ハイフン・/・.. は不可）: {sanitize_remote_url(remote)!r}"
+        )
     return name
 
 
@@ -159,7 +171,7 @@ def parse_remote_url(url: str, *, platform_hint: str | None = None) -> tuple[str
     else:
         parsed = urllib.parse.urlparse(raw)
         if not parsed.hostname or not parsed.path:
-            raise AiPrCliError(f"origin URL を解釈できません: {sanitize_remote_url(url)!r}")
+            raise AiPrCliError(f"remote URL を解釈できません: {sanitize_remote_url(url)!r}")
         is_ssh = parsed.scheme.lower() in ("ssh", "git+ssh")
         scheme = "http" if parsed.scheme.lower() == "http" else "https"
         host = parsed.hostname
@@ -170,7 +182,7 @@ def parse_remote_url(url: str, *, platform_hint: str | None = None) -> tuple[str
     path = re.sub(r"\.git$", "", path.rstrip("/"))
     parts = [p for p in path.split("/") if p]
     if len(parts) < 2:
-        raise AiPrCliError(f"owner/repo を origin URL から取得できません: {sanitize_remote_url(url)!r}")
+        raise AiPrCliError(f"owner/repo を remote URL から取得できません: {sanitize_remote_url(url)!r}")
     owner, repo = parts[-2], parts[-1]
 
     if host.lower() == "ssh.github.com":
@@ -188,7 +200,7 @@ def parse_remote_url(url: str, *, platform_hint: str | None = None) -> tuple[str
 
 
 def apply_profile_base_url(target: RepoTarget, profile: dict[str, object]) -> RepoTarget:
-    """プロファイルに base_url が指定されていれば scheme / host を上書きする（SSH origin や非標準 HTTP ポート対応）。"""
+    """プロファイルに base_url が指定されていれば scheme / host を上書きする（SSH remote や非標準 HTTP ポート対応）。"""
     raw_base = str(profile.get("base_url") or "").strip()
     if not raw_base:
         return target
@@ -206,22 +218,82 @@ def apply_profile_base_url(target: RepoTarget, profile: dict[str, object]) -> Re
         repo=target.repo,
         base_branch=target.base_branch,
         remote_url=target.remote_url,
+        remote_name=target.remote_name,
     )
 
 
-def detect_base_branch(cwd: Path, explicit: str | None = None) -> str:
+def resolve_remote_name(
+    cwd: Path,
+    *,
+    explicit: str | None = None,
+    branch_hint: str | None = None,
+    use_branch_config: bool = True,
+) -> str:
+    """操作対象の Git remote 名を決定する。
+
+    優先順:
+    1. CLI 引数 `--remote <name>`
+    2. （`use_branch_config=True` のとき）対象ブランチに記録された `branch.<branch>.tachyRemote`
+       （`branch_hint` 未指定時は現在の ai/* ブランチ）
+    3. リポジトリ設定 `git config --local tachy.remote`
+    4. リポジトリに登録された remote が 1 個だけなら自動採用
+    5. 0 個または 2 個以上の場合は暗黙の既定値（origin 等）へフォールバックせずエラーで停止する（fail-closed）
+    """
+    remotes = [ln.strip() for ln in _git(cwd, "remote").stdout.splitlines() if ln.strip()]
+    if not remotes:
+        raise AiPrCliError(f"Git remote が登録されていません: {cwd}")
+
+    def _ensure_registered(raw_name: str, source_desc: str) -> str:
+        cleaned = validate_remote_name(raw_name)
+        if cleaned not in remotes:
+            raise AiPrCliError(
+                f"{source_desc} で指定されたリモート {cleaned!r} が存在しません"
+                f"（登録済み: {', '.join(remotes)}）"
+            )
+        return cleaned
+
+    if explicit is not None:
+        return _ensure_registered(explicit, "--remote")
+
+    if use_branch_config:
+        cand_branch = branch_hint.strip() if branch_hint else ""
+        if not cand_branch:
+            cur = _git(cwd, "branch", "--show-current", check=False).stdout.strip()
+            if cur.startswith("ai/"):
+                cand_branch = cur
+        if cand_branch and SAFE_REF_RE.match(cand_branch) and ".." not in cand_branch:
+            br_cfg = _git(cwd, "config", "--local", "--get", f"branch.{cand_branch}.tachyRemote", check=False)
+            if br_cfg.returncode == 0 and br_cfg.stdout.strip():
+                return _ensure_registered(br_cfg.stdout.strip(), f"branch.{cand_branch}.tachyRemote")
+
+    repo_cfg = _git(cwd, "config", "--local", "--get", "tachy.remote", check=False)
+    if repo_cfg.returncode == 0 and repo_cfg.stdout.strip():
+        return _ensure_registered(repo_cfg.stdout.strip(), "git config tachy.remote")
+
+    if len(remotes) == 1:
+        return validate_remote_name(remotes[0])
+
+    raise AiPrCliError(
+        f"複数の Git remote が登録されています ({', '.join(remotes)})。"
+        " 誤ったリモートへの操作を防ぐため、`--remote <name>` または"
+        " `git config --local tachy.remote <name>` で対象リモートを明示してください。"
+    )
+
+
+def detect_base_branch(cwd: Path, explicit: str | None = None, *, remote_name: str = "origin") -> str:
     if explicit:
         return explicit.strip()
     # 1. develop がリモートにあれば develop を既定とする
-    if _git(cwd, "show-ref", "--verify", "--quiet", "refs/remotes/origin/develop", check=False).returncode == 0:
+    if _git(cwd, "show-ref", "--verify", "--quiet", f"refs/remotes/{remote_name}/develop", check=False).returncode == 0:
         return "develop"
-    # 2. origin/HEAD の指す先
-    sym = _git(cwd, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD", check=False)
-    if sym.returncode == 0 and sym.stdout.strip().startswith("origin/"):
-        return sym.stdout.strip().removeprefix("origin/")
+    # 2. <remote>/HEAD の指す先
+    sym = _git(cwd, "symbolic-ref", "--quiet", "--short", f"refs/remotes/{remote_name}/HEAD", check=False)
+    prefix = f"{remote_name}/"
+    if sym.returncode == 0 and sym.stdout.strip().startswith(prefix):
+        return sym.stdout.strip().removeprefix(prefix)
     # 3. main / master フォールバック
     for cand in ("main", "master"):
-        if _git(cwd, "show-ref", "--verify", "--quiet", f"refs/remotes/origin/{cand}", check=False).returncode == 0:
+        if _git(cwd, "show-ref", "--verify", "--quiet", f"refs/remotes/{remote_name}/{cand}", check=False).returncode == 0:
             return cand
     return "main"
 
@@ -231,10 +303,18 @@ def detect_repo_target(
     *,
     platform_hint: str | None = None,
     base_branch: str | None = None,
+    remote_name: str | None = None,
+    branch_hint: str | None = None,
+    use_branch_config: bool = True,
 ) -> RepoTarget:
-    remote_url = _git(cwd, "remote", "get-url", "origin").stdout.strip()
+    resolved_remote = resolve_remote_name(
+        cwd, explicit=remote_name, branch_hint=branch_hint, use_branch_config=use_branch_config
+    )
+    remote_url = _git(cwd, "config", "--local", "--get", f"remote.{resolved_remote}.url", check=False).stdout.strip()
+    if not remote_url:
+        remote_url = _git(cwd, "remote", "get-url", "--", resolved_remote).stdout.strip()
     platform, scheme, host, owner, repo = parse_remote_url(remote_url, platform_hint=platform_hint)
-    base = detect_base_branch(cwd, explicit=base_branch)
+    base = detect_base_branch(cwd, explicit=base_branch, remote_name=resolved_remote)
     if not SAFE_REF_RE.match(base) or ".." in base:
         raise AiPrCliError(f"ベースブランチ名の形式が不正です: {base!r}")
     return RepoTarget(
@@ -245,6 +325,7 @@ def detect_repo_target(
         repo=repo,
         base_branch=base,
         remote_url=sanitize_remote_url(remote_url),
+        remote_name=resolved_remote,
     )
 
 
@@ -453,13 +534,13 @@ def _changed_files_between(root: Path, base_ref: str, head_ref: str) -> list[str
     return [chunk.decode("utf-8", errors="surrogateescape") for chunk in proc.stdout.split(b"\0") if chunk]
 
 
-def _changed_files_from_base(root: Path, base_branch: str) -> list[str]:
-    return _changed_files_between(root, f"origin/{base_branch}", "HEAD")
+def _changed_files_from_base(root: Path, base_branch: str, *, remote_name: str = "origin") -> list[str]:
+    return _changed_files_between(root, f"{remote_name}/{base_branch}", "HEAD")
 
 
-def _resolve_base_ref(root: Path, base_branch: str) -> str | None:
-    """比較対象のベース ref（origin/<base> を優先、無ければローカル <base>）を返す。"""
-    for cand in (f"refs/remotes/origin/{base_branch}", f"refs/heads/{base_branch}"):
+def _resolve_base_ref(root: Path, base_branch: str, *, remote_name: str = "origin") -> str | None:
+    """比較対象のベース ref（<remote>/<base> を優先、無ければローカル <base>）を返す。"""
+    for cand in (f"refs/remotes/{remote_name}/{base_branch}", f"refs/heads/{base_branch}"):
         if _git(root, "rev-parse", "--verify", "--quiet", cand, check=False).returncode == 0:
             return cand
     return None
@@ -1167,8 +1248,9 @@ def _format_list_human(data: dict[str, object]) -> str:
     lines: list[str] = []
     repo = data.get("repo")
     platform = data.get("platform")
+    remote_name = data.get("remote") or "origin"
     base_branch = data.get("base_branch")
-    lines.append(f"リポジトリ: {repo} ({platform} / base: {base_branch})")
+    lines.append(f"リポジトリ: {repo} ({platform} / remote: {remote_name} / base: {base_branch})")
     pr_error = data.get("pr_error")
     if pr_error:
         lines.append(f"リモート PR: 取得不可 ({_sanitize_terminal_text(str(pr_error))})")
@@ -1225,7 +1307,8 @@ def _format_list_human(data: dict[str, object]) -> str:
 
 def _format_status_human(data: dict[str, object]) -> str:
     lines: list[str] = []
-    lines.append(f"リポジトリ: {data.get('repo')} ({data.get('platform')})")
+    remote_name = data.get("remote") or "origin"
+    lines.append(f"リポジトリ: {data.get('repo')} ({data.get('platform')} / remote: {remote_name})")
     branch = _sanitize_terminal_text(str(data.get("branch") or ""))
     base_branch = data.get("base_branch")
     ahead = data.get("ahead")
@@ -1310,7 +1393,13 @@ def cmd_list(args: argparse.Namespace) -> int:
     """リポジトリ内の ai/* 枝・worktree・リモート open PR を読み取り専用で一覧表示する。"""
     cwd = Path(args.cwd).resolve() if args.cwd else Path.cwd()
     main_root = _main_worktree_root(cwd)
-    target = detect_repo_target(cwd, platform_hint=args.platform, base_branch=args.base)
+    target = detect_repo_target(
+        cwd,
+        platform_hint=args.platform,
+        base_branch=args.base,
+        remote_name=args.remote,
+        use_branch_config=False,
+    )
     current_branch = _git(cwd, "branch", "--show-current", check=False).stdout.strip()
 
     wt_map = _worktree_map(main_root)
@@ -1405,6 +1494,7 @@ def cmd_list(args: argparse.Namespace) -> int:
 
     out: dict[str, object] = {
         "platform": resolved_target.platform,
+        "remote": resolved_target.remote_name,
         "repo": resolved_target.full_name,
         "base_branch": resolved_target.base_branch,
         "all": bool(args.all),
@@ -1422,8 +1512,6 @@ def cmd_status(args: argparse.Namespace) -> int:
     """現在（または --branch 指定）ブランチのローカル差分・リモート PR・レビュー・CI を読み取り専用で表示する。"""
     cwd = Path(args.cwd).resolve() if args.cwd else Path.cwd()
     main_root = _main_worktree_root(cwd)
-    target = detect_repo_target(cwd, platform_hint=args.platform, base_branch=args.base)
-
     if args.branch:
         branch = args.branch.strip()
         if not SAFE_REF_RE.match(branch) or ".." in branch:
@@ -1433,6 +1521,15 @@ def cmd_status(args: argparse.Namespace) -> int:
         if not branch:
             raise AiPrCliError("現在 detached HEAD です。--branch <name> で対象ブランチを指定してください。")
 
+    target = detect_repo_target(
+        cwd,
+        platform_hint=args.platform,
+        base_branch=args.base,
+        remote_name=args.remote,
+        branch_hint=branch if branch.startswith("ai/") else None,
+        use_branch_config=branch.startswith("ai/"),
+    )
+
     wt_map = _worktree_map(main_root)
     wt = wt_map.get(branch)
     if wt is None and not args.branch:
@@ -1440,11 +1537,11 @@ def cmd_status(args: argparse.Namespace) -> int:
 
     local_ref_ok = _git(main_root, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}", check=False).returncode == 0
     head_ref: str | None = f"refs/heads/{branch}" if local_ref_ok else None
-    remote_ref = f"refs/remotes/origin/{branch}"
+    remote_ref = f"refs/remotes/{target.remote_name}/{branch}"
     if head_ref is None and _git(main_root, "show-ref", "--verify", "--quiet", remote_ref, check=False).returncode == 0:
         head_ref = remote_ref
 
-    base_ref = _resolve_base_ref(main_root, target.base_branch)
+    base_ref = _resolve_base_ref(main_root, target.base_branch, remote_name=target.remote_name)
     ahead: int | None = None
     behind: int | None = None
     changed_files: list[str] = []
@@ -1496,6 +1593,7 @@ def cmd_status(args: argparse.Namespace) -> int:
 
     out: dict[str, object] = {
         "platform": resolved_target.platform,
+        "remote": resolved_target.remote_name,
         "repo": resolved_target.full_name,
         "base_branch": resolved_target.base_branch,
         "branch": branch,
@@ -1572,7 +1670,7 @@ def _build_mise_ignored_env(root: Path, error_output: str) -> dict[str, str]:
     return env
 
 
-def _run_gitleaks(root: Path, base_branch: str) -> None:
+def _run_gitleaks(root: Path, base_branch: str, *, remote_name: str = "origin") -> None:
     gitleaks = shutil.which("gitleaks")
     if not gitleaks:
         print(
@@ -1585,7 +1683,7 @@ def _run_gitleaks(root: Path, base_branch: str) -> None:
         gitleaks,
         "git",
         "--log-opts",
-        f"origin/{base_branch}..HEAD",
+        f"{remote_name}/{base_branch}..HEAD",
         "--redact",
         "--exit-code",
         str(_GITLEAKS_LEAK_EXIT_CODE),
@@ -1939,11 +2037,14 @@ def _verify_pr_merged_on_remote(target: RepoTarget, branch: str, local_sha: str,
 
 def cmd_detect(args: argparse.Namespace) -> int:
     cwd = Path(args.cwd).resolve() if args.cwd else Path.cwd()
-    target = detect_repo_target(cwd, platform_hint=args.platform, base_branch=args.base)
+    target = detect_repo_target(
+        cwd, platform_hint=args.platform, base_branch=args.base, remote_name=args.remote
+    )
     print(
         json.dumps(
             {
                 "platform": target.platform,
+                "remote": target.remote_name,
                 "host": target.host,
                 "owner": target.owner,
                 "repo": target.repo,
@@ -1959,7 +2060,9 @@ def cmd_detect(args: argparse.Namespace) -> int:
 
 def cmd_check_auth(args: argparse.Namespace) -> int:
     cwd = Path(args.cwd).resolve() if args.cwd else Path.cwd()
-    target = detect_repo_target(cwd, platform_hint=args.platform, base_branch=args.base)
+    target = detect_repo_target(
+        cwd, platform_hint=args.platform, base_branch=args.base, remote_name=args.remote
+    )
     profiles = load_profiles(Path(args.profiles) if args.profiles else None)
     profile = resolve_platform_profile(target, profiles)
     target = apply_profile_base_url(target, profile)
@@ -1969,6 +2072,7 @@ def cmd_check_auth(args: argparse.Namespace) -> int:
     out = {
         "ok": True,
         "platform": target.platform,
+        "remote": target.remote_name,
         "repo": target.full_name,
         "git_user": git_user,
         "default_branch": repo_info.get("default_branch") if isinstance(repo_info, dict) else None,
@@ -2292,7 +2396,13 @@ def _apply_gitea_remote(
 
 def cmd_init(args: argparse.Namespace) -> int:
     cwd = Path(args.cwd).resolve() if args.cwd else Path.cwd()
-    target = detect_repo_target(cwd, platform_hint=args.platform, base_branch=args.base)
+    target = detect_repo_target(
+        cwd,
+        platform_hint=args.platform,
+        base_branch=args.base,
+        remote_name=args.remote,
+        use_branch_config=False,
+    )
     profiles = load_profiles(Path(args.profiles) if args.profiles else None)
     bot_user = "ai-bot"
     try:
@@ -2458,7 +2568,13 @@ def _workflows_have_merge_group_trigger(cwd: Path) -> tuple[bool, list[str]]:
 def cmd_doctor(args: argparse.Namespace) -> int:
     """対象リポジトリの認証・設定・CODEOWNERS・保護ルールの状態を読み取り専用で一括診断する。"""
     cwd = Path(args.cwd).resolve() if args.cwd else Path.cwd()
-    target = detect_repo_target(cwd, platform_hint=args.platform, base_branch=args.base)
+    target = detect_repo_target(
+        cwd,
+        platform_hint=args.platform,
+        base_branch=args.base,
+        remote_name=args.remote,
+        use_branch_config=False,
+    )
     profiles = load_profiles(Path(args.profiles) if args.profiles else None)
     checks: list[dict[str, object]] = []
 
@@ -2480,7 +2596,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         checks.append({"name": "auth", "ok": True, "detail": f"{target.platform} ({git_user})"})
     except AiPrCliError as exc:
         checks.append({"name": "auth", "ok": False, "detail": str(exc)})
-        summary = {"ok": False, "platform": target.platform, "repo": target.full_name, "checks": checks}
+        summary = {
+            "ok": False,
+            "platform": target.platform,
+            "remote": target.remote_name,
+            "repo": target.full_name,
+            "checks": checks,
+        }
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         return 1
 
@@ -2606,6 +2728,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             {
                 "ok": all_ok,
                 "platform": target.platform,
+                "remote": target.remote_name,
                 "repo": target.full_name,
                 "base_branch": target.base_branch,
                 "checks": checks,
@@ -2619,7 +2742,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 def cmd_start(args: argparse.Namespace) -> int:
     cwd = Path(args.cwd).resolve() if args.cwd else Path.cwd()
-    target = detect_repo_target(cwd, platform_hint=args.platform, base_branch=args.base)
+    target = detect_repo_target(
+        cwd,
+        platform_hint=args.platform,
+        base_branch=args.base,
+        remote_name=args.remote,
+        use_branch_config=False,
+    )
     branch = validate_ai_branch(f"ai/{args.slug}" if not args.slug.startswith("ai/") else args.slug)
     slug = branch.removeprefix("ai/")
     main_root = _main_worktree_root(cwd)
@@ -2627,23 +2756,43 @@ def cmd_start(args: argparse.Namespace) -> int:
     if wt_path.exists():
         raise AiPrCliError(f"worktree が既に存在します: {wt_path}")
     wt_path.parent.mkdir(parents=True, exist_ok=True)
-    start_ref = args.from_ref or target.base_branch
-    _git(main_root, "worktree", "add", "-b", branch, str(wt_path), start_ref)
-    print(json.dumps({"branch": branch, "worktree": str(wt_path), "base": start_ref}, ensure_ascii=False))
+    if args.from_ref:
+        start_ref = args.from_ref
+    else:
+        start_ref = _resolve_base_ref(main_root, target.base_branch, remote_name=target.remote_name) or target.base_branch
+    _git(main_root, "worktree", "add", "--no-track", "-b", branch, str(wt_path), start_ref)
+    _git(main_root, "config", "--local", f"branch.{branch}.tachyRemote", target.remote_name)
+    print(
+        json.dumps(
+            {
+                "branch": branch,
+                "worktree": str(wt_path),
+                "remote": target.remote_name,
+                "base": start_ref,
+            },
+            ensure_ascii=False,
+        )
+    )
     return 0
 
 
 def cmd_submit(args: argparse.Namespace) -> int:
     root = Path(args.cwd).resolve() if args.cwd else Path.cwd()
-    target = detect_repo_target(root, platform_hint=args.platform, base_branch=args.base)
     branch = validate_ai_branch(_git(root, "branch", "--show-current").stdout.strip())
+    target = detect_repo_target(
+        root,
+        platform_hint=args.platform,
+        base_branch=args.base,
+        remote_name=args.remote,
+        branch_hint=branch,
+    )
     title = validate_pr_title(args.title)
     summary = args.summary.strip()
     _ensure_clean_worktree(root)
 
-    changed = _changed_files_from_base(root, target.base_branch)
+    changed = _changed_files_from_base(root, target.base_branch, remote_name=target.remote_name)
     if not changed:
-        raise AiPrCliError(f"origin/{target.base_branch} からの差分がありません。")
+        raise AiPrCliError(f"{target.remote_name}/{target.base_branch} からの差分がありません。")
     workflow_hits = [p for p in changed if WORKFLOW_PATH_RE.match(p)]
     if workflow_hits:
         raise AiPrCliError(
@@ -2656,6 +2805,7 @@ def cmd_submit(args: argparse.Namespace) -> int:
                 {
                     "dry_run": True,
                     "platform": target.platform,
+                    "remote": target.remote_name,
                     "repo": target.full_name,
                     "branch": branch,
                     "base": target.base_branch,
@@ -2667,15 +2817,16 @@ def cmd_submit(args: argparse.Namespace) -> int:
         )
         return 0
 
-    _run_gitleaks(root, target.base_branch)
+    _run_gitleaks(root, target.base_branch, remote_name=target.remote_name)
     profiles = load_profiles(Path(args.profiles) if args.profiles else None)
     profile = resolve_platform_profile(target, profiles)
     target = apply_profile_base_url(target, profile)
     git_user, token, auth_header = mint_auth(target, profile)
 
     _push_with_askpass(root, target, branch, git_user, token)
-    _git(root, "fetch", "origin", branch, check=False)
-    _git(root, "branch", f"--set-upstream-to=origin/{branch}", branch, check=False)
+    _git(root, "fetch", target.remote_name, "--", branch, check=False)
+    _git(root, "branch", f"--set-upstream-to={target.remote_name}/{branch}", branch, check=False)
+    _git(root, "config", "--local", f"branch.{branch}.tachyRemote", target.remote_name, check=False)
     head_sha = _git(root, "rev-parse", "HEAD").stdout.strip()
 
     if target.platform == "github":
@@ -2691,6 +2842,7 @@ def cmd_submit(args: argparse.Namespace) -> int:
         json.dumps(
             {
                 "platform": target.platform,
+                "remote": target.remote_name,
                 "repo": target.full_name,
                 "branch": branch,
                 "pr_number": pr.get("number"),
@@ -2707,8 +2859,19 @@ def cmd_submit(args: argparse.Namespace) -> int:
 def cmd_cleanup(args: argparse.Namespace) -> int:
     cwd = Path(args.cwd).resolve() if args.cwd else Path.cwd()
     main_root = _main_worktree_root(cwd)
-    target = detect_repo_target(main_root, platform_hint=args.platform, base_branch=args.base)
-    _git(main_root, "fetch", "origin", "--prune")
+    if args.allow_squashed and not args.branch:
+        raise AiPrCliError("--allow-squashed は誤削除防止のため --branch と併用してください。")
+    explicit_branch = validate_ai_branch(args.branch) if args.branch else None
+    target = detect_repo_target(
+        main_root,
+        platform_hint=args.platform,
+        base_branch=args.base,
+        remote_name=args.remote,
+        branch_hint=explicit_branch,
+        use_branch_config=bool(explicit_branch),
+    )
+    remote_name = target.remote_name
+    _git(main_root, "fetch", remote_name, "--prune")
 
     updated_base = False
     cur_branch = _git(main_root, "branch", "--show-current").stdout.strip()
@@ -2718,29 +2881,31 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
         and not _git(main_root, "status", "--porcelain").stdout.strip()
     ):
         updated_base = (
-            _git(main_root, "merge", "--ff-only", f"origin/{target.base_branch}", check=False).returncode == 0
+            _git(main_root, "merge", "--ff-only", f"{remote_name}/{target.base_branch}", check=False).returncode == 0
         )
-
-    if args.allow_squashed and not args.branch:
-        raise AiPrCliError("--allow-squashed は誤削除防止のため --branch と併用してください。")
 
     wt_root = (main_root / ".tmp" / "worktrees").resolve()
     br_lines = _git(
         main_root,
         "for-each-ref",
-        "--format=%(refname:short)\t%(upstream:track)",
+        "--format=%(refname:short)\t%(upstream:track)\t%(upstream:remotename)",
         "refs/heads/ai/",
     ).stdout.splitlines()
     upstream_track: dict[str, str] = {}
+    upstream_remote: dict[str, str] = {}
     targets: list[str] = []
     for ln in br_lines:
         if not ln.strip():
             continue
-        name, _, track = ln.partition("\t")
-        upstream_track[name.strip()] = track.strip()
-        targets.append(name.strip())
-    if args.branch:
-        targets = [validate_ai_branch(args.branch)]
+        parts = ln.split("\t")
+        name = parts[0].strip()
+        track = parts[1].strip() if len(parts) > 1 else ""
+        uremote = parts[2].strip() if len(parts) > 2 else ""
+        upstream_track[name] = track
+        upstream_remote[name] = uremote
+        targets.append(name)
+    if explicit_branch:
+        targets = [explicit_branch]
 
     wt_map = _worktree_map(main_root)
 
@@ -2761,16 +2926,33 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
     skipped: list[str] = []
 
     for branch in targets:
-        if _git(main_root, "show-ref", "--verify", "--quiet", f"refs/remotes/origin/{branch}", check=False).returncode == 0:
+        recorded_remote = _git(
+            main_root, "config", "--local", "--get", f"branch.{branch}.tachyRemote", check=False
+        ).stdout.strip()
+        branch_remote = recorded_remote or upstream_remote.get(branch, "")
+        if branch_remote and branch_remote != remote_name:
+            skipped.append(f"{branch} (別リモート {branch_remote} に紐付くためスキップ)")
+            continue
+        if (
+            _git(main_root, "show-ref", "--verify", "--quiet", f"refs/remotes/{remote_name}/{branch}", check=False).returncode
+            == 0
+        ):
             skipped.append(f"{branch} (リモートに残存)")
             continue
         track = upstream_track.get(branch, "")
-        if (not args.branch or args.allow_squashed or args.verify) and track != "[gone]":
+        if (not explicit_branch or args.allow_squashed or args.verify) and track != "[gone]":
             skipped.append(f"{branch} (未 push または追跡対象外: track={track or 'none'})")
             continue
 
         is_ancestor = (
-            _git(main_root, "merge-base", "--is-ancestor", branch, f"origin/{target.base_branch}", check=False).returncode
+            _git(
+                main_root,
+                "merge-base",
+                "--is-ancestor",
+                branch,
+                f"{remote_name}/{target.base_branch}",
+                check=False,
+            ).returncode
             == 0
         )
         verified_note = ""
@@ -2812,6 +2994,7 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
                 "dry_run": args.dry_run,
                 "verify": args.verify,
                 "platform": target.platform,
+                "remote": remote_name,
                 "base_branch": target.base_branch,
                 "updated_base": updated_base,
                 "removed_worktrees": removed_worktrees,
@@ -2825,17 +3008,30 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
     return 0
 
 
-def _summarize_promote_diff(cwd: Path, from_branch: str, to_branch: str) -> str:
+def _summarize_promote_diff(cwd: Path, from_branch: str, to_branch: str, *, remote_name: str = "origin") -> str:
     """昇格前後の差分概要（コミット数・SHA・FF 可否）をローカル git から取得する。"""
-    _git(cwd, "fetch", "origin", "--", from_branch, to_branch, check=False)
-    p_from = _git(cwd, "rev-parse", "--short", f"origin/{from_branch}", check=False)
-    p_to = _git(cwd, "rev-parse", "--short", f"origin/{to_branch}", check=False)
+    _git(cwd, "fetch", remote_name, "--", from_branch, to_branch, check=False)
+    p_from = _git(cwd, "rev-parse", "--short", f"{remote_name}/{from_branch}", check=False)
+    p_to = _git(cwd, "rev-parse", "--short", f"{remote_name}/{to_branch}", check=False)
     if p_from.returncode != 0 or p_to.returncode != 0:
-        return f"origin/{to_branch} -> origin/{from_branch}（リモート参照の事前集計を省略）"
-    cnt = _git(cwd, "rev-list", "--count", f"origin/{to_branch}..origin/{from_branch}", check=False).stdout.strip() or "?"
-    ff = _git(cwd, "merge-base", "--is-ancestor", f"origin/{to_branch}", f"origin/{from_branch}", check=False).returncode == 0
+        return f"{remote_name}/{to_branch} -> {remote_name}/{from_branch}（リモート参照の事前集計を省略）"
+    cnt = (
+        _git(cwd, "rev-list", "--count", f"{remote_name}/{to_branch}..{remote_name}/{from_branch}", check=False).stdout.strip()
+        or "?"
+    )
+    ff = (
+        _git(
+            cwd,
+            "merge-base",
+            "--is-ancestor",
+            f"{remote_name}/{to_branch}",
+            f"{remote_name}/{from_branch}",
+            check=False,
+        ).returncode
+        == 0
+    )
     return (
-        f"origin/{to_branch} ({p_to.stdout.strip()}) -> origin/{from_branch} ({p_from.stdout.strip()})"
+        f"{remote_name}/{to_branch} ({p_to.stdout.strip()}) -> {remote_name}/{from_branch} ({p_from.stdout.strip()})"
         f" / +{cnt} commits / fast-forward={'可' if ff else '不可(merge)'}"
     )
 
@@ -2906,7 +3102,13 @@ def cmd_promote(args: argparse.Namespace) -> int:
         )
 
     cwd = Path(args.cwd).resolve() if args.cwd else Path.cwd()
-    target = detect_repo_target(cwd, platform_hint=args.platform, base_branch=args.base)
+    target = detect_repo_target(
+        cwd,
+        platform_hint=args.platform,
+        base_branch=args.base,
+        remote_name=args.remote,
+        use_branch_config=False,
+    )
     if not SAFE_REF_RE.match(target.base_branch) or ".." in target.base_branch:
         raise AiPrCliError(f"--base の形式が不正です: {target.base_branch!r}")
     profiles = load_profiles(Path(args.profiles) if args.profiles else None)
@@ -2916,7 +3118,10 @@ def cmd_promote(args: argparse.Namespace) -> int:
     except AiPrCliError:
         pass
 
-    diff_summary = _summarize_promote_diff(cwd, target.base_branch, "main")
+    if target.remote_name == "origin":
+        diff_summary = _summarize_promote_diff(cwd, target.base_branch, "main")
+    else:
+        diff_summary = _summarize_promote_diff(cwd, target.base_branch, "main", remote_name=target.remote_name)
     mode_desc = (
         "dry_run=true（3 OS 隔離スモークと承認確認のみ・main 更新なし）"
         if args.dry_run
@@ -2958,34 +3163,69 @@ def build_parser() -> argparse.ArgumentParser:
         "\n"
         "各サブコマンドの詳細は `tachy <コマンド> --help` を参照してください。"
     )
+    common = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    common.add_argument(
+        "--profiles",
+        default=argparse.SUPPRESS,
+        help=f"プロファイル JSON のパス（既定: {DEFAULT_PROFILE_PATH}）",
+    )
+    common.add_argument(
+        "--platform",
+        choices=["github", "gitea"],
+        default=argparse.SUPPRESS,
+        help="プラットフォームを明示指定（未指定時は対象 remote URL から自動判別）",
+    )
+    common.add_argument(
+        "--base",
+        default=argparse.SUPPRESS,
+        help="PR ベースブランチを明示指定（既定: develop があれば develop、無ければ <remote>/HEAD）",
+    )
+    common.add_argument(
+        "--remote",
+        default=argparse.SUPPRESS,
+        help=(
+            "対象 Git remote 名（未指定時: ブランチ記録 → git config tachy.remote → 単一 remote のみ自動採用。"
+            "複数 remote がある場合は明示必須）"
+        ),
+    )
+
     p = argparse.ArgumentParser(
         prog="tachy",
         description="GitHub / Gitea 両対応の汎用 ai/* PR パイプライン CLI (tachy)",
         epilog=epilog,
         formatter_class=argparse.RawDescriptionHelpFormatter,
+        parents=[common],
         allow_abbrev=False,
     )
-    p.add_argument("--profiles", default=None, help=f"プロファイル JSON のパス（既定: {DEFAULT_PROFILE_PATH}）")
-    p.add_argument(
-        "--platform",
-        choices=["github", "gitea"],
-        default=None,
-        help="プラットフォームを明示指定（未指定時は origin から自動判別）",
-    )
-    p.add_argument("--base", default=None, help="PR ベースブランチを明示指定（既定: develop があれば develop、無ければ origin/HEAD）")
     sub = p.add_subparsers(dest="cmd", metavar="<コマンド>", required=True)
 
-    p_det = sub.add_parser("detect", help="対象リポジトリの platform / owner / repo / base を判別する", allow_abbrev=False)
+    p_det = sub.add_parser(
+        "detect",
+        parents=[common],
+        help="対象リポジトリの platform / remote / owner / repo / base を判別する",
+        allow_abbrev=False,
+    )
     p_det.add_argument("--cwd", default=None, help="対象リポジトリのディレクトリ（既定: カレント）")
 
-    p_chk = sub.add_parser("check-auth", help="プロファイル認証と対象リポジトリへの疎通を確認する", allow_abbrev=False)
+    p_chk = sub.add_parser(
+        "check-auth",
+        parents=[common],
+        help="プロファイル認証と対象リポジトリへの疎通を確認する",
+        allow_abbrev=False,
+    )
     p_chk.add_argument("--cwd", default=None, help="対象リポジトリのディレクトリ（既定: カレント）")
 
-    p_doc = sub.add_parser("doctor", help="認証・リポ設定・CODEOWNERS・保護ルールを読み取り専用で一括診断する", allow_abbrev=False)
+    p_doc = sub.add_parser(
+        "doctor",
+        parents=[common],
+        help="認証・リポ設定・CODEOWNERS・保護ルールを読み取り専用で一括診断する",
+        allow_abbrev=False,
+    )
     p_doc.add_argument("--cwd", default=None, help="対象リポジトリのディレクトリ（既定: カレント）")
 
     p_ls = sub.add_parser(
         "list",
+        parents=[common],
         help="ai/* ローカル枝・worktree・リモート open PR を読み取り専用で一覧表示する",
         allow_abbrev=False,
     )
@@ -2995,6 +3235,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_stat = sub.add_parser(
         "status",
+        parents=[common],
         help="現在（または指定）ブランチの差分・PR・承認待ち・CI チェックを読み取り専用で表示する",
         allow_abbrev=False,
     )
@@ -3004,10 +3245,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_init = sub.add_parser(
         "init",
+        parents=[common],
         help="CODEOWNERS 生成とセットアップ手順出力（--apply は人間端末専用でリモート設定まで適用）",
         allow_abbrev=False,
     )
-    p_init.add_argument("--owner", default=None, help="CODEOWNERS に記載する人間オーナー名（既定: origin の owner）")
+    p_init.add_argument("--owner", default=None, help="CODEOWNERS に記載する人間オーナー名（既定: 対象 remote の owner）")
     p_init.add_argument(
         "--check",
         default="ci-gate",
@@ -3034,7 +3276,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--apply", action="store_true", help="【人間 TTY 専用】リポ設定と Ruleset/BP も API で適用する")
     p_init.add_argument("--cwd", default=None, help="対象リポジトリのディレクトリ（既定: カレント）")
 
-    p_st = sub.add_parser("start", help="ai/<slug> 枝と .tmp/worktrees/<slug> を作成する", allow_abbrev=False)
+    p_st = sub.add_parser("start", parents=[common], help="ai/<slug> 枝と .tmp/worktrees/<slug> を作成する", allow_abbrev=False)
     p_st.add_argument("slug", help="作業名（英小文字・数字・._-。ai/ 接頭辞は自動付与）")
     p_st.add_argument("--from-ref", default=None, help="分岐元の git ref（既定: ベースブランチ）")
     p_st.add_argument("--cwd", default=None, help="対象リポジトリのディレクトリ（既定: カレント）")
@@ -3042,6 +3284,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sub = sub.add_parser(
         "submit",
         aliases=["finish"],
+        parents=[common],
         help="現在の ai/* 枝を非強制 push し PR 作成＋Squash Auto-Merge を予約する",
         allow_abbrev=False,
     )
@@ -3050,7 +3293,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_sub.add_argument("--cwd", default=None, help="提出する worktree のディレクトリ（既定: カレント）")
     p_sub.add_argument("--dry-run", action="store_true", help="push・PR 作成を行わず事前検査のみ実行する")
 
-    p_cl = sub.add_parser("cleanup", help="完了済み ai/* の worktree・ローカル枝を安全に片付けベース枝を同期する", allow_abbrev=False)
+    p_cl = sub.add_parser(
+        "cleanup",
+        parents=[common],
+        help="完了済み ai/* の worktree・ローカル枝を安全に片付けベース枝を同期する",
+        allow_abbrev=False,
+    )
     p_cl.add_argument("--branch", default=None, help="特定の ai/* 枝だけ片付ける")
     p_cl.add_argument("--verify", action="store_true", help="API で PR の merged 状態と先端 SHA 一致を照合して削除する")
     p_cl.add_argument("--allow-squashed", action="store_true", help="手動確認済みの Squash/未マージ close 枝を --branch と併用して削除する")
@@ -3059,6 +3307,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_pro = sub.add_parser(
         "promote",
+        parents=[common],
         help="【人間 TTY 専用】promote-main ワークフローを起動し 3 OS 隔離スモーク＋承認で main へ昇格する",
         allow_abbrev=False,
     )
@@ -3071,6 +3320,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    for key in ("profiles", "platform", "base", "remote"):
+        if not hasattr(args, key):
+            setattr(args, key, None)
     try:
         if args.cmd == "detect":
             return cmd_detect(args)
