@@ -282,3 +282,15 @@ def test_instruction_audit_skill_covers_ablation_and_non_destructive_default():
         assert marker in body, marker
     _, creator_body = load_skill("skill-creator")
     assert "`instruction-audit`" in creator_body
+
+
+def test_verify_behavior_covers_progressive_disclosure_and_subject_scale():
+    """状態集約 UI での未到達情報非露出と、実解像度での被写体スケール確認を本文に保つ。"""
+    _, body = load_skill("verify-behavior")
+    for marker in (
+        "初期状態（t=0）",
+        "未到達・未開示・内部専用の情報が露出していないか",
+        "実表示解像度",
+        "豆粒化や余白過多で潰れず判別できる十分な面積",
+    ):
+        assert marker in body, marker

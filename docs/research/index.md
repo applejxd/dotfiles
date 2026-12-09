@@ -17,6 +17,7 @@
 
 | 文書 | 日付 | 要点 |
 | --- | --- | --- |
+| [verify-behavior における未開示情報露出と被写体スケールの Ablation 実測](agents/verify-behavior-blindspots-2026-12.md) | 2026-12-09 | UI 死角 2 件を 3 モデル 24 ランで検証し本文 2 文追記のみ `KEEP`（被写体検品 1/3→3/3）と判定 |
 | [グローバル AGENTS.md 各節と監査スキルの複数モデル Ablation 実測](agents/instruction-ablation-audit-2026-12.md) | 2026-12-09 | 全 6 監査単位と新設スキルを 3 モデル 63 ランで比較し全節 `KEEP`・作成/見直し時発火 3/3 を確認 |
 | [子エージェントの安全境界実測（Windows / WSL の T0・doctor・`delegate_task`）](agents/subagent-safety-boundary-t0-2026-12.md) | 2026-12-01 | Windows 背景 `worker` の T0 5 項目全拒否と、`delegate_task` の境界差分（`external_directory: deny`・`pib` 非継承）を実測 |
 | [GitHub Merge Queue 制約と並列 PR 向け `strict: false`（Loose）方針](agents/merge-queue-and-strict-policy-2026-11.md) | 2026-11-30 | 個人リポジトリの Merge Queue 制約と無料 Org 移管副作用を比較し、`strict: false` 採用を判断 |
