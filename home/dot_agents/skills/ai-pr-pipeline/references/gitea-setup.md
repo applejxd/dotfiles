@@ -1,6 +1,9 @@
 # Gitea セットアップ手順（`ai-pr-pipeline`、Gitea v28.0.0+ / 推奨 v28.4.0+）
 
-自前ホストの Gitea（OSS 版 v28.0.0 以上、`block_on_codeowner_reviews` 対応）で、CODEOWNERS 0 承認ゲート＋Squash Auto-Merge＋`pre-receive` hook を導入する手順。
+自前ホストの既存共用 Gitea（OSS 版 v28.0.0 以上、`block_on_codeowner_reviews` 対応）で、CODEOWNERS 0 承認ゲート＋Squash Auto-Merge＋`pre-receive` hook を導入する手順。
+
+> **ローカル検証・並列第 2 リモート用 Gitea を Docker で新しく立ち上げる場合**:
+> この文書の人間向け手順（`~/.config/ai-pr/profiles.json` 編集や `tachy init --apply` 依頼）を使わず、[`gitea-parallel-sandbox.md`](gitea-parallel-sandbox.md) と `scripts/gitea_sandbox.py` で無人実行すること。
 
 ## 1. 1 度きり共通設定（Gitea インスタンス単位で初回のみ）
 
@@ -22,7 +25,9 @@
        --raw
      ```
 
-   - **注意（v28.4.0 実測）**: `--user-type Bot` を指定したときに `--random-password` や `--must-change-password` を併用するとエラーになるため渡さないこと。
+   - **注意（v28.4.0 実測）**:
+     - Docker コンテナに対して `docker exec` する場合は `root` 実行が拒否されるため、必ず `-u git`（rootless イメージは `-u 1000`）と `--config /data/gitea/conf/app.ini` を付けること。
+     - `--user-type Bot` を指定したときに `--password`・`--random-password`・`--must-change-password` を併用するとエラーになるため渡さないこと（逆に `--admin` 人間ユーザーを CLI 作成するときは `--must-change-password=false` を付けないと API が HTTP 403 で弾かれる）。
    - 管理者がいない・CLI を使えない環境では、Web 管理画面から非管理者ユーザー `ai-bot` を作成して同スコープの PAT を発行してもよい。
 2. **`gitea-runner`（v5.x、旧 `act_runner`）を稼働**:
    - テスト対象 OS に応じて `gitea-runner` を登録（Linux は Docker 実行、Windows/macOS は信頼済み自前リポ専用として `:host` 実行）。
@@ -83,9 +88,9 @@ chmod 755 "/data/git/repositories/${OWNER}/${REPO}.git/hooks/pre-receive.d/block
 
 > **導入順序の注意（デッドロック回避）**: Branch Protection（`tachy init --apply`）を先に適用すると、対象ブランチへの直接 push が禁止されて `CODEOWNERS` や `.gitea/workflows/` を入れにくくなる。必ず先に人間が `CODEOWNERS` と `.gitea/workflows/` をコミット・push し、初回 CI（例: `ci-gate`）が緑になることと発行される `commit_status.context` 名を確認してから 2.4 の Branch Protection を適用すること。
 
-- `assets/codeowners.gitea.example`（または `tachy init --owner <user>`）をベースに **ルート `CODEOWNERS`** を作成する。
+- `assets/codeowners.gitea.example`（または `tachy init --owner <user>`）をベースに **ルート `CODEOWNERS`**（メインが GitHub で `.github/CODEOWNERS` と共存させる並列リモート構成では **`.gitea/CODEOWNERS`**）を作成する。
 - **重要（GitHub との非互換点）**:
-  - 探索順は `CODEOWNERS` → `docs/CODEOWNERS` → `.gitea/CODEOWNERS`（GitHub と逆）。必ずルートに置くか、`(docs/|\.gitea/)?CODEOWNERS @owner` で全 3 候補を保護する。
+  - 探索順は `CODEOWNERS` → `docs/CODEOWNERS` → `.gitea/CODEOWNERS`（GitHub と逆）。Gitea 単独リポはルート `CODEOWNERS`、GitHub 併用リポはルートと `docs/` に置かず `.gitea/CODEOWNERS` を使い、いずれの場合も `(docs/|\.gitea/)?CODEOWNERS @owner` で全 3 候補を保護する。
   - v28.4.0 の文法は **Go 正規表現**（`.` は `\.` とエスケープ、`protected/.*` のように書く。末尾 `/` のみの `/docs/` はマッチしない）。
   - 一致した **全ルールそれぞれから 1 名以上の Approve（AND）** が必要。
 

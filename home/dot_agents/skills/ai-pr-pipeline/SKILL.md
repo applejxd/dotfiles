@@ -1,6 +1,6 @@
 ---
 name: ai-pr-pipeline
-description: "GitHub / Gitea リポジトリへ AI 駆動の自律 PR・CODEOWNERS 0 承認ゲート・Auto-Merge・workflow 改ざん物理防御のパイプラインを一括セットアップ・運用する（tachy CLI の使い方・複数 remote 指定を含む）。「AI の自動マージ環境をセットアップして」「CODEOWNERS で保護パスだけ承認待ちにしたい」「Gitea に ai/* PR パイプラインを入れて」「他リポジトリにも自動 PR・Auto-Merge を導入して」「tachy の使い方」「tachy で別リモートに出したい」「ai-pr-pipeline」で使う。このリポジトリ（dotfiles）自身の日常の ai/* PR 提出は feature-orchestration、単発の Issue/PR 操作は github-operations を使う。"
+description: "GitHub / Gitea リポジトリへ AI 駆動の自律 PR・CODEOWNERS 0 承認ゲート・Auto-Merge・workflow 改ざん物理防御のパイプラインを一括セットアップ・運用する（tachy CLI・複数 remote 併用・専用 Docker Gitea の無人立ち上げ＆E2E スモークを含む）。「AI の自動マージ環境をセットアップして」「CODEOWNERS で保護パスだけ承認待ちにしたい」「Gitea に ai/* PR パイプラインを入れて」「GitHub と並行して Gitea リモートを立ち上げて」「ローカル Gitea でスモークテストして」「tachy の使い方」「ai-pr-pipeline」で使う。このリポジトリ（dotfiles）自身の日常の ai/* PR 提出は feature-orchestration、単発の Issue/PR 操作は github-operations を使う。"
 ---
 
 # ai-pr-pipeline
@@ -14,8 +14,10 @@ GitHub と Gitea（v28.0.0 以上、推奨 v28.4.0+）のリポジトリへ、**
 | パス | いつ読む・使うか |
 | --- | --- |
 | `scripts/ai_pr_cli.py` | GitHub / Gitea 両対応の汎用 CLI（`tachy` の本体：`detect` / `doctor` / `list` / `status` / `init` / `start` / `submit` (`finish`) / `cleanup` / `promote`）。標準ライブラリのみ（Python 3.11+） |
-| `references/github-setup.md` | GitHub 向けセットアップ（1 度きり App 準備・Ruleset JSON・`.github/CODEOWNERS`・`codeowners/errors` CI チェック・疎通確認） |
-| `references/gitea-setup.md` | Gitea v28.4.0+ 向けセットアップ（1 度きり Bot 作成・`pre-receive` hook・Branch Protection API・ルート `CODEOWNERS`・Scoped Workflows・疎通確認） |
+| `scripts/gitea_sandbox.py` | ローカル Docker 上で専用 Gitea を無人起動（`up`）・既存リポへ並列 remote 接続（`attach`）・全境界 E2E スモーク（`smoke`）・片付け（`down`）するハーネス CLI |
+| `references/gitea-parallel-sandbox.md` | **ローカル/検証用 Docker Gitea を立ち上げてスモークまたは並列リモート運用するときに必ず最初に読む**（人間への操作要求ゼロで自律完走する手順） |
+| `references/github-setup.md` | 本番 GitHub 向けセットアップ（1 度きり App 準備・Ruleset JSON・`.github/CODEOWNERS`・`codeowners/errors` CI チェック・疎通確認） |
+| `references/gitea-setup.md` | 本番 Gitea v28.4.0+ 向けセットアップ（既存共用サーバへの Bot 作成・`pre-receive` hook・Branch Protection・Scoped Workflows） |
 | `assets/pre-receive-block-workflows.sh` | Gitea サーバ側 `hooks/pre-receive.d/block-workflows` のテンプレート |
 | `assets/codeowners.github.example` | GitHub 用 `.github/CODEOWNERS` テンプレート（最優先パス＋全候補パス保護） |
 | `assets/codeowners.gitea.example` | Gitea 用ルート `CODEOWNERS` テンプレート（Go 正規表現＋全候補パス保護） |
@@ -31,7 +33,13 @@ GitHub と Gitea（v28.0.0 以上、推奨 v28.4.0+）のリポジトリへ、**
 
 > **重要（fail-open 防御）**: GitHub・Gitea とも `CODEOWNERS` の構文エラー行や不存在ユーザーは黙ってスキップ（fail-open）される。GitHub では必ず CI で `GET /repos/{owner}/{repo}/codeowners/errors` の 0 件を検査し、GitHub と Gitea で単一の `CODEOWNERS` ファイルを共有しないこと。
 
-## 進め方（セットアップ手順）
+### 本番リモートとローカル専用 Gitea（並列リモート・スモーク）の境界
+
+- **本番の既存リモート（GitHub / 共用 Gitea）**: 下のセットアップ手順に従い、`tachy init --apply` や workflow push は人間に委ねる。
+- **エージェントがローカル Docker で立ち上げる専用 Gitea（E2E スモークや、メインの GitHub `origin` と並走させる検証用第 2 リモート `gitea`）**: 人間にユーザー作成・トークン設定・`tachy init --apply` を要求してはならない。必ず [`references/gitea-parallel-sandbox.md`](references/gitea-parallel-sandbox.md) と `scripts/gitea_sandbox.py`（`smoke` / `up` + `attach` / `down`）を使い、`.tmp/` 内の一時プロファイルで 100% 無人完走すること。
+- **GitHub との `CODEOWNERS` 共存**: GitHub（`.github/CODEOWNERS`）と Gitea を同一リポで並列運用するときは、Gitea 用を `.gitea/CODEOWNERS` に分離し、ルート `CODEOWNERS` と `docs/CODEOWNERS` を置かない（`tachy init --remote gitea` は自動で `.gitea/CODEOWNERS` を選択する）。
+
+## 進め方（本番リモートへのセットアップ手順）
 
 クロスプラットフォーム入口コマンド **`tachy`**（Linux / macOS / WSL / Windows Git Bash: `~/.local/bin/tachy`、Windows PowerShell / cmd: `~/.local/bin/tachy.cmd`）が全 OS で使える。
 
