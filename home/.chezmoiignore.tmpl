@@ -87,6 +87,8 @@ Documents/**
 # T3 Code (WSL のサーバ) が pi を起動する入口。shellenv.sh を読む (Windows は .config/* を配らない)
 # see docs/spec/shell.md#t3-code-から起動する-pi-の入口-pi-t3
 .local/bin/pi-t3
+# WSL のみで導入する mise のブートストラップ設定 (Windows 側 /mnt/* の設定探索を除外)
+.config/mise/miserc.toml
 {{- end }}
 
 {{- if eq .chezmoi.os "linux" }}
@@ -96,6 +98,7 @@ Documents/**
 {{-   else }}
 # WSL のみで導入
 .chezmoiscripts/100_linux/120_wsl.sh
+.config/mise/miserc.toml
 .config/shell/wslenv.sh
 {{-     if eq (includeTemplate "is-headless" .) "true" }}
 # ヘッドレス Linux (Ubuntu Server・Raspberry Pi 等) では導入しない。

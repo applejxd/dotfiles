@@ -112,6 +112,15 @@ mise 管理版が使われません**。削除後は `hash -r` を実行しま�
 なっていました。mise 側も `all_compile` の自動既定を非推奨化しており、
 2027.8.0 で削除予定です。
 
+### WSL の miserc.toml（Windows 側設定の除外）
+
+WSL 環境限定で `home/dot_config/mise/miserc.toml`（展開先 `~/.config/mise/miserc.toml`）を配置し、`ignored_config_paths = ["/mnt"]` を設定します（`.chezmoiignore.tmpl` で WSL 以外の OS / 非 WSL Linux では除外）。
+
+- **目的**: Windows 側セッションから `wsl.exe` を呼ぶと cwd が `/mnt/c/Users/<user>/...` を継承し、WSL 側 `mise` が祖先探索で未信頼の Windows 用設定（`/mnt/c/Users/<user>/.config/mise/config.toml`）や `/mnt/*` 配下の未信頼 `mise.toml` を拾ってしまいます。その結果、`mise activate` 時には `mise WARN ... is not trusted` が stderr に出力され、shim（`python3` 等）や `mise` 本体の実行は `mise ERROR error parsing config file: ...`（2 行目が `are not trusted`）で `exit 1` 失敗します。WSL 側の mise 管理を WSL 内の設定だけで完結させるため、Windows マウント配下（`/mnt`）を探索対象から外します。
+- **`config.toml` の `[settings]` ではなく `miserc.toml` に置く理由**: `ignored_config_paths` はどの設定ファイルを読むかを決めるブートストラップ段階の設定であり、`~/.config/mise/config.toml` の `[settings]` に書いても無視されます（mise 2026.11.14 で実測確認済み）。`~/.config/mise/miserc.toml` に置くことで、ログインシェル・非対話シェル・シェル非経由の直接 `mise`/shim 呼び出しのすべてに効きます。
+- **WSL 側で Windows 用設定を `mise trust` しない理由**: Windows 用設定を信頼すると子階層扱いとなり、WSL 側で固定しているツール版（例: `fzf = "0.53.0"` が Windows 側の `latest` に上書き）や Windows 専用ツール宣言が WSL 側へ混入するためです。
+- **一時解除**: 例外的に `/mnt/...` 配下のプロジェクト `mise.toml` を WSL 側 `mise` で読み込みたい場合は、そのコマンド実行時に `MISE_IGNORED_CONFIG_PATHS=""` を指定すると上書きできます。
+
 ### npm backend で入れているもの
 
 | ツール | 理由 |

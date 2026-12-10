@@ -1,0 +1,4 @@
+# WSL の mise が Windows 側マウント (/mnt/*) の設定を自動探索しないようにする
+# [settings] ではなく miserc.toml に置く必要がある (config 読込前に評価されるため)
+# see docs/spec/cli-management.md#wsl-の-miserctomlwindows-側設定の除外
+ignored_config_paths = ["/mnt"]
