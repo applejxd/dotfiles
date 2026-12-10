@@ -213,3 +213,41 @@ def test_multiline_template_in_chezmoiremove_disables_cleanup(repo: Path) -> Non
     assert proc.returncode == 0
     assert (repo / "home" / "dot_config" / "pi").exists()
     assert "テンプレート" in proc.stderr
+
+
+def test_windows_hook_snippet_cleans_to_stderr_and_fails_open(repo: Path, tmp_path: Path) -> None:
+    """Windows 用 chezmoi.toml フックのワンライナーが stdout を汚さず残骸を消し、不在時も exit 0 になる。"""
+    snippet = (
+        "import pathlib,runpy,sys\n"
+        "try:\n"
+        " sys.stdout=sys.stderr;p=pathlib.Path(sys.argv[1])\n"
+        " if p.is_file(): sys.argv=[str(p)];runpy.run_path(str(p),run_name='__main__')\n"
+        "except BaseException:\n"
+        " pass"
+    )
+    copied_script = repo / "scripts" / "clean_stale_source.py"
+    _write(copied_script, SCRIPT.read_text(encoding="utf-8"))
+    _git(repo, "add", "scripts/clean_stale_source.py")
+    _write(repo / "home" / "dot_config" / "pi" / "__pycache__" / "m.pyc")
+
+    p_ok = subprocess.run(
+        [sys.executable, "-X", "utf8", "-c", snippet, str(copied_script)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert p_ok.returncode == 0
+    assert p_ok.stdout == ""
+    assert "削除:" in p_ok.stderr
+    assert not (repo / "home" / "dot_config" / "pi").exists()
+
+    p_missing = subprocess.run(
+        [sys.executable, "-X", "utf8", "-c", snippet, str(tmp_path / "missing.py")],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert p_missing.returncode == 0
+    assert p_missing.stdout == ""

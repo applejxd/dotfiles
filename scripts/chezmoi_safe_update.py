@@ -41,6 +41,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import clean_stale_source  # noqa: E402
 import isolated_smoke  # noqa: E402
 
 ROOT = SCRIPT_DIR.parent
@@ -309,6 +310,12 @@ def _chezmoi_base_cmd(
     return cmd
 
 
+def _clean_stale_source_best_effort(repo_root: Path) -> None:
+    """古い chezmoi.toml (hook 未設定) のホストでも inconsistent state を防ぐため事前に残骸を掃除する。"""
+    with contextlib.suppress(Exception), contextlib.redirect_stdout(sys.stderr):
+        clean_stale_source.clean(repo_root, False)
+
+
 def _detect_pending_scripts(
     chezmoi: str,
     repo_root: Path,
@@ -317,6 +324,7 @@ def _detect_pending_scripts(
     state_db: Path | None,
 ) -> tuple[list[str], bool]:
     """`chezmoi status --include scripts` から今回実行予定の `R` エントリ一覧と取得成否を返す。"""
+    _clean_stale_source_best_effort(repo_root)
     cmd = [
         *_chezmoi_base_cmd(chezmoi, repo_root, dest_dir, config_file, state_db),
         "status",
@@ -346,6 +354,7 @@ def _apply_from_real_repo(
     apply_timeout: int | None,
 ) -> tuple[bool, str]:
     """恒久の本体 `repo` から `dest_dir` へ chezmoi init / apply を実行する（一時パスを焼き込まない）。"""
+    _clean_stale_source_best_effort(repo)
     base = _chezmoi_base_cmd(chezmoi, repo, dest_dir, config_file, state_db)
     if run_init:
         r_init = _run([*base, "init", "--force", "--no-tty"], timeout=120)
