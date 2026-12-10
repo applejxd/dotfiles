@@ -26,11 +26,14 @@ import validate_skills as vs  # noqa: E402
 SKILL_PATHS = vs.discover()
 
 # 収集ロジックと独立に書いた既知のパス。glob を使い回すと自己確認になる。
-KNOWN_SKILLS = [
-    "home/dot_agents/skills/commit/SKILL.md",
-    ".agents/skills/dotfiles-conventions/SKILL.md",
-    ".agents/skills/chezmoi-usage/SKILL.md",
+CONSOLIDATED_SKILLS = [
+    "home/dot_agents/skills/session-ops/SKILL.md",
+    "home/dot_agents/skills/instruction-ops/SKILL.md",
+    "home/dot_agents/skills/python-migration/SKILL.md",
+    "home/dot_agents/skills/experiment-runner/SKILL.md",
+    ".agents/skills/dotfiles-ops/SKILL.md",
 ]
+KNOWN_SKILLS = ["home/dot_agents/skills/formal-verify/SKILL.md", *CONSOLIDATED_SKILLS]
 
 
 def test_skill_files_are_discovered():
@@ -69,7 +72,7 @@ def test_every_tracked_skill_is_collected():
     missed = [
         path
         for path in tracked_skill_files()
-        if path not in SKILL_PATHS and not any(d in path.parents for d in skill_dirs)
+        if path.is_file() and path not in SKILL_PATHS and not any(d in path.parents for d in skill_dirs)
     ]
     assert not missed, f"SKILL_ROOTS に無い場所の SKILL.md: {missed}"
 
@@ -195,7 +198,7 @@ def test_fork_with_conversation_dependent_body_is_rejected(tmp_path):
 
 
 def test_fork_without_conversation_dependency_is_accepted(tmp_path):
-    """入力がリポジトリの状態で完結するなら fork してよい (commit / fix など)。"""
+    """入力がリポジトリの状態で完結するなら fork してよい。"""
     path = write_skill_with_body(
         tmp_path,
         "sample",
@@ -219,29 +222,33 @@ def test_conversation_dependent_body_without_fork_is_accepted(tmp_path):
 # description と本文の整合 (個別の skill)
 # ---------------------------------------------------------------------------
 
-CLAUDE_SKILLS = ROOT / "home/dot_agents/skills"
+DISTRIBUTED_SKILLS = ROOT / "home/dot_agents/skills"
 
 
 def load_skill(name: str) -> tuple[dict, str]:
     frontmatter, body = vs.split_frontmatter(
-        (CLAUDE_SKILLS / name / "SKILL.md").read_text(encoding="utf-8")
+        (DISTRIBUTED_SKILLS / name / "SKILL.md").read_text(encoding="utf-8")
     )
     return yaml.safe_load(frontmatter), body
 
 
-def test_agents_md_proposes_by_default():
-    """description は「提案する」なのに本文が直接書き込ませていた (旧 learn)。"""
-    data, _ = load_skill("agents-md")
+@pytest.mark.parametrize("relpath", CONSOLIDATED_SKILLS, ids=lambda p: Path(p).parent.name)
+def test_consolidated_skill_entry_bodies_are_at_most_1200_characters(relpath):
+    _, body = vs.split_frontmatter((ROOT / relpath).read_text(encoding="utf-8"))
+    assert 0 < len(body) <= 1200
+
+
+def test_instruction_ops_proposes_by_default():
+    """description・本文・参照先で、会話からの追記は既定で提案まで。"""
+    data, body = load_skill("instruction-ops")
     assert "提案" in data["description"]
-    # 追記の手順は references にある
+    assert "明示依頼なしに対象ファイルへ書き込まない" in body
     append = (
-        CLAUDE_SKILLS / "agents-md/references/append-from-conversation.md"
+        DISTRIBUTED_SKILLS / "instruction-ops/references/append-from-conversation.md"
     ).read_text(encoding="utf-8")
     assert "書き込まない" in append
     assert "明示的" in append
-    # fork を撤去した後も残っていた、サブエージェント前提の宛先
     assert "親エージェント" not in append
-    assert data.get("disable-model-invocation") is not True
 
 
 def test_review_loop_description_states_the_real_stop_condition():
@@ -253,44 +260,61 @@ def test_review_loop_description_states_the_real_stop_condition():
     assert "「指摘が無くなるまで直して」" in data["description"]
 
 
-def test_uv_migration_description_names_uv_lock_and_mise():
-    """本文は uv.lock と mise.toml を前提にしている (「pyproject.toml のみ」ではない)。"""
-    data, _ = load_skill("uv-migration")
-    assert "のみ" not in data["description"]
-    assert "uv.lock" in data["description"]
-    assert "mise" in data["description"]
+def test_python_migration_routes_dependency_and_toolkit_migrations():
+    data, body = load_skill("python-migration")
+    for marker in ("pyproject.toml", "uv.lock", "mise.toml", "CUDA 11", "数値検証", "単発の uv add"):
+        assert marker in data["description"], marker
+    for ref in ("uv-and-mise.md", "cuda-toolkit.md"):
+        assert f"(references/{ref})" in body
+        assert (DISTRIBUTED_SKILLS / "python-migration/references" / ref).is_file()
 
 
-def test_instruction_audit_skill_covers_ablation_and_non_destructive_default():
-    """AGENTS.md セクション単位と SKILL.md の複数モデル Ablation 監査を扱い、無断書き換えを禁じる。"""
-    data, body = load_skill("instruction-audit")
-    assert not (CLAUDE_SKILLS / "instruction-audit" / "scripts").exists()
+def test_instruction_ops_keeps_ablation_process_and_neighbour_boundaries():
+    data, body = load_skill("instruction-ops")
+    refs = DISTRIBUTED_SKILLS / "instruction-ops/references"
     for word in (
-        "AGENTS.md",
-        "SKILL.md",
-        "Ablation",
-        "KEEP",
-        "PRUNE",
-        "REWRITE",
-        "agents-md",
-        "skill-creator",
-        "friction-review",
-        "review-loop",
+        "AGENTS.md", "SKILL.md", "Full vs Ablated", "KEEP", "PRUNE", "REWRITE",
+        "sdd-docs", "readme-writer", "session-ops", "review-loop",
     ):
         assert word in data["description"], word
+    audit = (refs / "ablation-audit.md").read_text(encoding="utf-8")
     for marker in (
-        'agent: "delegate"',
-        "oracle",
-        'cwd: "/tmp"',
-        "Full",
-        "Ablated",
-        "Positive",
-        "Negative",
+        "4 原則", 'agent: "delegate"', "oracle", 'cwd: "/tmp"',
+        "Full", "Ablated", "Positive", "Negative",
         "承認なしに対象ファイルを削除・書き換えない",
     ):
-        assert marker in body, marker
-    _, creator_body = load_skill("skill-creator")
-    assert "`instruction-audit`" in creator_body
+        assert marker in audit, marker
+    assert "(references/ablation-audit.md)" in body
+    assert "(ablation-audit.md)" in (refs / "skill-authoring.md").read_text(encoding="utf-8")
+
+
+def test_session_ops_routes_recall_and_friction_analysis():
+    data, body = load_skill("session-ops")
+    for marker in ("session_recall.py", "friction_scan.py", "--approvals", "--models"):
+        assert marker in data["description"] and marker in body, marker
+    for marker in ("コードレビュー", "単発バグ調査"):
+        assert marker in data["description"], marker
+    for script in ("session_recall.py", "friction_scan.py", "measure_routing.py"):
+        assert (DISTRIBUTED_SKILLS / "session-ops/scripts" / script).is_file()
+
+
+def test_experiment_runner_keeps_benchmark_and_away_modes_separate():
+    data, body = load_skill("experiment-runner")
+    for marker in ("exp.py", "away_guard.py", "複数 seed", "専用 git worktree"):
+        assert marker in data["description"], marker
+    assert "①から勝手に②へ昇格しない" in body
+    for ref in ("benchmark-loop.md", "away-worktree.md", "config.md"):
+        assert f"(references/{ref})" in body
+        assert (DISTRIBUTED_SKILLS / "experiment-runner/references" / ref).is_file()
+
+
+def test_dotfiles_ops_preserves_spec_anchors_and_operator_references():
+    skill = ROOT / ".agents/skills/dotfiles-ops/SKILL.md"
+    _, body = vs.split_frontmatter(skill.read_text(encoding="utf-8"))
+    assert {"## 検証", "## 権限ポリシーを変えるとき"} <= set(body.splitlines())
+    for ref in ("worker-contract.md", "bundle-and-stack.md", "pi-extensions.md", "permission-policy.md"):
+        assert f"(references/{ref})" in body
+        assert (skill.parent / "references" / ref).is_file()
 
 
 def test_global_instructions_cover_progressive_disclosure_and_subject_scale():
@@ -309,7 +333,7 @@ def test_global_instructions_cover_progressive_disclosure_and_subject_scale():
 def test_multi_lens_brainstorm_skill_defines_boundaries_and_roster_workflow():
     """multi-lens-brainstorm は隣接スキルとの境界・delegate 並列起動・掛け算と引き算統合を定める。"""
     data, body = load_skill("multi-lens-brainstorm")
-    assert not (CLAUDE_SKILLS / "multi-lens-brainstorm" / "scripts").exists()
+    assert not (DISTRIBUTED_SKILLS / "multi-lens-brainstorm" / "scripts").exists()
     for word in ("アンカリング", "council-mode", "oracle", "review-loop"):
         assert word in data["description"], word
     for marker in (
@@ -322,3 +346,31 @@ def test_multi_lens_brainstorm_skill_defines_boundaries_and_roster_workflow():
         "引き算",
     ):
         assert marker in body, marker
+
+
+RETIRED_SKILL_NAMES = (
+    "feature-orchestration",
+    "oss-research",
+    "friction-review",
+    "tailscale-serve",
+    "pi-extension-dev",
+    "dotfiles-conventions",
+    "chezmoi-usage",
+    "verify-state",
+    "verify-behavior",
+    "blast-radius",
+    "prevent-repeat",
+    "reframe",
+)
+VENDOR_SKILLS = {"sdd-docs", "readme-writer", "slide-studio", "conference-video"}
+
+
+@pytest.mark.parametrize("path", SKILL_PATHS, ids=lambda p: p.parent.name)
+def test_non_vendor_skill_descriptions_do_not_route_to_retired_skills(path: Path):
+    """非 vendor スキルの description に廃止・統合元の旧スキル名が残って迷子誘導しないことを固定する。"""
+    if path.parent.name in VENDOR_SKILLS:
+        return
+    frontmatter, _ = vs.split_frontmatter(path.read_text(encoding="utf-8"))
+    desc = yaml.safe_load(frontmatter)["description"]
+    for retired in RETIRED_SKILL_NAMES:
+        assert retired not in desc, f"{path.relative_to(ROOT)}: description に旧スキル名 {retired} が残っている"

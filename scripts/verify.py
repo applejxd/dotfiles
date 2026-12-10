@@ -108,7 +108,7 @@ RULES: tuple[Rule, ...] = (
     Rule("試験ファイル自身", ()),  # 実体は plan() が処理する (SELF_TEST)
     Rule(
         "skill の検証",
-        ("scripts/agents/validate_skills.py", "home/dot_agents/skills/*/SKILL.md"),
+        ("scripts/agents/validate_skills.py", "home/dot_agents/skills/*/SKILL.md", ".agents/skills/*/SKILL.md"),
         ("test_skill_frontmatter",),
     ),
     Rule(
@@ -147,11 +147,10 @@ RULES: tuple[Rule, ...] = (
     ),
     Rule("共通設定の検証", ("scripts/agents/validate_mcp.py",), ("test_mcp_servers",)),
     Rule(
-        "不満・摩擦の集計",
-        ("home/dot_agents/skills/friction-review/scripts/*.py", "home/dot_agents/skills/friction-review/SKILL.md"),
-        ("test_friction_scan",),
+        "session-ops",
+        ("home/dot_agents/skills/session-ops/**",),
+        ("test_friction_scan", "test_session_recall"),
     ),
-    Rule("過去セッションの読み取り", ("home/dot_agents/skills/session-recall/**",), ("test_session_recall",)),
     Rule(
         "pi の設定 (stock)",
         (
@@ -236,9 +235,10 @@ RULES: tuple[Rule, ...] = (
         ("test_check_refs", "test_docs_state", "test_lint_docs"),
         ("docs",),
     ),
-    Rule("away-shift", ("home/dot_agents/skills/away-shift/**",), ("test_away_guard",)),
     Rule(
-        "experiment-loop", ("home/dot_agents/skills/experiment-loop/scripts/*.py",), ("test_exp",)
+        "experiment-runner",
+        ("home/dot_agents/skills/experiment-runner/**",),
+        ("test_away_guard", "test_exp"),
     ),
     Rule(
         "review-loop",
@@ -283,7 +283,7 @@ RULES: tuple[Rule, ...] = (
         ),
         ("test_pi_worktree_trust",),
     ),
-    Rule("env-check", ("home/dot_agents/skills/env-check/**",), ("test_env_check",)),
+    Rule("env-check", ("home/dot_config/agents/env_check.py",), ("test_env_check",)),
     Rule(
         "formal-verify",
         ("home/dot_agents/skills/formal-verify/**",),

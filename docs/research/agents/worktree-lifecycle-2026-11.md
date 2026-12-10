@@ -1,6 +1,6 @@
 # worktree の運用の記録（2026-11）
 
-観測日 2026-11-23。`feature-orchestration` の工程 9（後始末）と、置き場所の方針の根拠。手順は [スキル](../../../.agents/skills/feature-orchestration/SKILL.md)、権限・子の事実は [pi-facts](../../../.agents/skills/feature-orchestration/references/pi-facts.md)。
+観測日 2026-11-23。`feature-orchestration` の工程 9（後始末）と、置き場所の方針の根拠。現行手順は [AGENTS.md](../../../AGENTS.md#ai-worktree-の運用)、権限・子の事実は [pi-facts](../../../.agents/skills/dotfiles-ops/references/pi-facts.md)。
 
 ## 失ったもの
 

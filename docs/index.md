@@ -39,7 +39,7 @@ Windows / Ubuntu / WSL / macOS の dotfiles と pi 設定（権限・MCP・ス�
 | 開発環境を準備して検証する（`verify` / `verify:all`） | [開発ガイド](spec/development.md) |
 | `tachy` による `ai/*` PR 統合・`main` 昇格・安全更新を知る | [全体パイプライン仕様](spec/automation-pipeline.md)（[仕様図 HTML](spec/automation-pipeline.html)） |
 | 3 OS CI・Docker cold start・PowerShell テストを知る | [テストと検証の仕組み](spec/testing.md) |
-| chezmoi 本体の落とし穴を調べる | [chezmoi-usage スキル](../.agents/skills/chezmoi-usage/SKILL.md) |
+| chezmoi 本体の落とし穴を調べる | [dotfiles-ops の chezmoi 参照資料](../.agents/skills/dotfiles-ops/references/chezmoi.md) |
 
 ### pi・MCP・スキル・安全性
 
@@ -57,5 +57,5 @@ Windows / Ubuntu / WSL / macOS の dotfiles と pi 設定（権限・MCP・ス�
 
 - **重複を避ける**: 同じ説明を 2 か所に書かず正本へリンクする。活動中の案件は [案件の索引](change/index.md) が正本。
 - **配置の判断**: 未決着の複数候補は `change/`、実測や観測は `research/`、設計理由は `adr/`、現在の動き方は `spec/` へ置く。
-- **セッション限りの状態は書かない**: 作業途中の復帰記録は `session-recall` や圧縮が担い、`docs/` に固定パスを書かない。
+- **セッション限りの状態は書かない**: 作業途中の復帰記録は `session-ops`（`session_recall.py`）や圧縮が担い、`docs/` に固定パスを書かない。
 - **旧自作基盤の復元**: 2026-11-12 に撤去した旧 custom プロファイル・`pis`・kcage 等の文書はタグ `archive/custom-harness-2026-11-12` に残っている（[ADR-0037](adr/0037-retire-custom-profile-and-other-harnesses.md)）。

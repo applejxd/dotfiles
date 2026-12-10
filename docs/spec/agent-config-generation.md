@@ -37,8 +37,7 @@ home/dot_pi/agent/
     extensions/pi-permission-system/modify_config.json.py.tmpl    extensions/subagent/modify_config.json.py.tmpl
 home/dot_cc-safety-net/rules/            cc-safety-net の規則
 home/dot_config/pi-sandbox/              pib の囲いの設定（runner.toml）
-home/dot_config/agents/                  検索の核と MCP サーバ（websearch/）、AgentCore のラッパー
-home/dot_agents/skills/tailscale-serve/  tailnet への公開手順のスキル（家の機だけ。会社 PC は `.chezmoiignore.tmpl` で除外）
+home/dot_config/agents/                  検索の核と MCP サーバ（websearch/）、AgentCore のラッパー、環境変数診断（env_check.py）
 test/
     test_pi_stock_config.py  test_pi_subagents_config.py  test_pi_compaction_config.py
     test_pi_permission_decisions.py  test_pi_commands_doc.py  test_pi_theme.py  test_pi_sandbox_runner.py
@@ -107,7 +106,7 @@ pi の設定は、1 か所にまとまっていない。これは pi の標準�
 
 | 対象 | 配り方 |
 | --- | --- |
-| `~/.pi/agent/AGENTS.md` | `agent-instructions-stock.md`（ツール非依存の短い指示）。委譲の常設の指示を含む。**家の機（`is-work` が `false`）だけ**、末尾に `agent-instructions-home.md` を足す（開発中の Web サービスを tailnet だけに公開する指示と、複雑な不具合の修正が膠着したときの診断手順）。会社 PC には出さない。`AGENTS.md.tmpl` が出し分ける。`tailscale serve` の手順・WSL での扱いは、家の機だけに配るスキル `tailscale-serve`（[tailscale.md](tailscale.md)）。 経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#tailscale-の指示の経緯) |
+| `~/.pi/agent/AGENTS.md` | `agent-instructions-stock.md`（ツール非依存の短い指示）。委譲の常設の指示を含む。**家の機（`is-work` が `false`）だけ**、末尾に `agent-instructions-home.md` を足す（開発中の Web サービスを tailnet だけに公開する指示と、複雑な不具合の修正が膠着したときの診断手順）。会社 PC には出さない。`AGENTS.md.tmpl` が出し分ける。`tailscale serve` の手順・WSL での扱いも家の機の指示に含める（[tailscale.md](tailscale.md)）。経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#tailscale-の指示の経緯) |
 | `~/.pi/agent/settings.json` | `modify_pi_stock_settings.py.tmpl`。`packages` を `pi-stock-packages` にし、`defaultTools` を `["+grep", "+find", "+ls"]`（pi の既定 read・bash・edit・write に読み取り専用の探索ツールを足す増分指定。plan mode の探索にも使う。利用者が `+`/`-` だけの増分指定にしたら保つ）にする。撤去した自作ハーネスの `extensions`・`skills` の項目は取り除く。`skills` には、Orca が入れたスキル 3 本の除外（`!computer-use`・`!orca-cli`・`!orchestration`）を毎回そろえる（利用者の他の項目は保つ。戻すときは `+skills/<名前>`。[手動起動と除外](skill-frontmatter.md#手動起動disable-model-invocation)）。テーマなど利用者のキーは保つ。起動モデルと子の既定配分は[プロファイルの説明](#pi-subagents-の設定)を参照。自宅の `enabledModels` は未設定なら `["github-copilot/*"]` を補う。これは起動・モデル循環の候補であり、別プロバイダの手動選択や Pi 本体のフォールバックを禁止しない。 |
 | `~/.pi/agent/mcp.json` | `modify_mcp.json.py.tmpl` が `generate.py --target pi-mcp` で配る（下の「MCP 設定」） |
 | `~/.pi/agent/extensions/pi-permission-system/config.json` | `modify_` で配る（下の「permission-system の設定」） |
@@ -116,6 +115,7 @@ pi の設定は、1 か所にまとまっていない。これは pi の標準�
 | `~/.pi/agent/prompts/`（`/fleet`・`/stepback`） | 静的なファイル。Unix だけ（[下](#プロンプトテンプレートfleetstepback)） |
 | `~/.pi/agent/keybindings.json`・`themes/` | 静的なファイル（ファイルごとこのリポジトリの持ち物。手で足したキーは次の apply で消える） |
 | `~/.cc-safety-net/` | cc-safety-net の規則（下の「cc-safety-net の規則」） |
+| `~/.config/agents/env_check.py` | 環境変数診断。Windows にも配り、`py -3` で実行する。ファイル単体の外部読み取りのみ `allow`、書き込みは `ask` のまま。 |
 
 撤去した旧 custom の配備（`~/.config/pi`・自作の拡張・`models.json`）は、`.chezmoiremove` が消す。
 
@@ -138,7 +138,7 @@ stock の確認画面は package `@gotgenes/pi-permission-system` を使用す�
 - **運用は auto-approve OFF 前提**: `@gotgenes/pi-permission-system` `45.0.0`（`#1118`）でファイル設定の `yoloMode` が廃止され、セッション単位の **auto-approve**（メモリ内のみ、設定ファイルへは書かない）に置き換わった。有効化は起動フラグ `pi --auto-approve`・コマンド `/permission-system:auto-approve [on|off] [own|forwarded|agent <name>]`・`/permission-system` モーダルで行う。auto-approve ON では authorizer chain が defer した ask が自動承認される（deny だけは効く）。また `46.1.0`（`#1122`）では各スコープに機械固有の `config.local.json` が導入され、優先順は `global` → `global-local` → `project` → `project-local` → `agent` → `project-agent` となった（`~/.pi/agent/extensions/*` の `path_write` deny が `config.local.json` への書き込みも防ぐ）。`/sandbox` 拡張（`pi-sandbox-toggle`）はこれに伴い `yoloMode` 連動を撤去し、囲い（`PIB_SANDBOX`）の切替・検証に専念する（[ADR-0040](../adr/0040-pi-sandbox-session-toggle.md)・[実行中の切り替え](sandbox/pi-sandbox-runner.md#実行中の切り替え)）。
 - **承認は防御に数えない**: ask は摩擦であって防御ではない。守る対象（秘密の流出・囲い外での破壊）は理由付き deny にする。許可の追加は承認件数ではなくパスの危険度で決める（2026-11-11）。
 - **全 deny に理由を付ける**: deny のみ理由文をエージェントへ返せる（ask は理由不可）。全件に理由があることは `test_every_deny_rule_carries_a_reason` で検査する。
-- **deny は開発に支障が出ない範囲で最大限まで**: 広すぎる deny は作業を止めて手作業を増やすため、害を生む操作だけを特定して deny にする（2026-11-15。変更手順は [dotfiles-conventions](../../.agents/skills/dotfiles-conventions/SKILL.md#権限ポリシーを変えるとき)）。
+- **deny は開発に支障が出ない範囲で最大限まで**: 広すぎる deny は作業を止めて手作業を増やすため、害を生む操作だけを特定して deny にする（2026-11-15。変更手順は [dotfiles-ops](../../.agents/skills/dotfiles-ops/SKILL.md#権限ポリシーを変えるとき)）。
 - **再帰探索への備え**: `grep -r`・`find` の再帰は中が見えないため、秘密ディレクトリの deny はディレクトリ自体も併記し、`extensions/`（配下に `logs/` あり）・`npm/`・`install/`・`git/`・`prompts/`・`themes/` の許可は `/*` に絞る（秘密ファイルやログを置かない `agents`・`skills`・`local-packages` は親ディレクトリ自身の `ls` も `allow` とし、再帰探索の受容条件は[根拠](../research/agents/permission-policy-rationale-2026-11.md#再帰への備えの根拠)に記録する）。
 
 #### 面（surface）別のルール一覧
@@ -147,7 +147,7 @@ stock の確認画面は package `@gotgenes/pi-permission-system` を使用す�
 | --- | --- | --- | --- | --- |
 | 作業ツリー内 (`read/write/edit/grep/find/ls`) | `allow` | 作業ツリー配下 | — | `path` / `path_write` の対象 |
 | `external_directory`（読み書き） | `ask` | `/tmp/*`・`~/AppData/Local/Temp/*`（Windows ユーザー Temp 配下） | その他すべて（`*/../*`・`*/..`・根 `~/AppData/Local/Temp` を含む） | `path` / `path_write` の対象 |
-| `external_directory_read`（読取のみ） | `ask` | `~/.pi/agent/` 公開領域（`agents`・`skills`・`local-packages` はディレクトリ自体と `/*`、`extensions`/`npm`/`install`/`git`/`prompts`/`themes` は `/*` のみ、`bin/*` は実行バイナリのみのため含めない）・`~/.agents/skills/`・`/tmp`・`~/AppData/Local/mise/installs/*`・`~/AppData/Local/Programs/pi/*`・Orca/T3 添付・`subagent-artifacts/*_output.md`・`outputs/*`（`sessions` deny より後ろの例外）・システム診断ファイル名指定 | `*/../*`・`*/..`・根 `~/AppData/Local/Temp`・根 `~/AppData/Local/mise/installs`・根 `~/AppData/Local/Programs/pi`・`~/.pi/agent/extensions`・認証/秘密系 | `~/.pi/agent`・`~/.pi/agent/pi-permissions.jsonc`・`~/.pi/agent/sessions` / `sessions/*`（`subagent-artifacts` 出力 2 パターンを除く。`session-recall` / `friction-review` へ誘導）・`~/.pi/agent/extensions/*/logs` / `logs/*`（`friction-review` へ誘導）・`path` の対象（秘密領域） |
+| `external_directory_read`（読取のみ） | `ask` | `~/.pi/agent/` 公開領域（`agents`・`skills`・`local-packages` はディレクトリ自体と `/*`、`extensions`/`npm`/`install`/`git`/`prompts`/`themes` は `/*` のみ、`bin/*` は実行バイナリのみのため含めない）・`~/.agents/skills/`・`/tmp`・`~/AppData/Local/mise/installs/*`・`~/AppData/Local/Programs/pi/*`・Orca/T3 添付・`subagent-artifacts/*_output.md`・`outputs/*`（`sessions` deny より後ろの例外）・`~/.config/agents/env_check.py`・システム診断ファイル名指定 | `*/../*`・`*/..`・根 `~/AppData/Local/Temp`・根 `~/AppData/Local/mise/installs`・根 `~/AppData/Local/Programs/pi`・`~/.pi/agent/extensions`・認証/秘密系 | `~/.pi/agent`・`~/.pi/agent/pi-permissions.jsonc`・`~/.pi/agent/sessions` / `sessions/*`（`subagent-artifacts` 出力 2 パターンを除く。`session-ops` の引き継ぎ・摩擦分析へ誘導）・`~/.pi/agent/extensions/*/logs` / `logs/*`（`session-ops` の `--approvals` へ誘導）・`path` の対象（秘密領域） |
 | `bash`（後勝ち・tree-sitter 分解） | `allow` | 一般開発コマンド・読み取り系 `git config` / `git -C * config`・`gh`/`gt` 読み取り系（`pr list/view/checks` 等）・完全一致の安全な `--dry-run` / `-n`（任意で `-v` / `--verbose` のみ）の `chezmoi apply`・`.tmp/worktrees/` 下の安全な `git worktree remove` | 外部変更（`gh`/`gt` 変更系・`gh`/`gt api` 書込近似・`gt auth`/`config set`/`upgrade`/`extension` 等）・統合/配布（グローバルの `git flow * finish\|integrate`・`publish`・`docker push`）・履歴改変（`git rebase` 等）・外部転送/永続化（`ssh`/`scp`/`rsync`/`systemctl` 変更系）・`git config` / `git -C * config` 名乗り鍵・ラッパーの床（`bash -c`/`eval`/`env`/`xargs` 等） | `sudo`・`git push`・`git flow … publish`・`nohup *`・パイプ先 `sh`/`bash`・秘密取得コマンド（`gh`/`gt auth token`・`gh`/`gt secret`・`gt runner token`・`gt api registration-token`・`gt webhook --reveal-url`・`bw get\|list\|export`・`chezmoi secret` 等）・保護規則/ラベル/管理者操作（`gh`/`gt pr merge --admin`・`gh`/`gt label *`・`gt branch/tag protect\|unprotect`・`gt admin`/`--sudo`・保護 API 等）・単独 `env`/`printenv`・グローバル導入（`pip`/`npm -g`/`brew install` 等）・`git config` / `git -C * config` 書き込み/埋め込み迂回/否定オプション・`chezmoi apply\|update`（完全一致の安全な `--dry-run` / `-n` 形を除く。隔離検証は `mise run smoke:isolated` へ誘導）・Windows 限定の素の `python3` / `python3 *`（`py -3` / `uv run --no-project python` へ誘導）。なお `dotfiles` リポジトリ内ではプロジェクト設定 `.pi/extensions/pi-permission-system/config.json` が `git flow * finish*` / `integrate*` 等を `tachy` 誘導付き deny に上書きする |
 | `path`（全ツール共通の読取・書込禁止） | — | `*.env.example` | `~/.t3/userdata/secrets/files/*`（`request_secret(delivery: "file")` の一時秘密ファイル。`path_write` と `read`/`grep`/`find`/`ls` は別途 `deny`） | `.env`・`*.env.*`・`~/.ssh`・`~/.aws`・`~/.gnupg`・`~/.netrc`・`~/.grok`・`~/.t3/userdata/secrets`（永続平文 `.bin` 等）・`~/.config/{gh,gitea-cli,sops/age,Bitwarden CLI,dotfiles-ai,ai-pr}`・`~/AppData/Local/gitea-cli`・`~/Library/Application Support/gitea-cli`・`websearch-keys.json`・シェル履歴・秘密鍵（`*.pem`/`*.key`）・`~/.pi/agent` 認証/信頼/設定/`ayu/`/`state/workspace-history/`（`runner.toml` の `hide` と同期） |
 | `path_write`（書込のみ禁止） | — | — | — | `~/.pi/agent/` 配下の実行・設定ファイル（`settings.json`/`AGENTS.md`/`extensions/`/`local-packages/` 等）・`~/.config/pi-sandbox/`・`~/.t3/userdata/secrets/files/*`・`runner.toml` の `visible.read`（`~/.local/bin/` 等） |
@@ -265,7 +265,7 @@ T3 Code 内で pi を起動すると、T3 の MCP ツール（91 本、`mcp__t3-
   - `t3_thread_read`（他スレッドの子の結果を「配信済み」にし得る）・`t3_environment_read`・`send_to_user`（外部画像取得の有無）。
   - 会社方針が T3 のブラウザ・描画ツールを禁じていないか、サーバ側ブラウザのプロファイルにログイン情報があるかは未確認。
 - **囲いの外で動く**: T3 のツールは `pib` サンドボックスの外で動くため、`pib --offline` では止まらない。完全オフラインが要る作業では T3 ツールを使わない（または deny にする。deny にした MCP ツールはモデルから隠れる）。
-- **`dotfiles` リポジトリ限定の `ci_rerun` 許可**: プライベートリポジトリでの GitHub Actions 課金を防ぐため、グローバルの `pi-permission-policy.json` では `t3-code:ci_rerun` を `ask` のまま維持する。公開リポジトリであるこの `dotfiles`（および worktree）内でのみ、プロジェクトスコープ設定 `.pi/extensions/pi-permission-system/config.json` で `permission.mcp["t3-code:ci_rerun"] = "allow"` を有効化する（`@gotgenes/pi-permission-system` `44.0.0` `#1108` のスコープ合成規則によりグローバルの `"*": "ask"` や他の `t3-code:*`（`pull_request_merge`・`pull_request_review`・`pull_request_create` 等）の `ask` は緩まないことを `46.1.0` の実エンジンで確認済み。プロジェクト信頼済みのディレクトリでのみ読まれる）。運用上、インフラ障害・flaky が明らかな場合の `ci_rerun` は最大 1 回までとする（`.agents/skills/feature-orchestration/SKILL.md`）。
+- **`dotfiles` リポジトリ限定の `ci_rerun` 許可**: プライベートリポジトリでの GitHub Actions 課金を防ぐため、グローバルの `pi-permission-policy.json` では `t3-code:ci_rerun` を `ask` のまま維持する。公開リポジトリであるこの `dotfiles`（および worktree）内でのみ、プロジェクトスコープ設定 `.pi/extensions/pi-permission-system/config.json` で `permission.mcp["t3-code:ci_rerun"] = "allow"` を有効化する（`@gotgenes/pi-permission-system` `44.0.0` `#1108` のスコープ合成規則によりグローバルの `"*": "ask"` や他の `t3-code:*`（`pull_request_merge`・`pull_request_review`・`pull_request_create` 等）の `ask` は緩まないことを `46.1.0` の実エンジンで確認済み。プロジェクト信頼済みのディレクトリでのみ読まれる）。運用上、インフラ障害・flaky が明らかな場合の `ci_rerun` は最大 1 回までとする（[ai-pr-pipeline](../../home/dot_agents/skills/ai-pr-pipeline/SKILL.md)）。
 - **検証**: `test/agents/pi_stock/permission_cases.json` の `t3_mcp`（91 本）およびプロジェクト設定の合成を実判定エンジンで検査する。T3 ツールが増減したら表と方針を揃える。
 
 ### 追加の 4 つの package（background・plan mode・goal・rewind）
@@ -395,7 +395,7 @@ pi の配色テーマ `iceberg`（暗色）を配る。目的は配色の読み�
 `subagent` の `worktree: true`（管理 worktree）は、小さく独立した使い捨ての作業だけに使う。変更が親の作業ツリーへ自動では入らず
 （patch と handoff の記録が残る）、親の作業ツリーが清潔でないと起動できないため、統合用の枝で取り込む形にはなじまない。
 採用するときは、親が handoff と patch を確認して統合用の枝へ適用する。再検査と必要な監査を済ませてからコミットする。
-この方針は、このリポジトリの運用（`.agents/skills/feature-orchestration/`。F＝親が feature の worktree を作って `cwd` で渡す。
+この方針は、このリポジトリの運用（[AGENTS.md](../../AGENTS.md#ai-worktree-の運用)。F＝親が feature の worktree を作って `cwd` で渡す。
 積み重ね＝前の枝の先頭から次の枝を切る）を、stock 一般へ書き直したもの。作業の一覧は `todo` に登録し、前提が満たされたものから
 1 件ずつ起動する（上限 4 件）。
 
@@ -422,14 +422,14 @@ pi の配色テーマ `iceberg`（暗色）を配る。目的は配色の読み�
 
 ### pi-subagents の設定
 
-子エージェントは package `pi-subagents`（nicobailon。`pi-stock-packages` で版固定）。評価は [評価の記録](../research/agents/pi-stock-packages-evaluation-2026-11.md) の「オーケストレーションの評価と決定」、運用は `.agents/skills/feature-orchestration/references/pi-subagents.md`。自作のコードは足さない（既存の `modify_` スクリプトと設定だけ）。複数形の `extensions/subagents/` は凍結した自作拡張で、ここの対象ではない。
+子エージェントは package `pi-subagents`（nicobailon。`pi-stock-packages` で版固定）。評価は [評価の記録](../research/agents/pi-stock-packages-evaluation-2026-11.md) の「オーケストレーションの評価と決定」、運用は [dotfiles-ops の pi-subagents 手順](../../.agents/skills/dotfiles-ops/references/pi-subagents.md)。自作のコードは足さない（既存の `modify_` スクリプトと設定だけ）。複数形の `extensions/subagents/` は凍結した自作拡張で、ここの対象ではない。
 
 - **`~/.pi/agent/extensions/subagent/config.json`**（単数形。）: `home/dot_pi/agent/extensions/subagent/modify_config.json.py.tmpl` が配る。
   - **`forceTopLevelAsync: true` は強制**（利用者が false にしても apply で戻る）。前景の子には親の拡張が載らず permission-system と cc-safety-net が効かないため。
   - 無いときだけ補う: `worktreeProvider: "native"` と、**暴走時の安全弁として絞った上限**（2026-12-01 改定。[ADR-0043](../adr/0043-delegate-bounded-implementation-to-a-single-worker.md)）: `maxActiveAsyncRunsPerSession: 6`（最上位の背景 run の同時数）・`maxSubagentDepth: 2`（入れ子の深さ。入れ子にするかは agent ごとの許可 `allowNestedSubagents` で決まる）・`maxSubagentSpawnsPerRun: 64`（1 run の子の累計。0 は使えないため正の整数）・`globalConcurrencyLimit: 12`（1 run の同時数。正の整数のみ）・`maxSubagentSpawnsPerSession: 0`（セッション全体の累計。長時間の単一セッションを止めないため無制限を維持）・`parallel: { maxTasks: 16, concurrency: 6 }`（`tasks: […]` や chain の並列グループ。キーごとに無いときだけ補う）。
     - 旧既定値セットのままの既存機は `chezmoi apply` で新既定へ自動移行する。対象は初期既定（`4`・`1`・`32`）および 2026-11-10 の上限撤廃既定（`0`・`8`・`10000`・`1000`、`parallel` の `64`・`16`）。**これらの旧既定値そのものを意図して選ぶことはできない**（`apply` のたびに新既定へ戻る。それ以外の利用者指定値は保持する。JSON の真偽値 `false` / `true` は旧整数と誤認しない）。
     - 値は pi-subagents の設定検証（`src/shared/types.js`・`config.js`）に通る範囲。2026-12-01 に Windows・WSL 実機（`pi-subagents@0.87.0` 時点）で `subagent({ action: "doctor" })` の通過を確認済み（[実測](../research/agents/subagent-safety-boundary-t0-2026-12.md)）。最新版 `0.90.0` と本改定上限の反映後の `doctor` 再確認は**未確認**。
-    - 先に詰まりやすいのは、全件検査の CPU（`feature-orchestration` の落とし穴に記録。**推測**）と、親の確認の手間。
+    - 先に詰まりやすいのは、全件検査の CPU（**推測**）と、親の確認の手間。
   - 利用者が足した他のキーは保つ。壊れた JSON は触らない。何度流しても同じ。
 - **settings の `subagents.agentOverrides`**（`modify_pi_stock_settings.py.tmpl`）: 組み込みの `scout`（`read`・`grep`・`find`・`ls`・`contact_supervisor`）と `oracle`（`read`・`grep`・`find`・`ls`）の `tools` を読み取り専用に絞る（組み込みの既定は `bash`・`write` を持つ）。`reviewer`（読み取り専用）・`worker` は変えない。検索の子 `researcher`（`read`・`write`）・`evidence-auditor`（`read`）には、機の検索・取得の MCP を `mcp:websearch`（家）・`mcp:agentcore-websearch` と `mcp:webfetch`（会社 PC）で足し、組み込みの prompt の食い違いを直す `systemPrompt` を置く（[理由と会社 PC の設定](mcp-servers.md#子のエージェントへの検索-mcp-の渡し方)）。利用者が同じ役の `tools` を書いていれば保つ（無いときだけ補う）。`systemPrompt` だけは repo が管理し、毎回揃える。他の `subagents` のキー・他の役の上書きも保つ。
 - **役割ごとのモデル**: 起動時の親と子の既定は、自宅 Copilot・会社 Copilot（既定・従量課金）・会社 Bedrock（サブ）の 3 プロファイルで異なる。会社では [`work_pi_profile`](#会社の-pi-のモデルプロファイルを切り替える) で選ぶ。表の `:` の後ろは思考の深さを示す。

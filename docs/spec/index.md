@@ -46,7 +46,7 @@
 | [隔離 GPU サンドボックス（WSL2）](sandbox/wsl-sandbox.md) | 専用 WSL2 ディストロ + Docker + Tailscale SSH の手動構築スクリプト |
 | [スキルの frontmatter の方針](skill-frontmatter.md) | `allowed-tools`、`context: fork`、手動起動、Orca 除外、委譲の型 |
 | [imozuru（調べものスキル）](imozuru.md) | 原文保存型リサーチスキルの配布・書き込み制限・接続固定・上流パッチ管理 |
-| [away-shift（離席中の検証・実験）](away-shift.md) | 離席中に専用 worktree の子へ検証を反復させる運用と制約 |
+| [experiment-runner（離席中の検証・実験）](away-shift.md) | 離席中に専用 worktree の子へ検証を反復させる運用と制約 |
 | [formal-verify（予防的・形式的検証＆保証ラダー）](verification-skills.md) | 状態遷移・SMT・仕様モデル・コード検証・演繹証明へのルーティングと空虚証明防止ゲート |
 | [sdd-docs（探索型 SDD の文書を整える）](sdd-docs.md) | `skill-lab` 正本からの配布手順と予備 Claude Code 版との区別 |
 | [conference-video（学会発表動画風の解説動画）](conference-video.md) | `skill-lab` 複製スキルの依存・成果物・配布除外 |

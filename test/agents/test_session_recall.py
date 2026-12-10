@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPTS = ROOT / "home" / "dot_agents" / "skills" / "session-recall" / "scripts"
+SCRIPTS = ROOT / "home/dot_agents/skills/session-ops/scripts"
 
 # 秘密鍵の区切り行を、ソースの中で 1 つの文字列にしない (gitleaks が試験の入力を本物の鍵と誤検出するため)
 DASHES = "-----"

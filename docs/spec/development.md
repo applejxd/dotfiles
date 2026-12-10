@@ -55,19 +55,18 @@ Raspberry Pi 4 ではメモリが尽きて SSH も応答しなくなる
 
 ## 変更の種類ごとの検証
 
-「検証表の行」は [dotfiles-conventions スキルの検証表](../../.agents/skills/dotfiles-conventions/SKILL.md#検証) の行で、
-コマンドはそちらにある。
+コマンドは [dotfiles-ops の検証表](../../.agents/skills/dotfiles-ops/SKILL.md#検証) と [AGENTS.md の検証](../../AGENTS.md#検証) にある。
 
 | 変更したもの | 検証表の行 | 補足 |
 | --- | --- | --- |
 | すべて | 全体（lint / secret scan） | コミット時にも自動で走る |
-| `*.tmpl` | テンプレート（描画して検査） | [テンプレートの検査](#テンプレートの検査) |
+| `*.tmpl` | テンプレート | [テンプレートの検査](#テンプレートの検査) |
 | `.chezmoiignore.tmpl` / `.chezmoi.toml.tmpl` / `.chezmoiexternal.toml.tmpl` | chezmoi の展開範囲 | apply の最初に読まれ、壊れると apply 全体が止まる |
-| `scripts/agents/`、pi の設定（`home/dot_pi/`・`pi-*` の共有テンプレート）、スキル | agent 設定・hook | |
-| `*.sh` | シェルスクリプト | `*.sh.tmpl` はテンプレートの検査が拾う |
+| `scripts/agents/`、pi の設定（`home/dot_pi/`・`pi-*` の共有テンプレート）、スキル | pi の設定・agent 関連 | |
+| `*.sh` | シェル | `*.sh.tmpl` はテンプレートの検査が拾う |
 | `*.ps1` / `*.ps1.tmpl`、`home/dot_config/powershell/`、`300_windows/` | Windows 資産（静的） | 加えて [Windows 実機での検証](#windows-実機での検証) |
 | `docs/` | docs の索引整合 | |
-| `home/` 全般 | 展開結果（`chezmoi diff`） | エージェントの sandbox の外で実行する |
+| `home/` 全般 | 展開結果 | エージェントの sandbox の外で実行する |
 | `.chezmoiscripts/`、`.chezmoi.toml.tmpl`、`.chezmoitemplates/` | — | [Docker での初回導入の検証](#新しい機械での初回導入を-docker-で検証する) |
 
 ### 検証の方針と選択実行

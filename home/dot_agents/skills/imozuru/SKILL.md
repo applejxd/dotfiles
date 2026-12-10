@@ -1,6 +1,6 @@
 ---
 name: imozuru
-description: "知らない分野に追いつくため、用語・中心の人・場（学会・雑誌・ブログ・動画・リポジトリ）を特定し、引用・リンク・著者を芋づる式にたどって、原文を要約せずそのまま .tmp/research/<話題>/sources/ に保存し、要る主張ごとに原文の行番号を付ける。検索は、使える検索ツール（pi は MCP の `web_search` / `search_papers` / `fetch_page`）で行う。見張りのモードでは、map.md の場（Qiita・Zenn のタグ、note、YouTube、ブログ、arXiv）の新着を RSS で並べる。「芋づる式に調べて」「この分野をキャッチアップしたい」「論文とか先行研究を漁って」「元ネタの原典を探して」「原文で落として」「〇〇の新着見て」「/imozuru」「literature dive」で使う。答えが1つの事実の確認、手元の PC の中の資料探し、資料の要約や解説、OSS の実装・不具合の調査（oss-research の領分）、論文の全文翻訳（arxiv-paper-ja の領分）には使わない。"
+description: "知らない分野に追いつくため、用語・中心の人・場（学会・雑誌・ブログ・動画・リポジトリ）を特定し、引用・リンク・著者を芋づる式にたどって、原文を要約せずそのまま .tmp/research/<話題>/sources/ に保存し、要る主張ごとに原文の行番号を付ける。検索は、使える検索ツール（pi は MCP の `web_search` / `search_papers` / `fetch_page`）で行う。見張りのモードでは、map.md の場（Qiita・Zenn のタグ、note、YouTube、ブログ、arXiv）の新着を RSS で並べる。「芋づる式に調べて」「この分野をキャッチアップしたい」「論文とか先行研究を漁って」「元ネタの原典を探して」「原文で落として」「〇〇の新着見て」「/imozuru」「literature dive」で使う。答えが1つの事実の確認、手元の PC の中の資料探し、資料の要約や解説、特定 OSS の実装・不具合の単発調査、論文の全文翻訳（arxiv-paper-ja の領分）には使わない。"
 ---
 
 # imozuru

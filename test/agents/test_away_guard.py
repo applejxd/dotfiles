@@ -1,4 +1,4 @@
-"""away-shift skill の停止ガード (away_guard.py) の挙動を確認する。
+"""experiment-runner の無人シフト停止ガード (away_guard.py) の挙動を確認する。
 
 無人実行では「止まるべきときに止まる」ことが最優先なので、停止条件の判定を
 ここで押さえる。exit code の意味は継続 0 / 停止 3 / 誤用 2。
@@ -20,9 +20,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-GUARD_PATH = (
-    ROOT / "home" / "dot_agents" / "skills" / "away-shift" / "scripts" / "executable_away_guard.py"
-)
+GUARD_PATH = ROOT / "home/dot_agents/skills/experiment-runner/scripts/executable_away_guard.py"
 
 
 def load_guard():

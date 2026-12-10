@@ -149,7 +149,7 @@ def test_test_file_change_runs_itself():
 
 
 def test_skill_md_selects_frontmatter_test():
-    result = _plan("home/dot_agents/skills/commit/SKILL.md")
+    result = _plan("home/dot_agents/skills/formal-verify/SKILL.md")
     assert not result.full
     assert "test/agents/test_skill_frontmatter.py" in _pytest_targets(result)
 
@@ -217,7 +217,13 @@ def test_file_a_test_reads_selects_that_test():
             "home/.chezmoiscripts/300_windows/run_after_349_websearch_keys.ps1.tmpl",
             "test/test_websearch.py",
         ),
-        ("home/dot_agents/skills/commit/SKILL.md", "test/agents/test_skill_frontmatter.py"),
+        ("home/dot_agents/skills/formal-verify/SKILL.md", "test/agents/test_skill_frontmatter.py"),
+        (".agents/skills/dotfiles-ops/SKILL.md", "test/agents/test_skill_frontmatter.py"),
+        ("home/dot_config/agents/env_check.py", "test/agents/test_env_check.py"),
+        ("home/dot_agents/skills/session-ops/SKILL.md", "test/agents/test_friction_scan.py"),
+        ("home/dot_agents/skills/session-ops/SKILL.md", "test/agents/test_session_recall.py"),
+        ("home/dot_agents/skills/experiment-runner/SKILL.md", "test/agents/test_away_guard.py"),
+        ("home/dot_agents/skills/experiment-runner/SKILL.md", "test/test_exp.py"),
         ("home/dot_agents/skills/sdd-docs/SKILL.md", "test/test_docs_state.py"),
         (
             "home/dot_pi/agent/modify_mcp.json.py.tmpl",
@@ -817,7 +823,7 @@ def test_base_is_not_needed_for_all(tmp_path, monkeypatch, capsys):
             ],
             20,
         ),
-        (["home/dot_agents/skills/commit/SKILL.md"], 10),
+        (["home/dot_agents/skills/formal-verify/SKILL.md"], 10),
         (["docs/spec/development.md"], 5),
     ],
     ids=["policy", "skill", "docs"],

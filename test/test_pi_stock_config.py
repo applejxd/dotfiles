@@ -41,7 +41,7 @@ NEW_PACKAGES = (
 )
 # stock の AGENTS.md に出さない語。旧ハーネスの feature の置き場 (.tmp/worktrees) は出さない。
 # 一般の git worktree の指示は、全リポジトリへ効かせるので載せてよい。
-HARNESS_WORDS = ("guarded_", "フルガード", ".tmp/worktrees", "pis", "kcage", "feature-orchestration")
+HARNESS_WORDS = ("guarded_", "フルガード", ".tmp/worktrees", "pis", "kcage", "dotfiles-ops")
 
 
 def chezmoi_bin() -> str:
@@ -573,9 +573,16 @@ def test_stock_agents_md_adds_the_tailnet_policy_only_on_personal_machines(tmp_p
     """開発中の Web サービスを tailnet だけに公開する指示は、家の機 (is-work でない) にだけ足す。会社 PC には出さない。"""
     personal = render_file("dot_pi/agent/AGENTS.md.tmpl", tmp_path, username="applejxd")
     work = render_file("dot_pi/agent/AGENTS.md.tmpl", tmp_path, username="tester")
-    assert "tailscale serve --bg" in personal and "tailscale funnel" in personal
-    assert "tailscale-serve" in personal  # 手順はスキルへ案内する
-    assert "事前の確認・警告は要らない" in personal
+    section = personal.split("## 開発中の Web サービス\n", 1)[1].split("\n## ", 1)[0]
+    for marker in (
+        "tailscale status", "tailscale serve status", "上書きしない", "--https=8443",
+        "127.0.0.1", "tailscale serve --bg <ポート>", "tailnet 内だけに公開",
+        "`0.0.0.0` と `tailscale funnel` は利用者明示時のみ", "事前の確認・警告は要らない",
+        "/mnt/c/Program Files/Tailscale/tailscale.exe", "curl.exe",
+        "`off` を付けて解除", "`tailscale serve reset` は `status` で他の公開が無いと確認したときだけ",
+    ):
+        assert marker in section, marker
+    assert "tailscale-serve" not in section
     assert "# 自宅の機だけの指示" in personal and "# 自宅の機だけの指示" not in work
     assert "tailscale" not in work.lower()
     assert personal.startswith(work.rstrip("\n"))  # 共通の指示は同じで、家の機は末尾に節を足すだけ
@@ -608,25 +615,23 @@ def test_stock_agents_md_has_the_same_delegation_policy_at_home_and_work(tmp_pat
         text = render_file(template, tmp_path, os_name=os_name, username=username)
         section = text.split("## 委譲（サブエージェント）\n", 1)[1].split("\n## ", 1)[0]
         for marker in (
-            "起動条件や監査手順より禁止を優先し、子を起動しない",
+            "利用者の委譲禁止を優先して子を起動しない",
+            "独立監査が必須なら未監査でコミットせず報告",
+            "単純な検索は親が担当",
             "最初の編集前",
-            "1 件でも `worker` の候補",
-            "引き継ぎと再検証の手間を上回るなら委譲",
-            "残りを渡せるか再判定",
-            "互いの結果を待たずに進められる",
-            "前提が揃っていない作業は順に起動",
-            "問いが 1 件でも `scout` に任せる",
-            "問いが 1 件でも `researcher` に任せる",
-            "少数回の検索で済むなら親が調べる",
-            "公式資料 1 件の確認で答えが出るなら親が調べる",
-            "調査を並列にするのは、互いの結果を待たずに進められる場合だけ",
-            "影響のある変更の監査は省かない",
-            "互換性・権限・安全に影響する変更は、数行の差分でも",
-            "コミットの前に新しいコンテキストの読み取り専用 `reviewer`",
-            "実装者の自己評価は渡さない",
-            "`worker` の契約には検査コマンドも書く",
-            "`reviewer` には検査結果と未検証事項を渡す",
-            "子からの再委譲は、明示された場合を除いて行わない",
+            "引き継ぎと再検証に見合う利点があれば 1 件でも `worker`",
+            "未確定の設計・判断は親が担い、確定後に再判定",
+            "互いの結果を待たずに進められる場合だけ",
+            "1 worktree 1 書き手。依存する作業は順に起動",
+            "問いが 1 件でも、複数モジュールの依存・挙動は `scout`、複数の一次資料の照合は `researcher`",
+            "少数回の検索・公式資料 1 件で済めば親が調べる",
+            "互換性・権限・安全に影響する変更は、数行でもコミット前に新しいコンテキストの読み取り専用 `reviewer` が独立監査",
+            "要件・差分（ファイルで渡す）・検査結果と未検証事項を渡し、実装者の自己評価は渡さない",
+            "契約に目的・範囲・禁止事項・読む資料・停止条件・検査コマンドを書く",
+            "親は同じ検査を再実行",
+            "`async: true` で起動して応答を終え、完了通知で再開",
+            "再委譲は明示された場合だけ",
+            "承認が要る操作（`chezmoi apply`・外部書き込み。`push` は deny）と秘密は子に任せない",
         ):
             assert marker in section
         policy.append(section)
@@ -669,16 +674,25 @@ def test_stock_agents_md_adds_debug_stalemate_guidance_only_on_personal_machines
     assert "Astra" not in section
 
 
-def test_tailscale_serve_skill_carries_the_procedure_and_is_deployed_only_to_personal_machines(tmp_path):
-    skill = (HOME_SRC / "dot_agents" / "skills" / "tailscale-serve" / "SKILL.md").read_text(encoding="utf-8")
-    # WSL では Windows 側を呼び、既存の https ポートを上書きしない
-    for word in ("tailscale.exe", "--https=8443", "tailscale serve reset", "funnel"):
-        assert word in skill, word
-    target = ".agents/skills/tailscale-serve/"
-    work = lines(render_file(".chezmoiignore.tmpl", tmp_path, username="tester"))
-    personal = lines(render_file(".chezmoiignore.tmpl", tmp_path, username="applejxd"))
-    assert target in work and target + "**" in work
-    assert target not in personal and target + "**" not in personal
+def test_tailscale_serve_skill_is_removed_without_an_ignore_conflict(tmp_path):
+    assert not (HOME_SRC / "dot_agents/skills/tailscale-serve").exists()
+    target = ".agents/skills/tailscale-serve"
+    assert target in lines((HOME_SRC / ".chezmoiremove").read_text(encoding="utf-8"))
+    for username in ("tester", "applejxd"):
+        ignored = lines(render_file(".chezmoiignore.tmpl", tmp_path, username=username))
+        assert not {target, target + "/", target + "/**"} & set(ignored)
+
+
+def test_stock_agents_md_preserves_commit_and_environment_guards(tmp_path):
+    text = render_file("dot_pi/agent/AGENTS.md.tmpl", tmp_path, os_name="windows", username="tester")
+    for marker in (
+        "`<type>(<scope>): <件名>` + 1〜3 行の要約", "未測定の見込み数値は書かない",
+        "`git diff --cached` と `git diff` を両方確認", "対象ファイルのみ明示ステージ",
+        "無関係な既存 stage を無断で混ぜたり解除しない", "`git commit` は `&&` で連結せず単独で実行",
+        "`env` / `printenv` は権限で止まる", "python3 ~/.config/agents/env_check.py {names|show|get <変数名>}",
+        "Windows では `python3` の代わりに `py -3`",
+    ):
+        assert marker in text, marker
 
 
 def test_stock_agents_md_asks_for_absolute_cd_until_upstream_fix(tmp_path):
@@ -754,11 +768,14 @@ def test_project_scope_forbids_dotfiles_issues_prs_on_work_profile_without_pollu
     assert "applejxd/dotfiles" not in claude_md
 
     repo_agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
-    feat_skill = (ROOT / ".agents" / "skills" / "feature-orchestration" / "SKILL.md").read_text(encoding="utf-8")
-    for content in (repo_agents, feat_skill):
-        assert "applejxd/dotfiles" in content
-        assert "会社プロファイルの機" in content
-        assert 'includeTemplate "is-work"' in content
+    for marker in (
+        "applejxd/dotfiles", "会社プロファイルの機", 'includeTemplate "is-work"',
+        "tachy start <slug>", "tachy finish --dry-run", "tachy cleanup --verify",
+        ".agents/skills/dotfiles-ops/SKILL.md",
+    ):
+        assert marker in repo_agents, marker
+    skill = (ROOT / ".agents/skills/dotfiles-ops/SKILL.md").read_text(encoding="utf-8")
+    assert "../../../AGENTS.md#ai-worktree-の運用" in skill
 
 
 # --- permission-system の設定 ------------------------------------------

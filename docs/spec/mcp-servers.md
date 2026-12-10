@@ -96,7 +96,7 @@ AgentCore Web Search は抜粋だけを返すので、この機の `researcher` 
 
 `agentcore-websearch` は全機に配る（使うかは実行時に決まる。下の「AgentCore Web Search」。`deepwiki` は外した。索引が古く実ソースと食い違う説明を返したため）。
 `[[mcp]]` が 1 つも無いと `mcp` キー自体が生えないので、参照側は `hasKey` で受けること（`missingkey=error` で描画が止まる）。
-deepwiki の代わりの OSS 調査は `oss-research` スキル（インストール済みの実体・配布物・版を固定したソースに直接当たる）、GitHub の操作は github MCP を使わず
+deepwiki の代わりの OSS 調査は、公式資料や利用版のソース・配布物に直接当たる（共通の `AGENTS.md` の調査規則）。GitHub の操作は github MCP を使わず
 `github-operations` スキル（gh CLI）が担う。
 
 ### `pi_exposure`（pi への見せ方）
