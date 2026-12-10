@@ -1,6 +1,6 @@
 ---
 name: ai-pr-pipeline
-description: "GitHub / Gitea リポジトリへ AI 駆動の自律 PR・CODEOWNERS 0 承認ゲート・Auto-Merge・workflow 改ざん物理防御のパイプラインを一括セットアップ・運用する（tachy CLI・複数 remote 併用・専用 Docker Gitea の無人立ち上げ＆E2E スモークを含む）。「AI の自動マージ環境をセットアップして」「CODEOWNERS で保護パスだけ承認待ちにしたい」「Gitea に ai/* PR パイプラインを入れて」「GitHub と並行して Gitea リモートを立ち上げて」「ローカル Gitea でスモークテストして」「tachy の使い方」「ai-pr-pipeline」で使う。このリポジトリ（dotfiles）自身の日常の ai/* PR 提出は feature-orchestration、単発の Issue/PR 操作は github-operations を使う。"
+description: "GitHub / Gitea リポジトリへ AI 駆動の自律 PR・CODEOWNERS 0 承認ゲート・Auto-Merge・workflow 改ざん物理防御のパイプラインを一括セットアップ・運用する（tachy CLI・Issue ai:ready ラベル自律消化・複数 remote 併用・専用 Docker Gitea 無人立ち上げ＆スモークを含む）。「AI の自動マージ環境をセットアップして」「Gitea に ai/* PR パイプラインを入れて」「ai:ready を消化して」「Issue #N を tachy で進めて」「GitHub と並行して Gitea リモートを立ち上げて」「ローカル Gitea でスモークテストして」「tachy の使い方」「ai-pr-pipeline」で使う。このリポジトリ（dotfiles）自身の単発 ai/* PR 提出は feature-orchestration、単発の Issue/PR 操作は github-operations を使う。"
 ---
 
 # ai-pr-pipeline
@@ -13,8 +13,9 @@ GitHub と Gitea（v28.0.0 以上、推奨 v28.4.0+）のリポジトリへ、**
 
 | パス | いつ読む・使うか |
 | --- | --- |
-| `scripts/ai_pr_cli.py` | GitHub / Gitea 両対応の汎用 CLI（`tachy` の本体：`detect` / `doctor` / `list` / `status` / `init` / `start` / `submit` (`finish`) / `cleanup` / `promote`）。標準ライブラリのみ（Python 3.11+） |
+| `scripts/ai_pr_cli.py` | GitHub / Gitea 両対応の汎用 CLI（`tachy` の本体：`detect` / `doctor` / `issues` / `list` / `status` / `init` / `start` / `submit` (`finish`) / `cleanup` / `promote`）。標準ライブラリのみ（Python 3.11+） |
 | `scripts/gitea_sandbox.py` | ローカル Docker 上で専用 Gitea を無人起動（`up`）・既存リポへ並列 remote 接続（`attach`）・全境界 E2E スモーク（`smoke`）・片付け（`down`）するハーネス CLI |
+| `references/issue-driven-workflow.md` | **「`ai:ready` を消化して」「Issue `#N` を進めて」と言われたときに読む**（3 レーン HOTL 指針・重複着手防止・Refusal 原則・サマリ報告） |
 | `references/gitea-parallel-sandbox.md` | **ローカル/検証用 Docker Gitea を立ち上げてスモークまたは並列リモート運用するときに必ず最初に読む**（人間への操作要求ゼロで自律完走する手順） |
 | `references/github-setup.md` | 本番 GitHub 向けセットアップ（1 度きり App 準備・Ruleset JSON・`.github/CODEOWNERS`・`codeowners/errors` CI チェック・疎通確認） |
 | `references/gitea-setup.md` | 本番 Gitea v28.4.0+ 向けセットアップ（既存共用サーバへの Bot 作成・`pre-receive` hook・Branch Protection・Scoped Workflows） |
@@ -38,6 +39,9 @@ GitHub と Gitea（v28.0.0 以上、推奨 v28.4.0+）のリポジトリへ、**
 - **本番の既存リモート（GitHub / 共用 Gitea）**: 下のセットアップ手順に従い、`tachy init --apply` や workflow push は人間に委ねる。
 - **エージェントがローカル Docker で立ち上げる専用 Gitea（E2E スモークや、メインの GitHub `origin` と並走させる検証用第 2 リモート `gitea`）**: 人間にユーザー作成・トークン設定・`tachy init --apply` を要求してはならない。必ず [`references/gitea-parallel-sandbox.md`](references/gitea-parallel-sandbox.md) と `scripts/gitea_sandbox.py`（`smoke` / `up` + `attach` / `down`）を使い、`.tmp/` 内の一時プロファイルで 100% 無人完走すること。
 - **GitHub との `CODEOWNERS` 共存**: GitHub（`.github/CODEOWNERS`）と Gitea を同一リポで並列運用するときは、Gitea 用を `.gitea/CODEOWNERS` に分離し、ルート `CODEOWNERS` と `docs/CODEOWNERS` を置かない（`tachy init --remote gitea` は自動で `.gitea/CODEOWNERS` を選択する）。
+- **Issue 駆動の 3 レーン原則（[`references/issue-driven-workflow.md`](references/issue-driven-workflow.md)）**:
+  - **ラベルなし Issue は既定で不活性**（雑メモを書けるようコード変更・PR 作成は一切行わない）。発注スイッチは **`ai:ready` ラベル** またはセッションからの明示 `#N` 指定のみ。
+  - 「`ai:ready` を消化して」と言われたら `tachy issues --json` で未着手キューを取り、**WIP 上限最大 3 件**で実行する。**仕様が曖昧・workflow 変更が必要・公開リポで作成者（`author`）がオーナー以外** の Issue は無理に実装せず `needs-human` に振り分け（Refusal 原則）、最後に **「完了 / 要確認 / 失敗」のサマリ 1 通だけ** を返す。
 
 ## 進め方（本番リモートへのセットアップ手順）
 
@@ -67,8 +71,12 @@ GitHub と Gitea（v28.0.0 以上、推奨 v28.4.0+）のリポジトリへ、**
 セットアップ済みの任意のリポジトリで以下を使う：
 
 ```bash
-# 1. 専用 worktree と ai/<slug> ブランチを作成
+# 0. （Issue 起点の場合）発注済み ai:ready ラベルの未着手キューを確認
+tachy issues --json    # ローカル枝・open PR・develop 統合済み PR は自動除外される
+
+# 1. 専用 worktree と ai/<slug> ブランチを作成（--issue <N> で仕様を .tmp/keep/issue-<N>.md に保存）
 tachy start <slug>
+tachy start --issue <N>
 
 # 2. 進行中の枝・worktree・open PR や現在枝の差分・承認待ち・CI 状態を確認（読み取り専用）
 tachy list             # --all で通常ブランチの open PR も含める / --json で JSON 出力
@@ -78,7 +86,8 @@ tachy status           # --branch <name> 指定可 / --json で JSON 出力
 tachy finish --cwd .tmp/worktrees/<slug> --title "feat: ..." --summary "..." --dry-run
 
 # 4. 秘密スキャン + 非強制 push + PR 作成 + Squash Auto-Merge 予約（submit / finish 同義）
-tachy finish --cwd .tmp/worktrees/<slug> --title "feat: ..." --summary "..."
+#    --issue 紐付け時は default_branch 宛てなら Closes #<N>、中間ブランチ宛てなら Refs #<N> を自動付与
+tachy finish --cwd .tmp/worktrees/<slug> --title "feat: ..." --summary "..." --strict-issue
 
 # 5. マージ後の安全な片付け（PR 終端状態と先端 SHA を照合し、ベースブランチを ff-only 同期）
 tachy cleanup --verify
