@@ -17,6 +17,7 @@
 
 | 文書 | 日付 | 要点 |
 | --- | --- | --- |
+| [予防的・形式的検証スキル formal-verify の一次調査と複数モデル実測監査](agents/formal-verify-design-2026-12.md) | 2026-12-10 | 公開スキル・論文調査と 3 モデル比較で Z3/Quint/Kani/Dafny ルーティング・Canary 0/3→3/3・誤発火 0/3 を確認 |
 | [multi-lens-brainstorm スキルの発動境界とスキル有無の行動比較実測](agents/multi-lens-brainstorm-audit-2026-12.md) | 2026-12-09 | 3 モデル 9 ランでルーティング 27/27 一致・スキルなしでの並列発散 0/3→3/3 を確認 |
 | [verify-behavior における未開示情報露出と被写体スケールの Ablation 実測](agents/verify-behavior-blindspots-2026-12.md) | 2026-12-09 | UI 死角 2 件を 3 モデル 24 ランで検証し本文 2 文追記のみ `KEEP`（被写体検品 1/3→3/3）と判定 |
 | [グローバル AGENTS.md 各節と監査スキルの複数モデル Ablation 実測](agents/instruction-ablation-audit-2026-12.md) | 2026-12-09 | 全 6 監査単位と新設スキルを 3 モデル 63 ランで比較し全節 `KEEP`・作成/見直し時発火 3/3 を確認 |

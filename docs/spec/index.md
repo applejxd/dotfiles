@@ -47,7 +47,7 @@
 | [スキルの frontmatter の方針](skill-frontmatter.md) | `allowed-tools`、`context: fork`、手動起動、Orca 除外、委譲の型 |
 | [imozuru（調べものスキル）](imozuru.md) | 原文保存型リサーチスキルの配布・書き込み制限・接続固定・上流パッチ管理 |
 | [away-shift（離席中の検証・実験）](away-shift.md) | 離席中に専用 worktree の子へ検証を反復させる運用と制約 |
-| [実物の検証と再発防止の汎用スキル](verification-skills.md) | pstack 由来 5 手法（`verify-behavior` 等）の発火条件と境界 |
+| [formal-verify（予防的・形式的検証＆保証ラダー）](verification-skills.md) | 状態遷移・SMT・仕様モデル・コード検証・演繹証明へのルーティングと空虚証明防止ゲート |
 | [sdd-docs（探索型 SDD の文書を整える）](sdd-docs.md) | `skill-lab` 正本からの配布手順と予備 Claude Code 版との区別 |
 | [conference-video（学会発表動画風の解説動画）](conference-video.md) | `skill-lab` 複製スキルの依存・成果物・配布除外 |
 | [readme-writer（README を作る・直す・点検する）](readme-writer.md) | `skill-lab` 複製スキルの事実抽出・実在検査・配布範囲 |

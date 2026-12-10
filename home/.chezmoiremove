@@ -177,3 +177,10 @@
 
 # 2026-12: powerpoint-studio を slide-studio (HTML / Typst / PPTX の 3 モード統合) へ置換・廃止。
 .agents/skills/powerpoint-studio
+
+# 2026-12: 旧 pstack 由来散文 5 スキルを予防的・形式的検証スキル formal-verify + AGENTS.md 検証規則へ置換・廃止。
+.agents/skills/verify-state
+.agents/skills/verify-behavior
+.agents/skills/blast-radius
+.agents/skills/prevent-repeat
+.agents/skills/reframe

@@ -285,6 +285,11 @@ RULES: tuple[Rule, ...] = (
     ),
     Rule("env-check", ("home/dot_agents/skills/env-check/**",), ("test_env_check",)),
     Rule(
+        "formal-verify",
+        ("home/dot_agents/skills/formal-verify/**",),
+        ("test_formal_verify_skill",),
+    ),
+    Rule(
         "ai-pr-pipeline スキルと汎用 CLI",
         (
             "home/dot_agents/skills/ai-pr-pipeline/**",
