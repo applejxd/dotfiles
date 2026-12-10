@@ -15,15 +15,18 @@ chezmoi で Windows / Ubuntu / WSL / macOS の dotfiles を管理する個人用
 
 - 公開リポジトリ。私物の環境以外の具体（勤務先・組織の情報）と秘密は、コード・docs・コミットのどこにも書かない。
 - **会社プロファイルの機（`chezmoi execute-template '{{ includeTemplate "is-work" . }}'` が `true`、または `~/.pi/agent/AGENTS.md` に「自宅の機だけの指示」が無い環境）では、この `applejxd/dotfiles` に対する Issue・PR の作成・push（`tachy finish` / `submit`・`gh pr/issue create`・`pull_request_create`・`create_issue` 等）を行わない**（ローカルでの切り分けや変更案の提示までに留め、PR・Issue 化は個人環境で行う）。
-- 個人環境の機では、実装は `tachy start <slug>` で作った `ai/<slug>` worktree（`.tmp/worktrees/<slug>/`）で行い、検証・独立監査の後はローカルコミットに個別承認を求めない。`tachy finish` で PR 提出・3 OS CI 通過後に Squash Auto-Merge する（[ADR-0044](docs/adr/0044-github-app-auto-merge-and-3os-ci.md)。`main` / `develop` 直接コミットは hook で拒否）。保護パス（`.github/CODEOWNERS`）は PR Approve を待ち、`.github/workflows/**` は人手 push。
 - `tachy promote`・`tachy init --apply`・`chezmoi apply` は人間専用。明示指示があるまで扱いも許可確認もせず「準備ができた」と報告する。
 - 生成先（`~/.pi/agent/mcp.json` 等）は触らず source state（MCP は `home/.chezmoitemplates/pi-mcp-servers.toml`）を編集する。
-- docs・コメント・コミットメッセージは日本語（Conventional Commits、件名 + 1〜3 行の要約）。
-- 機能追加の前に既存の拡張・標準機能・設定を先に評価する。自作は最後の手段で、理由・維持費・撤去条件を記録し利用者承認を得る（[ADR-0031](docs/adr/0031-evaluate-existing-extensions-first.md)）。
+- docs・コメント・コミットメッセージは日本語（Conventional Commits、件名 + 1〜3 行の要約）。`.ps1` / `.ps1.tmpl` は UTF-8 BOM、拡張子なしの `executable_*` は LF、`.cmd` は CRLF。非 Windows で `pytest.skip` される新規テストは増やさない。
+- 機能追加の前に標準機能・設定や既存の拡張を評価する。自作は最後の手段で、理由・維持費・撤去条件を記録し利用者の明示承認を得る（[ADR-0031](docs/adr/0031-evaluate-existing-extensions-first.md)）。
+
+## `ai/*` worktree の運用
+
+1. 個人環境の機では `tachy start <slug>` で `develop` を基点に `ai/<slug>` と `.tmp/worktrees/<slug>/` を作り、その worktree 内だけで実装する。`main` / `develop` 直接コミットは hook で拒否。
+2. 委譲する場合は契約を worktree 内の `.tmp/keep/plan/<slug>.md` に置き、絶対パスを `cwd` に指定して `worker` を非同期起動する（1 worktree 1 書き手、共有ファイルも担当を一人に絞る）。監査が必要なら子にコミットさせない。
+3. 親が検査を再実行し、影響のある差分は独立監査してからローカルコミットする（個別承認は不要）。`tachy finish --dry-run` で提出対象を確認後、`tachy finish` で PR 提出・`watch_pull_request(until: "merged")` で 3 OS CI 通過と Squash Auto-Merge を監視する（CI 失敗時の自動修正は最大 2 ラウンド上限、base 遅延時は `git fetch origin develop` で追従。詳細: [ADR-0044](docs/adr/0044-github-app-auto-merge-and-3os-ci.md) / `ai-pr-pipeline`）。保護パス（`.github/CODEOWNERS`）は PR Approve を待ち、`.github/workflows/**` は人手 push。
+4. マージ後は `git -C <worktree の絶対パス> clean -ndX` で消える資料を確かめ、必要なものを `.tmp/keep/` から退避して `tachy cleanup --verify` で片付ける。
 
 ## スキル（編集・運用の場面で読む）
 
-- `dotfiles-conventions`: このリポジトリのファイルを編集・検証するときの規則（検証の限界・Windows 実機・chezmoi の作法・docs・試験の登録・`krun`）。
-- `chezmoi-usage`: chezmoi 本体の知識と落とし穴（属性・特殊ファイル・scripts の実行条件と適用順序・テンプレート・`update` / `diff` の限界・`inconsistent state`）。
-- `feature-orchestration`: `ai/*` worktree の起票・worker への委譲・並列実装・`tachy` による PR 提出・片付け。
-- `pi-extension-dev`: pi の機能を足す・直すときの進め方（既存の拡張・設定の評価が先。自作は最後の手段）。
+- [dotfiles-ops](.agents/skills/dotfiles-ops/SKILL.md): 編集・検証、chezmoi の作法、権限ポリシー、worktree の委譲契約と並列統合、pi 拡張の評価・修理。

@@ -1,6 +1,6 @@
 ---
 name: ai-pr-pipeline
-description: "GitHub / Gitea リポジトリへ AI 駆動の自律 PR・CODEOWNERS 0 承認ゲート・Auto-Merge・workflow 改ざん物理防御のパイプラインを一括セットアップ・運用する（tachy CLI・Issue ai:ready ラベル自律消化・複数 remote 併用・専用 Docker Gitea 無人立ち上げ＆スモークを含む）。「AI の自動マージ環境をセットアップして」「Gitea に ai/* PR パイプラインを入れて」「ai:ready を消化して」「Issue #N を tachy で進めて」「GitHub と並行して Gitea リモートを立ち上げて」「ローカル Gitea でスモークテストして」「tachy の使い方」「ai-pr-pipeline」で使う。このリポジトリ（dotfiles）自身の単発 ai/* PR 提出は feature-orchestration、単発の Issue/PR 操作は github-operations を使う。"
+description: "GitHub / Gitea リポジトリへ AI 駆動の自律 PR・CODEOWNERS 0 承認ゲート・Auto-Merge・workflow 改ざん物理防御のパイプラインを一括セットアップ・運用する（tachy CLI・Issue ai:ready ラベル自律消化・複数 remote 併用・専用 Docker Gitea 無人立ち上げ＆スモークを含む）。「AI の自動マージ環境をセットアップして」「Gitea に ai/* PR パイプラインを入れて」「ai:ready を消化して」「Issue #N を tachy で進めて」「GitHub と並行して Gitea リモートを立ち上げて」「ローカル Gitea でスモークテストして」「tachy の使い方」「ai-pr-pipeline」で使う。単発の既存 Issue/PR 操作は github-operations を使う。"
 ---
 
 # ai-pr-pipeline

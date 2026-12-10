@@ -11,6 +11,7 @@
 # pi の MCP (検索) は Windows native でも必要
 !.config/agents/
 !.config/agents/agentcore_websearch_mcp.py
+!.config/agents/env_check.py
 # 検索の核と MCP サーバ (スキル web-search の外の中立な場所)。鍵の同期 (349) も呼ぶので Windows にも配る
 !.config/agents/websearch/
 !.config/agents/websearch/**
@@ -157,13 +158,6 @@ Documents/**
 .config/agents/xsearch/**
 .agents/skills/imozuru/
 .agents/skills/imozuru/**
-{{- end }}
-
-# 会社 PC には Tailscale の指示（スキル）を出さない
-# see docs/spec/agent-config-generation.md#配るもの
-{{- if eq (includeTemplate "is-work" .) "true" }}
-.agents/skills/tailscale-serve/
-.agents/skills/tailscale-serve/**
 {{- end }}
 
 # Claude Code (予備のハーネス) の設定は、claude が PATH にある機だけに配る。導入は自動化しない (ADR-0037)

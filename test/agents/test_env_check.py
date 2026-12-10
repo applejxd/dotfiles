@@ -1,4 +1,4 @@
-"""env-check の診断スクリプト (env_check.py) の試験。値を漏らさないことを固定する。"""
+"""環境変数の診断スクリプト (env_check.py) の試験。値を漏らさないことを固定する。"""
 
 import importlib.util
 import os
@@ -7,7 +7,12 @@ import sys
 
 from agents_common import ROOT
 
-SCRIPT = ROOT / "home/dot_agents/skills/env-check/scripts/env_check.py"
+SCRIPT = ROOT / "home/dot_config/agents/env_check.py"
+
+
+def test_env_check_is_deployed_to_windows():
+    ignore = (ROOT / "home/.chezmoiignore.tmpl").read_text(encoding="utf-8")
+    assert "!.config/agents/env_check.py" in ignore.splitlines()
 
 
 def _load():

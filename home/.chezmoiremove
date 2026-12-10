@@ -158,10 +158,9 @@
 .config/agents/common.toml
 .config/agents/command_policy.py
 
-# 2026-11-12: 撤去した自作 skill と、残した skill の中の撤去したスクリプト (配備済みの残りだけを片付ける)。
+# 2026-11-12: 撤去した自作 skill の配備済みの残りを片付ける。
 .agents/skills/agent-workflow
 .agents/skills/feature-orchestration
-.agents/skills/away-shift/scripts/preflight.py
 
 # 2026-11: learn・onboarding を agents-md へ統合した
 .agents/skills/learn
@@ -184,3 +183,19 @@
 .agents/skills/blast-radius
 .agents/skills/prevent-repeat
 .agents/skills/reframe
+
+# 2026-12: 廃止・統合した配布スキルの配備済みディレクトリを片付ける。
+.agents/skills/fix
+.agents/skills/oss-research
+.agents/skills/commit
+.agents/skills/env-check
+.agents/skills/tailscale-serve
+.agents/skills/session-recall
+.agents/skills/friction-review
+.agents/skills/agents-md
+.agents/skills/skill-creator
+.agents/skills/instruction-audit
+.agents/skills/uv-migration
+.agents/skills/cuda-version-migration
+.agents/skills/experiment-loop
+.agents/skills/away-shift

@@ -32,7 +32,7 @@
 | `scripts/imozuru_root.py`・`imozuru_net.py` | **この dotfiles 側の追加**（下の 3 節） |
 | `test/test_imozuru.py` | 追加分の試験（通信なし） |
 
-置き場は、作業ツリーの **`.tmp/research/<話題>/`**（上流の既定の `~/research/` から変えた。サンドボックスの外へ書けないため、`away-shift` の `.tmp/away-shift/` と同じ流儀）。
+置き場は、作業ツリーの **`.tmp/research/<話題>/`**（上流の既定の `~/research/` から変えた。サンドボックスの外へ書けないため、`experiment-runner` の離席中モードの `.tmp/away-shift/` と同じ流儀）。
 
 ## 検索役を使わない理由
 

@@ -27,7 +27,7 @@ Claude Code・Copilot CLI・OpenCode は撤去した（[ADR-0037](../adr/0037-re
 - ファイルのツールは、本文が実際に使うものだけ。一部のファイルだけなら `Edit(AGENTS.md)` の形（新規作成も、この形の編集の許可で足りる）
 - 本文のコマンドが `$SKILL_DIR` などの変数を使うと、許可の型に一致しない（照合は、書かれた文字列に対して行われる）。許可したいときは、`~/.agents/skills/<名前>/...` の形で書く
 - `Task` は 2.1.63 で `Agent` に改名され、古い名前は別名として動く。古い版との互換のため、`Task` のまま
-- 付けないもの: `github-operations`（書き込みは確認が本質）・`oss-research`・`agents-md`・各移行スキル。検索のスクリプトなど、足したくなったら、パターンの一致試験と合わせて足す
+- 付けないもの: `github-operations`（書き込みは確認が本質）・`session-ops`・`python-migration`・`dotfiles-ops`。足す必要が出たらパターンの一致試験と合わせて足す
 - 副作用の確認: 本文が書くスクリプトの呼び出しが、許可の型に一致するかは機械的に試験できる（2026-10-28 に実施）。Claude Code は撤去したので、実機での確認はしない。許可から外れた操作は、確認が 1 回増えるだけで、動作は変わらない
 
 ## `context: fork` の基準
@@ -43,31 +43,25 @@ Claude Code・Copilot CLI・OpenCode は撤去した（[ADR-0037](../adr/0037-re
 
 付ける場合の `agent` は、役割名（`general-purpose` など。省略は `general-purpose`）。編集と実行がある作業は、前景で待つ（`background: false`）。背景の子は使えるツールが狭く、編集が会話の巻き戻しの外になるため。
 
-## スキルごとの宣言（2026-10-28）
+## スキルごとの宣言
 
 | スキル | `context: fork` | 理由 | `allowed-tools` |
 | --- | --- | --- | --- |
-| `fix` | あり（`general-purpose`・`background: false`） | 5 条件を満たす | 使う linter だけ |
-| `away-shift`・`commit`・`agents-md`・`review-loop`・`skill-creator`・`github-operations`・`ipynb-to-marimo-pages` | なし（本文が付けないと明記） | 質問・承認・会話履歴・子の使用のどれかが本質 | 下の表 |
-| `arxiv-paper-ja`・`slide-studio`・`conference-video`・`readme-writer`・`imozuru`・`friction-review`・`pi-extension-dev`・`sdd-docs`・`feature-orchestration` | なし | 子を使う・質問や承認が要る・会話の文脈が材料 | 下の表 |
-| `cuda-version-migration`・`uv-migration` | なし | 長時間で、判断が人の側。調査の段だけを `plan` 役へ任せる（CHG-0044） | なし |
-| `oss-research` | なし | 読み取り中心で自己完結だが、`gh`・`curl` の実行と `rm` の承認が、子では通らない | なし |
-| `experiment-loop` | なし | 実行・記録・比較は CLI（`exp.py`）が担い、採否の判断と仮説は会話の文脈が材料。長い実行は背景（pi の `bg_run`）で回す | なし（`[pi.skill_scripts.allow]` へは足していない） |
-| `session-recall` | なし | 条件は満たせるが、**便益が無い**（結果を親がそのまま引き継ぎに使う。会話の文脈が材料で、子に回すと往復が増えるだけ）。スクリプトは cwd のリポジトリに固定されるので、子の cwd でも範囲は変わらない | なし（`friction-review` と同じく宣言しない） |
-| `env-check` | なし | 条件は満たせるが、**便益が無い**（道具。結果を親がそのまま使う。子に回すと往復が増えるだけ） | `env-check` はスクリプトだけ |
+| `instruction-ops`・`review-loop`・`github-operations`・`ipynb-to-marimo-pages` | なし | 質問・承認・会話履歴・子の使用のどれかが本質 | 下の表 |
+| `arxiv-paper-ja`・`slide-studio`・`conference-video`・`readme-writer`・`imozuru`・`sdd-docs` | なし | 子を使う・質問や承認が要る・会話の文脈が材料 | 下の表 |
+| `dotfiles-ops` | なし | リポジトリ内の編集・権限方針・委譲契約の参照 | なし |
+| `python-migration` | なし | 依存と toolkit の版の判断・実機検証が必要 | なし |
+| `experiment-runner` | なし | ベンチマークの仮説・採否は会話が材料。離席中モードでは親が起動・停止・復帰を監督する | 下の表 |
+| `session-ops` | なし | 引き継ぎ・摩擦分析の結果を親が使う。引き継ぎの読み取り範囲は cwd のリポジトリに固定 | なし |
 
 `allowed-tools` を持つスキル:
 
 | スキル | 内容 |
 | --- | --- |
-| `away-shift` | 自分のスクリプト（`python3`・`uv run --no-project python`）と `timeout`。`Task` は外した（本文に呼ぶ手順が無い） |
-| `env-check` | `env_check.py` だけ |
+| `experiment-runner` | ファイル操作と、離席中モードの `away_guard.py`（`python3`・`uv run --no-project python`）・`timeout`。`exp.py` は宣言に足さない |
 | `sdd-docs` | 自分のスクリプト（Windows の `py -3` を含む）・`git mv`・`git check-ignore` |
-| `skill-creator` | `uv run pre-commit run --files` だけ |
+| `instruction-ops` | ファイル操作と `uv run pre-commit run --files` |
 | `ipynb-to-marimo-pages` | 自分のスクリプト・`uv run marimo check`・`convert`・`ruff`・`pre-commit`（`export html` は含めない） |
-| `fix` | `ruff`・`pre-commit`・`mise run`・`eslint`・`prettier`・`gofmt`・`go vet`・`golangci-lint`・`cargo fmt`・`cargo clippy`・`clang-format`・`git ls-files`（`Write` は外した） |
-| `commit` | 読み取りの git・`git add`・`git restore --staged`・`git commit`（`git commit` は ask が優先） |
-| `agents-md` | `onboarding` と `learn` を統合したスキル（2026-11-18）。統合前はどちらも Bash を使わない宣言だった。現在の宣言は `SKILL.md` が正本 |
 | `review-loop`・`conference-video` | 変更なし。テストの実行（対象リポジトリ依存）や `$SKILL_DIR` の変数を使うコマンドが、パターンに落とせないため（`slide-studio` は `allowed-tools` なし） |
 
 ## 委譲の型（親をオーケストレーターに寄せる設計。案）
@@ -79,13 +73,13 @@ Claude Code・Copilot CLI・OpenCode は撤去した（[ADR-0037](../adr/0037-re
 
 | 型 | 親の仕事 | 子の仕事 | スキル |
 | --- | --- | --- | --- |
-| A 丸ごと委譲 | 依頼文を渡して結果を受ける | 全部 | `fix`・`env-check`・`friction-review` の分類の段 |
-| B 合意だけ親 | 費用・範囲などの合意を取る | 実行（合意は引数で受ける） | `ipynb-to-marimo-pages`・`uv-migration`・`cuda-version-migration` の実行の段 |
-| C 文脈を渡して書かせる | 会話の決定事項を要約して依頼文に入れる | 文書・差分を作る | `sdd-docs`・`agents-md`（旧 `learn`）・`commit` |
-| D 対話そのもの | 質問・承認 | 重い読み物・草稿・試験 | `agents-md`（旧 `onboarding`）・`skill-creator`・`pi-extension-dev`・`github-operations`・`feature-orchestration`（ただし、草稿・実装・試験・読み戻しは子の工程。承認に結び付く書き込みは、親側の限定操作） |
-| E 自分が指揮役 | 子の管理（再開・停止・利用者の復帰を扱う長寿命の制御を含む） | 翻訳・レビュー・検索・取得など | `arxiv-paper-ja`・`review-loop`・`away-shift`・`slide-studio`・`imozuru` |
+| A 丸ごと委譲 | 依頼文を渡して結果を受ける | 全部 | `session-ops` の摩擦分類（生ログではなく集計結果を渡す） |
+| B 合意だけ親 | 費用・範囲などの合意を取る | 実行（合意は引数で受ける） | `ipynb-to-marimo-pages`・`python-migration` の実行の段 |
+| C 文脈を渡して書かせる | 会話の決定事項を要約して依頼文に入れる | 文書・差分を作る | `sdd-docs`・`instruction-ops` の追記提案 |
+| D 対話そのもの | 質問・承認 | 重い読み物・草稿・試験 | `instruction-ops` の新規作成・`github-operations`・`dotfiles-ops` |
+| E 自分が指揮役 | 子の管理（再開・停止・利用者の復帰を扱う長寿命の制御を含む） | 翻訳・レビュー・検索・取得など | `arxiv-paper-ja`・`review-loop`・`experiment-runner` の離席中モード・`slide-studio`・`imozuru` |
 
-例（工程への展開）: `skill-creator` は D（聞き取り）→ C（草稿）→ E（比較試験の管理）→ C（修正）。`github-operations` は D（対象・意図の確認）→ 子（現状調査・本文の準備）→ 親側の承認つき操作 → 子（読み戻し）。`oss-research` は A（調べて報告）だが、`gh`・`curl` の実行と取得物の削除の承認が要るので、承認の経路（CHG-0045 の段 4）が前提。
+例（工程への展開）: `instruction-ops` のスキル作成は D（聞き取り）→ C（草稿）→ E（比較試験の管理）→ C（修正）。`github-operations` は D（対象・意図の確認）→ 子（現状調査・本文の準備）→ 親側の承認つき操作 → 子（読み戻し）。
 
 ## 手動起動（`disable-model-invocation`）
 
@@ -100,15 +94,14 @@ Claude Code・Copilot CLI・OpenCode は撤去した（[ADR-0037](../adr/0037-re
 自作基盤の凍結（ADR-0030）のあと、skill を pi の運用に合わせた。
 
 - **置き場**: 自作 skill は `home/dot_agents/skills/`（配備先 `~/.agents/skills/`）に置く（以前は `home/dot_claude/skills/`）。`~/.agents/skills` の読み取りと、`python3 ~/.agents/skills/…/*.py` の実行（`-c`・`-m` を除く。読み取り扱い）は、確認なしにしてある。`uv run`・`node` などは、作業ツリー外のパスだと確認になりうる（[権限の方針](agent-config-generation.md)）。
-  - **repo 専用の skill と区別する（2026-11-15）**: このリポジトリの編集・運用だけの skill（`dotfiles-conventions`・`chezmoi-usage`・`feature-orchestration`・`pi-extension-dev`）は `.agents/skills/` に置き、配備しない。共通の指示（`agent-instructions-stock.md`）から名前で呼ばれる skill は、どの repo でも見えるよう `home/dot_agents/skills/` に置く。`friction-review` は共通の指示から呼ばれるのに `.agents/skills/` にあり、他の repo から見つからなかったので移した。
+  - **repo 専用の skill と区別する**: このリポジトリの編集・運用専用の [dotfiles-ops](../../.agents/skills/dotfiles-ops/SKILL.md) は `.agents/skills/` に置き、配備しない。どの repo でも使う `session-ops`・`instruction-ops`・`python-migration`・`experiment-runner` は `home/dot_agents/skills/` に置く。
 - **パスの書き方**: `${CLAUDE_SKILL_DIR}` は展開されないので、`~/.agents/skills/<名前>/references/…` の形で書く。
-- **子の呼び方**: `review-loop`・`experiment-loop` は、`reviewer`（`pi-subagents` の組み込み）に合わせた。実機での動作は未確認（skill の中に明記）。
-- **`commit`**: `guarded_*` の記述は撤去した（ADR-0037）。
-- **`feature-orchestration`**: feature の worktree＋`pi-subagents` の運用。子への依頼の契約は `references/worker-contract.md`。
+- **子の呼び方**: `review-loop` と `experiment-runner` の在席中モードは、`reviewer`（`pi-subagents` の組み込み）に合わせた。実機での動作は未確認。
+- **共通指示への移管**: コミットの書式・差分確認は `agent-instructions-stock.md`、Tailscale の公開手順は自宅機だけの `agent-instructions-home.md` に置く。廃止した配布スキルは `.chezmoiremove` で片付ける。予備 Claude Code 用の独立した `commit` は残す。
+- **repo 内の委譲**: worktree の運用フローは [AGENTS.md](../../AGENTS.md#ai-worktree-の運用)、契約は [dotfiles-ops の参照資料](../../.agents/skills/dotfiles-ops/references/worker-contract.md)。
 - **`github-operations`**: 本文・変更項目を会話に示してから、そのまま `gh` を実行する。承認は権限の確認（変更系の `gh` は ask）に任せ、会話では聞き直さない（承認が 2 回になるため。確認の画面には `--body-file` の本文が出ないので、本文は先に示す）。変更系が確認なしで通る環境と分かっているときだけ、会話で承認を得る。破壊的操作は、利用者が会話で明示したときだけ。
 - **`agent-workflow`**: 自作基盤前提のスキルで、撤去した。
-- **`tailscale-serve`**（2026-11-18）: 開発中の Web サービスを tailnet へ公開する手順のスキル。家の機だけに配る（会社 PC は `home/.chezmoiignore.tmpl` で除外）。常設の指示（家の機の節）は核の 2 行だけで、手順はこのスキルに置く。
-- **`uv-migration`**: スクリプトは `python3`（`uv run` は確認が出ることがある）。
+- **`python-migration`**: 依存移行の検査は `python3`（`uv run` は確認が出ることがある）。CUDA 拡張の由来確認は対象プロジェクトの Python 環境で実行する。
 
 ## `review-loop` の step back
 
@@ -120,11 +113,11 @@ T6 ラウンド 3 以降に未解決 BLOCKER が 2 件以上、T7 `surface-open`
 （利用者へ撤退・縮小・撤去を提案）。関連: プロンプトテンプレート `/stepback` は変えていない。
 試験: `test/test_review_converge.py`。実際のループで使った実績はまだ無い（阈値は実例からの見積もり）。
 
-## `experiment-loop`
+## `experiment-runner`
 
-ベンチマーク改善の実験ループ（グローバルのスキル。`~/.agents/skills/experiment-loop/`）。標準ライブラリだけの CLI `scripts/exp.py` が、次を持つ。
+`~/.agents/skills/experiment-runner/` に配備する。在席中のベンチマーク改善と、明示依頼時のみ使う [離席中の worktree 運転](away-shift.md) を分ける。在席中モードでは標準ライブラリだけの CLI `scripts/exp.py` が、次を持つ。
 
 - `run`: seed ごとに実行し、ledger（`.exp/ledger.jsonl`）へ 1 回 1 行で追記（失敗も記録。commit・dirty・差分のハッシュつき）
 - `compare`: 差の 95% ブートストラップ区間・Cohen's d・Mann–Whitney の p 値。n < 5 の群があれば「判断できない」
-- 検証用の分割の予算（`max_runs`）・排他ロック（`resources.lock`）。設定は `.agents/config/experiments.json`（[スキーマ](../../home/dot_agents/skills/experiment-loop/references/config.md)）
-- 許可: `[pi.skill_scripts.allow]` へは足していない（足すときは `python3 ~/.agents/skills/experiment-loop/scripts/exp.py` の完全一致）
+- 検証用の分割の予算（`max_runs`）・排他ロック（`resources.lock`）。設定は `.agents/config/experiments.json`（[スキーマ](../../home/dot_agents/skills/experiment-runner/references/config.md)）
+- pi では共通の `commandEffects` と `~/.agents/skills/` の外部読み取り許可が適用され、`exp.py` の個別許可は追加しない。

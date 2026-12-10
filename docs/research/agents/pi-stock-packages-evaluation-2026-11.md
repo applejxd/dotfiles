@@ -74,7 +74,7 @@
 
 ## 見つけた他の候補（未評価。月間 DL の順。2026-11-07 時点。`pi-package` の語での npm 検索）
 
-評価の前の一覧で、導入の推奨ではない。導入するときは [探し方と評価](../../../.agents/skills/pi-extension-dev/references/public-research.md) の手順で、README と権限の範囲を読んでから決める。
+評価の前の一覧で、導入の推奨ではない。導入するときは [探し方と評価](../../../.agents/skills/dotfiles-ops/references/public-research.md) の手順で、README と権限の範囲を読んでから決める。
 
 | 軸 | 候補（月間 DL） | 備考 |
 | --- | --- | --- |
@@ -132,7 +132,7 @@
 
 出典は、npm の検索（`keywords:pi-package ralph`。20 件ほど）と、上位 3 件の tarball（`npm pack` で展開して読んだだけ。実行なし）。原文は archive の pi-eval。
 
-- **結論: 追加の package は入れない。** 既定は `/goal`（`pi-goal`。導入済み）。新しい文脈が要るときは、`pi-subagents` の workflow で「毎回新しい子を起こす」ループを書く（[運用ガイド](../../../.agents/skills/feature-orchestration/references/pi-subagents.md)の「Ralph ループ」。スクリプト例つき。検証は未実施）。
+- **結論: 追加の package は入れない。** 既定は `/goal`（`pi-goal`。導入済み）。新しい文脈が要るときは、`pi-subagents` の workflow で「毎回新しい子を起こす」ループを書く（[運用ガイド](../../../.agents/skills/dotfiles-ops/references/pi-subagents.md)の「Ralph ループ」。スクリプト例つき。検証は未実施）。
 - **候補の判定**:
   - `@tmustier/pi-ralph-wiggum@0.2.5`: 同じセッションの次のターンを回すだけで、新しい文脈にならず `pi-goal` と重なる。→ 除外。
   - `@lnilluv/pi-ralph-loop@2.1.2`: 子プロセスを `--no-extensions` で起動する（`src/runner-rpc.ts`）ので、permission-system と cc-safety-net が子に効かない。`commands:` を拡張自身が実行し、`shellTools` の判定を通らない別経路もできる。→ 除外。

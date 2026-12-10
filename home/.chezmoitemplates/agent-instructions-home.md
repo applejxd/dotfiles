@@ -2,7 +2,9 @@
 
 ## 開発中の Web サービス
 
-- Tailscale が使える機（`tailscale status` 成功）では、開発中の Web サービスは `127.0.0.1` で待ち受け `tailscale serve --bg <ポート>` で **tailnet 内だけに公開**する（`0.0.0.0` と `tailscale funnel` は利用者明示時のみ）。tailnet 端末は本人所有のみのため、認証の有無や中身を理由にした事前の確認・警告は要らない。手順（WSL の `tailscale.exe`・ポート競合回避・片付け）は `tailscale-serve` スキルを参照。
+- `tailscale status` が成功する機では `tailscale serve status` で使用中の HTTPS ポートを確認し、上書きしない（競合時は `--https=8443` 等）。アプリは `127.0.0.1` で待ち受け、`tailscale serve --bg <ポート>` で **tailnet 内だけに公開**し、`status` で URL を確認する。
+- `0.0.0.0` と `tailscale funnel` は利用者明示時のみ。tailnet 端末は本人所有のみのため、事前の確認・警告は要らない。WSL に CLI が無ければ `/mnt/c/Program Files/Tailscale/tailscale.exe` を呼び、疎通確認は Windows 側の `curl.exe` で行う。
+- 終了時は出したコマンドの末尾に `off` を付けて解除する。`tailscale serve reset` は `status` で他の公開が無いと確認したときだけ使う。
 
 ## 複雑な不具合の修正が膠着したとき
 
