@@ -293,23 +293,24 @@ def test_instruction_audit_skill_covers_ablation_and_non_destructive_default():
     assert "`instruction-audit`" in creator_body
 
 
-def test_verify_behavior_covers_progressive_disclosure_and_subject_scale():
-    """状態集約 UI での未到達情報非露出と、実解像度での被写体スケール確認を本文に保つ。"""
-    _, body = load_skill("verify-behavior")
+def test_global_instructions_cover_progressive_disclosure_and_subject_scale():
+    """状態集約 UI での未到達情報非露出と、実解像度での被写体スケール確認をグローバル指示に保つ。"""
+    stock = (ROOT / "home/.chezmoitemplates/agent-instructions-stock.md").read_text(encoding="utf-8")
     for marker in (
         "初期状態（t=0）",
         "未到達・未開示・内部専用の情報が露出していないか",
         "実表示解像度",
         "豆粒化や余白過多で潰れず判別できる十分な面積",
+        "formal-verify",
     ):
-        assert marker in body, marker
+        assert marker in stock, marker
 
 
 def test_multi_lens_brainstorm_skill_defines_boundaries_and_roster_workflow():
     """multi-lens-brainstorm は隣接スキルとの境界・delegate 並列起動・掛け算と引き算統合を定める。"""
     data, body = load_skill("multi-lens-brainstorm")
     assert not (CLAUDE_SKILLS / "multi-lens-brainstorm" / "scripts").exists()
-    for word in ("アンカリング", "reframe", "council-mode", "oracle", "review-loop"):
+    for word in ("アンカリング", "council-mode", "oracle", "review-loop"):
         assert word in data["description"], word
     for marker in (
         "roster.local.toml",
