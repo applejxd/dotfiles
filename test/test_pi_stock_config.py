@@ -704,6 +704,45 @@ def test_stock_agents_md_includes_anti_anchoring_guidance_at_home_and_work(tmp_p
         assert "仕様や手段が確定形で指定されたときは余計な別案を出さずそのまま従う" in section
 
 
+@pytest.mark.parametrize("os_name", ["linux", "windows"])
+def test_multi_lens_brainstorm_roster_switches_between_home_and_work_profiles(tmp_path, os_name):
+    """ブレストメンバー定義 (roster.toml.tmpl) は家と会社 (Copilot / Bedrock) で別構成を描画する。"""
+    import tomllib
+
+    roster_tmpl = HOME_SRC / "dot_agents" / "skills" / "multi-lens-brainstorm" / "roster.toml.tmpl"
+    assert roster_tmpl.is_file()
+    rel = "dot_agents/skills/multi-lens-brainstorm/roster.toml.tmpl"
+
+    home = tomllib.loads(render_file(rel, tmp_path, os_name=os_name, username="applejxd"))
+    assert home["profile"] == "home"
+    assert home["default_provider"] == "github-copilot"
+    assert [lens["model"] for lens in home["providers"]["github-copilot"]["lenses"]] == [
+        "github-copilot/gpt-6.2-sol:xhigh",
+        "github-copilot/claude-sonnet-5.5:high",
+        "github-copilot/gemini-4-carbon:high",
+    ]
+    assert "amazon-bedrock" not in home["providers"]
+
+    work_copilot = tomllib.loads(render_file(rel, tmp_path, os_name=os_name, username="tester"))
+    assert work_copilot["profile"] == "work"
+    assert work_copilot["default_provider"] == "github-copilot"
+    assert [lens["model"] for lens in work_copilot["providers"]["github-copilot"]["lenses"]] == [
+        "github-copilot/gpt-6.2-sol:high",
+        "github-copilot/claude-opus-5.5:medium",
+        "github-copilot/gemini-4-neon:medium",
+    ]
+    assert [lens["model"] for lens in work_copilot["providers"]["amazon-bedrock"]["lenses"]] == [
+        "amazon-bedrock/us.openai.gpt-6.2-sol:high",
+        "amazon-bedrock/us.anthropic.claude-sonnet-5-5:high",
+    ]
+
+    work_bedrock = tomllib.loads(
+        render_file(rel, tmp_path, os_name=os_name, username="applejxd", data={"work": True, "work_pi_profile": "bedrock"})
+    )
+    assert work_bedrock["profile"] == "work"
+    assert work_bedrock["default_provider"] == "amazon-bedrock"
+
+
 def test_project_scope_forbids_dotfiles_issues_prs_on_work_profile_without_polluting_global_instructions(tmp_path):
     """applejxd/dotfiles の Issue・PR 禁止はプロジェクト指示だけに置き、グローバル指示には混ぜない。"""
     assert not (HOME_SRC / ".chezmoitemplates" / "agent-instructions-work.md").exists()

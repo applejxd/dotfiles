@@ -294,3 +294,21 @@ def test_verify_behavior_covers_progressive_disclosure_and_subject_scale():
         "豆粒化や余白過多で潰れず判別できる十分な面積",
     ):
         assert marker in body, marker
+
+
+def test_multi_lens_brainstorm_skill_defines_boundaries_and_roster_workflow():
+    """multi-lens-brainstorm は隣接スキルとの境界・delegate 並列起動・掛け算と引き算統合を定める。"""
+    data, body = load_skill("multi-lens-brainstorm")
+    assert not (CLAUDE_SKILLS / "multi-lens-brainstorm" / "scripts").exists()
+    for word in ("アンカリング", "reframe", "council-mode", "oracle", "review-loop"):
+        assert word in data["description"], word
+    for marker in (
+        "roster.local.toml",
+        "roster.toml",
+        'agent: "delegate"',
+        'workflow: "parallel"',
+        "足し算",
+        "掛け算",
+        "引き算",
+    ):
+        assert marker in body, marker
