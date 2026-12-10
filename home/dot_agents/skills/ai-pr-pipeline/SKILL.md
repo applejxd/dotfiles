@@ -5,110 +5,27 @@ description: "GitHub / Gitea リポジトリへ AI 駆動の自律 PR・CODEOWNE
 
 # ai-pr-pipeline
 
-GitHub と Gitea（v28.0.0 以上、推奨 v28.4.0+）のリポジトリへ、**「通常変更は必須 CI 通過で 0 Approve 自動 Squash Merge、保護対象（権限・ポリシー・指示ファイル等）だけ人間の通常 PR Approve を必須、CI ワークフロー定義は AI からの push をサーバ側で物理拒否」** のパイプラインを導入・運用するスキル。
+GitHub / Gitea 向け。実行前に [`~/.agents/skills/ai-pr-pipeline/references/cli-and-ops.md`](references/cli-and-ops.md) を読む。
 
-各リポジトリへ独自スクリプトは複製しない。リポジトリ側に置くのは **テスト CI** と **（保護対象があるリポのみ）`CODEOWNERS` 1 ファイル** だけにし、PR 提出は同梱の汎用 CLI（`scripts/ai_pr_cli.py`）に集約する。
-
-## 同梱ファイル（段階的に読む）
-
-| パス | いつ読む・使うか |
+| `tachy` の入口 | 用途 |
 | --- | --- |
-| `scripts/ai_pr_cli.py` | GitHub / Gitea 両対応の汎用 CLI（`tachy` の本体：`detect` / `doctor` / `issues` / `list` / `status` / `init` / `start` / `submit` (`finish`) / `cleanup` / `promote`）。標準ライブラリのみ（Python 3.11+） |
-| `scripts/gitea_sandbox.py` | ローカル Docker 上で専用 Gitea を無人起動（`up`）・既存リポへ並列 remote 接続（`attach`）・全境界 E2E スモーク（`smoke`）・片付け（`down`）するハーネス CLI |
-| `references/issue-driven-workflow.md` | **「`ai:ready` を消化して」「Issue `#N` を進めて」と言われたときに読む**（3 レーン HOTL 指針・重複着手防止・Refusal 原則・サマリ報告） |
-| `references/gitea-parallel-sandbox.md` | **ローカル/検証用 Docker Gitea を立ち上げてスモークまたは並列リモート運用するときに必ず最初に読む**（人間への操作要求ゼロで自律完走する手順） |
-| `references/github-setup.md` | 本番 GitHub 向けセットアップ（1 度きり App 準備・Ruleset JSON・`.github/CODEOWNERS`・`codeowners/errors` CI チェック・疎通確認） |
-| `references/gitea-setup.md` | 本番 Gitea v28.4.0+ 向けセットアップ（既存共用サーバへの Bot 作成・`pre-receive` hook・Branch Protection・Scoped Workflows） |
-| `assets/pre-receive-block-workflows.sh` | Gitea サーバ側 `hooks/pre-receive.d/block-workflows` のテンプレート |
-| `assets/codeowners.github.example` | GitHub 用 `.github/CODEOWNERS` テンプレート（最優先パス＋全候補パス保護） |
-| `assets/codeowners.gitea.example` | Gitea 用ルート `CODEOWNERS` テンプレート（Go 正規表現＋全候補パス保護） |
+| `detect` / `doctor` | 対象リモートの判別・診断 |
+| `init --dry-run` / `init` | 設定の確認 / 安全なローカル初期化 |
+| `issues --json` | `ai:ready` の未着手キュー |
+| `start <slug>` / `start --issue <N>` | `ai/<slug>` の worktree 作成 |
+| `list` / `status` | 進行中の枝・PR・CI の確認 |
+| `finish --dry-run` / `finish` (`submit`) | 事前確認 / 秘密走査・非強制 push・PR・自動マージ予約 |
+| `cleanup --verify` | マージ後の片付け |
+| `promote` | main 昇格（人間専用） |
 
-## 守るべき不変条件（6 ルール）
+## 安全境界
 
-1. **AI アカウント分離**: 人間の認証を AI に渡さない。GitHub は専用 App（`contents: write` / `pull_requests: write` / `metadata: read` のみ）、Gitea は専用 Bot アカウント（Write Collaborator のみ）。
-2. **専用ブランチ系列**: AI の更新は `ai/<slug>` からの PR のみ（`ai_pr_cli.py` がブランチ名・非強制 push・`gitleaks` を入口で強制）。
-3. **保護ブランチへの直 push 禁止**: Ruleset / Branch Protection で直接 push・非 FF・削除をサーバ側で禁止し、必須ステータスチェックを登録する。
-4. **workflow 定義の物理保護**: `.github/workflows/**` は App の `workflows` 権限なし、`.gitea/workflows/**` はサーバ側 `pre-receive` hook で AI の push 自体を拒否（変更は人間が push）。
-5. **通常変更は無承認 Auto-Merge**: `required_approvals: 0` ＋ 必須 CI 通過で自動 Squash Merge ＋ マージ後ブランチ自動削除。
-6. **保護パスだけ通常の PR Approve 必須**: ベースブランチの `CODEOWNERS` に保護パス＋**全 `CODEOWNERS` 候補パス自身**（必要に応じて `AGENTS.md` / `CLAUDE.md` も）を記載し、`Dismiss stale approvals` を有効にする。
+- 専用 App / Bot の最小権限を使い、人間の認証は渡さない。AI は `ai/*` PR のみ。保護枝への直 push・非 FF・削除はサーバで禁止する。
+- 必須 CI 通過で 0 承認 Squash Merge。ただし保護パスと全 `CODEOWNERS` 候補パスには人間の Approve が要る。古い承認は無効化し、GitHub の CI で `codeowners/errors` 0 件を確認する。
+- workflow push はサーバで AI を拒否。本番の `init --apply` と workflow push は人間に委ねる。専用 Docker Gitea は下の隔離手順で無人実行する。
 
-> **重要（fail-open 防御）**: GitHub・Gitea とも `CODEOWNERS` の構文エラー行や不存在ユーザーは黙ってスキップ（fail-open）される。GitHub では必ず CI で `GET /repos/{owner}/{repo}/codeowners/errors` の 0 件を検査し、GitHub と Gitea で単一の `CODEOWNERS` ファイルを共有しないこと。
+## 読む手順
 
-### 本番リモートとローカル専用 Gitea（並列リモート・スモーク）の境界
-
-- **本番の既存リモート（GitHub / 共用 Gitea）**: 下のセットアップ手順に従い、`tachy init --apply` や workflow push は人間に委ねる。
-- **エージェントがローカル Docker で立ち上げる専用 Gitea（E2E スモークや、メインの GitHub `origin` と並走させる検証用第 2 リモート `gitea`）**: 人間にユーザー作成・トークン設定・`tachy init --apply` を要求してはならない。必ず [`references/gitea-parallel-sandbox.md`](references/gitea-parallel-sandbox.md) と `scripts/gitea_sandbox.py`（`smoke` / `up` + `attach` / `down`）を使い、`.tmp/` 内の一時プロファイルで 100% 無人完走すること。
-- **GitHub との `CODEOWNERS` 共存**: GitHub（`.github/CODEOWNERS`）と Gitea を同一リポで並列運用するときは、Gitea 用を `.gitea/CODEOWNERS` に分離し、ルート `CODEOWNERS` と `docs/CODEOWNERS` を置かない（`tachy init --remote gitea` は自動で `.gitea/CODEOWNERS` を選択する）。
-- **Issue 駆動の 3 レーン原則（[`references/issue-driven-workflow.md`](references/issue-driven-workflow.md)）**:
-  - **ラベルなし Issue は既定で不活性**（雑メモを書けるようコード変更・PR 作成は一切行わない）。発注スイッチは **`ai:ready` ラベル** またはセッションからの明示 `#N` 指定のみ。
-  - 「`ai:ready` を消化して」と言われたら `tachy issues --json` で未着手キューを取り、**WIP 上限最大 3 件**で実行する。**仕様が曖昧・workflow 変更が必要・公開リポで作成者（`author`）がオーナー以外** の Issue は無理に実装せず `needs-human` に振り分け（Refusal 原則）、最後に **「完了 / 要確認 / 失敗」のサマリ 1 通だけ** を返す。
-
-## 進め方（本番リモートへのセットアップ手順）
-
-クロスプラットフォーム入口コマンド **`tachy`**（Linux / macOS / WSL / Windows Git Bash: `~/.local/bin/tachy`、Windows PowerShell / cmd: `~/.local/bin/tachy.cmd`）が全 OS で使える。
-
-1. **対象リポジトリの判別と現状診断**:
-
-   ```bash
-   tachy detect
-   tachy doctor
-   ```
-
-   `platform`（`github` / `gitea`）、`owner/repo`、既定ベースブランチ、認証・リポ設定・CODEOWNERS・保護ルールの有無を確認する。
-2. **1 度きり共通設定の確認**:
-   - GitHub なら `references/github-setup.md`、Gitea なら `references/gitea-setup.md` を読み、専用 App / Bot の認証設定（`~/.config/ai-pr/profiles.json`）を整える。
-3. **リポジトリ別設定の適用（`tachy init` の 3 モード）**:
-   - **確認のみ**: `tachy init --dry-run`（何も書かず、生成予定の `CODEOWNERS` とリモート設定 payload を表示）
-   - **安全なローカル初期化（既定・AI 可）**: `tachy init [--owner <user>] [--protect <path>...]`（最優先パスへ `CODEOWNERS` を安全生成・既存は保護し、人間が実行する手順を出力）
-   - **リモート設定まで一括適用（人間端末 TTY 専用・AI は deny）**: `tachy init --apply`（人間の対話確認後にリポ基本設定と Ruleset / Branch Protection を API で適用。Gitea は `GITEA_OWNER_TOKEN` を実行時だけ渡す）
-   - CI ワークフロー（＋GitHub の `codeowners/errors` チェック）と Gitea サーバ側 `pre-receive` hook は人間が配置・push する。
-4. **疎通スモーク（導入直後に 1 回だけ必須）**:
-   - 通常パス PR（0 Approve で Auto-Merge）、保護パス編集 PR（ブロック → 人間 Approve で Auto-Merge）、保護パス削除 PR（ブロック）、workflow push 拒否の 4 点を確かめる。
-   - **注意**: GitHub の `required_approving_review_count: 0` では GraphQL の `reviewDecision` が `null` になるが、実マージ判定（Ruleset）は確実にブロックする。`reviewDecision` でゲート判定しないこと。
-
-## 日常の PR 運用（全リポジトリ共通 `tachy`）
-
-セットアップ済みの任意のリポジトリで以下を使う：
-
-```bash
-# 0. （Issue 起点の場合）発注済み ai:ready ラベルの未着手キューを確認
-tachy issues --json    # ローカル枝・open PR・develop 統合済み PR は自動除外される
-
-# 1. 専用 worktree と ai/<slug> ブランチを作成（--issue <N> で仕様を .tmp/keep/issue-<N>.md に保存）
-tachy start <slug>
-tachy start --issue <N>
-
-# 2. 進行中の枝・worktree・open PR や現在枝の差分・承認待ち・CI 状態を確認（読み取り専用）
-tachy list             # --all で通常ブランチの open PR も含める / --json で JSON 出力
-tachy status           # --branch <name> 指定可 / --json で JSON 出力
-
-# 3. 実装・テスト・独立レビュー・ローカルコミット後、提出前のドライラン確認
-tachy finish --cwd .tmp/worktrees/<slug> --title "feat: ..." --summary "..." --dry-run
-
-# 4. 秘密スキャン + 非強制 push + PR 作成 + Squash Auto-Merge 予約（submit / finish 同義）
-#    --issue 紐付け時は default_branch 宛てなら Closes #<N>、中間ブランチ宛てなら Refs #<N> を自動付与
-tachy finish --cwd .tmp/worktrees/<slug> --title "feat: ..." --summary "..." --strict-issue
-
-# 5. マージ後の安全な片付け（PR 終端状態と先端 SHA を照合し、ベースブランチを ff-only 同期）
-tachy cleanup --verify
-
-# 6. main 昇格（人間端末 TTY 専用・AI は deny）: 3 OS 隔離スモーク → 承認 → main 更新
-tachy promote          # テストのみなら tachy promote --dry-run
-```
-
-- 既定プロファイルは `~/.config/ai-pr/profiles.json`（GitHub は既存の `~/.config/dotfiles-ai/app.json` にもフォールバック可能）。
-- **Git remote の決定規則（`--remote` / 複数 remote 時の fail-closed）**:
-  - 単一 remote のリポジトリでは指定不要（`origin` 以外の名前でも自動採用）。
-  - 複数 remote（例: `origin` + `upstream`、`github` + `gitea`）があるリポジトリでは暗黙の `origin` 決め打ちを行わず、`--remote <name>`（サブコマンド前後どちらでも指定可）またはリポジトリ設定 `git config --local tachy.remote <name>` が無ければエラーで停止する。
-  - `tachy start <slug> [--remote <name>]` は選択した remote を `branch.ai/<slug>.tachyRemote` に記録するため、その枝上での `tachy status` / `tachy finish` / `tachy cleanup --branch ai/<slug>` は同じ remote を自動引き継ぎし、`tachy cleanup` も別 remote に紐付く枝を誤って削除しない。
-- **PR 作成後の監視（T3 Code 環境）**: `tachy finish` 後に `link_pull_request`、続けてトップレベルスレッドから `watch_pull_request(url: <PR URL>, until: "merged")` を呼んでターンを終える（各 wake 後も継続するため再呼び出し不要。子エージェントからは呼ばない）。非 T3 環境は PR URL を報告し、必要なら `tachy status` で確認する。
-  - **CI 失敗の wake**: `ci_logs` で原因特定して自動修正（下の 2 ラウンド上限に従う）。
-  - **保護パスで CI 通過・Approve 待ちの wake**: PR URL を報告し、watch を維持したまま待機する。
-  - **Approve 後・競合発生の wake**: 自動再開し、コンフリクト解消や再チェック対応が必要なら自動追従して再 `tachy finish`、問題なければマージ完了まで見届ける。
-  - **マージ完了の wake**: 必要なら `tachy cleanup --verify` で後始末して完了報告する。
-- CI が落ちたときの自動修正は **最大 2 ラウンド** で止め、原因が絞れない・workflow 変更が必要・仕様判断が必要なら人間に返す。
-- PR 本文には「変更の意図・検証コマンドと結果・未確認事項」を簡潔に含める。
-
-## 根拠・実測記録
-
-GitHub・Gitea v28.4.0 の実機実測および先行事例（Stripe / Spotify / Shopify / GitLab / GitHub `gh-aw`）の詳細は、配布元リポジトリの `docs/research/agents/codeowners-ai-pr-pipeline-2026-11.md` を参照。
+- 本番セットアップ: [GitHub](references/github-setup.md) / [Gitea](references/gitea-setup.md)。`CODEOWNERS` は共用しない。
+- ローカル Docker・並列 remote・E2E: [Gitea 専用環境](references/gitea-parallel-sandbox.md) を最初に読む。
+- `ai:ready` または明示 `#N` のみ着手: [Issue 駆動の手順](references/issue-driven-workflow.md)。
