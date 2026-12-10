@@ -1,7 +1,6 @@
 ---
 name: agents-md
 description: "AGENTS.md を新規作成・整理する、または会話で分かった知見を AGENTS.md へ追記する（差分の提案まで。反映は明示的に頼まれたときだけ）。「AGENTS.md を作って」「AGENTS.md を整理して／見直して」「この会話の知見を AGENTS.md に反映して」で使う。docs/ の仕様・調査記録・ADR は sdd-docs の領分なので使わない。"
-disable-model-invocation: true
 allowed-tools: Read, Edit, Write, Grep, Glob
 ---
 

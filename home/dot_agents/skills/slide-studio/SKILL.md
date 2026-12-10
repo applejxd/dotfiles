@@ -1,7 +1,6 @@
 ---
 name: slide-studio
 description: "発表・提案・報告用のスライド（slide deck / presentation）を、白基調・見やすさ最優先で設計し、図表・圧縮箇条書き・短い主張で仕上げる。形式不問なら単一 HTML と配布用 PDF、数式・定理中心なら Typst、PowerPoint (.pptx) の編集・提出が必須なら指定 PPTX テンプレート準拠（未指定なら内蔵テーマ）を選ぶ。『スライドを作って』『学会発表の資料を作って』『このひな形でプレゼンを作って』で使う。動画生成、単なるテキスト抽出、一語置換だけの作業、既存の他ツール資料（Marp 等）の編集、商用ツールの直接操作には使わない。"
-disable-model-invocation: true
 ---
 
 # slide-studio

@@ -95,6 +95,16 @@ def test_skill_frontmatter_is_valid(path: Path):
     assert not errors, f"{path.relative_to(ROOT)}: " + " / ".join(errors)
 
 
+@pytest.mark.parametrize("path", SKILL_PATHS, ids=lambda p: p.parent.name)
+def test_all_skills_allow_automatic_model_invocation(path: Path):
+    """スキル名を覚えなくても自然文で発火するよう、配布・repo 専用スキルとも手動起動限定にしない。"""
+    frontmatter, _ = vs.split_frontmatter(path.read_text(encoding="utf-8"))
+    data = yaml.safe_load(frontmatter)
+    assert data.get("disable-model-invocation") is not True, (
+        f"{path.relative_to(ROOT)}: disable-model-invocation: true が残っている"
+    )
+
+
 def write_skill(tmp_path: Path, name: str, frontmatter: str) -> Path:
     skill_dir = tmp_path / name
     skill_dir.mkdir()
@@ -231,8 +241,7 @@ def test_agents_md_proposes_by_default():
     assert "明示的" in append
     # fork を撤去した後も残っていた、サブエージェント前提の宛先
     assert "親エージェント" not in append
-    # 手動起動
-    assert data["disable-model-invocation"] is True
+    assert data.get("disable-model-invocation") is not True
 
 
 def test_review_loop_description_states_the_real_stop_condition():
