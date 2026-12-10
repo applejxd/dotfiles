@@ -18,6 +18,8 @@ requires_env = "AGENTCORE_GATEWAY_URL"
 # direct にして mcp__agentcore_websearch__* でモデルに見せ、plan mode の許可リストに具体名を足せるようにする
 pi_exposure = "direct"
 transport = "stdio"
+# 未 `mise trust` のリポジトリでセッションを開いても mise の uv/uvx shim が落ちないようホーム固定で起動する
+cwd = '{{ .chezmoi.homeDir }}'
 command = "uv"
 args = [
   "run", "--no-project", "--quiet",
@@ -36,6 +38,7 @@ purpose = "家の機の web 検索・ページ取得・論文検索 (web_search 
 # 既定の codemode ではモデルに直接見えず、plan mode の許可リストに具体名を足せない。direct にして mcp__websearch__* で見せる
 pi_exposure = "direct"
 transport = "stdio"
+cwd = '{{ .chezmoi.homeDir }}'
 command = "uv"
 args = [
   "run", "--no-project", "--quiet",
@@ -51,6 +54,7 @@ id = "xsearch"
 purpose = "家の機の X 投稿バイラル検索・単一投稿/スレッド取得 (x_search / x_post / x_thread)"
 pi_exposure = "deferred"
 transport = "stdio"
+cwd = '{{ .chezmoi.homeDir }}'
 command = "uv"
 args = [
   "run", "--no-project", "--quiet",
@@ -70,6 +74,7 @@ purpose = "URL を指定してページ本文を取得する (既製の mcp-serv
 # 既定の codemode ではモデルに直接見えず、plan mode の許可リストに具体名を足せない。direct にして mcp__webfetch__* で見せる
 pi_exposure = "direct"
 transport = "stdio"
+cwd = '{{ .chezmoi.homeDir }}'
 command = "uvx"
 args = ["--exclude-newer", "2026-11-17", "mcp-server-fetch==2026.11.11", "--no-readability-js"]
 {{- end }}

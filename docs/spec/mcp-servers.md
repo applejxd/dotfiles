@@ -15,6 +15,7 @@ purpose = "AgentCore Web Search で web 検索する (Gateway の URL がある�
 requires_env = "AGENTCORE_GATEWAY_URL"
 pi_exposure = "direct"
 transport = "stdio"
+cwd = '{{ .chezmoi.homeDir }}'
 command = "uv"
 args = [
   "run", "--no-project", "--quiet",
@@ -25,11 +26,13 @@ args = [
 
 | 生成先 | 生成する仕組み |
 | --- | --- |
-| `~/.pi/agent/mcp.json` の `mcpServers`（pi 組み込みの MCP がこれを読む。[組み込みに一本化した](#pi-mcp-adapter-を使わない理由2026-11-17)） | `generate.py --target pi-mcp`。配備は `home/dot_pi/agent/modify_mcp.json.py.tmpl`（Unix・Windows）。宣言したサーバの `command` / `args`（http は `url`）だけを更新し、`pi mcp add` や `/mcp` で足したサーバと、宣言済みサーバの利用者のキー（`env`・`enabled`・`exposure` など）は保つ。`requires_env` は出さない（`pi_exposure` は server の `exposure` へ、無いときだけ補う）。壊れた JSON は触らない |
+| `~/.pi/agent/mcp.json` の `mcpServers`（pi 組み込みの MCP がこれを読む。[組み込みに一本化した](#pi-mcp-adapter-を使わない理由2026-11-17)） | `generate.py --target pi-mcp`。配備は `home/dot_pi/agent/modify_mcp.json.py.tmpl`（Unix・Windows）。宣言したサーバの `command` / `args`（と宣言があれば `cwd`。http は `url`）だけを更新し、`pi mcp add` や `/mcp` で足したサーバと、宣言済みサーバの利用者のキー（`env`・`enabled`・`exposure` など）は保つ。`requires_env` は出さない（`pi_exposure` は server の `exposure` へ、無いときだけ補う）。壊れた JSON は触らない |
 
 **宣言を消しても、生成先からは消えない。** 生成は宣言されたサーバを足す・更新するだけで、消えたサーバを刈らない。消すときは `pi mcp remove` か `mcp.json` を直接編集する。
 
-**キーの検査**: 宣言の `id` は英数字・ハイフン・アンダースコアだけ。`transport` は `http`（`url`）か `stdio`（`command`・`args`）で、transport が持てないキーは typo とみなして apply を止める。`requires_env` は大文字の環境変数名、`pi_exposure` は `direct` / `codemode` / `deferred` / `hidden`。
+**`cwd` のホーム固定（`mise` 未 trust 回避）**: グローバルの検索・取得用 stdio サーバ（`agentcore-websearch`・`websearch`・`xsearch`・`webfetch`）はプロジェクトの作業ディレクトリに依存しない一方、`command = "uv"` / `"uvx"` が `mise` の shim（`mise/shims/uv` 等）経由で起動される。`cwd` を省くと pi はセッションのカレントディレクトリで shim を起動するため、未 `mise trust` の `mise.toml` / `.tool-versions` を含むリポジトリや一時 worktree でセッションを開いた瞬間に `mise ERROR Config files in ... are not trusted` で全 MCP 接続が失敗する（`exposure = "direct"` の `websearch` はツール一覧から消え、`exposure = "deferred"` の `xsearch` は見出しだけ出て `tool_search` が 0 件になる）。これを防ぐため、全グローバル stdio サーバに `cwd = '{{ .chezmoi.homeDir }}'` を指定してホームディレクトリ起動に固定する（2026-12-10 実機確認）。
+
+**キーの検査**: 宣言の `id` は英数字・ハイフン・アンダースコアだけ。`transport` は `http`（`url`）か `stdio`（`command`・`args`、および任意の非空文字列 `cwd`）で、transport が持てないキーは typo とみなして apply を止める。`requires_env` は大文字の環境変数名、`pi_exposure` は `direct` / `codemode` / `deferred` / `hidden`。
 検査は `scripts/agents/validate_mcp.py`（pre-commit）と `test/agents/test_mcp_servers.py` が行う。
 
 ### websearch（家の機の検索）
@@ -39,6 +42,7 @@ args = [
 id = "websearch"
 pi_exposure = "direct"
 transport = "stdio"
+cwd = '{{ .chezmoi.homeDir }}'
 command = "uv"
 args = ["run", "--no-project", "--quiet", '{{ .chezmoi.homeDir }}/.config/agents/websearch/mcp_server.py']
 ```
@@ -56,6 +60,7 @@ args = ["run", "--no-project", "--quiet", '{{ .chezmoi.homeDir }}/.config/agents
 id = "xsearch"
 pi_exposure = "deferred"
 transport = "stdio"
+cwd = '{{ .chezmoi.homeDir }}'
 command = "uv"
 args = ["run", "--no-project", "--quiet", '{{ .chezmoi.homeDir }}/.config/agents/xsearch/mcp_server.py']
 ```
@@ -70,6 +75,7 @@ args = ["run", "--no-project", "--quiet", '{{ .chezmoi.homeDir }}/.config/agents
 id = "webfetch"
 pi_exposure = "direct"
 transport = "stdio"
+cwd = '{{ .chezmoi.homeDir }}'
 command = "uvx"
 args = ["--exclude-newer", "2026-11-17", "mcp-server-fetch==2026.11.11", "--no-readability-js"]
 ```
