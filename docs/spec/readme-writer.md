@@ -31,10 +31,7 @@
   そのため `.pre-commit-config.yaml` の `ruff-local` と `yamllint-local` に `exclude: ^home/dot_agents/skills/readme-writer/` を足した。評価用リポジトリの `.github/workflows/ci.yml` の `on:`（`truthy` の警告）も同じ理由で対象外。
 - 評価用リポジトリは、評価の入力なので、書き換えて lint を通さない（上流との差分も小さく保つ）。
 - `home/.chezmoiignore.tmpl` で、試験が作る `__pycache__` を配布・取り込みの対象から外す。
-- `SKILL.md` の frontmatter は `name` と `description` のほかは、手動起動の 1 行だけ（`allowed-tools` なし・`context: fork` なし）。理由は [スキルの frontmatter の方針](skill-frontmatter.md)。
-- 手動起動は chezmoi 側の配布設定。`sync_skill_lab.py` が取り込み時に `disable-model-invocation: true` を適用し、`--check` も適用後の内容を比較する。
-  Skill Lab の定義と評価時の挙動は変えない。frontmatter の `description` は1行の二重引用文字列、1024文字以内とする。
-  手動起動の理由は [方針](skill-frontmatter.md#手動起動disable-model-invocation) を参照する。
+- `SKILL.md` の frontmatter は上流（skill-lab）のまま無改変で保ち、自動選択の対象にする（`allowed-tools` なし・`context: fork` なし・`disable-model-invocation` なし）。理由は [スキルの frontmatter の方針](skill-frontmatter.md#手動起動disable-model-invocation)。
 
 ## 評価の結果（正本の記録の要約。skill-lab 側が正本）
 

@@ -12,7 +12,7 @@ Claude Code・Copilot CLI・OpenCode は撤去した（[ADR-0037](../adr/0037-re
 | フィールド | pi |
 | --- | --- |
 | `name`・`description` | 使う |
-| `disable-model-invocation` | 使う（一覧から外す） |
+| `disable-model-invocation` | 解釈されるが、このリポジトリでは使わない（全スキルを自動選択の対象にする） |
 | `allowed-tools`・`context: fork`・`agent`・`background` | 読み捨てる（宣言としては残す。pi の権限は `pi-permission-policy.json` が決める） |
 | `license`・`compatibility`・`metadata` | 受け取るだけ |
 
@@ -89,13 +89,11 @@ Claude Code・Copilot CLI・OpenCode は撤去した（[ADR-0037](../adr/0037-re
 
 ## 手動起動（`disable-model-invocation`）
 
-利用者が呼んだときだけ使うスキルは、`SKILL.md` の frontmatter に `disable-model-invocation: true` を書いて、スキル一覧（毎要求の先頭に載る固定部分）から外す（2026-11-18。利用者の決定。測定と比較は [監査の記録](../research/agents/harness-optimization-audit-2026-11.md)）。
+配布する全スキルは、スキル名を覚えなくても自然文の依頼だけで自動選択されるよう、`disable-model-invocation: true` を付けない（2026-12-10。利用者の決定。2026-11-18 の [監査](../research/agents/harness-optimization-audit-2026-11.md) で一時的に手動起動へ分けていた 9 本 `conference-video`・`slide-studio`・`ipynb-to-marimo-pages`・`arxiv-paper-ja`・`cuda-version-migration`・`uv-migration`・`readme-writer`・`fix`・`agents-md` を、すべて自動選択へ戻した）。
 
-- **手動起動にしたスキル（9 本）**: `conference-video`・`slide-studio`（旧 `powerpoint-studio` を置換）・`ipynb-to-marimo-pages`・`arxiv-paper-ja`・`cuda-version-migration`・`uv-migration`・`readme-writer`・`fix`・`agents-md`（旧 `learn`・`onboarding` を統合）。
-- **理由**: 一覧の固定部分を減らす。自動の選択の便益が小さい。戻しは 1 行（その `disable-model-invocation: true` を消す）。
-- **呼び方**: `/skill:<名前>`。
-- **skill-lab からの複製**のうち `readme-writer`・`slide-studio` は、`sync_skill_lab.py` が配布用に手動起動を設定する。`conference-video` の設定は引き続きローカル差分なので、同期前に `--check` で確認する。
-- **Orca が入れたスキル 3 本**（`computer-use`・`orca-cli`・`orchestration`）は、設定 `skills` の `!名前` で除外する（`modify_pi_stock_settings.py.tmpl` が毎回そろえる。戻すときは `+skills/<名前>`）。`!名前` が自動検出した `~/.agents/skills/` のスキルに効くことは、pi 1.5.0 のソース（`package-manager.js`）の読解に加えて、`DefaultResourceLoader` を一時の `HOME` で実行して確かめた（2026-11-18。`skills: ["!computer-use", …]` で 3 本が読み込まれず、他は残る。`+skills/<名前>` は並びによらず復帰させ、`+<名前>`（`skills/` なし）は復帰させない。手動起動のスキルは読み込まれるが、一覧からだけ外れる）。配備した実機の起動は未確認。
+- **理由**: スキル名を毎回記憶して `/skill:<名前>` を打つ手間のほうが、固定プロンプトの節約量（全体の 1% 未満）より大きいため。明示強制したいときは引き続き `/skill:<名前>` でも呼べる。
+- **skill-lab からの複製**（`conference-video`・`readme-writer`・`slide-studio`）も、上流の frontmatter を無改変のまま取り込む（`scripts/sync_skill_lab.py` による `disable-model-invocation` の注入は廃止した）。
+- **Orca が入れたスキル 3 本**（`computer-use`・`orca-cli`・`orchestration`）は、引き続き設定 `skills` の `!名前` で除外する（`modify_pi_stock_settings.py.tmpl` が毎回そろえる。戻すときは `+skills/<名前>`）。`!名前` が自動検出した `~/.agents/skills/` のスキルに効くことは、pi 1.5.0 のソース（`package-manager.js`）の読解に加えて、`DefaultResourceLoader` を一時の `HOME` で実行して確かめた（2026-11-18。`skills: ["!computer-use", …]` で 3 本が読み込まれず、他は残る。`+skills/<名前>` は並びによらず復帰させ、`+<名前>`（`skills/` なし）は復帰させない）。配備した実機の起動は未確認。
 
 ## pi 向けの書き直し（2026-11-10〜11）
 

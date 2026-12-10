@@ -21,7 +21,7 @@
 - 旧 `powerpoint-studio` はソースから削除し、`home/.chezmoiremove` に `.agents/skills/powerpoint-studio` を追記して、各端末の次回 `chezmoi apply` で配備済み残骸を片付ける。
 - Python の整形・lint は、上流（skill-lab）の書き方のまま保つため、このリポジトリの `ruff` の対象から外す（`pyproject.toml` の `extend-exclude`）。
 - スキルの試験（`tests/`）はスキルの中に置いたまま配布する（このリポジトリの `mise run verify` の対象ではない）。
-- 手動起動（`disable-model-invocation: true`）は chezmoi 側の配布設定。`scripts/sync_skill_lab.py` が取り込み時に自動適用し、`--check` も適用後の内容を比較する。理由は [スキルの frontmatter の方針](skill-frontmatter.md#手動起動disable-model-invocation)。
+- `SKILL.md` の frontmatter は上流（skill-lab）のまま無改変で保ち、自動選択の対象にする（`disable-model-invocation` なし）。理由は [スキルの frontmatter の方針](skill-frontmatter.md#手動起動disable-model-invocation)。
 
 ## 更新の手順
 
