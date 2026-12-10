@@ -1,0 +1,64 @@
+{{- /* is-work (.chezmoi.username / work) と work_pi_profile で家と会社のブレストメンバーを切り替える */ -}}
+{{- $isWork := eq (includeTemplate "is-work" .) "true" -}}
+{{- $workProfile := "copilot" -}}
+{{- if and $isWork (hasKey . "work_pi_profile") -}}
+{{-   $workProfile = .work_pi_profile -}}
+{{- end -}}
+# multi-lens-brainstorm の既定メンバー定義（chezmoi 管理）。
+# マシン固有の上書きは同ディレクトリの roster.local.toml（chezmoi 管理外）に置く。
+
+{{- if not $isWork }}
+profile = "home"
+default_provider = "github-copilot"
+
+[[providers."github-copilot".lenses]]
+id = "structure"
+label = "構造・数理・システム整合"
+model = "github-copilot/gpt-6.2-sol:xhigh"
+focus = "状態遷移・データ構造・確率やリソース収支・制約充足の観点から、エッジケースで破綻しない最小かつ堅牢な骨格を設計する"
+
+[[providers."github-copilot".lenses]]
+id = "experience"
+label = "体験・人間心理・手触り"
+model = "github-copilot/claude-sonnet-5.5:high"
+focus = "利用者・開発者の認知負荷・感情の動き・メンタルモデルの観点から、説明不要で直感的に気持ちよく使える体験を設計する"
+
+[[providers."github-copilot".lenses]]
+id = "inversion"
+label = "俯瞰・前提破壊・引き算"
+model = "github-copilot/gemini-4-carbon:high"
+focus = "暗黙の前提を疑い、そもそも新機能を作らずに済む別解や既存要素の大胆な廃止・統合による単純化案を設計する"
+{{- else }}
+profile = "work"
+default_provider = {{ ternary "amazon-bedrock" "github-copilot" (eq $workProfile "bedrock") | toJson }}
+
+[[providers."github-copilot".lenses]]
+id = "structure"
+label = "構造・数理・システム整合"
+model = "github-copilot/gpt-6.2-sol:high"
+focus = "状態遷移・データ構造・運用保守コスト・制約充足の観点から、エッジケースで破綻しない最小かつ堅牢な骨格を設計する"
+
+[[providers."github-copilot".lenses]]
+id = "experience"
+label = "体験・ドメイン・大局設計"
+model = "github-copilot/claude-opus-5.5:medium"
+focus = "利用者・開発者の認知負荷・ドメインの本質・長期保守の観点から、歪みのないメンタルモデルと体験を設計する"
+
+[[providers."github-copilot".lenses]]
+id = "inversion"
+label = "俯瞰・前提破壊・引き算"
+model = "github-copilot/gemini-4-neon:medium"
+focus = "暗黙の前提を疑い、そもそも新機能を作らずに済む別解や既存要素の廃止・統合による単純化案を設計する"
+
+[[providers."amazon-bedrock".lenses]]
+id = "structure"
+label = "構造・数理・システム整合"
+model = "amazon-bedrock/us.openai.gpt-6.2-sol:high"
+focus = "状態遷移・データ構造・運用保守コスト・制約充足の観点から、エッジケースで破綻しない最小かつ堅牢な骨格を設計する"
+
+[[providers."amazon-bedrock".lenses]]
+id = "experience"
+label = "体験・ドメイン・引き算"
+model = "amazon-bedrock/us.anthropic.claude-sonnet-5-5:high"
+focus = "利用者・開発者の認知負荷と暗黙の前提見直しの観点から、直感的な体験と既存要素の削減・単純化案を設計する"
+{{- end }}
