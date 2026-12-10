@@ -66,6 +66,7 @@ def render(
     username: str = "applejxd",
     bw_session: str = "",
     os_name: str = "linux",
+    osrelease: str = "Linux",
     data: dict | None = None,
 ) -> set[str]:
     context = {
@@ -73,7 +74,7 @@ def render(
             "os": os_name,
             "username": username,
             "homeDir": home,
-            "kernel": {"osrelease": "Linux"},
+            "kernel": {"osrelease": osrelease},
         },
         **(data or {}),
     }
@@ -841,6 +842,38 @@ def test_mise_windows_emits_common_settings_and_uses_default_exe_shim_mode():
         for unix_os in ("linux", "darwin"):
             ux = render_mise_config(os_name=unix_os, username=username)
             assert "windows_shim_mode" not in ux["settings"]
+
+
+def test_mise_miserc_is_wsl_only_and_ignores_mnt(tmp_path):
+    """miserc.toml はトップレベルで /mnt を無視し、WSL 環境にだけ配布する。"""
+    miserc_path = ROOT / "home" / "dot_config" / "mise" / "miserc.toml"
+    parsed = tomllib.loads(miserc_path.read_text(encoding="utf-8"))
+    assert parsed.get("ignored_config_paths") == ["/mnt"]
+    assert "settings" not in parsed
+
+    for username in ("applejxd", "worker"):
+        wsl = render(
+            home=str(tmp_path),
+            os_name="linux",
+            osrelease="6.6.87.2-microsoft-standard-WSL2",
+            username=username,
+        )
+        assert ".config/mise/miserc.toml" not in wsl
+
+        native_linux = render(
+            home=str(tmp_path),
+            os_name="linux",
+            osrelease="6.8.0-generic",
+            username=username,
+        )
+        assert ".config/mise/miserc.toml" in native_linux
+
+        mac = render(home=str(tmp_path), os_name="darwin", username=username)
+        assert ".config/mise/miserc.toml" in mac
+
+        win = render(home=str(tmp_path), os_name="windows", username=username)
+        assert ".config/mise/miserc.toml" in win
+        assert "!.config/mise/miserc.toml" not in win
 
 
 # ─── T3 Code サーバー設定 (~/.t3/userdata/settings.json) ─────────────────
