@@ -40,7 +40,7 @@ MCP_ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ01
 # ここに無いキーは (typo も含めて) 弾く。
 MCP_TRANSPORT_KEYS = {
     "http": {"url"},
-    "stdio": {"command", "args"},
+    "stdio": {"command", "args", "cwd"},
 }
 MCP_COMMON_KEYS = {"id", "purpose", "transport", "requires_env", "pi_exposure"}
 # pi_exposure: mcp.json の server の exposure に、無いときだけ補う値 (merge_pi_mcp)。
@@ -106,8 +106,13 @@ def mcp_servers(common: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
             args = server.get("args", [])
             if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
                 raise ValueError(f"[[mcp]] {name} の args は文字列のリストで書く")
+            cwd = server.get("cwd")
+            if cwd is not None and (not isinstance(cwd, str) or not cwd.strip()):
+                raise ValueError(f"[[mcp]] {name} の cwd は空でない文字列で書く: {cwd!r}")
             entry["command"] = command
             entry["args"] = list(args)
+            if cwd is not None:
+                entry["cwd"] = cwd
 
         if pi_exposure is not None:
             entry["pi_exposure"] = pi_exposure
@@ -119,11 +124,11 @@ def merge_pi_mcp(existing: dict[str, Any], common: dict[str, Any]) -> dict[str, 
     """``~/.pi/agent/mcp.json`` の ``mcpServers`` を更新する。
 
     ``pi mcp add`` や ``/mcp`` も書き込むので、宣言した名前だけを更新し、
-    ほかのサーバは残す。宣言したサーバでも ``command`` / ``args`` だけを持ち、
+    ほかのサーバは残す。宣言したサーバでも ``command`` / ``args`` (と宣言があれば ``cwd``) だけを持ち、
     ``env`` / ``enabled`` / ``exposure`` / ``timeout`` など利用者が足したキーは保つ
     (宣言が持たない情報)。``[[mcp]]`` の ``requires_env`` は pi 本体の MCP が解釈しないので出さない。
     ``pi_exposure`` があれば server の ``exposure`` に無いときだけ補う。
-    http は ``url``、stdio は ``command`` / ``args``。
+    http は ``url``、stdio は ``command`` / ``args`` (と任意の ``cwd``)。
     """
     out = dict(existing) if isinstance(existing, dict) else {}
     servers = dict(out.get("mcpServers") or {})
@@ -131,10 +136,12 @@ def merge_pi_mcp(existing: dict[str, Any], common: dict[str, Any]) -> dict[str, 
         entry = dict(servers.get(name) or {})
         if server["transport"] == "http":
             entry["url"] = server["url"]
-            stale = ("command", "args")
+            stale = ("command", "args", "cwd")
         else:
             entry["command"] = server["command"]
             entry["args"] = server["args"]
+            if "cwd" in server:
+                entry["cwd"] = server["cwd"]
             stale = ("url", "headers")
         for key in stale:
             entry.pop(key, None)

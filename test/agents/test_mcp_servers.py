@@ -122,11 +122,15 @@ def test_agentcore_websearch_runs_the_deployed_wrapper():
         {**HTTP, "id": "bad.name"},
         # transport が持てないキーは typo とみなす
         {**HTTP, "command": "uvx"},
+        {**HTTP, "cwd": "/tmp"},
         {**STDIO, "url": "https://example.com/mcp"},
         {**STDIO, "command": ""},
         {k: v for k, v in STDIO.items() if k != "command"},
         {**STDIO, "args": "demo"},
         {**STDIO, "args": [1]},
+        {**STDIO, "cwd": ""},
+        {**STDIO, "cwd": "   "},
+        {**STDIO, "cwd": 123},
         {**HTTP, "typo": 1},
         # 生成先が 1 つになったので、clis は書けない
         {**HTTP, "clis": ["pi"]},
@@ -180,10 +184,39 @@ def test_pi_mcp_is_generated_from_the_declaration(common):
         name: {
             "command": s["command"],
             "args": s["args"],
+            "cwd": "/test-home",
             **({"exposure": s["pi_exposure"]} if "pi_exposure" in s else {}),
         }
         for name, s in gen.mcp_servers(common)
     }
+
+
+@pytest.mark.parametrize("common", [HOME, WORK], ids=["home", "work"])
+def test_declared_stdio_servers_pin_cwd_to_home_to_avoid_untrusted_repo_mise(common):
+    """未 `mise trust` のリポジトリで pi を開いても mise の uv/uvx shim が落ちないよう、全 stdio 宣言にホーム cwd を持たせる。"""
+    for name, server in gen.mcp_servers(common):
+        if server["transport"] == "stdio":
+            assert server.get("cwd") == "/test-home", f"{name}: cwd がホームに固定されていない"
+
+
+def test_windows_backslash_home_dir_renders_valid_toml_and_cwd():
+    """Windows で homeDir にバックスラッシュが含まれても TOML リテラル文字列で描画・生成が通る。"""
+    chezmoi = __import__("shutil").which("chezmoi")
+    assert chezmoi is not None
+    win_home = r"C:\Users\tester"
+    ctx = json.dumps(json.dumps({"chezmoi": {"username": "applejxd", "homeDir": win_home}}))
+    tmpl = f'{{{{ with {ctx} | fromJson }}}}{{{{ includeTemplate "pi-mcp-servers.toml" . }}}}{{{{ end }}}}'
+    res = subprocess.run(
+        [chezmoi, "--source", str(ROOT / "home"), "execute-template", tmpl],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    merged = gen.merge_pi_mcp({}, tomllib.loads(res.stdout))
+    for name in ("agentcore-websearch", "websearch", "xsearch"):
+        assert merged["mcpServers"][name]["cwd"] == win_home
 
 
 def test_pi_mcp_search_servers_are_direct_so_plan_mode_can_allow_them():
@@ -213,19 +246,26 @@ def test_pi_mcp_websearch_only_on_personal_machine():
 
 
 def test_pi_mcp_keeps_user_servers_and_keys_and_drops_pi_unknown_keys():
-    declared = {**STDIO, "requires_env": "FOO"}
+    declared = {**STDIO, "cwd": "/home/u", "requires_env": "FOO"}
     existing = {
         "mcpServers": {
             "mine": {"url": "https://example.com/mcp"},
             "x": {"url": "u", "enabled": False},
+            "h": {"command": "uv", "args": ["run"], "cwd": "/old"},
         },
         "autoEnableCodemode": False,
     }
-    merged = gen.merge_pi_mcp(existing, {"mcp": [declared]})
+    merged = gen.merge_pi_mcp(existing, {"mcp": [declared, {**HTTP, "id": "h"}]})
     assert merged["autoEnableCodemode"] is False
     assert merged["mcpServers"]["mine"] == {"url": "https://example.com/mcp"}
-    assert merged["mcpServers"]["x"] == {"command": "uvx", "args": ["demo"], "enabled": False}
-    assert gen.merge_pi_mcp(merged, {"mcp": [declared]}) == merged
+    assert merged["mcpServers"]["x"] == {
+        "command": "uvx",
+        "args": ["demo"],
+        "cwd": "/home/u",
+        "enabled": False,
+    }
+    assert merged["mcpServers"]["h"] == {"url": "https://example.com/mcp"}
+    assert gen.merge_pi_mcp(merged, {"mcp": [declared, {**HTTP, "id": "h"}]}) == merged
 
 
 def test_broken_existing_json_is_returned_untouched(tmp_path, capsys, monkeypatch):
