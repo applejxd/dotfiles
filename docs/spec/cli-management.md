@@ -145,10 +145,10 @@ WSL 環境限定で `home/dot_config/mise/miserc.toml`（展開先 `~/.config/mi
 
 ### Gitea CLI（`gt`）
 
-`forgejo:gitea/cli`（`api_url = "https://gitea.com/api/v1"`、`bin = "gt"`）は、T3 Code 標準の Forgejo / Gitea ドライバやコマンドラインから Gitea の PR 閲覧・操作を行う公式 CLI です。
+Gitea 公式 CLI `gt`（`[tools."http:gt"]`、`bin = "gt"`）は、T3 Code 標準の Forgejo / Gitea ドライバやコマンドラインから Gitea の PR 閲覧・操作を行う公式 CLI です。
 
 - **対象範囲**: 全プロファイル（自宅機・会社機とも）の **全 OS（Linux / WSL・Windows・macOS）** に宣言します。
-- **版とチェックサムの固定**: `version = "2.0.0"` と公式 `checksums.txt` の SHA-256 を 6 プラットフォーム（`linux-x64`・`linux-arm64`・`macos-x64`・`macos-arm64`・`windows-x64`・`windows-arm64`）分固定します。更新時は `home/dot_config/mise/config.toml.tmpl` の版とチェックサムを更新して `chezmoi apply` で反映します（`gt upgrade` は mise 管理とずれるため使わない）。
+- **配布元（公式 `dl.gitea.com`）とチェックサムの固定**: `gitea.com/gitea/cli/releases/download/*`（`forgejo:gitea/cli`）は `*.r2.cloudflarestorage.com` へ 303 リダイレクトされプロキシ環境で遮断されうるため、公式 README・公式インストーラ（`https://gitea.com/gitea/cli` / `https://docs.gitea.com/cli/installation/`、2026-12-11 確認）が案内する正規配布先 `https://dl.gitea.com/gitea-cli/<version>/`（リダイレクトなしの `200 OK` 配信）を `http` バックエンドで直接指定します。`version = "2.0.0"` と公式 `checksums.txt` の SHA-256 を 6 プラットフォーム（`linux-x64`・`linux-arm64`・`macos-x64`・`macos-arm64`・`windows-x64`・`windows-arm64`）分固定します。更新時は `home/dot_config/mise/config.toml.tmpl` の版・URL・チェックサムを更新して `chezmoi apply` で反映します（`gt upgrade` は mise 管理とずれるため使わない）。
 - **T3 Code サーバーからの PATH 解決**: Linux / WSL / macOS はログインシェル経由、Windows は User PATH の `mise\shims` から解決されるため、`systemd` や `service.env` の追加設定は不要です。
 - **初回認証と資格情報の扱い（chezmoi 管理外）**:
   - macOS・Windows は既定の OS keyring（`gt auth login --host https://<gitea-host>`。LAN 内の平文 HTTP インスタンスでは `http://<gitea-host>:<port>`）を使います。
