@@ -751,33 +751,33 @@ def test_mise_declares_gitleaks_pinned_on_all_os_matching_repo_mise_toml(os_name
     assert parsed["tools"].get("gitleaks") == expected_version
 
 
-# ─── Gitea CLI (gt / forgejo:gitea/cli) ──────────────────────────────────
+# ─── Gitea CLI (gt / http:gt via dl.gitea.com) ───────────────────────────
 
 MISE_CONFIG_TEMPLATE = ROOT / "home" / "dot_config" / "mise" / "config.toml.tmpl"
-GITEA_CLI_TOOL = "forgejo:gitea/cli"
+GITEA_CLI_TOOL = "http:gt"
 GITEA_CLI_PLATFORMS = {
     "linux-x64": (
-        "gitea-cli-*-linux-amd64",
+        "https://dl.gitea.com/gitea-cli/2.0.0/gitea-cli-2.0.0-linux-amd64",
         "sha256:228cc69be2089a4bba06762b262fd61fdc6ce95d92e01e2bce1c29465bbb498e",
     ),
     "linux-arm64": (
-        "gitea-cli-*-linux-arm64",
+        "https://dl.gitea.com/gitea-cli/2.0.0/gitea-cli-2.0.0-linux-arm64",
         "sha256:40267c0d907501843a9fefc1a79ff589716d3ea65f8e92e1821be1d579808282",
     ),
     "macos-x64": (
-        "gitea-cli-*-darwin-amd64",
+        "https://dl.gitea.com/gitea-cli/2.0.0/gitea-cli-2.0.0-darwin-amd64",
         "sha256:b693908f1938530f556a854a136804af731929cb34d78fff8867f0ae7534e36c",
     ),
     "macos-arm64": (
-        "gitea-cli-*-darwin-arm64",
+        "https://dl.gitea.com/gitea-cli/2.0.0/gitea-cli-2.0.0-darwin-arm64",
         "sha256:5ab926446c03071bfddcc93b32f9a7a4bb5f7b440eaf9bc1bb03823ee35adc75",
     ),
     "windows-x64": (
-        "gitea-cli-*-windows-amd64.exe",
+        "https://dl.gitea.com/gitea-cli/2.0.0/gitea-cli-2.0.0-windows-amd64.exe",
         "sha256:ffc7599795623319f4b9c51d0482168c2324cc4282ee6584e528db46da8c41d0",
     ),
     "windows-arm64": (
-        "gitea-cli-*-windows-arm64.exe",
+        "https://dl.gitea.com/gitea-cli/2.0.0/gitea-cli-2.0.0-windows-arm64.exe",
         "sha256:5c570c76f3c70646249612ada3d0d5b79a3c1cec3de41f0fac5a58a2520a8a56",
     ),
 }
@@ -806,16 +806,16 @@ def render_mise_config(*, os_name: str, username: str = "applejxd", data: dict |
     ],
 )
 def test_mise_declares_gitea_cli_for_all_profiles_on_all_os(os_name, username, data):
-    """全プロファイル (自宅・会社・work 上書きとも)・全 OS で Gitea CLI (gt v2.0.0) と 6 プラットフォームの checksum を宣言する。"""
+    """全プロファイル・全 OS で公式 dl.gitea.com (http:gt v2.0.0) と 6 プラットフォームの URL・checksum を宣言する。"""
     parsed = render_mise_config(os_name=os_name, username=username, data=data)
+    assert "forgejo:gitea/cli" not in parsed["tools"]
     tool = parsed["tools"][GITEA_CLI_TOOL]
-    assert tool["api_url"] == "https://gitea.com/api/v1"
     assert tool["bin"] == "gt"
     assert tool["version"] == "2.0.0"
     platforms = tool["platforms"]
     assert set(platforms) == set(GITEA_CLI_PLATFORMS)
-    for platform, (asset_pattern, checksum) in GITEA_CLI_PLATFORMS.items():
-        assert platforms[platform]["asset_pattern"] == asset_pattern
+    for platform, (url, checksum) in GITEA_CLI_PLATFORMS.items():
+        assert platforms[platform]["url"] == url
         assert platforms[platform]["checksum"] == checksum
 
 
