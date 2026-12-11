@@ -147,7 +147,7 @@ WSL 環境限定で `home/dot_config/mise/miserc.toml`（展開先 `~/.config/mi
 
 `forgejo:gitea/cli`（`api_url = "https://gitea.com/api/v1"`、`bin = "gt"`）は、T3 Code 標準の Forgejo / Gitea ドライバやコマンドラインから Gitea の PR 閲覧・操作を行う公式 CLI です。
 
-- **対象範囲**: 自宅機（`is-work` 共有テンプレートが `"false"`）の **全 OS（Linux / WSL・Windows・macOS）** に宣言します。会社機では宣言しません。
+- **対象範囲**: 全プロファイル（自宅機・会社機とも）の **全 OS（Linux / WSL・Windows・macOS）** に宣言します。
 - **版とチェックサムの固定**: `version = "2.0.0"` と公式 `checksums.txt` の SHA-256 を 6 プラットフォーム（`linux-x64`・`linux-arm64`・`macos-x64`・`macos-arm64`・`windows-x64`・`windows-arm64`）分固定します。更新時は `home/dot_config/mise/config.toml.tmpl` の版とチェックサムを更新して `chezmoi apply` で反映します（`gt upgrade` は mise 管理とずれるため使わない）。
 - **T3 Code サーバーからの PATH 解決**: Linux / WSL / macOS はログインシェル経由、Windows は User PATH の `mise\shims` から解決されるため、`systemd` や `service.env` の追加設定は不要です。
 - **初回認証と資格情報の扱い（chezmoi 管理外）**:

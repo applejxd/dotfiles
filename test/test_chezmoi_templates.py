@@ -800,10 +800,13 @@ def render_mise_config(*, os_name: str, username: str = "applejxd", data: dict |
         ("applejxd", None),
         (r"DOMAIN\applejxd", None),
         ("worker", {"work": False}),
+        ("worker", None),
+        (r"CORP\worker", None),
+        ("applejxd", {"work": True}),
     ],
 )
-def test_mise_declares_gitea_cli_for_personal_machines_on_all_os(os_name, username, data):
-    """自宅機 (is-work=false) の全 OS で Gitea CLI (gt v2.0.0) と 6 プラットフォームの checksum を宣言する。"""
+def test_mise_declares_gitea_cli_for_all_profiles_on_all_os(os_name, username, data):
+    """全プロファイル (自宅・会社・work 上書きとも)・全 OS で Gitea CLI (gt v2.0.0) と 6 プラットフォームの checksum を宣言する。"""
     parsed = render_mise_config(os_name=os_name, username=username, data=data)
     tool = parsed["tools"][GITEA_CLI_TOOL]
     assert tool["api_url"] == "https://gitea.com/api/v1"
@@ -814,21 +817,6 @@ def test_mise_declares_gitea_cli_for_personal_machines_on_all_os(os_name, userna
     for platform, (asset_pattern, checksum) in GITEA_CLI_PLATFORMS.items():
         assert platforms[platform]["asset_pattern"] == asset_pattern
         assert platforms[platform]["checksum"] == checksum
-
-
-@pytest.mark.parametrize("os_name", ["linux", "darwin", "windows"])
-@pytest.mark.parametrize(
-    ("username", "data"),
-    [
-        ("worker", None),
-        (r"CORP\worker", None),
-        ("applejxd", {"work": True}),
-    ],
-)
-def test_mise_omits_gitea_cli_on_work_machines(os_name, username, data):
-    """会社機 (is-work=true) では Gitea CLI を宣言せず、描画結果も有効な TOML のまま保つ。"""
-    parsed = render_mise_config(os_name=os_name, username=username, data=data)
-    assert GITEA_CLI_TOOL not in parsed["tools"]
 
 
 def test_mise_windows_emits_common_settings_and_uses_default_exe_shim_mode():
