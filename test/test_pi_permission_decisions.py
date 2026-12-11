@@ -51,26 +51,43 @@ def _alias_root() -> Path | None:
     return None
 
 
+def _find_node() -> str | None:
+    found = shutil.which("node")
+    if found:
+        return found
+    if os.name == "nt":
+        local_appdata = os.environ.get("LOCALAPPDATA")
+        if local_appdata:
+            shim = Path(local_appdata) / "mise" / "shims" / "node.exe"
+            if shim.is_file():
+                return str(shim)
+    return None
+
+
+NODE_BIN = _find_node()
 ALIAS_ROOT = _alias_root()
 
 needs_engine = pytest.mark.skipif(
-    not (shutil.which("node") and PERMISSION_PKG.is_dir() and JITI.is_dir() and ALIAS_ROOT),
+    not (NODE_BIN and PERMISSION_PKG.is_dir() and JITI.is_dir()),
     reason="pi-permission-system の package か node が無い (pi を入れた機械でだけ回る)",
 )
 needs_csn = pytest.mark.skipif(
-    not (shutil.which("node") and CSN_CLI.is_file()),
+    not (NODE_BIN and CSN_CLI.is_file()),
     reason="cc-safety-net の package か node が無い (pi を入れた機械でだけ回る)",
 )
 
 
-def _home(value: str) -> str:
+def _home(value: str, *, flavor: str | None = None) -> str:
     """表の ``$HOME`` を、この機械のホームへ展開する (規則の ``~`` は規則の側だけが展開され、値は展開されない)。"""
-    return value.replace("$HOME", str(Path.home()))
+    use_win = (flavor == "win32") or (flavor is None and os.name == "nt")
+    home_str = str(Path.home()) if use_win else Path.home().as_posix()
+    return value.replace("$HOME", home_str)
 
 
 def run_engine(
     tmp_path: Path,
     *,
+    flavor: str | None = None,
     bash=(),
     surface=(),
     access=(),
@@ -86,12 +103,13 @@ def run_engine(
     payload = {
         "pkg": str(PERMISSION_PKG),
         "jiti": str(JITI),
-        "aliasRoot": str(ALIAS_ROOT),
+        "aliasRoot": str(ALIAS_ROOT) if ALIAS_ROOT else None,
+        "flavor": flavor,
         "policy": json.loads(POLICY.read_text(encoding="utf-8")),
         "bash": list(bash),
-        "surface": [[s[0], _home(s[1])] for s in surface],
-        "access": [_home(c) for c in access],
-        "alias": [[a[0], [_home(v) for v in a[1]]] for a in alias],
+        "surface": [[s[0], _home(s[1], flavor=flavor)] for s in surface],
+        "access": [_home(c, flavor=flavor) for c in access],
+        "alias": [[a[0], [_home(v, flavor=flavor) for v in a[1]]] for a in alias],
         "mcpTools": list(mcp_tools),
         "mcpServers": MCP_SERVERS,
     }
@@ -107,7 +125,7 @@ def run_engine(
     src = tmp_path / f"{name}.json"
     src.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     done = subprocess.run(
-        ["node", str(DRIVER), str(src)], capture_output=True, text=True, encoding="utf-8", timeout=180, check=False
+        [NODE_BIN, str(DRIVER), str(src)], capture_output=True, text=True, encoding="utf-8", timeout=180, check=False
     )
     assert done.returncode == 0, done.stderr[-2000:]
     return json.loads(done.stdout)
@@ -384,13 +402,25 @@ def test_bash_path_effects_match_the_table(engine_result):
     for case, got in zip(CASES["access"], engine_result["access"], strict=True):
         cmd, expected = case
         actual = [[_short(a["path"]), a["effect"]] for a in got]
-        if actual != [[e[0], e[1]] for e in expected]:
-            bad.append(f"{cmd!r}: 期待 {expected} / 実際 {actual}")
+        want = [[_norm_expected(e[0]), e[1]] for e in expected]
+        if actual != want:
+            bad.append(f"{cmd!r}: 期待 {want} / 実際 {actual}")
     assert not bad, "\n".join(bad)
 
 
+def _norm_expected(path: str) -> str:
+    return path.lower().replace("$home", "$HOME") if os.name == "nt" else path
+
+
 def _short(path: str) -> str:
-    """ホームを ``$HOME`` に戻して、表と同じ書き方にする。"""
+    """ホームを ``$HOME`` に戻して、表と同じ書き方にする (Windows の win32PathFlavor は小文字・バックスラッシュに畳み込む)。"""
+    if os.name == "nt":
+        norm = path.replace("\\", "/")
+        home_low = Path.home().as_posix().lower()
+        if norm.lower().startswith(home_low):
+            rest = norm[len(home_low) :]
+            return "$HOME" + rest.lower()
+        return norm.lower()
     home = str(Path.home())
     return path.replace(home, "$HOME", 1) if path.startswith(home) else path
 
@@ -484,11 +514,59 @@ def test_project_config_recipe(tmp_path):
             bad_mcp.append(f"unknown MCP: 期待 ask (*) / 実際 {unknown['action']} ({unknown['pattern']})")
         assert not bad_mcp, "\n".join(bad_mcp)
 
+    if os.name == "nt":
+        # Windows 実機では win32PathFlavor におけるバックスラッシュ・大文字小文字違い・`..\` トラバーサル・`py -3 -X utf8` も検証する
+        win_surface = [
+            ["path_read", r"$HOME\AppData\Roaming\GitHub CLI\hosts.yml", "deny"],
+            ["path_read", r"$HOME\APPDATA\ROAMING\GCLOUD\credentials.db", "deny"],
+            ["path_read", r"$HOME\AppData\Roaming\Bitwarden CLI\data.json", "deny"],
+            ["path_read", r"$HOME\AppData\Roaming\pip\pip.ini", "deny"],
+            ["path_read", r"$HOME\_NETRC", "deny"],
+            ["path_read", r"$HOME\.NPMRC", "deny"],
+            ["path_write", r"$HOME\AppData\Local\mise\shims\uv.exe", "deny"],
+            ["path_write", r"$HOME\AppData\Local\Programs\pi\current\pi.exe", "deny"],
+            ["path_write", r"$HOME\AppData\Local\uv\python\cpython\python.exe", "deny"],
+            ["path_write", r"$HOME\AppData\Roaming\uv\uv.toml", "deny"],
+            ["external_directory_read", r"$HOME\.agents\skills\formal-verify\SKILL.md", "allow"],
+            ["external_directory_read", r"$HOME\.config\agents\env_check.py", "allow"],
+            ["external_directory_write", r"$HOME\.config\agents\env_check.py", "ask"],
+        ]
+        win_alias = [
+            [
+                "external_directory_read",
+                [
+                    r"$HOME\.pi\agent\pi-permissions.jsonc",
+                    r"$HOME\.agents\skills\..\..\.pi\agent\pi-permissions.jsonc",
+                ],
+                "deny",
+            ],
+            [
+                "external_directory_read",
+                [r"$HOME\.agents\skills\..\other\file.txt"],
+                "ask",
+            ],
+        ]
+        res = run_engine(
+            tmp_path,
+            flavor="win32",
+            surface=win_surface,
+            alias=[[a[0], a[1]] for a in win_alias],
+            access=["py -3 -X utf8 $HOME/.config/agents/env_check.py names"],
+            name="win32_checks",
+        )
+        for case, got in zip(win_surface, res["surface"], strict=True):
+            assert got["action"] == case[2], f"{case}: {got}"
+        for case, got in zip(win_alias, res["alias"], strict=True):
+            assert got["action"] == case[2], f"{case}: {got}"
+        access_entries = res["access"][0]
+        expected_env_check = str(Path.home() / ".config" / "agents" / "env_check.py").lower()
+        assert [[a["path"], a["effect"]] for a in access_entries] == [[expected_env_check, "read"]], access_entries
+
 
 def _explain(home: Path, workdir: Path, cmd: str) -> tuple[str, str]:
     env = {**os.environ, "CC_SAFETY_NET_HOME": str(home)}
     done = subprocess.run(
-        ["node", str(CSN_CLI), "explain", "--json", cmd],
+        [NODE_BIN, str(CSN_CLI), "explain", "--json", cmd],
         capture_output=True,
         text=True,
         encoding="utf-8",

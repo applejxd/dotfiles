@@ -26,8 +26,22 @@ import { join } from "node:path";
 const input = JSON.parse(readFileSync(process.argv[2], "utf-8"));
 const require = createRequire(join(input.pkg, "package.json"));
 const { createJiti } = require(input.jiti);
+const agentDir = mkdtempSync(join(tmpdir(), "perm-agent-"));
+const stubDir = mkdtempSync(join(tmpdir(), "perm-stub-"));
 const alias = {};
-for (const n of ["pi-coding-agent", "pi-tui", "pi-ai", "pi-agent-core"]) alias[`@earendil-works/${n}`] = join(input.aliasRoot, "@earendil-works", n);
+if (input.aliasRoot) {
+  for (const n of ["pi-coding-agent", "pi-tui", "pi-ai", "pi-agent-core"]) {
+    alias[`@earendil-works/${n}`] = join(input.aliasRoot, "@earendil-works", n);
+  }
+} else {
+  // Windows standalone (pi.exe) 等で @earendil-works/* の展開ディレクトリが無い環境向けの最小スタブ
+  const codingStub = join(stubDir, "pi-coding-agent.mjs");
+  writeFileSync(codingStub, `export const getAgentDir = () => ${JSON.stringify(agentDir)};\nexport const getPackageDir = () => "";\n`);
+  const emptyStub = join(stubDir, "empty.mjs");
+  writeFileSync(emptyStub, "export {};\n");
+  alias["@earendil-works/pi-coding-agent"] = codingStub;
+  for (const n of ["pi-tui", "pi-ai", "pi-agent-core"]) alias[`@earendil-works/${n}`] = emptyStub;
+}
 const jiti = createJiti(`${input.pkg}/`, { interopDefault: true, alias });
 const load = (p) => jiti.import(join(input.pkg, p));
 
@@ -39,10 +53,10 @@ const { warmBashParser } = await load("src/access-intent/bash/parser.ts");
 const { resolveBashAdvisoryCheck } = await load("src/service/bash-advisory-check.ts");
 const { evaluate, evaluateAnyValue } = await load("src/policy/rule.ts");
 const { normalizeInput } = await load("src/access-intent/input-normalizer.ts");
-const { posixPathFlavor } = await load("src/path/path-flavor.ts");
+const { posixPathFlavor, win32PathFlavor } = await load("src/path/path-flavor.ts");
 const { foldDeclaredCommandEffects } = await load("src/config/command-effects-config.ts");
 
-const agentDir = mkdtempSync(join(tmpdir(), "perm-agent-"));
+const activeFlavor = input.flavor === "win32" ? win32PathFlavor : input.flavor === "posix" ? posixPathFlavor : (process.platform === "win32" ? win32PathFlavor : posixPathFlavor);
 mkdirSync(join(agentDir, "extensions/pi-permission-system"), { recursive: true });
 writeFileSync(join(agentDir, "extensions/pi-permission-system/config.json"), JSON.stringify(input.policy));
 if (input.globalLocal) {
@@ -61,14 +75,14 @@ if (input.projectLocal) {
   writeFileSync(join(cwd, ".pi/extensions/pi-permission-system/config.local.json"), JSON.stringify(input.projectLocal));
 }
 const cleanup = () => {
-  for (const d of [agentDir, cwd]) rmSync(d, { recursive: true, force: true });
+  for (const d of [agentDir, stubDir, cwd]) rmSync(d, { recursive: true, force: true });
 };
 process.on("exit", cleanup);
 // 42.0.0 の PermissionManager は isYoloEnabled を受け取る（省略時デフォルト false）。46.1.0 では削除されたが余分プロパティは無視されるため省略で両版互換。
-const manager = new PermissionManager({ agentDir, flavor: posixPathFlavor });
+const manager = new PermissionManager({ agentDir, flavor: activeFlavor });
 manager.configureForCwd(cwd);
 const resolver = new PermissionResolver(manager, { getRuleset: () => [] });
-const normalizer = new PathNormalizer(posixPathFlavor, cwd);
+const normalizer = new PathNormalizer(activeFlavor, cwd);
 await warmBashParser();
 if (!BashProgram.parseSync("true", normalizer)) {
   console.error("bash のパーサーが温まらない");
@@ -91,18 +105,18 @@ for (const cmd of input.access ?? []) {
   out.access.push(program.externalAccesses().map((a) => ({ path: a.path.value(), effect: a.effect.effect, source: a.effect.source })));
 }
 for (const [surface, value] of input.surface ?? []) {
-  const r = evaluate(surface, value, rules, posixPathFlavor);
+  const r = evaluate(surface, value, rules, activeFlavor);
   out.surface.push({ action: r.action, pattern: r.pattern });
 }
 // alias: [[surface, [書いたままの別名, 解決した実体, ...]]...]。実ゲートと同じ evaluateAnyValue (値のどれかに一致した最後の規則が勝つ) で判定する
 for (const [surface, values] of input.alias ?? []) {
-  const { rule } = evaluateAnyValue(surface, values, rules, posixPathFlavor);
+  const { rule } = evaluateAnyValue(surface, values, rules, activeFlavor);
   out.alias.push({ action: rule.action, pattern: rule.pattern });
 }
 // mcpTools: Pi の MCP ツール (mcp__<server>__<tool>) の判定。対象の生成は実ゲートの normalizeInput をそのまま使う
 for (const tool of input.mcpTools ?? []) {
   const { surface, values } = normalizeInput(tool, undefined, input.mcpServers ?? []);
-  const { rule } = evaluateAnyValue(surface, values, rules, posixPathFlavor);
+  const { rule } = evaluateAnyValue(surface, values, rules, activeFlavor);
   out.mcpTools.push({ action: rule.action, pattern: rule.pattern, values, surface });
 }
 console.log(JSON.stringify(out));
