@@ -27,9 +27,11 @@ fi
 # NO_PUBKEY の警告が出る場合の手当ては docs/spec/troubleshooting-bootstrap.md#apt-update-が-github-cli-の-no_pubkey-を警告する を参照。
 
 # Refresh
-echo "Ubuntu パッケージを更新します..."
-sudo apt-get update && sudo apt-get upgrade -y
-echo "✅ 完了：Ubuntu パッケージを更新しました"
+# 意図しない OS 全体・ドライバ・固定パッケージの一括アップグレードを避けるため upgrade は行わず、
+# 後続の個別 apt-get install 用のパッケージ一覧だけ更新する。
+echo "Ubuntu パッケージ一覧を更新します..."
+sudo apt-get update
+echo "✅ 完了：Ubuntu パッケージ一覧を更新しました"
 
 #--------#
 # config #

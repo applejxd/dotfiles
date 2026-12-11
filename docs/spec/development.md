@@ -318,7 +318,7 @@ sudo のパスワードはどこにも保存せず、スクリプトが実行時
 | OS | 取り方 |
 | --- | --- |
 | macOS（`200_mac/` の 202 / 205 / 210 / 250） | 共有テンプレート `sudo-keepalive.sh.tmpl` の `start_sudo_keepalive` で `sudo -v` を延長する。202 で Touch ID（`pam_tid.so`）も有効化する（詳細は表の下） |
-| Linux（`111` / `120` / `121` / `123` / `125`） | 同じ `start_sudo_keepalive` で長い `apt-get upgrade` 中の期限切れを防ぐ。`125` は sudo 無しモード時スキップ、`130` は先頭 `sudo -v` のみ |
+| Linux（`111` / `120` / `121` / `123` / `125`） | 同じ `start_sudo_keepalive` で `apt-get install` 中の期限切れを防ぐ（`121` は OS 全体・ドライバの一括更新を避けるため `apt-get upgrade` を実行しない）。`125` は sudo 無しモード時スキップ、`130` は先頭 `sudo -v` のみ |
 
 - **macOS の Homebrew と Touch ID**: `brew` は起動のたびに `sudo --reset-timestamp` で認証キャッシュを消す仕様であり（[Homebrew/brew#17905](https://github.com/Homebrew/brew/issues/17905)、2024-07-30）、sudo が要る cask ごとに再認証が走り keepalive も止まる。そのため `202` が `/etc/pam.d/sudo_local` へ `pam_tid.so` を追加し Touch ID で通せるようにする（macOS 14 以降、`sudo_local.template` 不在時はスキップ、SSH/tmux 下はパスワードのまま）。
 
@@ -330,24 +330,42 @@ sudo のパスワードはどこにも保存せず、スクリプトが実行時
 
 ### sudo 無しモード
 
-root 権限が無い機械（共有サーバなど）でも `chezmoi apply` / `update` を通すためのモード。
+root 権限が無い機械・共有サーバ・`apt` や `/etc` の変更を避けたい機械でも `chezmoi apply` / `update` を通すためのモード。
 Linux / WSL のみ。macOS と Windows は対象外。
 
 ```bash
-CHEZMOI_NO_SUDO=1 chezmoi apply     # 明示する
+# マシン固定で切り替え（会社 Linux 機では初回 init 時も対話で選択できる）
+chezmoi init --prompt
+
+# 1 回限り環境変数で上書きする（[data] no_sudo が未設定のとき。設定済みの機では [data] が優先されるため上の chezmoi init --prompt を使う）
+CHEZMOI_NO_SUDO=1 chezmoi apply     # sudo 無しモードを強制 ON
+CHEZMOI_NO_SUDO=0 chezmoi apply     # 会社機の既定 no-sudo を一時解除
 ```
 
-`sudo` が PATH に無いときも自動で有効になる。判定は `home/.chezmoitemplates/no-sudo` が
-単一ソースで、`apply` のたびに評価する（`init` に依存しない）。
+判定は `home/.chezmoitemplates/no-sudo` が単一ソースで、`apply` のたびに次の優先順で評価する（`is-headless` と同一順序）。
+
+1. `[data]` の `no_sudo`（`true` / `false`）が明示されていれば最優先（`chezmoi init --prompt` で対話設定可能）
+2. 環境変数 `CHEZMOI_NO_SUDO`（`0` / `false` / `no` は無効、それ以外の非空は有効）
+3. `sudo` が PATH に無ければ有効
+4. 会社機（`is-work == "true"`）は未 `init` でも既定で有効（安全側デフォルト）
 
 | 対象 | 有効時の挙動 |
 | --- | --- |
-| `100_linux/110_native/`、`120_wsl.sh`、`121_ubuntu.sh`、`130_shell.sh` | `.chezmoiignore.tmpl` で除外（全部 apt / `/etc` / `chsh` が要る） |
+| `100_linux/110_native/`、`120_wsl.sh`、`121_ubuntu.sh`、`123_tailscale.sh`、`130_shell.sh` | `.chezmoiignore.tmpl` で除外（全部 apt / `/etc` / `chsh` が要る） |
 | `125_mise.sh` | `sudo -v` と Python ビルド用の apt を飛ばし、mise 本体とツールはユーザ領域へ入れる |
 
-除外したスクリプトは `run_once_` の記録が残らないので、sudo が使えるようになった次の
+除外したスクリプトは `run_once_` の記録が残らないので、sudo が使える設定（`no_sudo = false`）へ切り替えた次の
 `apply` で走る。apt 依存のツール（ビルド用パッケージ、bubblewrap など）は自動では入らない。
-管理者に入れてもらうか、sudo のある環境で一度 `apply` する。
+管理者に入れてもらうか、専用機で `chezmoi init --prompt` から `no_sudo = false` を選んで `apply` する。
+
+#### 会社機の対話設定（`chezmoi init --prompt`）
+
+`.chezmoi.toml.tmpl` は会社機（`is-work == "true"`）のみで `prompt*Once` を呼び出す（自宅機は 0 問のまま）。
+
+- Linux かつ `sudo` あり（または既存 `no_sudo` あり）: `no_sudo`（`promptBoolOnce`、初回既定 `true`）
+- 全 OS: `work_pi_profile`（`promptChoiceOnce`: `copilot` / `bedrock`、初回既定 `copilot`）
+
+一度設定した値は `[data]` に保存され、2 回目以降の `chezmoi init` や `mise run safe-update`（`--no-tty --promptDefaults`）では質問せずに維持される。非対話実行（`stdinIsATTY == false`）で未設定のまま呼ばれた場合もプロンプトを飛ばし安全側既定値で完了する。再設定したいときだけ `chezmoi init --prompt` を実行する（現在値がデフォルト表示されるため、変えない項目は Enter でそのまま維持できる）。
 
 ### スクリプトの無効化
 

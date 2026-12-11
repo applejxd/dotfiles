@@ -11,6 +11,9 @@ set -euo pipefail
 : "${SKIP_INIT:=0}"            # 1 なら init を省く (chezmoi update の経路)
 : "${APPLY_TWICE:=0}"          # 1 なら apply を 2 回回して冪等性を見る
 : "${BOOTSTRAP:=0}"            # 1 なら bw のスタブで 2 フェーズ bootstrap を検証する
+# Docker ハーネスの既定ユーザ (tester) は is-work=true になるため、明示指定が無い限り
+# CHEZMOI_NO_SUDO=0 として root 系スクリプト (110_native/121_ubuntu/130_shell 等) も検証対象に含める
+export CHEZMOI_NO_SUDO="${CHEZMOI_NO_SUDO:-0}"
 # NOTE: 変数名に CHEZMOI_ARGS は使えない。chezmoi 自身が予約しており、
 #       `chezmoi cd` のサブシェル等では CHEZMOI_ARGS="chezmoi cd" が
 #       export されている。これを diff/apply に渡すと不正な引数になる。
@@ -198,7 +201,7 @@ if [ "${SKIP_INIT}" = "1" ]; then
     log_result "init" "SKIPPED" "(update 経路の再現)"
 else
     echo "== chezmoi init (using --source=$CHEZMOI_SOURCE) =="
-    if "${CZ[@]}" init --force; then
+    if "${CZ[@]}" init --force --no-tty --promptDefaults </dev/null; then
         log_result "init" "SUCCESS"
         echo "✅ Chezmoi initialized successfully"
     else
