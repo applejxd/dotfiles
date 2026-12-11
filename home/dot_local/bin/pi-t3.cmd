@@ -1,31 +1,30 @@
 @echo off
-rem T3 Code on Windows launches pi via this wrapper without going through mise\shims.
-rem stdout and stdin are reserved for pi RPC; emit nothing on stdout here.
 rem see docs/spec/shell.md#t3-code-から起動する-pi-の入口-pi-t3
-setlocal
+setlocal EnableExtensions DisableDelayedExpansion
 if defined LOCALAPPDATA if exist "%LOCALAPPDATA%\Programs\pi\current\pi.exe" goto :run_standalone
-if not defined LOCALAPPDATA goto :fallback_path
-set "_PI_EXE="
-set "_PI_CMD="
-for /f "delims=" %%D in ('dir /b /ad /on "%LOCALAPPDATA%\mise\installs\aqua-earendil-works-pi" 2^>nul') do (
-  if exist "%LOCALAPPDATA%\mise\installs\aqua-earendil-works-pi\%%D\pi.exe" (
-    set "_PI_EXE=%LOCALAPPDATA%\mise\installs\aqua-earendil-works-pi\%%D\pi.exe"
-    set "_PI_CMD="
-  ) else if exist "%LOCALAPPDATA%\mise\installs\aqua-earendil-works-pi\%%D\pi.cmd" (
-    set "_PI_EXE="
-    set "_PI_CMD=%LOCALAPPDATA%\mise\installs\aqua-earendil-works-pi\%%D\pi.cmd"
-  )
+if defined MISE_DATA_DIR (
+  set "_PI_INSTALLS_DIR=%MISE_DATA_DIR%\installs\aqua-earendil-works-pi"
+) else (
+  if not defined LOCALAPPDATA goto :fallback_path
+  set "_PI_INSTALLS_DIR=%LOCALAPPDATA%\mise\installs\aqua-earendil-works-pi"
 )
-if defined _PI_EXE goto :run_exe
-if defined _PI_CMD goto :run_cmd
+if not exist "%_PI_INSTALLS_DIR%\" goto :fallback_path
 
-:fallback_path
-for /f "delims=" %%P in ('where pi.exe 2^>nul') do (
-  echo %%P | findstr /i /c:"\mise\shims\" >nul
-  if errorlevel 1 (
-    set "_PI_EXE=%%P"
+for /f "delims=" %%D in ('call "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command "Get-ChildItem -LiteralPath $env:_PI_INSTALLS_DIR -Directory | Where-Object { [version]::TryParse($_.Name, [ref]$null) } | Sort-Object { [version]$_.Name } -Descending | Select-Object -ExpandProperty Name" 2^>nul ^<nul') do (
+  if exist "%_PI_INSTALLS_DIR%\%%D\pi.exe" (
+    set "_PI_EXE=%_PI_INSTALLS_DIR%\%%D\pi.exe"
     goto :run_exe
   )
+  if exist "%_PI_INSTALLS_DIR%\%%D\pi.cmd" (
+    set "_PI_CMD=%_PI_INSTALLS_DIR%\%%D\pi.cmd"
+    goto :run_cmd
+  )
+)
+
+:fallback_path
+for /f "delims=" %%P in ('where pi.exe 2^>nul ^| findstr /i /v /l /c:\mise\shims\') do (
+  set "_PI_EXE=%%P"
+  goto :run_exe
 )
 echo pi-t3: pi.exe not found (run chezmoi apply) 1>&2
 exit /b 127

@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -540,26 +541,42 @@ def test_oh_my_posh_streaming_is_enabled_by_the_theme_for_powershell_core_only()
     assert code.index("Set-PSReadLineOption -EditMode Emacs") < code.index("init pwsh --config")
 
 
+PROFILE_REDEPLOY_SCRIPT = (
+    ROOT / "home/.chezmoiscripts/300_windows/run_after_345_powershell_profile.ps1.tmpl"
+)
+
+
 def test_profile_loader_is_redeployed_when_documents_is_redirected():
-    script = (
-        ROOT
-        / "home"
-        / ".chezmoiscripts"
-        / "300_windows"
-        / "run_after_345_powershell_profile.ps1.tmpl"
-    ).read_text(encoding="utf-8-sig")
+    script = PROFILE_REDEPLOY_SCRIPT.read_text(encoding="utf-8-sig")
 
     assert "[Environment]::GetFolderPath('MyDocuments')" in script
     assert "'PowerShell', 'WindowsPowerShell'" in script
     # Documents 配下のローダーと同じ本文を書く
     assert PROFILE_LOADER_INCLUDE in script
     # ローダー本体と同じ内容を書くため、$HOME ではなく chezmoi のホームを使う
-    assert "$managedDocuments = Join-Path '{{ .chezmoi.homeDir }}' 'Documents'" in script
+    assert """$managedDocuments = Join-Path '{{ .chezmoi.homeDir | replace "'" "''" }}' 'Documents'""" in script
     # Set-Content -Encoding utf8 は 5.1 が BOM 付き、7 が BOM 無しを書く。
     # chezmoi は .ps1 を pwsh 7 で実行するため、BOM を明示的に付ける必要がある。
     assert "-Encoding utf8" not in strip_comments(script)
     assert "[System.Text.UTF8Encoding]::new($true)" in script
     assert "$bytes[0] -ne 0xEF" in script
+
+
+def test_profile_loader_renders_an_apostrophe_in_chezmoi_home_dir(tmp_path):
+    chezmoi = shutil.which("chezmoi")
+    if chezmoi is None:
+        pytest.skip("chezmoi が見つからない環境")
+    script = PROFILE_REDEPLOY_SCRIPT.read_text(encoding="utf-8-sig")
+    context = {"chezmoi": {"homeDir": "C:/Users/O'Brien"}}
+    template = "{{ with " + json.dumps(json.dumps(context)) + " | fromJson }}\n" + script + "{{ end }}"
+    result = subprocess.run(
+        [chezmoi, "--config", str(tmp_path / "chezmoi.toml"), "--source", str(ROOT), "execute-template"],
+        input=template,
+        capture_output=True,
+        encoding="utf-8",
+        check=True,
+    )
+    assert "$managedDocuments = Join-Path 'C:/Users/O''Brien' 'Documents'" in result.stdout.splitlines()
 
 
 def test_shared_git_config_sanitizer_uses_dotnet_apis_only():
@@ -1289,6 +1306,54 @@ def test_krun_waits_for_the_child_and_ships_windows_cmd_wrapper():
     assert b"exit /b %errorlevel%" in krun_cmd
 
 
+@pytest.mark.parametrize(
+    ("launcher", "target"),
+    [
+        ("home/dot_local/bin/krun.cmd", ".local/bin/krun"),
+        ("home/dot_local/bin/tachy.cmd", ".agents/skills/ai-pr-pipeline/scripts/ai_pr_cli.py"),
+    ],
+)
+def test_python_cmd_launchers_fall_back_without_running_windowsapps(launcher, target, tmp_path):
+    source = ROOT / launcher
+    raw = source.read_bytes()
+    assert raw.startswith(b"@echo off\r\n")
+    assert b"\n" not in raw.replace(b"\r\n", b"")
+    if os.name != "nt":
+        return
+
+    sys32 = Path(os.environ["SYSTEMROOT"]) / "System32"
+    windows_apps = tmp_path / "WindowsApps"
+    windows_apps.mkdir()
+    # where.exe は Python の引数で失敗する。起動に失敗する py と Store の別名を再現する。
+    shutil.copy2(sys32 / "where.exe", tmp_path / "py.exe")
+    shutil.copy2(sys32 / "where.exe", windows_apps / "python.exe")
+    shutil.copy2(source, tmp_path / source.name)
+    fake_home = tmp_path / "Test Home!"
+    script = fake_home / target
+    script.parent.mkdir(parents=True)
+    script.write_text(
+        "import sys\nprint(sys.flags.utf8_mode, sys.argv[1:])\nraise SystemExit(7)\n",
+        encoding="utf-8",
+    )
+    env = dict(os.environ, USERPROFILE=str(fake_home), PATH=f"{tmp_path};{windows_apps};{sys32}")
+    args = ["cmd.exe", "/d", "/c", source.name, "hello world!"]
+
+    def run():
+        return subprocess.run(
+            args, cwd=tmp_path, env=env, capture_output=True, encoding="utf-8", errors="replace"
+        )
+
+    missing = run()
+    assert missing.returncode == 1 and missing.stdout == ""
+    assert f"{source.stem}: Python 3 not found." in missing.stderr
+
+    env["PATH"] += f";{Path(sys.executable).parent}"
+    fallback = run()
+    assert fallback.returncode == 7, fallback.stderr
+    assert fallback.stderr == ""
+    assert fallback.stdout.strip() == "1 ['hello world!']"
+
+
 PI_T3_CMD = ROOT / "home/dot_local/bin/pi-t3.cmd"
 
 
@@ -1309,17 +1374,19 @@ def test_pi_t3_cmd_crlf_and_windows_shim_avoidance(tmp_path):
     sys_root = os.environ.get("SYSTEMROOT", r"C:\Windows")
     sys32 = str(Path(sys_root) / "System32")
 
-    # 悪意・誤爆確認用の mise\shims\pi.cmd (これが呼ばれたら失敗)
+    # PATH 上の shims を拾わないこと (ラッパーの pi.exe 探索に当たる実行形式を置く)。
     shim_dir = tmp_path / "Local" / "mise" / "shims"
     shim_dir.mkdir(parents=True)
-    (shim_dir / "pi.cmd").write_text("@echo off\r\necho SHIM_CALLED\r\nexit /b 99\r\n", encoding="ascii")
+    shutil.copy2(Path(sys32) / "where.exe", shim_dir / "pi.exe")
+    env = dict(os.environ, PATH=f"{shim_dir};{sys32}")
+    env.pop("MISE_DATA_DIR", None)
 
     # 1. 実機に単体バイナリ (%LOCALAPPDATA%\Programs\pi\current\pi.exe) があれば最優先起動・stdout 純粋性を確認する
     real_pi = Path(os.path.expandvars(r"%LOCALAPPDATA%\Programs\pi\current\pi.exe"))
     if real_pi.is_file():
         p_real = subprocess.run(
             ["cmd.exe", "/c", str(PI_T3_CMD), "--version"],
-            env=dict(os.environ, PATH=f"{shim_dir};{sys32}"),
+            env=env,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -1330,42 +1397,35 @@ def test_pi_t3_cmd_crlf_and_windows_shim_avoidance(tmp_path):
         assert "SHIM_CALLED" not in p_real.stdout
         assert p_real.stdout.strip() != ""
 
-    # 2. 単体 pi.exe 不在時は %LOCALAPPDATA%\mise\installs\aqua-earendil-works-pi\<ver> へフォールバックし shim を踏まない
-    #    同一ディレクトリ内に pi.exe と pi.cmd が両方ある場合は pi.exe 側が優先されることも検証する
-    installs_root = tmp_path / "Local" / "mise" / "installs" / "aqua-earendil-works-pi"
-    for ver in ("1.6.1", "1.8.0"):
-        ver_dir = installs_root / ver
-        ver_dir.mkdir(parents=True)
-        (ver_dir / "pi.cmd").write_text(
-            f"@echo off\r\nset /p _IN=\r\necho ver={ver} in=[%_IN%] args=[%*]\r\nexit /b 7\r\n",
-            encoding="ascii",
+    # 2. 既定の配置と上書き先を使い分け、文字列順ではなく数値順で最新版を選ぶ。
+    default_mise = tmp_path / "Local" / "mise"
+    custom_mise = tmp_path / "Custom Mise!"
+    for mise_dir, versions in ((default_mise, ("1.9.0", "1.10.0")), (custom_mise, ("1.6.1",))):
+        for ver in versions:
+            ver_dir = mise_dir / "installs" / "aqua-earendil-works-pi" / ver
+            ver_dir.mkdir(parents=True)
+            (ver_dir / "pi.cmd").write_bytes(
+                f"@echo off\r\nset /p _IN=\r\necho ver={ver} in=[%_IN%] args=[%*]\r\nexit /b 7\r\n".encode("ascii")
+            )
+    env_mise = dict(env, LOCALAPPDATA=str(tmp_path / "Local"))
+    for override, version in (({}, "1.10.0"), ({"MISE_DATA_DIR": str(custom_mise)}, "1.6.1")):
+        p_mise = subprocess.run(
+            ["cmd.exe", "/c", str(PI_T3_CMD), "--mode", "rpc", "hello world"],
+            input="rpc-line\n",
+            env=env_mise | override,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
         )
-    env_mise = dict(
-        os.environ,
-        LOCALAPPDATA=str(tmp_path / "Local"),
-        PATH=f"{shim_dir};{sys32}",
-    )
-    p_mise = subprocess.run(
-        ["cmd.exe", "/c", str(PI_T3_CMD), "--mode", "rpc", "hello world"],
-        input="rpc-line\n",
-        env=env_mise,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-    )
-    assert p_mise.returncode == 7, p_mise.stderr
-    assert p_mise.stderr == ""
-    assert p_mise.stdout.strip() == 'ver=1.8.0 in=[rpc-line] args=[--mode rpc "hello world"]'
+        assert p_mise.returncode == 7, p_mise.stderr
+        assert p_mise.stderr == ""
+        assert p_mise.stdout.strip() == f'ver={version} in=[rpc-line] args=[--mode rpc "hello world"]'
 
     # 3. 単体も mise installs も無く PATH に mise\shims しか無い場合は shim を起動せず stderr + exit 127 で終わる
     empty_local = tmp_path / "EmptyLocal"
     empty_local.mkdir()
-    env_missing = dict(
-        os.environ,
-        LOCALAPPDATA=str(empty_local),
-        PATH=f"{shim_dir};{sys32}",
-    )
+    env_missing = dict(env, LOCALAPPDATA=str(empty_local))
     p_missing = subprocess.run(
         ["cmd.exe", "/c", str(PI_T3_CMD), "--mode", "rpc"],
         env=env_missing,

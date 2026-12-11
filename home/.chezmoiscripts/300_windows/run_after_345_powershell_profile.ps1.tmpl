@@ -36,7 +36,7 @@ function Test-LoaderContent {
   return $current -eq $loader.Replace("`r`n", "`n").TrimEnd()
 }
 
-$managedDocuments = Join-Path '{{ .chezmoi.homeDir }}' 'Documents'
+$managedDocuments = Join-Path '{{ .chezmoi.homeDir | replace "'" "''" }}' 'Documents'
 $actualDocuments = [Environment]::GetFolderPath('MyDocuments')
 
 if (

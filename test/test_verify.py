@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -61,6 +62,22 @@ def test_small_selections_stay_serial_and_large_ones_go_parallel():
     assert "pytest-xdist" not in few and "-n" not in few
     many = verify.pytest_command(["test/test_a.py", "test/test_b.py", "test/test_c.py"])
     assert "pytest-xdist" in many and many[-4:] == ["-n", str(verify.jobs()), "--dist", "worksteal"]
+
+
+@pytest.mark.parametrize("os_name", ["nt", "posix"])
+def test_pytest_command_adds_pywinpty_only_for_windows_interactive_tests(monkeypatch, os_name):
+    monkeypatch.setattr(
+        verify, "os", SimpleNamespace(name=os_name, environ=os.environ, cpu_count=os.cpu_count)
+    )
+    interactive = "test/test_powershell_interactive.py"
+    for targets in ([interactive], ["test/"]):
+        cmd = verify.pytest_command(targets)
+        assert ("pywinpty" in cmd) == (os_name == "nt")
+        if os_name == "nt":
+            at = cmd.index("pywinpty")
+            assert cmd[at - 1] == "--with" and at < cmd.index("--no-project")
+    assert "pywinpty" not in verify.pytest_command(["test/"], ignore=[interactive])
+    assert "pywinpty" not in verify.pytest_command(["test/test_windows_assets.py"])
 
 
 def _pytest_targets(result) -> set[str]:
@@ -134,12 +151,34 @@ def test_template_change_adds_template_lint():
     assert "test/test_windows_assets.py" in _pytest_targets(result)
 
 
-def test_windows_assets_use_no_yaml_command_and_note():
-    result = _plan("home/dot_config/powershell/profile.ps1")
-    assert result.windows
-    for cmd in result.commands:
-        if "test/test_windows_assets.py" in cmd:
-            assert "pyyaml" not in cmd
+@pytest.mark.parametrize(
+    "path",
+    [
+        "home/dot_config/powershell/profile.ps1",
+        "home/dot_local/bin/krun.cmd",
+        "home/dot_local/bin/tachy.cmd",
+        "home/dot_local/bin/pi-t3.cmd",
+    ],
+)
+def test_windows_assets_and_interactive_tests_are_selected_for_windows_assets(path):
+    result = _plan(path)
+    assert result.windows and not result.full
+    assert "test/test_powershell_interactive.py" in _pytest_targets(result)
+    static = next(cmd for cmd in result.commands if "test/test_windows_assets.py" in cmd)
+    assert "pyyaml" not in static and "pywinpty" not in static
+
+
+@pytest.mark.parametrize("os_name", ["nt", "posix"])
+def test_main_prints_windows_note_only_on_non_windows(monkeypatch, capsys, os_name):
+    monkeypatch.setattr(verify, "os", SimpleNamespace(name=os_name))
+    monkeypatch.setattr(verify, "tracked_shell_files", lambda _run: [])
+    monkeypatch.setattr(verify, "resolve_base", lambda _run: ("develop", "HEAD", "HEAD"))
+    monkeypatch.setattr(verify, "collect_changed", lambda *_: ["home/dot_local/bin/pi-t3.cmd"])
+    monkeypatch.setattr(verify, "plan", lambda *a, **k: verify.Plan(windows=True))
+    monkeypatch.setattr(verify, "execute", lambda *a, **k: [])
+
+    assert verify.main([]) == 0
+    assert (verify.WINDOWS_NOTE in capsys.readouterr().out) == (os_name != "nt")
 
 
 def test_test_file_change_runs_itself():
