@@ -60,6 +60,8 @@ mkdir -p "./.tmp/review-loop/${RUN_ID}"
 4. **検証（親）**: 変更範囲をカバーする最小のテスト / lint / ビルドを実行し、`round-<N>.md` に結果を残す。落ちたらそのラウンド内で直し、直せなければ止めて報告する。
 5. **収束・step back 判定**:
 
+   Windows では `python3` の代わりに `py -3` または `uv run --no-project python` を使う。
+
    ```bash
    python3 ~/.agents/skills/review-loop/scripts/converge.py check ./.tmp/review-loop/<run-id>/rounds.jsonl
    ```

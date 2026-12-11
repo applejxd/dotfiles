@@ -6,6 +6,8 @@ allowed-tools: Read, Write, Edit, Grep, Glob, Bash(uv run --no-project python ~/
 
 # 実験の実行と監督
 
+Windows では `python3` の代わりに `py -3` または `uv run --no-project python` を使う。
+
 ## ① 在席中のベンチマーク改善
 
 [実験ループ](references/benchmark-loop.md)に従い、`python3 ~/.agents/skills/experiment-runner/scripts/exp.py` で基準と変更後を複数 seed で測る。仮説は 1 回に 1 つ、採否は `compare` の信頼区間などで判断し、調整と検証のデータ・予算を分けて記録する。[設定](references/config.md)と[統計の限界](references/stats.md)も参照。

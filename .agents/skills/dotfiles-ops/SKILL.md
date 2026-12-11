@@ -5,13 +5,13 @@ description: "この chezmoi dotfiles リポジトリのファイル編集・検
 
 # dotfiles の編集と運用
 
-- **編集**: [リポジトリ規約](references/repository-rules.md)・[chezmoi の作法](references/chezmoi.md)。source state を編集する。
-- **worktree**: [運用フロー](../../../AGENTS.md#ai-worktree-の運用)・[依頼契約](references/worker-contract.md)・[束ねと積み重ね](references/bundle-and-stack.md)。
+- **編集**: [規約](references/repository-rules.md)・[chezmoi の作法](references/chezmoi.md)。source state を編集する。
+- **worktree**: [運用](../../../AGENTS.md#ai-worktree-の運用)・[依頼契約](references/worker-contract.md)・[束ね](references/bundle-and-stack.md)。
 - **pi 拡張**: [評価と修理](references/pi-extensions.md)。
 
 ## 検証
 
-[選択規則](../../../docs/spec/development.md#検証の方針と選択実行)に従う。
+[選択規則](../../../docs/spec/development.md#検証の方針と選択実行)。Windows の `python3` は `py -3` または `uv run --no-project python`。
 
 | 対象 | コマンド |
 | --- | --- |
@@ -25,4 +25,4 @@ description: "この chezmoi dotfiles リポジトリのファイル編集・検
 
 ## 権限ポリシーを変えるとき
 
-`home/.chezmoitemplates/pi-permission-policy.json` の編集前に [権限ポリシーの手順](references/permission-policy.md)を読み、通常例と拒否例を判定表で検証する。
+`home/.chezmoitemplates/pi-permission-policy.json` の編集前に[手順](references/permission-policy.md)を読み、通常例・拒否例を判定表で検証する。

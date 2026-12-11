@@ -115,6 +115,8 @@ def export(notebook: Notebook, log_dir: Path) -> str | None:
         ],
         cwd=ROOT,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         check=False,

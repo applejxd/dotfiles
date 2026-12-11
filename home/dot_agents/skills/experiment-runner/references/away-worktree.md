@@ -9,7 +9,7 @@
 - **親（本体作業ツリー）**: 準備・サイクル起動・**再検証**・記録・期限管理・停止・レポートのみ（本体の作業ツリーは変えない）。引き継ぎは worktree 内の `.tmp/away/` で行う（子から本体 `.tmp/` は作業ツリー外で拒否される）。
 - **子（専用 worktree）**: サイクルごとに新しい `worker` を 1 体だけ起動。worktree 内でのコミット・ローカル依存変更（`uv add` / `uv sync` / ローカル `npm install`）は自由。外への書き込み・グローバル環境変更（`pip install` / `uv tool install` / `npm -g` / `mise use -g` / `brew` 等）・`push`・外部サービス書き込みは禁止。
 - **無人実行の罠**: 確認（ask）は 5 分で自動拒否されるため、確認になる操作を計画に入れない（詳細: [stock-pi.md](stock-pi.md)・[unattended.md](unattended.md)）。`subagent stop` は子のサブプロセスを止めないため、子のコマンドには `timeout` を付け、停止時に `audit --kill` で掃除する。
-- **前提条件**: 本体の `.tmp/` が `.gitignore` で無視されていること。`subagent` が使えない・リポジトリ根にいない・在席対話で済む作業には使わない。スクリプトは確認が出ない `python3 ~/.agents/skills/experiment-runner/scripts/away_guard.py …` で呼ぶ。
+- **前提条件**: 本体の `.tmp/` が `.gitignore` で無視されていること。`subagent` が使えない・リポジトリ根にいない・在席対話で済む作業には使わない。スクリプトは確認が出ない `python3 ~/.agents/skills/experiment-runner/scripts/away_guard.py …` で呼ぶ。Windows では `python3` の代わりに `py -3` または `uv run --no-project python` を使う。
 
 ## 手順
 

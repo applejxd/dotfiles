@@ -81,7 +81,11 @@ def main() -> int:
         paths = [Path(p) for p in args.paths]
     else:
         listed = subprocess.run(
-            ["git", "ls-files", "*.py"], capture_output=True, text=True, check=True
+            ["git", "ls-files", "*.py"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
         ).stdout.split()
         paths = [Path(p) for p in listed]
 

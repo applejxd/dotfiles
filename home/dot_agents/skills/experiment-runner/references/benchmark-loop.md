@@ -5,6 +5,7 @@
 ## 道具
 
 `python3 ~/.agents/skills/experiment-runner/scripts/exp.py <サブコマンド>`（標準ライブラリのみ、Python 3.9+。以下 `exp`）。`python3 ~/.agents/skills/...` は pi で確認なし実行可能（`uv run`・`node` は作業ツリー外パスで確認になりうる）。
+Windows では `python3` の代わりに `py -3` または `uv run --no-project python` を使う。
 
 | コマンド | 用途 |
 | --- | --- |

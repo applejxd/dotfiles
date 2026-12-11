@@ -17,6 +17,8 @@
 | `git -C <絶対パス> merge` | 確認なし（`cd … && git merge …` の連結は確認。`git rebase*` は ask） |
 | `python3 ~/.agents/skills/…/*.py` | 確認なし（`uv run …`・`node …` は作業ツリー外パスで確認になりうる） |
 
+Windows では `python3` の代わりに `py -3` または `uv run --no-project python` を使う。
+
 ## 子（worker・reviewer・scout・oracle）
 
 - 起動は `subagent({ agent, task, cwd, async: true, options: { timeoutMs, checkpointBeforeDeadlineMs } })`。モデルは役割ごとの設定に任せる（`reviewer` は別系統・読み取り専用・shell なし）。

@@ -8,7 +8,7 @@
   実在確認 (404 除外)・原文上書き・確定エンゲージメント (`likes`/`retweets`/`bookmarks`/`views`/
   `author.followers`)・`community_note`・引用元全文を付与する。
 - 単一投稿・スレッド取得: Grok 枠を消費せず FxTwitter のみで完結する。
-- 運用ガード: TTL キャッシュ (既定 20 分)、同時実行直列化 (`Semaphore(1)` + POSIX `fcntl` / ファイルロック)、
+- 運用ガード: TTL キャッシュ (既定 20 分)、同時実行直列化 (`Semaphore(1)` + OS のファイルロック)、
   Snowflake ID 検証、ハードタイムアウト (プロセスグループごと終了)、秘匿クエリ検査、SSRF 防御。
 
 see docs/spec/xsearch.md
@@ -702,34 +702,53 @@ def default_run_grok(cmd: list[str], *, timeout: float = GROK_TIMEOUT, env: dict
 
 
 @contextlib.contextmanager
-def _grok_exclusive_lock(directory: Path):
-    """プロセス内セマフォ + クロスプロセスロック (POSIX fcntl) で auth.json リフレッシュ競合を防ぐ。"""
+def _grok_exclusive_lock(directory: Path, *, lock_timeout: float = GROK_TIMEOUT + 5.0):
+    """プロセス内セマフォと OS のファイルロックで auth.json リフレッシュの競合を防ぐ。"""
     with _GROK_SEMAPHORE:
         lock_file = None
-        locked = False
         try:
-            if os.name != "nt":
+            directory.mkdir(parents=True, exist_ok=True)
+            lock_file = (directory / "grok.lock").open("a+b")
+            if os.name == "nt":
+                import msvcrt
+
+                if os.fstat(lock_file.fileno()).st_size == 0:
+                    lock_file.write(b"\0")
+                    lock_file.flush()
+                deadline = time.monotonic() + max(0.0, lock_timeout)
+                while True:
+                    lock_file.seek(0)
+                    try:
+                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError:
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.1)
+            else:
                 import fcntl
 
-                directory.mkdir(parents=True, exist_ok=True)
-                lock_file = (directory / "grok.lock").open("a+", encoding="utf-8")
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-                locked = True
         except OSError:
             if lock_file is not None:
                 with contextlib.suppress(OSError):
                     lock_file.close()
+            if os.name == "nt":
+                raise XSearchError(
+                    "grok",
+                    f"他プロセスが使用中のため grok の排他ロックを {int(lock_timeout)} 秒以内に取得できませんでした",
+                ) from None
             lock_file = None
-            locked = False
         try:
             yield
         finally:
             if lock_file is not None:
                 try:
-                    if locked:
-                        import fcntl
-
-                        with contextlib.suppress(OSError):
+                    with contextlib.suppress(OSError):
+                        if os.name == "nt":
+                            lock_file.seek(0)
+                            msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+                        else:
                             fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
                 finally:
                     with contextlib.suppress(OSError):

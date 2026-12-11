@@ -53,7 +53,7 @@ dafny audit .tmp/formal-verify/Spec.dfy
 - **Verus（Rust）**:
   - `#[verifier::external_body]` や `assume(false)` を残したまま完了としない。変異注入で `ensures` が確実に落ちることを確認する。
 - **Lean 4**:
-  - `sorry`・`admit`・`native_decide`・未承認 `axiom` によるカーネル迂回を防ぐため、証明末尾に `#print axioms <定理名>` を出力してファイルへ保存し、必ず機械監査を通す：
+  - `sorry`・`admit`・`native_decide`・未承認 `axiom` によるカーネル迂回を防ぐため、証明末尾に `#print axioms <定理名>` を出力してファイルへ保存し、必ず機械監査を通す。Windows では `python3` の代わりに `py -3` または `uv run --no-project python` を使う。
 
     ```bash
     lake env lean .tmp/formal-verify/Proof.lean > .tmp/formal-verify/axioms.txt; P=$?

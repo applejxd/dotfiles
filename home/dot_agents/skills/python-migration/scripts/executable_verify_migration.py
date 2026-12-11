@@ -58,7 +58,9 @@ def check(label: str, ok: bool, detail: str = "") -> bool:
 
 
 def run(root: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(list(args), cwd=root, capture_output=True, text=True)
+    return subprocess.run(
+        list(args), cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace"
+    )
 
 
 def last_line(text: str) -> str:
@@ -81,7 +83,7 @@ def check_pyproject(root: Path) -> dict:
     path = root / "pyproject.toml"
     if not check("pyproject.toml exists", path.exists()):
         return {}
-    data = tomllib.loads(path.read_text())
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
     uv = data.get("tool", {}).get("uv", {})
     deps = data.get("project", {}).get("dependencies", [])
     names = {d.split("[")[0].split(">")[0].split("=")[0].split(";")[0].strip() for d in deps}

@@ -98,7 +98,9 @@ def check_env(
     if nvcc is None:
         say(SKIP, "nvcc not found; cannot compare toolkit against torch")
     else:
-        out = subprocess.run([nvcc, "--version"], capture_output=True, text=True).stdout
+        out = subprocess.run(
+            [nvcc, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace"
+        ).stdout
         m = re.search(r"release (\d+)\.(\d+)", out)
         if not m:
             say(SKIP, f"could not parse `{nvcc} --version`")
@@ -163,7 +165,11 @@ def check_fatbin(
 
     def archs(flag: str) -> set[int]:
         out = subprocess.run(
-            [cuobjdump, flag, str(path)], capture_output=True, text=True
+            [cuobjdump, flag, str(path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
         ).stdout
         return {int(a) for a in re.findall(r"sm_(\d+)", out)}
 

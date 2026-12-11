@@ -8,6 +8,7 @@
 
 1. **`oracle` ではなく `delegate` を使う**: `oracle` は固有の system prompt に「隠れた前提を疑う」性質を持つため、ルールを抜いた版（Ablated）でも慎重に振る舞い、通常の実行エージェントで起きる固着や逸脱の差が潰れる。素の実行挙動を見るため必ず `agent: "delegate"`（新規コンテキスト）を使う。
 2. **コンテキスト交絡の遮断**: `delegate` は `pi-subagents` 組み込み既定で `inheritSkills: false`・グローバル指示非継承だが、`inheritProjectContext: true` のため **`cwd`（および親ディレクトリ）にあるリポジトリの `AGENTS.md` を自動で読み込む**。リポジトリの `AGENTS.md` と重なる規則（言語・コミット形式・検証手順など）が Ablated 側に漏れないよう、自動読込遮断のためだけに `cwd: "/tmp"` 等の `AGENTS.md` を持たない隔離ディレクトリを指定し（`/tmp` 配下への読み書きは一切行わせない）、比較する指示文は依頼文（`task`）に直接埋め込む。
+   - Windows には `/tmp` がない。以下の `cwd: "/tmp"` の例では、`$env:TEMP` を展開した先など、`AGENTS.md` の自動読込が起きない実在の隔離 Temp ディレクトリの絶対パス（例: `C:/Users/<user>/AppData/Local/Temp`）を指定する。
 3. **読み取り専用・自己完結プロンプト**: `delegate` は編集・コマンド実行ツールを持つため、依頼文の先頭に「ツールは一切呼ばず、応答文面・計画・差分案だけを出力せよ。ファイル作成・編集・コマンド実行は禁止」と明記し、対象コード断片や前提条件は依頼文内に含めて自己完結させる。依頼文にルール名や正解のヒントを入れない。
 4. **異系統モデルと並列制限**: 傾向の異なる複数モデル（例: `github-copilot/gpt-6.2-sol`・`github-copilot/claude-sonnet-5.5`・`github-copilot/gemini-4-carbon`）を `provider/id` 完全名で指定する。超高額モデル（`fable`・`astra` 等）は利用者が明示したとき以外は使わない。
    - 少数ラン（`args` 合計 16 KiB 未満）は `subagent({ workflow: "parallel", async: true, args: { tasks: [{ agent: "delegate", cwd: "/tmp", model: "<provider/id>", label: "<短い名>", task: "..." }, ...] } })` を使う（`parallel` の `tasks` 要素は `agent, task, cwd, model, label` のみ受け付ける）。

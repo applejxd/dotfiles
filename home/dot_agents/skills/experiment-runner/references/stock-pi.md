@@ -19,7 +19,7 @@
 | git の設定の書き込み | `git config` の書き込み（`--get`・`--get-all`・`--get-regexp`・`--list` の読み取りは可。通常の形で確認になるのは `user.name`・`user.email` を含むものだけ。`git -C <dir> config ...` は、読み書きとも確認） |
 | スクリプトをシェルへ渡す形 | `sh`・`bash`・`zsh`・`dash`（単独）、`sh -`・`bash -s*` |
 | 秘密を取るコマンド | `gh auth token`、`gh secret set\|list`、`bw get\|list\|export`、`op read`、`op item get`、`vault read\|kv get`、`chezmoi secret` |
-| 環境変数の一覧 | `printenv`（単独）、`env`（単独）。診断は `python3 ~/.config/agents/env_check.py`（Windows は `py -3`） |
+| 環境変数の一覧 | `printenv`（単独）、`env`（単独）。診断は `python3 ~/.config/agents/env_check.py`（Windows は `py -3` または `uv run --no-project python`） |
 | 秘密のパス（読み書きとも） | `*.env`・`*.env.*`（`*.env.example` は可）、`*.pem`・`*.key`・`*id_rsa*` など、`~/.ssh/`・`~/.aws/`・`~/.gnupg/`・`~/.netrc`・`~/.config/gh/` |
 
 ## 強制の確認（誰も答えなければ拒否）
@@ -47,8 +47,9 @@
 - 作業ツリーの中。子では worktree の中（`.venv`・`.tmp/away/` を含む）。親では `.tmp/away-shift/`、**子の worktree**（`.tmp/worktrees/` は本体の中）
 - 読み取りだけ: `/tmp`、`~/.agents/skills/` の下（この skill の `references/` と `scripts/` を含む）、`~/.pi/agent/` の一部（`npm/`・`install/`・`extensions/`・`prompts/` など）
 - `python3 <作業ツリー外のスクリプト>` は、スクリプトのパスを読み取りとして扱う（許可リストの下なら確認なし）。
+  Windows では `python3` の代わりに `py -3` または `uv run --no-project python` を使う。
   **`uv run …` や `node …` は向きを証明できず、外のパスで確認になる**
-- 実験の出力・キャッシュ・一時ファイルは、worktree の中か `/tmp` に置く（`/tmp/*` は読み書きとも可）
+- 実験の出力・キャッシュ・一時ファイルは、worktree の中か `/tmp`（Windows は `~/AppData/Local/Temp`）の配下に置く。`/tmp/*` と `~/AppData/Local/Temp/*` は読み書きとも可。
 
 **確認になる例**（実測）: 子から本体の `.tmp/` への `write`（子の cwd は worktree なので外側）、bash から `/proc/<pid>/…` のようなパスを読む操作。
 プロセスの確認は、`away_guard.py audit` が（スクリプトの中で）行う。

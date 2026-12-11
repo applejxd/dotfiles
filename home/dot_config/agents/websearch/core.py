@@ -130,6 +130,7 @@ def get_key(
                 [bw, "get", "password", BW_ITEM.format(name), "--nointeraction"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=20,
                 env=env,
             )
@@ -1222,7 +1223,12 @@ def sync_keys(
         try:
             # マスターパスワードは bw が端末 (stderr / tty) で尋ねる。stdout の鍵 (セッション) だけを受け取る
             proc = run(
-                [bw, "unlock", "--raw"], stdout=subprocess.PIPE, text=True, timeout=300, env=env
+                [bw, "unlock", "--raw"],
+                stdout=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                timeout=300,
+                env=env,
             )
         except (OSError, subprocess.SubprocessError):
             return added, wanted
@@ -1233,13 +1239,22 @@ def sync_keys(
     with contextlib.suppress(
         OSError, subprocess.SubprocessError
     ):  # 同期できなくても、取れる分は取る
-        run([bw, "sync", "--nointeraction"], capture_output=True, text=True, timeout=120, env=env)
+        run(
+            [bw, "sync", "--nointeraction"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+            env=env,
+        )
     for name in wanted:
         try:
             proc = run(
                 [bw, "get", "password", BW_ITEM.format(name), "--nointeraction"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=30,
                 env=env,
             )
