@@ -915,3 +915,44 @@ def test_t3code_settings_are_deployed_when_userdata_dir_exists(tmp_path, os_name
     assert ".t3" not in rendered
     assert ".t3/**" not in rendered
     assert ".t3/userdata/settings.json" not in rendered
+
+
+@pytest.mark.parametrize("os_name", ["linux", "darwin", "windows"])
+def test_chezmoi_config_generates_read_source_state_pre_hook_on_all_os(tmp_path, os_name):
+    """全 OS で [hooks.read-source-state.pre] が生成され、clean_stale_source.py が呼ばれる。"""
+    import tomllib
+
+    ctx = json.dumps(
+        json.dumps(
+            {
+                "chezmoi": {
+                    "os": os_name,
+                    "homeDir": "/home/tester" if os_name != "windows" else "C:/Users/tester",
+                    "sourceDir": "/repo/home" if os_name != "windows" else "C:/repo/home",
+                    "username": "applejxd",
+                }
+            }
+        )
+    )
+    tmpl = f"{{{{ with {ctx} | fromJson }}}}{CONFIG_TEMPLATE.read_text(encoding='utf-8')}{{{{ end }}}}"
+    cfg_path = tmp_path / "empty.toml"
+    cfg_path.write_text("", encoding="utf-8")
+    res = subprocess.run(
+        [chezmoi_bin(), "--source", str(ROOT), "--config", str(cfg_path), "execute-template"],
+        input=tmpl,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    parsed = tomllib.loads(res.stdout)
+    hook = parsed["hooks"]["read-source-state"]["pre"]
+    if os_name == "windows":
+        assert hook["command"] == "py"
+        assert hook["args"][:4] == ["-3", "-X", "utf8", "-c"]
+        assert "clean_stale_source.py" in hook["args"][5]
+    else:
+        assert hook["command"] == "sh"
+        assert ">&2 || true" in hook["args"][1]
+        assert "clean_stale_source.py" in hook["args"][3]

@@ -71,10 +71,8 @@ Git 管理外の残骸（`__pycache__` など。`.gitignore` 済みで git が�
 - 追跡ファイルも、未追跡で ignored でないファイルも無いディレクトリ (ignored な残骸だけ) を消す。残すべきファイルがあれば消さず、標準エラーへ警告する（exit 0）。`literal_` 以降の名前は解釈しない。git の呼び出しでは `GIT_*` 環境変数を除く。
   git で確かめられない・source が git 管理外のときも消さず警告だけ
 - 消すのは `home/` 配下のディレクトリだけで、シンボリックリンクは辿らない。`--dry-run` で消さずに対象を表示できる
-- フックが失敗しても apply は止めない（`|| true`）
-- **既存のホストは `chezmoi init` を 1 回実行する**（フックは `chezmoi.toml` にあり、`update` は `init` を呼ばないため）。
-  それまでは従来どおり、残骸を手で消す（`rm -rf ~/.local/share/chezmoi/home/dot_config/pi`）
-- Windows は、フックを生成しない。実機で未検証のため（quoting と `py` の扱いを確かめてから足す）
+- フックが失敗しても apply は止めず、標準出力を汚さないよう標準エラーへ流す（Unix は `>&2 || true`、Windows は `py -3 -X utf8 -c ...` で `sys.stdout=sys.stderr` と例外捕捉・スクリプト不在時スキップを行う。2026-12-10 に Windows 実機で空白入りパス・日本語出力・不在時 fail-open を確認済み）
+- **既存のホストは `chezmoi init`（または `chezmoi_safe_update.py`）を 1 回実行する**（フックは `chezmoi.toml` にあり、`chezmoi update` 単体は `init` を呼ばないため。`chezmoi_safe_update.py` は古い `chezmoi.toml` のままでも詰まらないよう `init` / `apply` 前に `clean_stale_source.clean()` を直接呼んでから新しい `chezmoi.toml` を生成する）
 
 標準機能に該当するものは無かった（chezmoi に source 側の無視・掃除の仕組みが無い。[ADR-0031](../adr/0031-evaluate-existing-extensions-first.md)）。
 維持費は約 150 行の Python と試験（`test/test_clean_stale_source.py`）。
