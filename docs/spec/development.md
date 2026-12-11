@@ -64,7 +64,7 @@ Raspberry Pi 4 ではメモリが尽きて SSH も応答しなくなる
 | `.chezmoiignore.tmpl` / `.chezmoi.toml.tmpl` / `.chezmoiexternal.toml.tmpl` | chezmoi の展開範囲 | apply の最初に読まれ、壊れると apply 全体が止まる |
 | `scripts/agents/`、pi の設定（`home/dot_pi/`・`pi-*` の共有テンプレート）、スキル | pi の設定・agent 関連 | |
 | `*.sh` | シェル | `*.sh.tmpl` はテンプレートの検査が拾う |
-| `*.ps1` / `*.ps1.tmpl`、`home/dot_config/powershell/`、`300_windows/` | Windows 資産（静的） | 加えて [Windows 実機での検証](#windows-実機での検証) |
+| `*.ps1` / `*.ps1.tmpl`、`home/dot_config/powershell/`、`300_windows/`、`home/dot_local/bin/*.cmd` | Windows 資産 | 加えて [Windows 実機での検証](#windows-実機での検証) |
 | `docs/` | docs の索引整合 | |
 | `home/` 全般 | 展開結果 | エージェントの sandbox の外で実行する |
 | `.chezmoiscripts/`、`.chezmoi.toml.tmpl`、`.chezmoitemplates/` | — | [Docker での初回導入の検証](#新しい機械での初回導入を-docker-で検証する) |
@@ -231,11 +231,16 @@ UTF-8 への固定（`sys.stdin.reconfigure(encoding="utf-8")` など）が無�
 
 - `home/**/*.ps1` / `*.ps1.tmpl`、`home/dot_config/powershell/`
 - `home/.chezmoiscripts/300_windows/`
+- `home/dot_local/bin/*.cmd`
 
 ```powershell
 chezmoi apply
-uv run --with pytest --with pywinpty --no-project pytest test\test_windows_assets.py test\test_powershell_interactive.py -q
+mise run verify
 ```
+
+`verify.py` は Windows で `test_powershell_interactive.py` が選ばれたときだけ
+`uv run` に `--with pywinpty` を足す。Windows 11 実機で対話テスト全 15 件の通過を確認済み。
+Windows 資産が検査対象のとき、`注意: Windows 実機では未検証` は非 Windows での実行時だけ表示する。
 
 `test_powershell_interactive.py` は**適用済みの実プロファイル**を PowerShell 7 と
 Windows PowerShell 5.1 の ConPTY セッションで読み込み、プロンプト到達後の状態を
@@ -269,6 +274,7 @@ UTF-8 BOM、winget の記法、プロファイルの字面までで、次は拾�
 README の第 2 フェーズ（`bw login` → `BW_SESSION` → 再度の `init` / `apply`）で入る
 Bitwarden 由来のファイルは検証の対象外。
 実機の環境（古い winget 版 node、PATH の残り）に影響されない。
+Windows 実機での選択検査とは別で、クリーンな Sandbox での初回 MSI の UAC は未確認。
 
 **実行ポリシーの抜けを検出できない**（既知の限界）。`launch.ps1` が `-ExecutionPolicy Bypass` で
 `guest.ps1` を起動すると、子の `chezmoi` にも `PSExecutionPolicyPreference=Bypass` が引き継がれる
@@ -395,4 +401,4 @@ chezmoi apply --exclude=scripts
 - `krun -n <話題>`（または `krun --dry-run <話題>`）は実行せず、入口のパスと先頭のコメントだけを見る。実行するときは、実際のパスを必ず先に表示する
 - 置き場: `$KRUN_ROOT`（未設定時は互換の `$PK_ROOT`）→ カレントから上へ探した `.tmp/keep` → `~/.local/share/chezmoi/.tmp/keep`
 - 守り: 置き場の外を指すシンボリックリンクの入口・`..` や `/` を含む話題名を拒否する。**スクリプトの中身を信頼してよいという保証ではない**（AI が書いたものを利用者が実行する、という信頼の前提は従来の `sh <パス>` と同じ。不安なときは `-n` で先頭のコメントを読む）
-- 対象: Linux・macOS・WSL・Windows（`sh` と Python 3 が要る）。Windows では `krun.cmd`（`PYTHONUTF8=1`＋`py -3` → `python` フォールバック）経由で `~/.local/bin/krun` を呼び、`executable_krun` 本体が PATH に `sh` が無ければ Git for Windows の `sh.exe` を補完して MSYS 互換パスで `subprocess.call` 実行する（PowerShell 対話/非対話・cmd・Git Bash のすべてで同じ入口）。Tab 補完は PowerShell には無い。試験は `test/test_krun.py`（CI 互換シムとして `test/test_pk.py` を維持）と `test/test_powershell_functions.py`
+- 対象: Linux・macOS・WSL・Windows（`sh` と Python 3 が要る）。Windows では `krun.cmd`（`-X utf8` 付き。`py -3` が起動できなければ `WindowsApps` を除く `python.exe` にフォールバック）経由で `~/.local/bin/krun` を呼び、`executable_krun` 本体が PATH に `sh` が無ければ Git for Windows の `sh.exe` を補完して MSYS 互換パスで `subprocess.call` 実行する（PowerShell 対話/非対話・cmd・Git Bash のすべてで同じ入口）。Tab 補完は PowerShell には無い。試験は `test/test_krun.py`（CI 互換シムとして `test/test_pk.py` を維持）と `test/test_powershell_functions.py`

@@ -68,6 +68,7 @@ LINT_DOCS = [
 ]
 # pyyaml を足さない試験 (AGENTS.md「検証」の表の形)
 NO_YAML_TESTS = frozenset({"test_windows_assets", "test_chezmoi_templates"})
+POWERSHELL_INTERACTIVE_TEST = "test/test_powershell_interactive.py"
 WINDOWS_NOTE = "注意: Windows 実機では未検証 (docs/spec/development.md#windows-実機での検証)"
 
 SELF_TEST = re.compile(r"^test/(?:.+/)?test_[^/]+\.py$")
@@ -388,7 +389,7 @@ RULES: tuple[Rule, ...] = (
         (
             "home/.chezmoiscripts/300_windows/**",
             "home/dot_config/powershell/**",
-            "home/dot_local/bin/pi-t3.cmd",
+            "home/dot_local/bin/*.cmd",
             "home/dot_wslconfig.tmpl",
             "scripts/windows/**",
             "*.ps1",
@@ -579,12 +580,19 @@ def resolve_tests(patterns: Sequence[str], test_files: Sequence[str]) -> list[st
 def pytest_command(
     files: Sequence[str], *, yaml: bool = True, ignore: Sequence[str] = ()
 ) -> list[str]:
-    parallel = list(files) == ["test/"] or len(files) >= PARALLEL_MIN_FILES
+    full_suite = list(files) == ["test/"]
+    parallel = full_suite or len(files) >= PARALLEL_MIN_FILES
     cmd = ["uv", "run", "--with", "pytest"]
     if yaml:
         cmd += ["--with", "pyyaml"]
     if parallel:
         cmd += ["--with", "pytest-xdist"]
+    if (
+        os.name == "nt"
+        and (full_suite or POWERSHELL_INTERACTIVE_TEST in files)
+        and POWERSHELL_INTERACTIVE_TEST not in ignore
+    ):
+        cmd += ["--with", "pywinpty"]
     return [
         *cmd,
         "--no-project",
@@ -1078,7 +1086,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 3
         started = _stamp_snapshot()
     failed = execute(result.commands, result.gates, keep_going=args.keep_going)
-    if result.windows:
+    if result.windows and os.name != "nt":
         print(WINDOWS_NOTE)
     if failed:
         print("失敗したコマンド:")

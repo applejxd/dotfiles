@@ -35,6 +35,8 @@ args = [
 **キーの検査**: 宣言の `id` は英数字・ハイフン・アンダースコアだけ。`transport` は `http`（`url`）か `stdio`（`command`・`args`、および任意の非空文字列 `cwd`）で、transport が持てないキーは typo とみなして apply を止める。`requires_env` は大文字の環境変数名、`pi_exposure` は `direct` / `codemode` / `deferred` / `hidden`。
 検査は `scripts/agents/validate_mcp.py`（pre-commit）と `test/agents/test_mcp_servers.py` が行う。
 
+**Windows 11 実機で確認済み**: `websearch`・`xsearch`・`agentcore-websearch` の `uv` による stdio 起動と `pi mcp list` での接続。会社 PC 固有のプロキシや認証を使った検索までは確認していない。
+
 ### websearch（家の機の検索）
 
 ```toml
