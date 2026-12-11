@@ -1074,7 +1074,7 @@ def test_config_work_init_prompt_supports_no_sudo_and_work_pi_profile(tmp_path, 
             "--prompt",
             "--promptDefaults",
             "--promptBool",
-            "Skip sudo scripts (no_sudo; shared machine=y, dedicated=n)=true",
+            "Skip sudo scripts (no_sudo) [shared: y / dedicated: n]=true",
         )
         assert data_linux["no_sudo"] is True
 
