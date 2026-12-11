@@ -27,7 +27,7 @@ echo "開発ツールをインストール/更新します..."
 # Python
 if ! type python >/dev/null 2>&1; then
 {{- if $nosudo }}
-    echo "⚠️  sudo 無しモードなので Python のビルド用パッケージは入れません (ビルドに失敗したら管理者に依頼してください)" >&2
+    echo "⚠️  sudo 無しモードなので Python のビルド用パッケージは入れません（切り替え: chezmoi init --prompt）" >&2
 {{- else }}
     echo "Python が見つかりません。Python のビルドに必要なパッケージをインストールします..."
 

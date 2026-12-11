@@ -13,6 +13,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import tomllib
 from pathlib import Path
@@ -926,7 +927,7 @@ def test_chezmoi_config_generates_read_source_state_pre_hook_on_all_os(tmp_path,
     cfg_path = tmp_path / "empty.toml"
     cfg_path.write_text("", encoding="utf-8")
     res = subprocess.run(
-        [chezmoi_bin(), "--source", str(ROOT), "--config", str(cfg_path), "execute-template"],
+        [chezmoi_bin(), "--source", str(ROOT), "--config", str(cfg_path), "execute-template", "--init"],
         input=tmpl,
         capture_output=True,
         text=True,
@@ -944,3 +945,179 @@ def test_chezmoi_config_generates_read_source_state_pre_hook_on_all_os(tmp_path,
         assert hook["command"] == "sh"
         assert ">&2 || true" in hook["args"][1]
         assert "clean_stale_source.py" in hook["args"][3]
+
+
+# ─── no-sudo 判定・会社機対話 init (--prompt)・121_ubuntu apt upgrade 撤去 ─
+
+
+NO_SUDO_TEMPLATE = ROOT / "home" / ".chezmoitemplates" / "no-sudo"
+UBUNTU_121_TEMPLATE = ROOT / "home" / ".chezmoiscripts" / "100_linux" / "run_once_after_121_ubuntu.sh.tmpl"
+
+
+def test_no_sudo_precedence_and_work_default(monkeypatch):
+    """no-sudo は [data] no_sudo > 環境変数 CHEZMOI_NO_SUDO > sudo 不在 > 会社機既定 の順で決まる。"""
+    monkeypatch.delenv("CHEZMOI_NO_SUDO", raising=False)
+    env_clean = dict(os.environ)
+
+    def eval_no_sudo(*, os_name="linux", username="applejxd", data=None, env_override=None):
+        ctx = {"chezmoi": {"os": os_name, "username": username}, **(data or {})}
+        env = dict(env_clean)
+        if env_override:
+            env.update(env_override)
+        return execute_with_context(NO_SUDO_TEMPLATE, ctx, env).strip()
+
+    # 1. 非 Linux は常に空文字
+    for non_linux in ("windows", "darwin"):
+        assert eval_no_sudo(os_name=non_linux, username="worker", data={"no_sudo": True}) == ""
+
+    # 2. [data] no_sudo が最優先 (環境変数・会社機・sudo 有無に勝つ)
+    assert eval_no_sudo(username="applejxd", data={"no_sudo": True}) == "true"
+    assert eval_no_sudo(username="worker", data={"no_sudo": False}) == ""
+    assert eval_no_sudo(username="worker", data={"no_sudo": False}, env_override={"CHEZMOI_NO_SUDO": "1"}) == ""
+
+    # 3. 環境変数 CHEZMOI_NO_SUDO (0/false/no で無効、その他非空で有効)
+    assert eval_no_sudo(username="applejxd", env_override={"CHEZMOI_NO_SUDO": "1"}) == "true"
+    assert eval_no_sudo(username="worker", env_override={"CHEZMOI_NO_SUDO": "0"}) == ""
+    assert eval_no_sudo(username="worker", env_override={"CHEZMOI_NO_SUDO": "false"}) == ""
+    assert eval_no_sudo(username="worker", env_override={"CHEZMOI_NO_SUDO": "NO"}) == ""
+
+    # 4. 会社機 (is-work == "true") は未設定でも既定で true (安全側デフォルト)
+    assert eval_no_sudo(username="worker") == "true"
+    assert eval_no_sudo(username="applejxd", data={"work": True}) == "true"
+
+    # 5. no-sudo 有効時は 123_tailscale.sh も含め root 系スクリプトが全て除外される
+    ignored = render(home="/tmp", os_name="linux", username="applejxd", data={"no_sudo": True})
+    for rel in (
+        ".chezmoiscripts/100_linux/110_native/",
+        ".chezmoiscripts/100_linux/120_wsl.sh",
+        ".chezmoiscripts/100_linux/121_ubuntu.sh",
+        ".chezmoiscripts/100_linux/123_tailscale.sh",
+        ".chezmoiscripts/100_linux/130_shell.sh",
+    ):
+        assert rel in ignored
+
+
+def test_ubuntu_121_does_not_run_apt_upgrade():
+    """121_ubuntu.sh.tmpl は意図しない OS/ドライバ一括更新を避けるため apt-get upgrade を実行しない。"""
+    for username, is_raspi in (("applejxd", False), ("worker", False), ("applejxd", True)):
+        ctx = {
+            "chezmoi": {
+                "os": "linux",
+                "username": username,
+                "homeDir": "/home/tester",
+                "kernel": {"osrelease": "6.8.0-generic"},
+            },
+            "is_raspi": is_raspi,
+            "headless": True,
+            "no_sudo": False,
+        }
+        rendered = execute_with_context(UBUNTU_121_TEMPLATE, ctx, dict(os.environ))
+        assert "sudo apt-get update" in rendered
+        assert "apt-get upgrade" not in rendered
+        assert "apt upgrade" not in rendered
+
+
+def test_config_work_init_prompt_supports_no_sudo_and_work_pi_profile(tmp_path, monkeypatch):
+    """会社機の chezmoi.toml.tmpl は --prompt で no_sudo / work_pi_profile を再設定でき、非対話では安全に既存値維持・フォールバックする。"""
+    monkeypatch.delenv("no_proxy", raising=False)
+    chezmoi = chezmoi_bin()
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    cfg = tmp_path / "chezmoi.toml"
+    state = tmp_path / "state.boltdb"
+
+    def run_init(*extra_args: str) -> dict:
+        res = subprocess.run(
+            [
+                chezmoi,
+                "--source",
+                str(ROOT),
+                "--destination",
+                str(dest),
+                "--config",
+                str(cfg),
+                "--persistent-state",
+                str(state),
+                "init",
+                "--force",
+                *extra_args,
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        assert res.returncode == 0, res.stderr
+        return tomllib.loads(cfg.read_text(encoding="utf-8"))["data"]
+
+    # 1. 会社機で既存値あり: --no-tty --promptDefaults でも現在値をそのまま維持する
+    cfg.write_text('[data]\nwork = true\nno_sudo = false\nwork_pi_profile = "bedrock"\n', encoding="utf-8")
+    data1 = run_init("--no-tty", "--promptDefaults")
+    assert data1["work"] is True
+    assert data1["no_sudo"] is False
+    assert data1["work_pi_profile"] == "bedrock"
+    assert "chezmoi init --prompt" in cfg.read_text(encoding="utf-8")
+
+    # 2. --prompt --promptDefaults (Enter 連打相当): 現在値がデフォルトのためそのまま維持される
+    data2 = run_init("--prompt", "--promptDefaults")
+    assert data2["work_pi_profile"] == "bedrock"
+    assert data2["no_sudo"] is False
+
+    # 3. --prompt --promptChoice で会社機の work_pi_profile を copilot に切替できる
+    data3 = run_init("--prompt", "--promptDefaults", "--promptChoice", "Pi provider profile (work_pi_profile)=copilot")
+    assert data3["work_pi_profile"] == "copilot"
+
+    # 4. Linux 上では --prompt --promptBool で no_sudo も切替できる
+    if sys.platform.startswith("linux"):
+        data_linux = run_init(
+            "--prompt",
+            "--promptDefaults",
+            "--promptBool",
+            "Skip sudo scripts (no_sudo; shared machine=y, dedicated=n)=true",
+        )
+        assert data_linux["no_sudo"] is True
+
+    # 5. 不正な型の既存値が入っていても非対話 init で EOF クラッシュしない
+    cfg.write_text('[data]\nwork = true\nno_sudo = "bad"\nwork_pi_profile = "unknown"\n', encoding="utf-8")
+    data4 = run_init("--no-tty", "--promptDefaults")
+    assert data4["work"] is True
+
+    # 6. Linux 会社機コンテキストで execute-template --init が構文・既存値維持を通過する
+    linux_ctx = json.dumps(
+        json.dumps(
+            {
+                "chezmoi": {
+                    "os": "linux",
+                    "homeDir": "/home/worker",
+                    "sourceDir": "/repo/home",
+                    "username": "worker",
+                },
+                "work": True,
+                "no_sudo": True,
+                "work_pi_profile": "bedrock",
+            }
+        )
+    )
+    tmpl = f"{{{{ with {linux_ctx} | fromJson }}}}{CONFIG_TEMPLATE.read_text(encoding='utf-8')}{{{{ end }}}}"
+    empty_cfg = tmp_path / "empty.toml"
+    empty_cfg.write_text("", encoding="utf-8")
+    res = subprocess.run(
+        [chezmoi, "--source", str(ROOT), "--config", str(empty_cfg), "execute-template", "--init"],
+        input=tmpl,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    parsed_linux = tomllib.loads(res.stdout)["data"]
+    assert parsed_linux["no_sudo"] is True
+    assert parsed_linux["work_pi_profile"] == "bedrock"
+
+    # 7. 自宅機 (work=false) では prompt が発火せず既存データのみ維持する
+    cfg.write_text("[data]\nwork = false\n", encoding="utf-8")
+    data_home = run_init("--prompt", "--no-tty")
+    assert data_home["work"] is False
+    assert "no_sudo" not in data_home
+    assert "work_pi_profile" not in data_home

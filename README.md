@@ -51,16 +51,20 @@ Bitwarden CLI（`bw`）は 1 回目の `chezmoi apply` で入るため、秘密�
 
 ```bash
 # フェーズ 1: bw 不在のまま初期化・適用（ここでツール一式が入る）
+# 非個人機 (is-work) では対話でマシン固有設定（Linux の no_sudo・Pi の work_pi_profile）を尋ねる
 chezmoi init applejxd
 chezmoi apply
 
-# フェーズ 2: セッションを渡して Bitwarden 由来のファイルを初回展開
+# フェーズ 2: セッションを渡して Bitwarden 由来のファイルを初回展開（個人機のみ）
 bw login
 export BW_SESSION="$(bw unlock --raw)"   # PowerShell: $env:BW_SESSION = bw unlock --raw
 chezmoi init applejxd
 chezmoi apply
 ```
 
+- **マシン固有設定の対話設定・再変更（`chezmoi init --prompt`）**:
+  - 共有サーバや `sudo` 制限機を含む非個人機（`is-work`）では、初回 `chezmoi init` 時に Linux の **`no_sudo`**（既定 `true` = `sudo` を使う初期構築をスキップ）と Pi の **`work_pi_profile`**（`copilot` / `bedrock`、既定 `copilot`）を対話で選択できる（個人機では質問なし）。
+  - 設定した値は `chezmoi.toml` の `[data]` に保存され、以後の `mise run safe-update` や `chezmoi init` でも保持される。後から変えたいときは **`chezmoi init --prompt`**（そのまま反映するなら **`chezmoi init --prompt --apply`**）を実行する（現在値が既定になるため、変えない項目は Enter で維持できる）。
 - Raspberry Pi (64bit / ヘッドレス) も同じ手順で `apply` のたびに自動判定する（`chezmoi init` は不要、32bit armhf は対象外）。確認は `chezmoi execute-template '{{ includeTemplate "is-raspi" . }}'`（[Raspberry Pi](docs/spec/platform-raspberry-pi.md#raspberry-pi)）。
 - age 鍵の復旧確認は [秘密情報の管理セットアップ](docs/spec/sops-age.md#8-新しい-pcwsl-環境で復旧する)。
 
@@ -79,6 +83,7 @@ chezmoi update --init
 | 目的 | コマンド | 対象 OS |
 | --- | --- | --- |
 | 管理ファイルだけ安全更新（scripts 除外） | `uv run --no-project python scripts/chezmoi_safe_update.py update --exclude-scripts` | 全 OS |
+| マシン固有設定（`no_sudo` / `work_pi_profile`）の対話再設定 | `chezmoi init --prompt`（反映込み `chezmoi init --prompt --apply`） | 全 OS（非個人機） |
 | 直前正常世代へ管理ファイルを戻す | `uv run --no-project python scripts/chezmoi_safe_update.py rollback` | 全 OS |
 | `ai/*` PR の起票・確認・提出・片付け / 診断 | `tachy start` / `tachy list` / `tachy status` / `tachy finish` / `tachy cleanup --verify` / `tachy doctor` | 全 OS |
 | `develop` → `main` 昇格ワークフロー起動（人間専用） | `tachy promote`（確認のみ `tachy promote --dry-run`） | 全 OS |

@@ -96,6 +96,7 @@ def _run(
             list(cmd),
             cwd=cwd,
             env=env,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -534,7 +535,7 @@ def run_isolated_smoke(
 
     try:
         # 1. init --force（.chezmoi.toml.tmpl 描画検証を含む）
-        r_init = _run([*base_cmd, "init", "--force", "--no-tty"], env=env, timeout=60)
+        r_init = _run([*base_cmd, "init", "--force", "--no-tty", "--promptDefaults"], env=env, timeout=60)
         if r_init.returncode != 0 or not cfg.is_file() or not cfg.read_text(encoding="utf-8").strip():
             steps.append(
                 StepResult(

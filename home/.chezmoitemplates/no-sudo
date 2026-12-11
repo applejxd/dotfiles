@@ -4,18 +4,22 @@ sudo を使わないモードの判定。単一ソース。"true" か空文字�
 使う側:
     {{ $nosudo := eq (includeTemplate "no-sudo" .) "true" }}
 
-次のどれかで有効になる (Linux / WSL のみ)。
-  - 環境変数 CHEZMOI_NO_SUDO が空でも "0" でもない
-  - sudo が PATH に無い
-  - データ no_sudo が真 (lint の軸と手動の強制用)
-chezmoi.toml の [data] には置かない (chezmoi update は init を呼ばない)。
+判定順 (Linux / WSL のみ。非 Linux は空文字):
+  1. [data] の `no_sudo` が明示されていれば最優先 (true / false。`chezmoi init --prompt` で対話設定・テスト軸にも使う)
+  2. 環境変数 `CHEZMOI_NO_SUDO` が "0" / "false" / "no" なら空文字、それ以外の非空 ("1" 等) なら "true"
+  3. `sudo` が PATH に無ければ "true"
+  4. `is-work` が "true" なら既定で "true" (共有サーバやシステム変更制限機で未 init のまま sudo が走る事故を防ぐ)
+
 仕組みは docs/spec/development.md#sudo-無しモード が正本。
 */ -}}
 {{- if eq .chezmoi.os "linux" -}}
-{{-   $env := env "CHEZMOI_NO_SUDO" -}}
+{{-   $env := env "CHEZMOI_NO_SUDO" | lower -}}
 {{-   if hasKey . "no_sudo" -}}
 {{-     if .no_sudo }}true{{ end -}}
-{{-   else if or (and (ne $env "") (ne $env "0")) (not (lookPath "sudo")) -}}
+{{-   else if or (eq $env "0") (eq $env "false") (eq $env "no") -}}
+{{-   else if ne $env "" -}}
+true
+{{-   else if or (not (lookPath "sudo")) (eq (includeTemplate "is-work" .) "true") -}}
 true
 {{-   end -}}
 {{- end -}}

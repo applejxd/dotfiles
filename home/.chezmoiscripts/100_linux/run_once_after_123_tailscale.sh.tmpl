@@ -58,7 +58,7 @@ if ! cmp -s "$tmp_list" "$LIST"; then
 fi
 if (( changed )); then sudo apt-get -yq update; fi
 
-# 導入済みの更新は、121 の apt upgrade が担う
+# 導入済みの更新は OS 側の apt 管理に任せる
 command -v tailscale >/dev/null 2>&1 || sudo apt-get -yq install tailscale
 
 echo "Tailscale: ログインは手動です: sudo tailscale up"

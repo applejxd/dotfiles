@@ -72,7 +72,7 @@ chezmoi apply
 >
 > - `chezmoi state delete-bucket --bucket=scriptState` は**すべての `run_once_`** の
 >   記録を消す。次の apply でその OS の `run_once_` が全部走り直す（Ubuntu なら
->   `121_ubuntu` の `apt-get upgrade` と ClamAV の `freshclam`、Windows なら winget /
+>   `121_ubuntu` の `apt-get install` 群と ClamAV の `freshclam`、Windows なら winget /
 >   scoop / choco の一括導入とレジストリ設定）
 > - `chezmoi state delete-bucket --bucket=entryState` は**すべての `run_onchange_`** の
 >   記録を消す。同じバケットには管理ファイルの書き込み記録も入っている

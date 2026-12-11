@@ -80,6 +80,7 @@ def _run(
             list(cmd),
             cwd=cwd,
             env=env,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -357,7 +358,7 @@ def _apply_from_real_repo(
     _clean_stale_source_best_effort(repo)
     base = _chezmoi_base_cmd(chezmoi, repo, dest_dir, config_file, state_db)
     if run_init:
-        r_init = _run([*base, "init", "--force", "--no-tty"], timeout=120)
+        r_init = _run([*base, "init", "--force", "--no-tty", "--promptDefaults"], timeout=120)
         if r_init.returncode != 0:
             detail = _format_error_detail(r_init.stderr or r_init.stdout)
             return False, f"chezmoi init failed (exit {r_init.returncode}): {detail}"
