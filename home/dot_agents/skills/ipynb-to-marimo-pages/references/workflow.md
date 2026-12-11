@@ -35,6 +35,8 @@ uv run marimo check --strict notebook.py
 - `with app.setup:` は折りたたまれるため、共通ヘルパーはノート冒頭で解説する。記載値（単位・既定値・次元）は推測せず `.venv/` 実装で裏を取る。
 - **KaTeX 4 規則**（`ruff` / `marimo check` は未検出）: ① ディスプレイ数式は `$$...$$` のみ（`\[...\]`・`equation`・`align` 不可、複数行は `aligned`）、② `$$` は開始・終了とも単独行、③ 行頭を「`+` 等の記号＋空白」にしない（リスト誤認）、④ 数式ブロック内を字下げしない（コードブロック誤認）。
 
+Windows では `python3` の代わりに `py -3` または `uv run --no-project python` を使う。
+
 ```shell
 python3 ~/.agents/skills/ipynb-to-marimo-pages/scripts/check-display-math.py notebooks
 python3 ~/.agents/skills/ipynb-to-marimo-pages/scripts/verify-code-cells-unchanged.py

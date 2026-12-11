@@ -54,6 +54,7 @@
 
 - [docs] Windows は `.bat`・`.cmd`・`.com`・`.exe` を直接実行。他の拡張子は `PATH` 上の interpreter が要る。
 - 既定: `.nu`→`nu`、`.pl`→`perl`、`.py`→`python3`、`.rb`→`ruby`、`.ps1`→下記。追加・上書きは `[interpreters.<拡張子(ドット無し)>]`（`command`・`args`）。
+- Windows で Python スクリプトを手動実行するときは、Microsoft Store エイリアスを避けるため `python3` の代わりに `py -3` または `uv run --no-project python` を使う。
 - `.tmpl` の scripts は `.tmpl` を外した次の拡張子で interpreter を選ぶ（`x.ps1.tmpl` は `.ps1`）。
 - **`.ps1` の既定は版で違う**:
   - v2.67.0 時点: Windows は `powershell -NoLogo`（Windows PowerShell）。[src] `v2.67.0/internal/cmd/util_windows.go`

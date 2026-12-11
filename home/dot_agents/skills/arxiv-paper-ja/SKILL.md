@@ -13,6 +13,8 @@ compatibility: curl または Python 3、tar、latexmk、LuaLaTeX と luatexja-f
 3. 論文を概観し、[訳し方と校閲](references/translation-guidelines.md)・[分野別訳語](references/terminology.md)を参照して用語集を先に確定する。数式・引用・ラベルを保持して全文を訳し、図表の文字も訳す。長文は[分担翻訳](references/parallel-translation.md)の手順で訳して校閲する。
 4. [日本語組版](references/latex-typesetting.md)に従い、原則 LuaLaTeX でビルドする。PDF の抽出結果・ログと代表ページの画像を確認する。取得・ビルド・検証で詰まったら[トラブル対応](references/troubleshooting.md)を読む。
 
+Windows では `python3` の代わりに `py -3` または `uv run --no-project python` を使う。
+
 ```bash
 python3 ~/.agents/skills/arxiv-paper-ja/scripts/fetch_arxiv_source.py <URLまたはID> --output <出力先>
 latexmk -lualatex -interaction=nonstopmode -halt-on-error main-ja.tex

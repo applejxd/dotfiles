@@ -34,7 +34,7 @@ X（Twitter）の投稿バイラル検索と単一投稿・スレッド取得を
 - **登録**: `home/.chezmoitemplates/pi-mcp-servers.toml` に `id = "xsearch"`・**`pi_exposure = "deferred"`** で宣言（普段のツール一覧を汚さず、必要時だけ `tool_search` で読み込む。`researcher` 等の子エージェントへも既定では渡さない）。
 - **権限**: `pi-permission-policy.json` の `mcp` で `"xsearch": "allow"`（読み取り専用）。
 - **秘密保護**: `~/.grok`（`auth.json` 等）を `pi-permission-policy.json` の `path` deny および `home/dot_config/pi-sandbox/runner.toml` の `hide.dirs` に追加し、`XAI_API_KEY` を `runner.toml` の `env.unset` に追加した。
-- **運用ガード**: 検索キャッシュ TTL 20 分（`~/.cache/xsearch/`、Windows は `%LOCALAPPDATA%\xsearch`）、プロセス内 `Semaphore(1)` + POSIX `fcntl.flock` による Grok 直列化（`auth.json` リフレッシュ競合防止）、55 秒ハードタイムアウト（プロセスグループ終了）、クエリ秘匿検査。
+- **運用ガード**: 検索キャッシュ TTL 20 分（`~/.cache/xsearch/`、Windows は `%LOCALAPPDATA%\xsearch`）、プロセス内 `Semaphore(1)` + OS ファイルロック（POSIX は `fcntl.flock`、Windows は `msvcrt.locking(LK_NBLCK)` の最大 60 秒待機）による Grok 直列化（`auth.json` リフレッシュ競合防止）、55 秒ハードタイムアウト（プロセスグループ終了）、クエリ秘匿検査。
 
 ## 前提の導入・認証（手動・必要な端末のみ）
 

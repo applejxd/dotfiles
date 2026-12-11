@@ -2,6 +2,7 @@
 
 `~/.pi/agent/sessions/` のログを、**cwd のリポジトリの本体と全 worktree の分だけ**、引き継ぎ用に圧縮して出す(読み取り専用。他のリポジトリは見えない。範囲を変える引数は無い)。git の外で実行したときは、cwd と完全に一致するセッションだけ。入れ子の別リポジトリ・別リポジトリへの symlink は除く。
 `python3 ~/.agents/skills/…/*.py` の中の読み取りは権限の判定の対象外なので、確認なしで動く。
+Windows では `python3` の代わりに `py -3` または `uv run --no-project python` を使う。
 
 ## 使う順序
 

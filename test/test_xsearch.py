@@ -5,8 +5,10 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -117,6 +119,74 @@ def test_build_x_query_appends_operators_and_spam_filter():
     assert "lang:ja" in q
     assert "since:2026-11-01" in q
     assert '-"抽選"' in q
+
+
+@pytest.mark.parametrize("os_name", ["nt", "posix"])
+def test_grok_exclusive_lock_acquires_and_releases(monkeypatch, tmp_path, os_name):
+    monkeypatch.setattr(xcore, "os", SimpleNamespace(name=os_name, fstat=os.fstat))
+    calls = []
+    lock_op, unlock_op = object(), object()
+    directory = tmp_path / "xsearch"
+
+    if os_name == "nt":
+
+        def locking(fd, op, length):
+            assert length == 1
+            assert os.lseek(fd, 0, os.SEEK_CUR) == 0
+            assert os.fstat(fd).st_size == 1
+            calls.append(op)
+
+        monkeypatch.setitem(
+            sys.modules, "msvcrt", SimpleNamespace(locking=locking, LK_NBLCK=lock_op, LK_UNLCK=unlock_op)
+        )
+    else:
+
+        def flock(fd, op):
+            assert os.fstat(fd).st_size == 0
+            calls.append(op)
+
+        monkeypatch.setitem(
+            sys.modules, "fcntl", SimpleNamespace(flock=flock, LOCK_EX=lock_op, LOCK_UN=unlock_op)
+        )
+
+    with pytest.raises(RuntimeError, match="body failed"), xcore._grok_exclusive_lock(directory):
+        assert calls == [lock_op]
+        raise RuntimeError("body failed")
+    assert calls == [lock_op, unlock_op]
+
+    with xcore._grok_exclusive_lock(directory):
+        assert calls == [lock_op, unlock_op, lock_op]
+    assert calls == [lock_op, unlock_op, lock_op, unlock_op]
+    assert (directory / "grok.lock").read_bytes() == (b"\0" if os_name == "nt" else b"")
+
+
+def test_grok_exclusive_lock_retries_then_fails_on_windows_timeout(monkeypatch, tmp_path):
+    monkeypatch.setattr(xcore, "os", SimpleNamespace(name="nt", fstat=os.fstat))
+    attempts = []
+
+    def busy_then_free(fd, op, length):
+        assert length == 1
+        assert os.lseek(fd, 0, os.SEEK_CUR) == 0
+        attempts.append(op)
+        if op == 1 and len(attempts) < 3:
+            raise OSError("busy")
+
+    monkeypatch.setitem(
+        sys.modules, "msvcrt", SimpleNamespace(locking=busy_then_free, LK_NBLCK=1, LK_UNLCK=2)
+    )
+    with xcore._grok_exclusive_lock(tmp_path / "retry_ok", lock_timeout=2.0):
+        assert attempts == [1, 1, 1]
+    assert attempts == [1, 1, 1, 2]
+
+    def always_busy(_fd, _op, _length):
+        raise OSError("lock unavailable")
+
+    monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(locking=always_busy, LK_NBLCK=1, LK_UNLCK=2))
+    with (
+        pytest.raises(xcore.XSearchError, match="排他ロック"),
+        xcore._grok_exclusive_lock(tmp_path / "timeout_ng", lock_timeout=0.05),
+    ):
+        pytest.fail("must not run without the Windows lock")
 
 
 def test_search_x_hybrid_hydrates_filters_404_sorts_and_caches(tmp_path):

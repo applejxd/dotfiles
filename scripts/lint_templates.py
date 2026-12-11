@@ -247,6 +247,7 @@ def tracked_templates(source: Path) -> list[str]:
         ["git", "-C", str(source), "ls-files", "*.tmpl"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=True,
     )
     return listed.stdout.split()
