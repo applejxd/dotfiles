@@ -24,8 +24,8 @@ COMPACTION_CONFIG = ".pi/agent/compaction.json"
 COMPACTION_MODIFY = "dot_pi/agent/modify_compaction.json.py.tmpl"
 SETTINGS_MODIFY = "dot_pi/agent/modify_settings.json.py.tmpl"
 SONNET = "github-copilot/claude-sonnet-5.5"
-# 発動点 = 窓 - reserveTokens。窓 100 万のモデルは 30 万 (70 万で発動)
-RESERVE = 300000
+# 発動点 = 窓 - reserveTokens。窓 100 万のモデルは 65 万 (35 万で発動)
+RESERVE = 650000
 WINDOW_1M_MODELS = (
     SONNET,
     "github-copilot/claude-opus-5.5",
@@ -210,8 +210,23 @@ def test_settings_adds_reserve_tokens_for_one_million_window_models(settings_scr
     assert set(overrides) == set(WINDOW_1M_MODELS)
     for model in WINDOW_1M_MODELS:
         assert overrides[model] == {"reserveTokens": RESERVE}, model
-    # 発動点 = 窓 (100 万) - reserveTokens = 70 万
-    assert 1_000_000 - overrides[SONNET]["reserveTokens"] == 700_000
+    # 発動点 = 窓 (100 万) - reserveTokens = 35 万
+    assert 1_000_000 - overrides[SONNET]["reserveTokens"] == 350_000
+
+
+def test_settings_migrates_legacy_300k_reserve_tokens_while_keeping_custom(settings_script):
+    """旧既定 300000 は新既定 650000 へ自動移行し、利用者の独自設定 (例: 500000) は維持する。"""
+    current = {
+        "compaction": {
+            "modelOverrides": {
+                SONNET: {"reserveTokens": 300000},
+                "github-copilot/gemini-4-carbon": {"reserveTokens": 500000},
+            }
+        }
+    }
+    ov = run_settings(settings_script, current)["compaction"]["modelOverrides"]
+    assert ov[SONNET] == {"reserveTokens": RESERVE}
+    assert ov["github-copilot/gemini-4-carbon"] == {"reserveTokens": 500000}
 
 
 @pytest.mark.parametrize(

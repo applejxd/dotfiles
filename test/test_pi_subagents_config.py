@@ -1010,11 +1010,11 @@ def test_home_and_work_default_to_copilot_and_bedrock_is_opt_in(
 def test_neon_compaction_default_applies_at_home_and_work(
     home_settings_script, settings_script, work_bedrock_settings_script
 ):
-    """会社 Copilot でも github-copilot/gemini-4-neon に reserveTokens = 300000 が設定される。"""
+    """会社 Copilot でも github-copilot/gemini-4-neon に reserveTokens = 650000 が設定される。"""
     neon = "github-copilot/gemini-4-neon"
     for target in (home_settings_script, settings_script, work_bedrock_settings_script):
         overrides = json.loads(run(target, "{}"))["compaction"]["modelOverrides"]
-        assert overrides[neon] == {"reserveTokens": 300000}
+        assert overrides[neon] == {"reserveTokens": 650000}
 
 
 def test_assigned_models_never_use_haiku():

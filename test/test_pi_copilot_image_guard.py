@@ -211,30 +211,29 @@ def _exercise_rpc(pi, tmp_path, agent_dir, origin, network_guard, requests):
             def notified(events, text):
                 return any(text in event.get("message", "") for event in events if event.get("type") == "extension_ui_request")
 
-            assert sent_urls() == expected_urls(range(2, 12))
-            # 実際の read が返した画像は、Pi が送信時に user メッセージに変換する。
+            assert sent_urls() == expected_urls([11])
+            # 実際の read が返した画像は、その直後のリクエストでは未読として送られ、前ターンの添付 9 枚は応答時に畳まれる。
             prompt("tool nine", (_image(v) for v in range(20, 29)))
             assert len(requests) == 4
-            assert sent_urls() == expected_urls([*range(20, 29), 33])
-            events = prompt("tool ten", (_image(v) for v in range(40, 50)))
-            assert len(requests) == 5  # 添付10枚の POST は到達したが、read 後の POST は到達しない。
-            assert notified(events, "現在ターンだけで画像が 11 枚")
+            assert sent_urls() == expected_urls([33])
+            # 添付 10 枚は最初の POST に乗り、正常応答後に read した 1 枚だけが次の POST に乗るため 11 枚蓄積で止まらない。
+            prompt("tool ten", (_image(v) for v in range(40, 50)))
+            assert len(requests) == 6
+            assert sent_urls() == expected_urls([33])
             events = prompt("too many", (_image(v) for v in range(60, 71)))
-            assert len(requests) == 5
-            assert notified(events, "現在ターンだけで画像が 11 枚")
+            assert len(requests) == 6
+            assert notified(events, "未読の画像が 11 枚")
             events = prompt("too large", [_image(40, padding=3_200_000)])
-            assert len(requests) == 5
+            assert len(requests) == 6
             assert notified(events, "上限 10 枚・4 MiB")
-            # 長いテキストのあとでも、過去画像を削って全体 4 MiB 以下なら送信できる。
-            # さらに過去画像を全削除して画像 0 枚になれば、テキストが 4 MiB 超でも画像ガードで止めない。
+            # 長いテキストのあとでも、過去画像は既に畳まれ未読が収まれば送信でき、次ターンは画像 0 枚で 4 MiB 超でも止めない。
             big_img = _image(80, padding=700_000)
             prompt("long text " + ("a" * 2_400_000), [big_img])
-            assert len(requests) == 6
-            assert sent_urls() == ["data:image/png;base64," + big_img["data"]]
-            events = prompt("continue " + ("b" * 2_000_000), [])
             assert len(requests) == 7
+            assert sent_urls() == ["data:image/png;base64," + big_img["data"]]
+            prompt("continue " + ("b" * 2_000_000), [])
+            assert len(requests) == 8
             assert sent_urls() == []
-            assert notified(events, "過去の画像を")
         finally:
             process.stdin.close()
             try:
@@ -295,10 +294,9 @@ def _exercise_custom_wake_rpc(pi, tmp_path, agent_dir, origin, network_guard, re
             assert sent_urls() == ["data:image/png;base64," + _image(33)["data"]]
             # agent_settled 後に role:"custom" (triggerTurn: true) で自動再開されたターンで、
             # 前ターンの toolResult 画像が過去画像として省略され 4 MiB 超中止を回避すること。
-            wake_events = wait_settled("custom wake resumed")
+            wait_settled("custom wake resumed")
             assert len(requests) == 3
             assert sent_urls() == []
-            assert notified(wake_events, "過去の画像を")
         finally:
             process.stdin.close()
             try:

@@ -326,7 +326,7 @@ Pi の `trust.json` は `cwd` とその親階層しか探索しないため、T3
 ### Copilot Gemini の画像ガード
 
 自宅・会社の標準 Pi で [`pi-copilot-image-guard`](../../home/dot_pi/agent/local-packages/pi-copilot-image-guard/README.md) を既定で読み込む。
-対象は Copilot 経由の Neon・Carbon・Argon・Hydrogen・3.8 Flash。履歴の古い画像だけを送信用コピーから省き、現在ターンだけで上限を超えたら送信を止める。現在ターンの境界は最後の `user` メッセージのほか、`assistant` 応答で前ターンが完了した直後に再開された `custom`（`pi-subagents`・`bg_run` 完了通知など）および `excludeFromContext` でない `bashExecution` も含め、`toolResult` 直後の未読割り込み `custom` では境界を進めない。Sol・Claude・Google 直接 API・Bedrock、既定モデルの割り当ては変えない。
+対象は Copilot 経由の Neon・Carbon・Argon・Hydrogen・3.8 Flash。送信用コピー（`context_with_system`）で、後続に正常完了した `assistant` 応答（`stopReason` が `error` / `aborted` 以外）が存在する確認済み画像だけを即座に固定テキストへ畳み（Ephemeral Image Tail）、未読画像（上限内のエラー・中断後に「続けて」や `custom` 通知が挟まった場合を含む）は保護し続ける（ただし直前の失敗試行と新しい `user` メッセージの合算が上限を超える場合に限り、セッション文鎮化を防ぐため直近 `user` より前の失敗試行画像を畳む）。これにより連続視覚検証でも生画像が蓄積せず、確定済みプレフィックスの Prompt Cache も壊さない。現在の試行だけで上限（10 枚・全体 4 MiB）を超えた場合は送信前に中止する。Sol・Claude・Google 直接 API・Bedrock、既定モデルの割り当ては変えない。あわせて `modify_pi_stock_settings.py.tmpl` は `httpIdleTimeoutMs` 未設定時に `900000`（15 分）を補い、巨大 `toolCall` 生成中の無通信による 5 分切断（`UND_ERR_BODY_TIMEOUT`）を防ぐ。
 
 既存環境では `chezmoi apply ~/.pi/agent/local-packages/pi-copilot-image-guard ~/.pi/agent/settings.json` で配備し、Pi を開き直す。
 
@@ -361,14 +361,14 @@ pi の配色テーマ `iceberg`（暗色）を配る。目的は配色の読み�
 
 ### 圧縮の設定
 
-方針と根拠は [記録](../research/agents/long-context-compaction-paper-2026-11.md)（70 万トークンで圧縮・指示だけを package で恒久設定・自作なし）。
+方針と初期検討の経緯は [記録](../research/agents/long-context-compaction-paper-2026-11.md)（その後、50 万トークン超での無通信タイムアウトと 4 MiB 圧迫を受け、1M 窓は 35 万トークン発動へ引き上げた）。
 
 - **package**: `npm:@thgilciffart/pi-compaction@0.3.1`（`pi-stock-packages`）。要約の指示の恒久設定だけに使う。
 - **`~/.pi/agent/compaction.json`**: `home/dot_pi/agent/modify_compaction.json.py.tmpl`が配る。
   - `defaults.instructions`: 続きの作業のための brief を作る指示（日本語 10 項目）。リポジトリの値に**強制**する（変えたら apply で更新される）。
   - `defaults.onError`: `"default"`（無いときだけ補う。要約に失敗したら本体の既定で圧縮する）。
   - `auto`・`model`・`effort`・`style` は配らない（利用者が `/compaction-settings` で足したキーは保つ。`models` など他のキーも保つ）。壊れた JSON は触らない。何度流しても同じ結果。
-- **`compaction.modelOverrides`（`~/.pi/agent/settings.json`）**: `modify_pi_stock_settings.py.tmpl` が、窓が約 100 万〜110 万のモデル（`github-copilot/` の `claude-sonnet-5.5`・`claude-opus-5.5`・`claude-sonnet-5`・`claude-haiku-5.5`・`gpt-6-sol`・`gpt-6.1-sol`・`gpt-6.1-terra`・`gpt-6.2-sol`・`gemini-4-argon`・`gemini-4-carbon`・`gemini-4-hydrogen`・`gemini-4-neon`・`gpt-5.3-codex`・`gemini-3.8-flash`、`amazon-bedrock/` の `us.anthropic.claude-sonnet-5-5`・`us.openai.gpt-6.2-sol`）に、家・会社の区別なく `reserveTokens = 300000` を**無いときだけ**補う（利用者が別の値を書いていれば保つ。`compaction` の他のキーも保つ。200K 窓の `claude-haiku-4.5` 等は対象外）。`reserveTokens` = 窓 − 発動点なので、窓が 100 万なら発動点は 70 万トークン（窓の 7 割）、1.1M の `gpt-6.2-sol` なら約 80 万になる。`gpt-6-sol` もカタログに実在するので残す。
+- **`compaction.modelOverrides`（`~/.pi/agent/settings.json`）**: `modify_pi_stock_settings.py.tmpl` が、窓が約 100 万〜110 万のモデル（`github-copilot/` の `claude-sonnet-5.5`・`claude-opus-5.5`・`claude-sonnet-5`・`claude-haiku-5.5`・`gpt-6-sol`・`gpt-6.1-sol`・`gpt-6.1-terra`・`gpt-6.2-sol`・`gemini-4-argon`・`gemini-4-carbon`・`gemini-4-hydrogen`・`gemini-4-neon`・`gpt-5.3-codex`・`gemini-3.8-flash`、`amazon-bedrock/` の `us.anthropic.claude-sonnet-5-5`・`us.openai.gpt-6.2-sol`）に、家・会社の区別なく `reserveTokens = 650000` を**未設定または旧既定 `300000` のときだけ**設定する（利用者が別の値を書いていれば保つ。`compaction` の他のキーも保つ。200K 窓の `claude-haiku-4.5` 等は対象外）。`reserveTokens` = 窓 − 発動点なので、窓が 100 万なら発動点は 35 万トークン、1.1M の `gpt-6.2-sol` なら約 45 万になり、50 万トークン超での推論鈍化・無通信タイムアウト・4 MiB 圧迫を予防する。`gpt-6-sol` もカタログに実在するので残す。
 - 試験は `test/test_pi_compaction_config.py`。
 
 ### プロンプトテンプレート（/fleet・/stepback）
@@ -461,7 +461,7 @@ pi の配色テーマ `iceberg`（暗色）を配る。目的は配色の読み�
 
   **選定の根拠**: [Neon の発表](https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-4-neon/)は途中での指示修正への追従を報告している。[Anthropic の Advisor 資料](https://platform.claude.com/docs/en/agents-and-tools/tool-use/advisor-tool)は難しい判断と実行の分離を勧める。[FrontierCode 2.0](https://cognition.com/frontiercode)では Sol の実装費用が低い。実行環境が異なるため、Pi と Copilot での作業費用や品質は未測定。
 
-  [Copilot の公式料金表](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing)では Sol は入力 272K トークン超で長文単価がかかる。実装の依頼は、確定した計画・差分・合格条件に絞る。モデル別の圧縮設定は窓が 1M〜1.1M のモデルへ `reserveTokens = 300000` を補う。
+  [Copilot の公式料金表](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing)では Sol は入力 272K トークン超で長文単価がかかる。実装の依頼は、確定した計画・差分・合格条件に絞る。モデル別の圧縮設定は窓が 1M〜1.1M のモデルへ `reserveTokens = 650000` を補う。
 
   **検証の範囲**: `test/test_pi_subagents_config.py` で 3 プロファイルの設定生成を検査する。Bedrock の Sol 6.2（窓 1.05M）と Sonnet 5.5（窓 1M）は Pi 1.6.1 のカタログおよび [AWS のモデルカード](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-sol.html) で確認した。会社の Pi でのツール・MCP 呼び出しと、自宅の割り当てによる品質改善は未検証。
 

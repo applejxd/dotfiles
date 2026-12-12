@@ -53,9 +53,16 @@ EXCLUDED_SKILLS = ("!computer-use", "!orca-cli", "!orchestration")
 # 利用者が +/- だけの増分指定に変えていたら保つ。自作ハーネスの全置換の値 (["read"] など) は初期値に置き換える
 DEFAULT_TOOLS = ["+grep", "+find", "+ls"]
 
-# 圧縮 (compaction): 窓が 100 万〜110 万のモデルは reserveTokens = 300000 (窓 100 万なら 70 万、1.1M なら約 80 万で圧縮)
-# 窓の大きさが違うモデル (200K の claude-haiku-4.5 等) は補わない。利用者が別の値を書いていれば保つ (無いときだけ補う)
-COMPACTION_RESERVE_TOKENS = 300000
+# HTTP ストリーム無通信タイムアウト (undici bodyTimeout / headersTimeout と SDK timeoutMs の共通既定)。
+# Pi 本体の既定 300000 (5 分) では、長文コンテキストで巨大な SVG/HTML toolCall を生成中に Copilot 変換層が
+# 無通信になると UND_ERR_BODY_TIMEOUT で切断されるため、未設定時のみ 900000 (15 分) を補う ("disabled" は半死接続ハング防止のため採らない)。
+DEFAULT_HTTP_IDLE_TIMEOUT_MS = 900000
+
+# 圧縮 (compaction): 窓が 100 万〜110 万のモデルは reserveTokens = 650000 (窓 100 万なら 35 万、1.1M なら約 45 万で圧縮)。
+# 旧既定 300000 (70 万発動) では 50 万トークン超で推論鈍化・無通信切断・4 MiB 圧迫が起きたため引き上げる。
+# 窓の大きさが違うモデル (200K の claude-haiku-4.5 等) は補わない。利用者が別の値を書いていれば保つ (未設定または旧既定のみ更新)
+COMPACTION_RESERVE_TOKENS = 650000
+LEGACY_COMPACTION_RESERVE_TOKENS = (300000,)
 COMPACTION_MODELS = (
     "github-copilot/claude-sonnet-5.5",
     "github-copilot/claude-opus-5.5",
@@ -93,6 +100,8 @@ def add_compaction_overrides(data: dict) -> None:
             entry = {}
         if not isinstance(entry, dict):
             continue
+        if entry.get("reserveTokens") in LEGACY_COMPACTION_RESERVE_TOKENS:
+            entry["reserveTokens"] = COMPACTION_RESERVE_TOKENS
         entry.setdefault("reserveTokens", COMPACTION_RESERVE_TOKENS)
         overrides[model] = entry
     compaction["modelOverrides"] = overrides
@@ -371,6 +380,8 @@ def main() -> int:
         set_home_parent(data)
     if SHELL_PATH and "shellPath" not in data:  # 利用者が別のシェルを書いていれば保つ (pib が、囲いを指していないと知らせる)
         data["shellPath"] = SHELL_PATH
+    if "httpIdleTimeoutMs" not in data:
+        data["httpIdleTimeoutMs"] = DEFAULT_HTTP_IDLE_TIMEOUT_MS
     subagents = data.get("subagents")
     if not isinstance(subagents, dict):
         subagents = {}
