@@ -271,7 +271,17 @@ def test_stock_settings_from_empty_input(tmp_path):
             },
         },
         "shellPath": f"{tmp_path}/.local/bin/pib-shell",  # Linux だけ (下の試験)
+        "httpIdleTimeoutMs": 900000,
     }
+
+
+def test_stock_settings_sets_default_http_idle_timeout_and_preserves_user_override(tmp_path):
+    """未設定時は httpIdleTimeoutMs=900000 (15 分) を補い、利用者の指定値 (0 / 'disabled' / 数値) は保つ。"""
+    script = stock_settings_script(tmp_path)
+    assert json.loads(run_script(script, "{}"))["httpIdleTimeoutMs"] == 900000
+    for custom in (0, "disabled", 1800000):
+        out = json.loads(run_script(script, json.dumps({"httpIdleTimeoutMs": custom})))
+        assert out["httpIdleTimeoutMs"] == custom
 
 
 def test_stock_settings_scopes_models_to_the_profile(tmp_path):

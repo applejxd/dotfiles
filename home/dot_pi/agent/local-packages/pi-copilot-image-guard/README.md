@@ -1,35 +1,35 @@
 # Copilot Gemini の画像ガード
 
-Copilot の Gemini に画像が蓄積して送信できなくなる問題を、Pi の送信直前に緩和する。
+Copilot の Gemini で長時間セッション中に画像が蓄積し、送信上限超過・Prompt Cache 破棄・未読画像ロストを起こす問題を、Pi の送信直前に防ぐ。
 標準の Pi で既定有効。自宅・会社で共通に配るが、既定モデルは変更しない。
 
-## 対象と動作
+## 対象と動作（Ephemeral Image Tail）
 
 - `github-copilot` の `openai-completions` 経由で、Gemini 4 Neon・Carbon・Argon・Hydrogen と 3.8 Flash のみが対象。Sol、Claude、Google 直接 API、未確認の将来のモデル ID には触れない。
-- 上限は 1 リクエストで画像 10 枚。送信 JSON の予算は **4 MiB** とする。後者は [VS Code の実装にある 5 MB](https://github.com/microsoft/vscode/blob/ae7dce46/extensions/copilot/src/extension/prompts/node/panel/toolCalling.tsx) を下回るための試作値で、サーバの保証値ではない。
-- Pi のユーザー入力・ツール結果・拡張のカスタムメッセージを区別できる段階で、送信用コピーの古い画像だけを最古から置き換える。現在ターンの入力とそれ以降のツール結果の画像は保護し、元の履歴は変えない。現在ターンの境界は、最後の `user` メッセージ（`toolResult` 直後の `user` ステアリングを含む）、または前ターンが `assistant` の正常応答で完了した直後に開始された `custom`（`pi-subagents` 完了通知や `bg_run` 完了通知などの自動再開）および `excludeFromContext` でない `bashExecution` とする。`toolResult` の直後に正常な `assistant` 応答なしで割り込んだ `custom`（ステアリング通知など。`error` / `aborted` 応答後を含む）は境界を進めず、モデル未読の `toolResult` 画像を保護する。`user` が 0 件の履歴では先頭または直前の正常 `assistant` 完了後の `custom` を境界とする。
-- 古い画像を省く目安は、10 枚または全体 4 MiB の予算（非画像コンテキストと、モデルごとに直近 1 回で観測したツール定義等のオーバーヘッドを差し引いた残余。初期余地 512 KiB、セッション切替で初期化）。長い会話で過去画像が 3.5 MiB 以下でも、全体が 4 MiB を超える見込みなら最古から省く。起動直後の初回リクエストでツール定義だけで 512 KiB を超える場合は、初回のみ超過中止したあと次回から観測値が反映される。
-- 送信直前は加工せず、送信モデル、JSON と data URL の形式、全画像の内容と順序、10 枚・4 MiB を検査する。ただし、画像が 0 枚のリクエストは 4 MiB 超過を理由に中止しない（長文テキスト会話の処理は Pi 本体の圧縮・再試行に任せる）。計画がない対象リクエスト、現在ターンでの超過、画像の追加・欠落、画像ありの 4 MiB 超過は実測値つきで中止する。自動再試行、画像圧縮、モデル切り替えは行わない。
-- 対象モデルの `cache warming`（キャッシュ維持のための別リクエスト）は止める。通常のキャッシュ利用は止めない。別の signal で再送され、現在のターンとして照合できないため。
+- **生画像の寿命＝1 正常応答（Ephemeral Tail）**: 送信用コピー（`context_with_system`）において、**「その画像より後ろに、正常完了した `assistant` 応答（`stopReason` が `error` / `aborted` 以外）が 1 つ以上存在する画像」** を無条件で固定テキスト `[確認済みの画像を省略。再確認は元パスを read してください。]` に畳む。元のセッション履歴は書き換えない。
+  - **未読画像の完全保護と文鎮化防止（I1）**: タイムアウト・エラー・中断（`stopReason: "error" | "aborted"`）の直後に利用者が「続けて」と送ったり、`custom` 通知や `system` パッチが挟まったりしても、合算が上限内に収まる限り未読画像は省略されず保護される。一方、直前の失敗試行が 11 枚添付や巨大画像で中断されたあとに利用者が新しい `user` メッセージでやり直した場合は、上限超過時のみ直近 `user` より前の失敗試行画像を畳んでセッションの永久停止（文鎮化）を防ぐ。
+  - **連続ツールループと Prompt Cache 不変性（I2・I3）**: 同一ターン内で何十枚連続で `read` しても、リクエストに乗る生画像は常に直近の未読ステップ分のみに抑えられる。また過去のどこを削るかがテキスト量で揺れないため、確定済みプレフィックスの Prompt Cache が破壊されない（毎ステップの省略 info 通知も出さない）。
+  - **視覚記憶の維持**: 常設指示（`AGENTS.md`）により、画像を確認した直後の `assistant` 応答に 1〜3 行の視覚所見を残し、細部の再確認が必要なときだけ元パスを `read` し直す。
+- **送信直前のハード上限検査（I4）**: `before_provider_request` は payload を加工せず、送信モデル、JSON と data URL の形式、計画した未読画像との完全一致、および **1 リクエスト最大 10 枚・送信 JSON 最大 4 MiB**（[VS Code の 5 MB 制限](https://github.com/microsoft/vscode/blob/ae7dce46/extensions/copilot/src/extension/prompts/node/panel/toolCalling.tsx)に対する安全マージン）を検査する。画像 0 枚のリクエストは 4 MiB 超過を理由に中止しない。未読画像だけで上限を超える場合や形式不整合時は実測値つきで `error` 通知を出して送信を中止する。
+- 対象モデルの `cache warming`（キャッシュ維持のための別リクエスト）は止める。通常のキャッシュ利用は止めない。別の signal で再送され、現在のコンテキスト計画と照合できないため。
 
 ## 10 枚対策を Neon 以外にも入れる根拠
 
 2026-11-27 確認。[VS Code の Copilot 実装](https://github.com/microsoft/vscode/pull/310437) は Gemini ファミリ全体に 10 枚のガードをかける。
-[Copilot 経由での公開報告](https://github.com/orgs/community/discussions/211800) には、Argon と 3.8 Flash が対象として挙げられ、Argon では 11 枚で HTTP 400 が記録されている。
-Carbon・Neon・Hydrogen 個別の公開サーバ実測は未確認。試作では VS Code と同じ考えで保守的に扱うが、サーバが全モデル一律に拒否すると断定しない。
+[Copilot 経由での公開報告](https://github.com/orgs/community/discussions/211800) には、Argon と 3.8 Flash が対象として挙げられ、Argon では 11 枚で HTTP 400 が記録されている（Carbon・Neon・Hydrogen 個別の公開サーバ実測および後段で他拡張が送信 JSON を書き換える組み合わせは未検証）。
 
-## 試験
+## 試験と形式検証
 
 ```bash
 node --test test/agents/pi_stock/copilot_image_guard.test.mjs
 PI_IMAGE_GUARD_TEST_PI=pi uv run --with pytest --no-project pytest test/test_pi_copilot_image_guard.py -q
 ```
 
-2 行目は一時の `settings.json` に package を登録し、合成 PNG と模擬サーバで Pi を起動する。ユーザー添付と `read` が返す画像の両方を検査する。実 Copilot アカウントや現在のセッションを使わない。
+1 行目は単体境界ケースに加え、7 種イベントの有界全探索とランダム長時間トレース（Stateful PBT）で不変条件 I1〜I5 を検証する。2 行目は一時の `settings.json` に package を登録し、合成 PNG と模擬サーバで実 Pi プロセスを起動して検査する。
 
 ## 採用しなかった代替と撤去条件
 
-- Pi 1.6.0 / [1.6.1 の `inputLimits`](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/docs/models.md#describe-model-input-and-caching) は、画像枚数の記述だけで送信を制限しない。画像縮小は枚数を減らさず、新規セッションへの切り出しは履歴を保った継続にはならない。
-- [既製 `pi-image-budget` 0.2.0](https://github.com/Aaalice233/pi-image-budget/tree/742e9f0afd1e303117fa28c41c9ef50b9b7e3d66) は、合成試験で現在ターンの11枚を10枚に減らして送る挙動だった。設定だけでモデル別に無効化できず、保護画像だけでサイズを超える場合も送信を止めない。そのままでは採用しない。
-- 維持対象は Pi の公開フック 3 つと Copilot の OpenAI Completions の画像形式。Pi の更新時は、画像を含むツール出力の変換と、中止時に送信されないことを再検査する。後から他の拡張が送信 JSON を変更する組み合わせは未検証。
-- Pi 本体・Copilot 側・既製品で、利用中の Pi と Copilot の経路に同等の対策が入ったら撤去する。撤去手順はリポジトリの `docs/spec/agent-config-generation.md` の「Copilot Gemini の画像ガード」を参照。
+- Pi 1.6.0 / [1.6.1 の `inputLimits`](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/docs/models.md#describe-model-input-and-caching) は、画像枚数の記述だけで送信を制限しない。
+- [既製 `pi-image-budget` 0.2.0](https://github.com/Aaalice233/pi-image-budget/tree/742e9f0afd1e303117fa28c41c9ef50b9b7e3d66) は現在ターンの未読画像も削り、モデル別の無効化やサイズ超過中止を持たない。
+- 先頭（最古）から 4 MiB 予算ギリギリまで残して削る旧方式は、テキスト増加のたびに先頭側の置換境界がズレて Prompt Cache を無効化し、エラー後の「続けて」で未読画像を失うため廃止した。
+- Pi 本体・Copilot 側・既製品で同等の対策が入ったら撤去する（手順は `docs/spec/agent-config-generation.md` の「Copilot Gemini の画像ガード」を参照）。
