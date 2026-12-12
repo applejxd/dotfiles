@@ -12,10 +12,27 @@ $ErrorActionPreference = 'Stop'
 
 {{ includeTemplate "powershell/env-path.ps1" }}
 
-$piVersion = '1.8.0'
+$piVersion = '1.10.0'
 $piChecksums = @{
-  'x64'   = '0281e77aa0f6f0c7d7dbdc06dd1506595641fc33668bade8ab5e319d686ed879'
-  'arm64' = 'd7360bf2c005df7c263385b7de5673f3cdc0cf3ec82aa4f19715f3ab8631f44c'
+  'x64'   = 'ebfb395df6253aebf410f1efb27c8bc763d126b525f6a6b0adef6b952e5761cb'
+  'arm64' = '28cd1c08118f53f643067af6f10b035cfa23138613da4356f67543400ed6f527'
+}
+
+function Test-PiVersionAtLeast {
+  # 導入済み版 (例: T3 Code の `pi update --self` で入った 1.11.0) が基準版以上なら true を返し、ダウングレードを防ぐ
+  param(
+    [string]$Installed,
+    [Parameter(Mandatory)][string]$Minimum
+  )
+  if (-not $Installed) { return $false }
+  if ($Installed.Trim() -match '^v?([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.-]+)?$') {
+    $instVer = [version]$Matches[1]
+    $hasPrerelease = [bool]$Matches[2]
+    $minVer = [version]($Minimum -replace '^v', '' -replace '-.*$', '')
+    if ($instVer -gt $minVer) { return $true }
+    if ($instVer -eq $minVer) { return -not $hasPrerelease }
+  }
+  return $false
 }
 
 function Get-WindowsArch {
@@ -112,9 +129,21 @@ $currentExe = Join-Path $currentDir 'pi.exe'
 $versionFile = Join-Path $currentDir '.pi-version'
 
 $needsInstall = $true
-if ((Test-Path -LiteralPath $currentExe -PathType Leaf) -and (Test-Path -LiteralPath $versionFile -PathType Leaf)) {
-  $installedVersion = (Get-Content -LiteralPath $versionFile -ErrorAction SilentlyContinue | Select-Object -First 1)
-  if ($installedVersion -and $installedVersion.Trim() -eq $piVersion) {
+if (Test-Path -LiteralPath $currentExe -PathType Leaf) {
+  $installedVersion = ''
+  if (Test-Path -LiteralPath $versionFile -PathType Leaf) {
+    $installedVersion = [string](Get-Content -LiteralPath $versionFile -ErrorAction SilentlyContinue | Select-Object -First 1)
+  }
+  if (-not $installedVersion) {
+    $savedPref = $ErrorActionPreference
+    try {
+      $ErrorActionPreference = 'Continue'
+      $installedVersion = (& $currentExe --version 2>&1 | Out-String).Trim()
+    } finally {
+      $ErrorActionPreference = $savedPref
+    }
+  }
+  if (Test-PiVersionAtLeast -Installed $installedVersion -Minimum $piVersion) {
     $needsInstall = $false
   }
 }
@@ -183,13 +212,11 @@ if ($needsInstall) {
       throw "Downloaded pi.exe verification failed (exit=$stagedExitCode, output='$stagedVersion')"
     }
 
-    $prevDir = Join-Path $piRoot 'previous'
-    if (Test-Path -LiteralPath $prevDir) {
-      Remove-Item -LiteralPath $prevDir -Recurse -Force -ErrorAction SilentlyContinue
-      if (Test-Path -LiteralPath $prevDir) {
-        throw "前回の退避ディレクトリ ($prevDir) を削除できないため更新を中断しました。"
-      }
+    # 過去の退避ディレクトリは使用中でないものだけベストエフォートで掃除し、今回は一意名へ退避する
+    Get-ChildItem -LiteralPath $piRoot -Directory -Filter 'previous*' -ErrorAction SilentlyContinue | ForEach-Object {
+      Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
     }
+    $prevDir = Join-Path $piRoot "previous-$PID-$([DateTime]::UtcNow.Ticks)"
     if (Test-Path -LiteralPath $currentDir) {
       try {
         Move-Item -LiteralPath $currentDir -Destination $prevDir -Force

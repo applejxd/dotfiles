@@ -300,6 +300,30 @@ def test_stock_settings_keeps_the_users_enabled_models_and_is_idempotent(tmp_pat
     assert run_script(script, first) == first
 
 
+def test_stock_settings_sets_windows_self_update_command_and_preserves_user_override(tmp_path):
+    """Windows のみ単体バイナリ用の selfUpdateCommand を補い、Linux/macOS には出さず、利用者指定は保つ。"""
+    for username in ("applejxd", "tester"):
+        win = json.loads(run_script(stock_settings_script(tmp_path, "windows", username=username), "{}"))
+        expected_script = f"{tmp_path}\\.local\\bin\\pi-self-update.ps1".replace("/", "\\")
+        assert win["selfUpdateCommand"] == [
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            expected_script,
+            "{version}",
+        ]
+    custom = ["custom-updater", "{version}"]
+    preserved = json.loads(
+        run_script(stock_settings_script(tmp_path, "windows"), json.dumps({"selfUpdateCommand": custom}))
+    )
+    assert preserved["selfUpdateCommand"] == custom
+    for unix_os in ("linux", "darwin"):
+        assert "selfUpdateCommand" not in json.loads(run_script(stock_settings_script(tmp_path, unix_os), "{}"))
+
+
 def test_stock_settings_points_the_shell_at_pib_shell_only_on_linux(tmp_path):
     """pi のシェルは、コマンド実行の囲い (pib-shell) を指す。bwrap は Linux 専用なので、他の OS には入れない。"""
     linux = json.loads(run_script(stock_settings_script(tmp_path, "linux"), "{}"))
