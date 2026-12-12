@@ -47,6 +47,21 @@ function Resolve-PiNormalizedVersion {
   return $Matches[1]
 }
 
+function Get-PiFileSha256 {
+  # pwsh 7 親プロセス等から PSModulePath が混入しても失敗しないよう、
+  # Microsoft.PowerShell.Utility (Get-FileHash) に依存せず .NET 標準 API で計算する。
+  param([Parameter(Mandatory)][string]$Path)
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  $stream = [System.IO.File]::OpenRead($Path)
+  try {
+    $hashBytes = $sha.ComputeHash($stream)
+    return ([System.BitConverter]::ToString($hashBytes) -replace "-", "").ToLowerInvariant()
+  } finally {
+    $stream.Dispose()
+    $sha.Dispose()
+  }
+}
+
 function Invoke-PiDownloadFile {
   param(
     [Parameter(Mandatory)][string]$Url,
@@ -68,7 +83,13 @@ function Invoke-PiDownloadFile {
     }
   }
   if (-not $downloaded) {
-    Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $OutFile
+    $wc = New-Object System.Net.WebClient
+    $wc.Headers.Add("User-Agent", "dotfiles-pi-self-update")
+    try {
+      $wc.DownloadFile($Url, $OutFile)
+    } finally {
+      $wc.Dispose()
+    }
   }
 }
 
@@ -143,7 +164,7 @@ function Invoke-PiSelfUpdate {
       Invoke-PiDownloadFile -Url $sumsUrl -OutFile $sumsPath
     }
     $expectedHash = Resolve-PiExpectedSha256 -ExplicitSha256 $ExpectedSha256 -ChecksumsPath $sumsPath -AssetName $assetName
-    $actualHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $actualHash = Get-PiFileSha256 -Path $zipPath
     if ($actualHash -ne $expectedHash) {
       throw "SHA-256 mismatch for ${assetName}: expected $expectedHash, got $actualHash"
     }
@@ -153,7 +174,8 @@ function Invoke-PiSelfUpdate {
       & $systemTar -xf $zipPath -C $extractDir
       if ($LASTEXITCODE -ne 0) { throw "tar.exe extraction failed: $LASTEXITCODE" }
     } else {
-      Expand-Archive -LiteralPath $zipPath -DestinationPath $extractDir -Force
+      Add-Type -AssemblyName System.IO.Compression.FileSystem
+      [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $extractDir)
     }
 
     $foundExe = Get-ChildItem -LiteralPath $extractDir -Filter "pi.exe" -File -Recurse | Select-Object -First 1
