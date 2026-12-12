@@ -149,13 +149,12 @@ python3 ~/.config/agents/websearch/core.py sync-keys --force --unlock   # どこ
 
 ## 許可規則
 
-検索は MCP で、MCP のツールの許可は [MCP サーバの設定](mcp-servers.md#websearch家の機の検索)にある（permission は allow。plan mode の許可リストにも載せた）。
+検索は MCP で、MCP のツールの許可は [MCP サーバの設定](mcp-servers.md#websearch家の機の検索)にある（permission は allow。`exposure: direct` のため `tool_search` を介さず直接呼べる）。
 旧スキル `web-search`（2026-11-09 に廃止）のスクリプトの実行は、許可規則が無く、確認に戻る。
 
 - 外へ出るのはクエリだけで、秘匿チェックが止める。`fetch_page` の取得先は SSRF 対策で公開アドレスに限る
 
 ## 未実装・未決
 
-- plan mode（stock の pi）でも検索できる: `websearch` MCP を `exposure: direct` にし、plan mode の許可リストに `mcp__websearch__*` を足している（[MCP サーバ](mcp-servers.md#pi_exposurepi-への見せ方)。**実機では未確認**）。
 - プロバイダの順位の実測比較（Brave と Exa）
 - 入力トークン・キャッシュヒットの実測（MCP のツール説明が常駐するので小さい見込み）

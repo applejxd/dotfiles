@@ -1,6 +1,6 @@
 """pi の設定 (stock) の描画を検証する。
 
-除外 (.chezmoiignore.tmpl)・撤去 (.chezmoiremove)・settings.json の変換・MCP・plan mode・
+除外 (.chezmoiignore.tmpl)・撤去 (.chezmoiremove)・settings.json の変換・MCP・
 permission-system・AGENTS.md・プロンプトの中身を、chezmoi execute-template で描画して確かめる。
 実機の chezmoi apply は行わない。
 see docs/spec/agent-config-generation.md#pi-の設定
@@ -33,8 +33,6 @@ PLAN_MODE_CONFIG = ".pi/agent/pi-plan-mode.json"
 PLAN_MODE_MODIFY = HOME_SRC / "dot_pi" / "agent" / "modify_pi-plan-mode.json.py.tmpl"
 NEW_PACKAGES = (
     "npm:pi-background@",
-    "npm:@narumitw/pi-plan-mode@",
-    "npm:@narumitw/pi-goal@",
     "npm:@narumitw/pi-btw@",
     "npm:pi-show-token-rate@",
     "npm:pi-workspace-history@",
@@ -268,6 +266,7 @@ def test_stock_settings_from_empty_input(tmp_path):
                 "reviewer": "github-copilot/claude-sonnet-5.5:high",
                 "evidence-auditor": "github-copilot/claude-sonnet-5.5:high",
                 "oracle": "github-copilot/claude-opus-5.5:medium",
+                "planner": "github-copilot/gemini-4-carbon:high",
             },
         },
         "shellPath": f"{tmp_path}/.local/bin/pib-shell",  # Linux だけ (下の試験)
@@ -365,12 +364,10 @@ def test_work_windows_filters_only_t3_dead_packages_and_disables_workspace_histo
     for entry in filtered_entries:
         assert entry["extensions"] == []
 
-    # 生きている拡張パッケージ (show-token-rate, plan-mode, goal, t3-usage-status 等) はすべて通常文字列のまま残る
+    # 生きている拡張パッケージは通常文字列のまま残る
     plain_pkgs = [entry for entry in out["packages"] if isinstance(entry, str)]
     for must_keep in (
         "npm:pi-show-token-rate@",
-        "npm:@narumitw/pi-plan-mode@",
-        "npm:@narumitw/pi-goal@",
         "./local-packages/t3-usage-status",
         "./local-packages/pi-copilot-image-guard",
         "./local-packages/pi-worktree-trust",
@@ -417,10 +414,16 @@ def test_stock_packages_are_pinned_npm(tmp_path):
         assert re.fullmatch(r"npm:(@[a-z0-9._-]+/)?[a-z0-9._-]+@\d+\.\d+\.\d+", pkg), pkg
 
 
-def test_stock_packages_include_background_plan_goal_btw_workspace_history(tmp_path):
+def test_stock_packages_include_background_btw_token_rate_and_workspace_history(tmp_path):
     pkgs = stock_packages(tmp_path)
     for prefix in NEW_PACKAGES:
         assert any(p.startswith(prefix) for p in pkgs), prefix
+
+
+def test_stock_packages_exclude_plan_mode_and_goal():
+    packages = (HOME_SRC / ".chezmoitemplates" / "pi-stock-packages").read_text(encoding="utf-8")
+    for name in ("@narumitw/pi-plan-mode", "@narumitw/pi-goal"):
+        assert not any(line.strip().startswith(f"npm:{name}@") for line in packages.splitlines()), name
 
 
 def test_stock_packages_pi_workspace_history_replaces_pi_rewind_everywhere(tmp_path):
@@ -496,7 +499,7 @@ def test_mcp_json_home_declares_websearch_and_keeps_user_servers(tmp_path):
     assert web["args"][:3] == ["run", "--no-project", "--quiet"]
     assert web["args"][3].endswith("/.config/agents/websearch/mcp_server.py")
     assert not {"requires_env", "transport", "purpose", "clis", "pi_exposure"} & set(web)
-    assert web["exposure"] == "direct"  # plan mode の許可リストに具体名を足すため
+    assert web["exposure"] == "direct"
     xs = servers["xsearch"]
     assert xs["command"] == "uv"
     assert xs["args"][:3] == ["run", "--no-project", "--quiet"]
@@ -513,7 +516,7 @@ def test_mcp_json_work_pc_has_no_websearch_but_has_webfetch(tmp_path):
     assert "agentcore-websearch" in out["mcpServers"]
     fetch = out["mcpServers"]["webfetch"]
     assert fetch["command"] == "uvx"
-    assert fetch["exposure"] == "direct"  # plan mode の許可リストに具体名を足すため
+    assert fetch["exposure"] == "direct"
     home = json.loads(run_script(mcp_script(tmp_path, "applejxd"), ""))
     assert "webfetch" not in home["mcpServers"]
 
@@ -530,67 +533,6 @@ def test_mcp_json_keeps_user_keys_of_declared_server_and_broken_input(tmp_path):
     assert web["env"] == {"A": "1"}
     assert web["exposure"] == "deferred"
     assert run_script(script, "{broken") == "{broken"
-
-
-# --- plan mode の設定 ------------------------------------------------
-
-
-def plan_mode_script(tmp_path: Path) -> Path:
-    script = tmp_path / "modify_plan_mode.py"
-    script.write_text(
-        render(PLAN_MODE_MODIFY.read_text(encoding="utf-8"), tmp_path),
-        encoding="utf-8",
-    )
-    return script
-
-
-SEARCH_TOOLS = [
-    "mcp__websearch__web_search",
-    "mcp__websearch__fetch_page",
-    "mcp__websearch__search_papers",
-    "mcp__agentcore_websearch__web_search_tool__WebSearch",
-    "mcp__webfetch__fetch",
-]
-
-
-def test_plan_mode_config_from_empty_input_has_defaults(tmp_path):
-    out = json.loads(run_script(plan_mode_script(tmp_path), ""))
-    base = ["read", "bash", "grep", "find", "ls", "ask_user_question"]
-    assert out["defaultPlanTools"] == base + SEARCH_TOOLS
-    assert "subagent" not in out["defaultPlanTools"]
-    assert out["defaultPlanExportPath"] == ".tmp/keep/plan/"
-
-
-def test_plan_mode_config_keeps_existing_values(tmp_path):
-    existing = {"defaultPlanExportPath": "x/", "thinkingLevel": "high", "safeSubcommands": {}}
-    out = json.loads(run_script(plan_mode_script(tmp_path), json.dumps(existing)))
-    assert out["defaultPlanExportPath"] == "x/"
-    assert out["thinkingLevel"] == "high"
-    assert out["safeSubcommands"] == {}
-    assert "defaultPlanTools" in out
-
-
-def test_plan_mode_config_appends_search_tools_to_existing_list(tmp_path):
-    script = plan_mode_script(tmp_path)
-    existing = {"defaultPlanTools": ["read", "my_tool", SEARCH_TOOLS[1]]}
-    first = run_script(script, json.dumps(existing))
-    tools = json.loads(first)["defaultPlanTools"]
-    # 利用者の順序と名前を保ち、無い名前だけ末尾へ足す (重複しない)
-    assert tools == ["read", "my_tool", SEARCH_TOOLS[1], SEARCH_TOOLS[0], *SEARCH_TOOLS[2:]]
-    assert run_script(script, first) == first
-
-
-def test_plan_mode_config_leaves_non_list_tools(tmp_path):
-    out = json.loads(run_script(plan_mode_script(tmp_path), '{"defaultPlanTools": "read"}'))
-    assert out["defaultPlanTools"] == "read"
-
-
-def test_plan_mode_config_is_idempotent_and_leaves_broken_input(tmp_path):
-    script = plan_mode_script(tmp_path)
-    first = run_script(script, "")
-    assert run_script(script, first) == first
-    assert run_script(script, "{broken") == "{broken"
-    assert run_script(script, "[1]") == "[1]"
 
 
 # --- AGENTS.md --------------------------------------------------------
@@ -628,13 +570,15 @@ def test_stock_agents_md_adds_the_tailnet_policy_only_on_personal_machines(tmp_p
 @pytest.mark.parametrize("username", ["applejxd", "tester"])
 def test_stock_agents_md_guides_roles_when_parent_uses_copilot(tmp_path, os_name, username):
     text = render_file("dot_pi/agent/AGENTS.md.tmpl", tmp_path, os_name=os_name, username=username)
-    guidance = text.split("**Copilot での要件整理・計画・実装**:", 1)[1].split("委譲の作法:", 1)[0]
-    copilot_para = guidance.split("\n\n", 1)[0]
-    assert "親が `github-copilot` を使う場合だけ" in copilot_para
-    assert 'options.context: "fresh"' in copilot_para
-    assert "既存の委譲ルール" in copilot_para
-    assert "利用者がモデルを明示したときはその指定を優先" in copilot_para
-    assert "`oracle`" in copilot_para and "`worker`" in copilot_para and "`reviewer`" in copilot_para
+    copilot_para = text.split("**Copilot での役割分担**:", 1)[1].splitlines()[0]
+    for marker in (
+        "親が `github-copilot` を使う場合も、要件確認と進行は親",
+        "計画は `planner`、複雑な方針点検は `oracle`",
+        'options.context: "fresh"',
+        "確定計画の実装は `worker`、差分監査は `reviewer`",
+        "利用者がモデルを明示したときはその指定を優先",
+    ):
+        assert marker in copilot_para, marker
     # 超高額モデルの制約は Copilot 限定段落の外に全機・全プロバイダ共通の行として置く
     assert "超高額モデル（`fable`・`astra` 等）は利用者が明示したときだけ使う" not in copilot_para
     assert "- 超高額モデル（`fable`・`astra` 等）は利用者が明示したときだけ使う。" in text
@@ -654,7 +598,13 @@ def test_stock_agents_md_has_the_same_delegation_policy_at_home_and_work(tmp_pat
             "単純な検索は親が担当",
             "最初の編集前",
             "引き継ぎと再検証に見合う利点があれば 1 件でも `worker`",
-            "未確定の設計・判断は親が担い、確定後に再判定",
+            "未確定の設計・判断は親または `planner` で固めてから再判定",
+            "計画・設計の依頼（`/plan` 含む）",
+            "複数ファイルにまたがる方針・I/F・影響範囲を先に整理するとき",
+            "重大な未決事項だけ親が先に確認",
+            '読み取り専用の `planner`（`options.context: "fresh"`）',
+            "計画だけの依頼は編集せず提示で止める",
+            "方針の点検・セカンドオピニオンは `oracle`",
             "互いの結果を待たずに進められる場合だけ",
             "1 worktree 1 書き手。依存する作業は順に起動",
             "問いが 1 件でも、複数モジュールの依存・挙動は `scout`、複数の一次資料の照合は `researcher`",
@@ -1316,11 +1266,6 @@ def test_permission_policy_matches_the_contract():
         "list_mcp_resource_templates",  # 同上
         "bg_status",
         "bg_kill",
-        "plan_mode_question",
-        "plan_mode_complete",
-        "goal_complete",
-        "goal_blocked",
-        "goal_wait",
         "subagent_launch",  # ワークフローの子の起動 (当面は allow。docs の「subagent_launch は allow」)
         "contact_supervisor",
         "intercom",
@@ -1328,6 +1273,8 @@ def test_permission_policy_matches_the_contract():
         "subagent_command",
     ):
         assert perm[tool] == "allow", tool
+    for retired_tool in ("plan_mode_question", "plan_mode_complete", "goal_complete", "goal_blocked", "goal_wait"):
+        assert retired_tool not in perm, retired_tool
     # 本文を読む・スクリプトを走らせる組み込みの MCP 周りのツールは、個別の規則を置かず、既定の ask に落とす
     assert perm["*"] == "ask"
     for ask_tool in ("read_mcp_resource", "codemode"):
@@ -1480,6 +1427,19 @@ def test_stepback_prompt_is_a_stock_prompt():
     assert "尽ねて" not in text  # 誤字 (尋ねて)
 
 
+def test_plan_prompt_delegates_read_only_planning_and_stops_before_implementation():
+    text = (PROMPTS / "plan.md").read_text(encoding="utf-8")
+    assert text.startswith("---\n")
+    frontmatter, body = text[4:].split("\n---\n", 1)
+    assert re.search(r"^description: \S", frontmatter, re.MULTILINE)
+    assert 'argument-hint: "[依頼]"' in frontmatter.splitlines()
+    for marker in (
+        "$ARGUMENTS", "`planner`", "子を起動せず親自身が読み取りだけで計画を作る",
+        '`async: true`', '`options.context: "fresh"`', "実装に進むか確認して止まる",
+    ):
+        assert marker in body, marker
+
+
 def test_keybindings_free_ctrl_c_for_interrupt():
     """app.clear (既定は Ctrl+C) を外さないと、Ctrl+C を app.interrupt へ足しても入力の消去が先に効く。"""
     keys = json.loads((HOME_SRC / "dot_pi" / "agent" / "keybindings.json").read_text(encoding="utf-8"))
@@ -1491,11 +1451,23 @@ def test_keybindings_free_ctrl_c_for_interrupt():
 
 
 def test_ignore_keeps_the_pi_configs_deployed(tmp_path):
-    """plan mode・compaction・prompts など、pi の設定は除外しない (Windows の prompts だけ除く)。"""
     ignore = lines(render_file(".chezmoiignore.tmpl", tmp_path))
-    for target in (".pi/agent/pi-plan-mode.json", ".pi/agent/compaction.json", ".pi/agent/agents"):
-        assert target not in ignore, target
-    assert ".pi/agent/prompts/" not in ignore
+    assert not {".pi/agent/compaction.json", ".pi/agent/agents"} & ignore
+
+
+@pytest.mark.parametrize("os_name", ["linux", "windows", "darwin"])
+def test_ignore_keeps_the_pi_prompts_deployed_on_every_os(tmp_path, os_name):
+    ignore = lines(render_file(".chezmoiignore.tmpl", tmp_path, os_name=os_name))
+    directory = ".pi/agent/prompts"
+    targets = {directory, f"{directory}/", f"{directory}/**", f"{directory}/*"}
+    targets.update(f"{directory}/{name}.md" for name in ("fleet", "stepback", "plan"))
+    assert not targets & ignore
+
+
+def test_remove_lists_the_retired_plan_mode_config_without_a_modify_script():
+    remove = lines((HOME_SRC / ".chezmoiremove").read_text(encoding="utf-8"))
+    assert PLAN_MODE_CONFIG in remove
+    assert not PLAN_MODE_MODIFY.exists()
 
 
 def test_ignore_never_unignores_config_pi(tmp_path):

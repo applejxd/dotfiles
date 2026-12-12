@@ -56,7 +56,6 @@ PI_JSON_TARGETS: tuple[str, ...] = (
     ".pi/agent/settings.json",
     ".pi/agent/mcp.json",
     ".pi/agent/compaction.json",
-    ".pi/agent/pi-plan-mode.json",
     ".pi/agent/extensions/pi-permission-system/config.json",
     ".pi/agent/extensions/subagent/config.json",
 )

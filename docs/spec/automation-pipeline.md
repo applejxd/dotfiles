@@ -35,7 +35,7 @@ uv run --no-project python scripts/isolated_smoke.py check-dest "$HOME"
 3. `chezmoi diff --exclude scripts,externals`: **1 回目適用直後の残差分が 0 件**であること（初回作成と更新で出力がずれる非冪等な `modify_` を検出する）。
 4. 2 回目 `chezmoi apply --exclude scripts,externals`: 再実行しても失敗しないこと。
 5. 生成物の起動スモーク（`check-dest` 共通）:
-   - Pi 設定 JSON 6 ファイル（`settings.json`・`mcp.json`・`compaction.json`・`pi-plan-mode.json`・`pi-permission-system/config.json`・`subagent/config.json`）が構文正当な JSON オブジェクトであること。
+   - Pi 設定 JSON 5 ファイル（`settings.json`・`mcp.json`・`compaction.json`・`pi-permission-system/config.json`・`subagent/config.json`）が構文正当な JSON オブジェクトであること。
    - `git config --file <dest>/.config/git/config --list` が成功すること。
    - `vim -Nu <dest>/.vimrc -es -c qa!` がローカル環境で成功し、かつ `SSH_CONNECTION` 設定時に `unnamedplus` が無効化されていること。
    - Windows: `pwsh -NoProfile` で `<dest>/.config/powershell/profile.ps1` がエラーなく読み込め、`.local/bin/krun.cmd --help` が成功すること。

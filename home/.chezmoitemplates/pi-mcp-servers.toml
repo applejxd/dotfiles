@@ -15,7 +15,7 @@
 id = "agentcore-websearch"
 purpose = "AgentCore Web Search で web 検索する (Gateway の URL がある機だけ)"
 requires_env = "AGENTCORE_GATEWAY_URL"
-# direct にして mcp__agentcore_websearch__* でモデルに見せ、plan mode の許可リストに具体名を足せるようにする
+# direct にして mcp__agentcore_websearch__* でモデルに直接見せ、tool_search を介さず呼べるようにする
 pi_exposure = "direct"
 transport = "stdio"
 # 未 `mise trust` のリポジトリでセッションを開いても mise の uv/uvx shim が落ちないようホーム固定で起動する
@@ -35,7 +35,7 @@ args = [
 [[mcp]]
 id = "websearch"
 purpose = "家の機の web 検索・ページ取得・論文検索 (web_search / fetch_page / search_papers)"
-# 既定の codemode ではモデルに直接見えず、plan mode の許可リストに具体名を足せない。direct にして mcp__websearch__* で見せる
+# 既定の codemode や deferred ではなく direct にして mcp__websearch__* で直接見せる
 pi_exposure = "direct"
 transport = "stdio"
 cwd = '{{ .chezmoi.homeDir }}'
@@ -71,7 +71,7 @@ args = [
 [[mcp]]
 id = "webfetch"
 purpose = "URL を指定してページ本文を取得する (既製の mcp-server-fetch。検索はしない)"
-# 既定の codemode ではモデルに直接見えず、plan mode の許可リストに具体名を足せない。direct にして mcp__webfetch__* で見せる
+# 既定の codemode や deferred ではなく direct にして mcp__webfetch__* で直接見せる
 pi_exposure = "direct"
 transport = "stdio"
 cwd = '{{ .chezmoi.homeDir }}'

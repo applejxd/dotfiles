@@ -17,8 +17,6 @@ npm:@gotgenes/pi-permission-system@46.1.0
 ./local-packages/t3-usage-status
 npm:cc-safety-net@2.9.0
 npm:pi-background@0.4.8
-npm:@narumitw/pi-plan-mode@0.63.4
-npm:@narumitw/pi-goal@0.55.11
 npm:@narumitw/pi-btw@0.65.0
 npm:pi-show-token-rate@0.3.0
 npm:pi-workspace-history@0.5.3

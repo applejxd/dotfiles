@@ -93,7 +93,7 @@ AgentCore Web Search は抜粋だけを返すので、この機の `researcher` 
 - **`--no-readability-js`**: Node.js が PATH にあると、既定では初回に npm レジストリへ接続して依存を入れる（版を固定できない）。避けるために付ける。純 Python の抽出器になり、出力は少し粗い。
 - **守り**: 内部・予約済みのアドレス（`10.*`・`127.*`・`169.254.*`・`localhost` など）は拒否し、リダイレクトの各ホップも検査する。`robots.txt` を守る。本文が 5 MiB を超える応答は拒否する。宣言に `--allow-private-ips`・`--ignore-robots-txt`・`--proxy-url` を書かない（試験で固定）。
 - **残る危険（受容）**: ① プロキシだけが引ける名前は、こちらでは検査できない（上流の README が明記。内部の名前の拒否はプロキシの設定が担う）。② モデルが URL に情報を載せて外部へ送れる（検索のクエリのような秘匿チェックは、この取得には無い）。③ 取得した本文は信頼できない外部の内容で、プロンプトインジェクションの経路になる（子の prompt に「従わない」と書いた）。
-- plan mode の許可リストに `mcp__webfetch__fetch` を足した。permission は `mcp` の `webfetch` を allow（組み込みの MCP のツール名 `mcp__<server>__<tool>` に効く）。
+- permission は `mcp` の `webfetch` を allow（組み込みの MCP のツール名 `mcp__<server>__<tool>` に効く）。
 - **未確認**: 会社 PC の実機（PyPI へ届くか・プロキシの認証方式・組み込みの MCP で `mcp:webfetch` が解決されること）。HTTPS の CONNECT 経由は手元で実測できていない（評価記録の「限界」）。
 
 `agentcore-websearch` は全機に配る（使うかは実行時に決まる。下の「AgentCore Web Search」。`deepwiki` は外した。索引が古く実ソースと食い違う説明を返したため）。
@@ -105,8 +105,7 @@ deepwiki の代わりの OSS 調査は、公式資料や利用版のソース・
 
 `[[mcp]]` の任意キー。pi の `~/.pi/agent/mcp.json` の server の `exposure` に、**無いときだけ**補う（`merge_pi_mcp`。`/mcp` で利用者が変えた値は保つ）。値は `direct`・`codemode`・`deferred`・`hidden`。
 
-- 理由: pi 組み込みの MCP の既定の `exposure` は `codemode` で、ツールはモデルに宣言されず `codemode` のスクリプトから呼ぶ。この形では、plan mode（`@narumitw/pi-plan-mode`）の許可リストは**完全一致の名前だけ**で、`codemode` を許すと任意の MCP を呼べて境界が広がる。`direct` なら、組み込みのツールと同様にモデルへ宣言され、名前 `mcp__<server>__<tool>`（英数字と `_` 以外は `_` に置換）で許可リストに具体名を足せる。
-- `websearch`・`agentcore-websearch`・`webfetch` を `direct` にする。許可リスト側は [追加の 4 つの package](agent-config-generation.md#追加の-4-つの-packagebackgroundplan-modegoalrewind)。permission-system の `mcp` 規則（`"websearch": "allow"` など）は `direct` のツール名にも効く（package の docs で確認。実機は未確認）。
+- `pi-plan-mode` の撤去後も、主要な検索・取得ツール（`websearch`・`agentcore-websearch`・`webfetch`）は `tool_search` の往復なしで呼べるよう `direct` にする。既定の `codemode` と異なり、モデルは宣言された名前 `mcp__<server>__<tool>`（英数字と `_` 以外は `_` に置換）で直接呼べる。permission-system の `mcp` 規則（`"websearch": "allow"` など）はこの名前にも効く（package の docs で確認。実機は未確認）。
 - `agentcore-websearch` のツールの生の名前は `web-search-tool__WebSearch`（実機で確認済み）。pi に登録される完全な名前は、命名規則から導いた `mcp__agentcore_websearch__web_search_tool__WebSearch`。実機の `/mcp` の Tools 表示では**未確認**。
 
 ### 子のエージェントへの検索 MCP の渡し方
@@ -128,7 +127,7 @@ stock の pi で、検索の子（`researcher`・`evidence-auditor`）が検索�
 | 観点 | 組み込み | adapter（外した） |
 | --- | --- | --- |
 | 設定 | `mcp.json` の 1 つ | `mcp.json` に加えて `mcp-adapter.json`（子の `mcp:` の解決用）が要った |
-| ツール名と権限 | `mcp__<server>__<tool>`。permission-system が MCP として扱い、方針の `mcp` の allow が効く。plan mode の名前も確定 | direct の登録名は `<server>_<tool>`。permission-system は拡張のツール（既定は ask）として扱い、`mcp` の規則が効かない（deferred 用の `mcp__…` 登録は別）。`mcp.json` の `exposure` は adapter が `directTools` などへ変換する |
+| ツール名と権限 | `mcp__<server>__<tool>`。permission-system が MCP として扱い、方針の `mcp` の allow が効く | direct の登録名は `<server>_<tool>`。permission-system は拡張のツール（既定は ask）として扱い、`mcp` の規則が効かない（deferred 用の `mcp__…` 登録は別）。`mcp.json` の `exposure` は adapter が `directTools` などへ変換する |
 | 子の起動 | 前景・背景のどちらも（文書上。前景は未実測） | 背景の子だけ。ツール情報の cache が要り、初回は再起動が要ることがあった |
 | 利点 | 構成が単純。保守者が増えない | サーバの遅延起動・MCP の管理画面・OAuth の keychain・他の CLI の設定の取り込み |
 
@@ -252,7 +251,7 @@ minor・patch は後方互換（追加だけ）。major は破壊的変更で、
 | 1.1.0 | 2026-06-15 | `structuredContent`、`publishedDate`、スニペットの改善 |
 
 - **版の確認**: `GetGatewayTarget` の応答の `source.version`。または、`tools/list` のスキーマで、`filters` があれば 1.2.0 以上、注釈があれば 1.3.0 以上。AWS の権限が要るので、リポジトリからは確かめられない
-- **更新の効果**: 1.2.0 以上で、モデルが公式サイトのドメイン（`domainFilter.include`。ルートドメインはサブドメインにも一致）や期間（`publishedDateFilter`）で絞れる。1.3.0 の注釈が、pi の plan mode や MCP の扱いにどう効くかは**未確認**
+- **更新の効果**: 1.2.0 以上で、モデルが公式サイトのドメイン（`domainFilter.include`。ルートドメインはサブドメインにも一致）や期間（`publishedDateFilter`）で絞れる。1.3.0 の注釈が、pi の MCP の扱いにどう効くかは**未確認**
 - **絞り込みの合成**: target 単位のリスト（管理者が設定。エージェントには見えない）と呼び出しごとのフィルタは、除外が**和**、許可が**積**になる。許可リストが両方にあって共通のドメインが無ければ、結果は 0 件。呼び出し側は、target の除外を解けず、許可を広げられない
 - **公式サンプルの README は古い**: 「Web Search は us-east-1 のみ」と書くが、公式 docs 本体は 7 つのリージョン（`us-east-1`・`us-east-2`・`us-west-2`・`eu-west-1`・`ap-southeast-2`・`ap-northeast-1`・`us-gov-west-1`）を挙げる。docs 本体を正とする
 - **検索だけでは足りないとき**（本文・原文の確認が要るとき）: URL を指定して取る [`webfetch`](#webfetch会社-pc-のページ取得)（2026-11-17）を使う。同じ Gateway に別の built-in connector を足すこともできる。**Web Answer**（`web-answer`。質問に対し、検索とページの読み込みをして、引用つきの回答を返す。**原文は返さない**。`us-east-1` のみ。版 1.1.0 は 2026-11-04）は、原文の取得の代わりにならない。足すかは、引用つきの回答が要る場面の頻度で決める

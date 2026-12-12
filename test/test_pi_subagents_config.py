@@ -418,6 +418,7 @@ def test_home_settings_assigns_models_by_role_for_copilot(home_settings_script):
         "reviewer": "github-copilot/claude-sonnet-5.5:high",
         "evidence-auditor": "github-copilot/claude-sonnet-5.5:high",
         "oracle": "github-copilot/gemini-4-carbon:high",
+        "planner": "github-copilot/gemini-4-carbon:high",
     }
     assert "advisor" not in models  # advisor は oracle の別名。設定は正規名の oracle に書く
     assert all(m.startswith("github-copilot/") for m in models.values())
@@ -438,6 +439,7 @@ def test_work_settings_assigns_models_by_role_for_copilot(settings_script):
         "reviewer": "github-copilot/claude-sonnet-5.5:high",
         "evidence-auditor": "github-copilot/claude-sonnet-5.5:high",
         "oracle": "github-copilot/claude-opus-5.5:medium",
+        "planner": "github-copilot/gemini-4-carbon:high",
     }
     assert run(settings_script, first) == first
 
@@ -461,7 +463,8 @@ def test_work_copilot_migrates_the_previous_lineup(work_copilot_settings_script)
     out = json.loads(first)
     defaults = by_provider(json.loads(run(work_copilot_settings_script, "{}")))["github-copilot"]
     assert by_provider(out)["github-copilot"] == {
-        role: {**entry, "description": role} for role, entry in defaults.items()
+        **{role: {**defaults[role], "description": role} for role in old},
+        "planner": {"model": "github-copilot/gemini-4-carbon:high"},
     }
     assert out["dotfilesWorkCopilotModels"]["managedModels"] == {role: entry["model"] for role, entry in defaults.items()}
     assert run(work_copilot_settings_script, first) == first
@@ -531,11 +534,10 @@ def test_settings_assigns_models_by_role_for_bedrock(work_bedrock_settings_scrip
     assert models["researcher"] == "amazon-bedrock/us.anthropic.claude-sonnet-5-5:medium"
     assert models["reviewer"] == "amazon-bedrock/us.openai.gpt-6.2-sol:high"
     assert models["evidence-auditor"] == models["reviewer"]
-    # Opus は高価でカタログでは plan 役の既定。指示なしに自律で起動する oracle には使わない
-    assert "opus" not in models["oracle"]
-    assert models["oracle"] == models["reviewer"]
+    # Bedrock の oracle と planner は Sol。高価な Opus は使わない
+    assert models["oracle"] == models["planner"] == models["reviewer"]
     assert all(m.startswith("amazon-bedrock/us.") for m in models.values())  # global. は使わない
-    assert set(models) == {"scout", "researcher", "worker", "reviewer", "evidence-auditor", "oracle"}  # delegate は親を継ぐ
+    assert set(models) == {"scout", "researcher", "worker", "reviewer", "evidence-auditor", "oracle", "planner"}
 
 
 def test_home_settings_keeps_both_provider_layers_and_unifies_bedrock_sol(home_settings_script):
@@ -550,6 +552,7 @@ def test_home_settings_keeps_both_provider_layers_and_unifies_bedrock_sol(home_s
         "reviewer": "amazon-bedrock/us.openai.gpt-6.2-sol:high",
         "evidence-auditor": "amazon-bedrock/us.openai.gpt-6.2-sol:high",
         "oracle": "amazon-bedrock/us.openai.gpt-6.2-sol:high",
+        "planner": "amazon-bedrock/us.openai.gpt-6.2-sol:high",
     }
 
 
@@ -580,6 +583,40 @@ def test_work_settings_switches_profiles_without_leaving_inactive_defaults(
     assert restored_data == json.loads(bedrock)
     assert run(work_bedrock_settings_script, restored) == restored
     assert json.loads(run(settings_script, restored)) == out
+
+
+@pytest.mark.parametrize("custom", [False, True])
+def test_work_planner_model_round_trip_cleans_generated_models_and_keeps_user_choices(
+    work_copilot_settings_script, work_bedrock_settings_script, custom,
+):
+    copilot, bedrock = "github-copilot", "amazon-bedrock"
+    copilot_model = "github-copilot/gemini-4-carbon:high"
+    bedrock_model = "amazon-bedrock/us.openai.gpt-6.2-sol:high"
+    entries = {copilot: {"description": "mine"}, bedrock: {"description": "mine"}}
+    if custom:
+        copilot_model = "github-copilot/gemini-4-carbon:medium"
+        bedrock_model = "amazon-bedrock/us.openai.gpt-6.2-sol:medium"
+        entries[copilot]["model"] = copilot_model
+        entries[bedrock]["model"] = bedrock_model
+    data = json.dumps({"subagents": {"agentOverridesByProvider": {
+        provider: {"planner": entry} for provider, entry in entries.items()
+    }}})
+    for script_path, active, inactive, model in (
+        (work_copilot_settings_script, copilot, bedrock, copilot_model),
+        (work_bedrock_settings_script, bedrock, copilot, bedrock_model),
+        (work_copilot_settings_script, copilot, bedrock, copilot_model),
+    ):
+        data = run(script_path, data)
+        out = json.loads(data)
+        layers = by_provider(out)
+        assert layers[active]["planner"] == {**entries[active], "model": model}
+        assert layers[inactive]["planner"] == entries[inactive]
+        managed = out["dotfilesWorkCopilotModels"].get("managedModels", {})
+        if active == copilot and not custom:
+            assert managed["planner"] == copilot_model
+        else:
+            assert "planner" not in managed
+        assert run(script_path, data) == data
 
 
 @pytest.mark.parametrize("inactive", [False, True])
@@ -935,23 +972,51 @@ def test_settings_keeps_a_users_model_and_other_providers(work_copilot_settings_
     assert by_provider(out)["openrouter"] == {"worker": {"model": "z/w"}}  # 知らないプロバイダの層は触らない
 
 
-HOME_PARENT = {"defaultProvider": "github-copilot", "defaultModel": "gemini-4-neon", "defaultThinkingLevel": "medium"}
+HOME_PARENT = {"defaultProvider": "github-copilot", "defaultModel": "gemini-4-neon", "defaultThinkingLevel": "high"}
+NEON_MEDIUM_PARENT = {**HOME_PARENT, "defaultThinkingLevel": "medium"}
 SOL_PARENT = {"defaultProvider": "github-copilot", "defaultModel": "gpt-6.2-sol", "defaultThinkingLevel": "high"}
 PREVIOUS_PARENT = {"defaultProvider": "github-copilot", "defaultModel": "claude-sonnet-5.5", "defaultThinkingLevel": "xhigh"}
+HOME_PARENT_MIGRATION = "dotfilesHomeCopilotParentMigrated"
 
 
 def _parent(out: dict) -> dict:
     return {k: out.get(k) for k in HOME_PARENT}
 
 
-@pytest.mark.parametrize("existing", [{}, SOL_PARENT, PREVIOUS_PARENT])
-def test_home_parent_defaults_to_neon_and_migrates_once(home_settings_script, existing):
+@pytest.mark.parametrize("existing", [
+    {}, SOL_PARENT, PREVIOUS_PARENT, NEON_MEDIUM_PARENT,
+    {**NEON_MEDIUM_PARENT, HOME_PARENT_MIGRATION: True},
+])
+def test_home_parent_defaults_to_neon_high_and_migrates_once(home_settings_script, existing):
     first = run(home_settings_script, json.dumps(existing))
     out = json.loads(first)
     assert _parent(out) == HOME_PARENT
+    assert out[HOME_PARENT_MIGRATION] == 2 and type(out[HOME_PARENT_MIGRATION]) is int
     assert run(home_settings_script, first) == first
-    out.update(SOL_PARENT)
-    assert _parent(json.loads(run(home_settings_script, json.dumps(out)))) == SOL_PARENT
+    for manual in (NEON_MEDIUM_PARENT, SOL_PARENT):
+        reselected = json.loads(run(home_settings_script, json.dumps(out | manual)))
+        assert _parent(reselected) == manual
+        assert reselected[HOME_PARENT_MIGRATION] == 2
+
+
+@pytest.mark.parametrize(("migration", "chosen"), [
+    (True, SOL_PARENT),
+    (True, PREVIOUS_PARENT),
+    (False, NEON_MEDIUM_PARENT),
+    (1, NEON_MEDIUM_PARENT),
+    (2, NEON_MEDIUM_PARENT),
+    ("1", NEON_MEDIUM_PARENT),
+    (2.0, NEON_MEDIUM_PARENT),
+])
+def test_home_parent_migration_preserves_manual_choices_and_distinguishes_bool_from_int(
+    home_settings_script, migration, chosen,
+):
+    existing = {**chosen, HOME_PARENT_MIGRATION: migration}
+    first = run(home_settings_script, json.dumps(existing))
+    out = json.loads(first)
+    assert _parent(out) == chosen
+    assert out[HOME_PARENT_MIGRATION] == 2 and type(out[HOME_PARENT_MIGRATION]) is int
+    assert run(home_settings_script, first) == first
 
 
 @pytest.mark.parametrize("custom", [
@@ -1046,6 +1111,7 @@ def test_permission_policy_for_subagents():
 
 AGENTS_DIR = HOME_SRC / "dot_pi" / "agent" / "agents"
 COPIED_AGENTS = ("worker", "reviewer", "scout", "oracle", "researcher", "evidence-auditor")
+CUSTOM_AGENTS = ("planner",)
 BUILTIN_AGENTS = Path.home() / ".pi" / "agent" / "npm" / "node_modules" / "pi-subagents" / "agents"
 
 
@@ -1068,7 +1134,7 @@ def split_agent(text: str) -> tuple[dict, str]:
     return meta, text[end + 5 :]
 
 
-@pytest.mark.parametrize("name", COPIED_AGENTS)
+@pytest.mark.parametrize("name", COPIED_AGENTS + CUSTOM_AGENTS)
 def test_agent_files_deny_outside_the_working_directory(name):
     """作業ツリーの外は、確認 (誰も答えず 5 分止まる) ではなく拒否にする。"""
     meta, _ = split_agent((AGENTS_DIR / f"{name}.md").read_text(encoding="utf-8"))
@@ -1076,7 +1142,7 @@ def test_agent_files_deny_outside_the_working_directory(name):
     assert meta["permission"] == {"external_directory": "deny"}
 
 
-@pytest.mark.parametrize("name", COPIED_AGENTS)
+@pytest.mark.parametrize("name", COPIED_AGENTS + CUSTOM_AGENTS)
 def test_agent_permission_is_valid_for_pi_subagents(name):
     """pi-subagents は permission の値に allow / ask / deny の単一の値だけを許す (入れ子の map は agent 定義が無効になる。
     bash のルールも不可)。実機で確認 (2026-11-10): 入れ子の external_directory は Invalid agent definitions になった。"""
@@ -1084,6 +1150,17 @@ def test_agent_permission_is_valid_for_pi_subagents(name):
     for tool, value in meta["permission"].items():
         assert value in ("allow", "ask", "deny"), (tool, value)
         assert tool != "bash"
+
+
+def test_planner_is_advertised_and_starts_fresh_with_read_only_tools():
+    meta, _ = split_agent((AGENTS_DIR / "planner.md").read_text(encoding="utf-8"))
+    assert meta["aliases"] == "plan"
+    assert meta["advertise"] == "true"
+    assert meta["acceptanceRole"] == "read-only"
+    assert meta["defaultContext"] == "fresh"
+    tools = {tool.strip() for tool in meta["tools"].split(",")}
+    assert tools == READ_ONLY
+    assert not tools & WRITE_TOOLS
 
 
 @pytest.mark.skipif(not BUILTIN_AGENTS.is_dir(), reason="pi-subagents が入っていない (写しの食い違いは未検査)")
@@ -1109,7 +1186,8 @@ def test_standing_delegation_instruction_authorizes_the_subagent_roles():
     text = INSTRUCTIONS.read_text(encoding="utf-8")
     assert "## 委譲（サブエージェント）" in text
     assert "利用者があらかじめ出している指示" in text
-    for role in ("scout", "researcher", "reviewer", "worker", "oracle"):
+    assert "`subagent` に委譲できる" in text
+    for role in ("scout", "researcher", "planner", "reviewer", "worker", "oracle"):
         assert f"`{role}`" in text, role
     assert "`async: true`" in text
     assert "自己申告を信じない" in text

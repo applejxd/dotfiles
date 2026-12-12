@@ -219,7 +219,7 @@ def test_windows_backslash_home_dir_renders_valid_toml_and_cwd():
         assert merged["mcpServers"][name]["cwd"] == win_home
 
 
-def test_pi_mcp_search_servers_are_direct_so_plan_mode_can_allow_them():
+def test_pi_mcp_primary_search_servers_are_direct_and_xsearch_is_deferred():
     for common in (HOME, WORK):
         servers = gen.merge_pi_mcp({}, common)["mcpServers"]
         assert servers["agentcore-websearch"]["exposure"] == "direct"
