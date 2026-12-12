@@ -37,6 +37,7 @@
 /home/dot_local/bin/executable_pi-sandbox-runner @applejxd
 /home/dot_local/bin/executable_pib @applejxd
 /home/dot_local/bin/executable_pib-* @applejxd
+/home/dot_local/bin/executable_ph @applejxd
 /home/dot_local/bin/executable_tachy @applejxd
 /home/dot_local/bin/tachy.cmd @applejxd
 /home/dot_pi/agent/modify_mcp.json.py.tmpl @applejxd
@@ -58,6 +59,7 @@
 /scripts/gitleaks_prepush.py @applejxd
 /scripts/isolated_smoke.py @applejxd
 /scripts/lint_templates.py @applejxd
+/scripts/pi_sandbox_selftest.py @applejxd
 /scripts/verify*.py @applejxd
 /test/conftest.py @applejxd
 /test/agents/agents_common.py @applejxd
@@ -70,4 +72,5 @@
 /test/test_isolated_smoke.py @applejxd
 /test/test_pi_permission_decisions.py @applejxd
 /test/test_pi_sandbox_*.py @applejxd
+/test/test_pib_handoff.py @applejxd
 /test/test_verify*.py @applejxd

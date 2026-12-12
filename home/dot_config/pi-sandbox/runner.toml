@@ -90,6 +90,7 @@ files = [
   "~/.pi/agent/trust.json",
   "~/.pi/agent/mcp.json",
   "~/.config/agents/websearch-keys.json",
+  "~/.config/pi-sandbox/handoff.local.toml",
   "~/.zsh_history",
   "~/.bash_history",
 ]

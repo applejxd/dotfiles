@@ -347,6 +347,9 @@ def test_sandbox_control_paths_are_denied_by_an_explicit_rule(tmp_path):
         "~/.local/bin/pi-sandbox-runner",
         "~/.local/bin/pib-shell",
         "~/.local/bin/pib",
+        "~/.local/bin/pib-handoff",
+        "~/.local/bin/ph",
+        "~/.config/pi-sandbox/handoff.toml",
         "~/.config/pi-sandbox/runner.toml",
         "~/.config/pi-sandbox/runner.local.toml",
         "~/.pi/agent/settings.json",
@@ -367,10 +370,12 @@ def test_sandbox_control_paths_are_denied_by_an_explicit_rule(tmp_path):
         "~/.config/shell",
         "~/.config/shell/shellrc.sh",
     ]
-    result = run_engine(tmp_path, surface=[("path_write", p.replace("~", "$HOME", 1)) for p in paths])
+    surfaces = [("path_write", p.replace("~", "$HOME", 1)) for p in paths]
+    surfaces.append(("path_read", "$HOME/.config/pi-sandbox/handoff.local.toml"))
+    result = run_engine(tmp_path, surface=surfaces)
     bad = [
-        f"{p}: {got['action']} ({got['pattern']})"
-        for p, got in zip(paths, result["surface"], strict=True)
+        f"{surface} {p}: {got['action']} ({got['pattern']})"
+        for (surface, p), got in zip(surfaces, result["surface"], strict=True)
         if got["action"] != "deny" or got["pattern"] in (None, "*")
     ]
     assert not bad, "\n".join(bad)

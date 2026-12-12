@@ -1,0 +1,22 @@
+# ph のマシン固有設定。この見本を同じ場所の handoff.local.toml（chezmoi 管理外）にコピーする。
+# 必要なプロファイルだけ有効にする。path / data / out_dir に実パスを書くのはここだけ。
+# 注意: 作業ツリー内のコマンドを登録する場合、AI がそのコードを編集できるため、
+#       必要に応じて git diff を確認してから ph view を実行するか、作業ツリー外の固定ツールを指定する。
+version = 1
+# max_inbox_bytes = 262144               # view 出力上限（既定 256 KiB、最大 100 MiB）
+
+# [profiles.iphone-backup-extractor]
+# path = "~/src/iphone-backup-extractor"   # 明示パス一致（最優先）
+# repo_names = ["iphone-backup-extractor"] # 省略時も主リポジトリ名で一致
+# data = "/path/to/iphone-backup"        # コマンドには /data として読み取り専用で見える
+# out_dir = "/path/to/private-output"    # AI から見えない既存のディレクトリ。省略すると /out は揮発領域
+# default_view = "audit"
+# default_check = "extract"
+#
+# [profiles.iphone-backup-extractor.views.audit]
+# # ⚠ 作業ツリー内のコマンドは AI が編集できるため、実行前に git diff を確認する
+# command = ["uv", "run", "ibe", "audit", "/data", "--json"]
+# output = "audit.json"                  # 生データでなく AI に渡せる集計だけを stdout に出す
+#
+# [profiles.iphone-backup-extractor.checks.extract]
+# command = ["uv", "run", "ibe", "extract", "/data", "--out", "/out"]

@@ -36,7 +36,7 @@ home/dot_pi/agent/
     modify_compaction.json.py.tmpl
     extensions/pi-permission-system/modify_config.json.py.tmpl    extensions/subagent/modify_config.json.py.tmpl
 home/dot_cc-safety-net/rules/            cc-safety-net の規則
-home/dot_config/pi-sandbox/              pib の囲いの設定（runner.toml）
+home/dot_config/pi-sandbox/              pib の囲いの設定（runner.toml）とホストゲートの共有設定（handoff.toml）
 home/dot_config/agents/                  検索の核と MCP サーバ（websearch/）、AgentCore のラッパー、環境変数診断（env_check.py）
 test/
     test_pi_stock_config.py  test_pi_subagents_config.py  test_pi_compaction_config.py
@@ -100,13 +100,13 @@ pi の設定は、1 か所にまとまっていない。これは pi の標準�
 
 - **pi 本体**: `~/.pi/agent/settings.json`（全体）と、プロジェクトの `.pi/settings.json`。プロジェクトの設定が全体の設定を上書きする。
 - **拡張**: `~/.pi/agent/extensions/`（全体）か、プロジェクトの `.pi/extensions/` に置く。拡張が自分の設定をどこに置くかは**拡張ごとの決め**で、pi 本体は規約を決めていない。実際の拡張は、`extensions/<拡張名>/config.json` の形を取る（`pi-permission-system`・`pi-permission-explain`・`ai-guard`）。
-- **機械ごとの上書き**: chezmoi の管理外のファイルに置く。一覧は [マシン固有の設定の置き場](shell.md#マシン固有の設定の置き場)（pi に関するものは、`runner.local.toml`・`config.local.json`・`/permission-system`）。
+- **機械ごとの上書き**: chezmoi の管理外のファイルに置く。一覧は [マシン固有の設定の置き場](shell.md#マシン固有の設定の置き場)（pi に関するものは、`runner.local.toml`・`handoff.local.toml`・`config.local.json`・`/permission-system`）。
 
 ### 配るもの
 
 | 対象 | 配り方 |
 | --- | --- |
-| `~/.pi/agent/AGENTS.md` | `agent-instructions-stock.md`（ツール非依存の短い指示）。委譲の常設の指示を含む。**家の機（`is-work` が `false`）だけ**、末尾に `agent-instructions-home.md` を足す（開発中の Web サービスを tailnet だけに公開する指示と、複雑な不具合の修正が膠着したときの診断手順）。会社 PC には出さない。`AGENTS.md.tmpl` が出し分ける。`tailscale serve` の手順・WSL での扱いも家の機の指示に含める（[tailscale.md](tailscale.md)）。経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#tailscale-の指示の経緯) |
+| `~/.pi/agent/AGENTS.md` | `agent-instructions-stock.md`（ツール非依存の短い指示）。委譲の常設の指示と、人間ゲートの手順案内を 1 ターン最大 1 コードブロック・待ちターンはコードなし・`.tmp/inbox/` 固定に絞る「ハンドオフ札」4 原則を含む。**家の機（`is-work` が `false`）だけ**、末尾に `agent-instructions-home.md` を足す（開発中の Web サービスを tailnet だけに公開する指示と、複雑な不具合の修正が膠着したときの診断手順）。会社 PC には出さない。`AGENTS.md.tmpl` が出し分ける。`tailscale serve` の手順・WSL での扱いも家の機の指示に含める（[tailscale.md](tailscale.md)）。経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#tailscale-の指示の経緯) |
 | `~/.pi/agent/settings.json` | `modify_pi_stock_settings.py.tmpl`。`packages` を `pi-stock-packages` にし、`defaultTools` を `["+grep", "+find", "+ls"]`（pi の既定 read・bash・edit・write に読み取り専用の探索ツールを足す増分指定。利用者が `+`/`-` だけの増分指定にしたら保つ）にする。撤去した自作ハーネスの `extensions`・`skills` の項目は取り除く。`skills` には、Orca が入れたスキル 3 本の除外（`!computer-use`・`!orca-cli`・`!orchestration`）を毎回そろえる（利用者の他の項目は保つ。戻すときは `+skills/<名前>`。[手動起動と除外](skill-frontmatter.md#手動起動disable-model-invocation)）。テーマなど利用者のキーは保つ。起動モデルと子の既定配分は[プロファイルの説明](#pi-subagents-の設定)を参照。自宅の `enabledModels` は未設定なら `["github-copilot/*"]` を補う。これは起動・モデル循環の候補であり、別プロバイダの手動選択や Pi 本体のフォールバックを禁止しない。 |
 | `~/.pi/agent/mcp.json` | `modify_mcp.json.py.tmpl` が `generate.py --target pi-mcp` で配る（下の「MCP 設定」） |
 | `~/.pi/agent/extensions/pi-permission-system/config.json` | `modify_` で配る（下の「permission-system の設定」） |
@@ -174,6 +174,7 @@ stock の確認画面は package `@gotgenes/pi-permission-system` を使用す�
     1. `path` の先頭（`*.env` / `*.env.*`・`*.pem` / `*.key`・`~/.ssh` 等の秘密 `deny` 群より前）に `~/.t3/userdata/secrets` / `secrets/*`（`deny`）→ `secrets/files/*`（`ask`）→ `*/.t3/userdata/secrets/files/{../*,..,*/../*,*/..}` / `~/.t3/userdata/secrets/*.bin`（`deny`）を順に置く（`~` 始まりの `..` は `expandHomePath` の `path.join` で畳まれるため `*/...` を使う）。これにより `evaluateAnyValue` の後勝ち仕様のもとで `..` トラバーサル・`*.bin`・`*.env*`・`*.pem`/`*.key`・`~/.ssh` 等の他秘密への symlink による降格を塞ぎつつ、`path_write` で `files/*` を `deny`（上書き禁止）にする。
     2. 個別ツール規則 `read` / `grep` / `find` / `ls` で `~/.t3/userdata/secrets/files`・`~/.t3/userdata/secrets/files/*` を `deny`（エージェントのファイルツールによる直接読み出し・一覧走査を確実に遮断）。
     3. `bash` からリダイレクト等で参照するときは、利用者がコマンド文字列を見て確認する（`path_read` / `external_directory_read` の `ask`。両ゲートが発火した場合は 1〜2 回確認）。受容する限界: ① `files/` 内に `.bin` 以外の `~/.t3/userdata/secrets/*` ファイルを指す symlink を外部から置いた場合は `evaluateAnyValue` の後勝ちで `ask` になる（`files/` は `path_write` deny のためエージェント自身は作成不可）、② `auto-approve`（旧 YOLO）有効時は `ask` が自動許可されるため `bash` 側の確認は効かず、`read` / `grep` / `find` / `ls` と `path_write` の `deny` だけが残る、③ `pib`（`pi-sandbox-runner`）有効時は `hide.dirs` に `~/.t3/userdata/secrets` が入るため囲い内からは見えず（確認を通しても読めない）、囲いの外・ホスト側 `bash` で使う。
+- **ホスト専用ゲート**: `bash` は `ph` / `pib-handoff`（`~/.local/bin/ph` 等のパス修飾・引数付きを含む）を deny し、実データの場所を含む `~/.config/pi-sandbox/handoff.local.toml` は `path` deny と runner の `hide.files` で守る。利用者がホストで投函した無毒化ビューだけを `.tmp/inbox/` から読む（[仕様](sandbox/pi-sandbox-runner.md#ホスト側-1-語ゲートpib-handoff--ph)）。
 - **方針変更の手順**: `pi-permission-policy.json` を編集し、`test/agents/pi_stock/permission_cases.json` に判定例を追加して試験を通したうえで適用する（[権限の方針の試験](#権限の方針の試験)）。`~/.pi/agent/extensions/pi-permission-system/config.json` を直接書き換えても次回 `apply` で戻る。
 
 ### cc-safety-net の規則
