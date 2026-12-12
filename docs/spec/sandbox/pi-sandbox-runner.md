@@ -49,14 +49,35 @@ pi 本体・LLM 認証・拡張・MCP（外側）
 | 囲い（runner） | `home/dot_local/bin/executable_pi-sandbox-runner` | `~/.local/bin/pi-sandbox-runner` |
 | シェル（pi の `shellPath`） | `home/dot_local/bin/executable_pib-shell` | `~/.local/bin/pib-shell` |
 | 起動 | `home/dot_local/bin/executable_pib` | `~/.local/bin/pib` |
+| ホスト専用ゲート | `home/dot_local/bin/executable_pib-handoff` | `~/.local/bin/pib-handoff` |
+| ホスト専用ゲートの短縮入口 | `home/dot_local/bin/executable_ph` | `~/.local/bin/ph` |
+| ゲート設定（共有） | `home/dot_config/pi-sandbox/handoff.toml` | `~/.config/pi-sandbox/handoff.toml`（chezmoi 管理） |
+| ゲート設定（マシン固有） | `home/dot_config/pi-sandbox/handoff.local.toml.example`（見本） | `~/.config/pi-sandbox/handoff.local.toml`（chezmoi 管理外） |
 | `shellPath` の設定 | `home/.chezmoitemplates/modify_pi_stock_settings.py.tmpl`（`home/dot_pi/agent/modify_settings.json.py.tmpl` が呼ぶ） | `~/.pi/agent/settings.json` の `shellPath`（Linux だけ。利用者が別の値を書いていれば保つ） |
 | 設定（共有） | `home/dot_config/pi-sandbox/runner.toml` | `~/.config/pi-sandbox/runner.toml`（chezmoi 管理。apply で上書きされる） |
 | 設定（このマシンだけ） | `home/dot_config/pi-sandbox/runner.local.toml.example`（見本） | `~/.config/pi-sandbox/runner.local.toml`（**chezmoi の管理外**。見本をコピーして作る。任意） |
 | 実行中の切り替え（`/sandbox`） | `home/dot_pi/agent/local-packages/pi-sandbox-toggle/`（pi の package。`pi-stock-packages` が Linux だけに入れる） | `~/.pi/agent/local-packages/pi-sandbox-toggle/` |
 | 実機の確認 | `scripts/pi_sandbox_selftest.py` | `python3 scripts/pi_sandbox_selftest.py`（リポジトリ直下で実行） |
-| 試験 | `test/test_pi_sandbox_runner.py` | — |
+| 試験 | `test/test_pi_sandbox_runner.py`・`test/test_pib_handoff.py` | — |
 
 Linux 以外へは配らない（`.chezmoiignore.tmpl`）。囲い自体は pi の拡張で包まない（`@yuru7/pi-sandbox` を外した。[ADR-0036](../../adr/0036-pi-sandbox-shell-wrap-and-tool-policy.md)）。囲いの切り替えだけは、ローカルの拡張が行う（[実行中の切り替え](#実行中の切り替え)）。
+
+## ホスト側 1 語ゲート（pib-handoff / ph）
+
+利用者が囲いの**外**の端末で打つ短い入口。人間の判断が要る手順を 1 ターン 1 札に絞り、生データは AI に渡さない。囲いの印がある起動は、ヘルプも含め終了コード 2 で断る（環境変数による誤操作防止の fail-fast であり、秘密保護自体は `bwrap` の `hide` とホスト側権限の `deny` が担う）。
+
+| コマンド | 役割 |
+| --- | --- |
+| `ph` / `ph status` | 現在のプロファイル・登録名を表示。実データパスは出さない |
+| `ph view [対象]` | 登録コマンドの無毒化済み stdout をリポジトリ直下の `.tmp/inbox/` に投函 |
+| `ph check [対象]` | 実データで試運転し、行数・幅を制限したログと結果を利用者の端末に表示 |
+| `ph ship [--pr] [--remote <名>] [--base <枝>] [--dry-run]` | `ai/*` は `tachy finish`（常に PR 作成）、通常リポジトリは Git で提出（`--pr` で PR 作成）。chezmoi の通常ブランチからは提出しない |
+| `ph apply [--chezmoi] [--dry-run]` | 主 worktree で片付けを行い、chezmoi では続けて安全更新と状態確認を行う |
+
+- **設定**: `handoff.toml` は共有の既定、`handoff.local.toml` は利用者のホスト固有設定（試験・調査時は `PI_HANDOFF_CONFIG` で基準パスを差し替え可）。同名プロファイルはローカルが上書きし、`views` / `checks` は項目名でマージする。実パス（`path`・`data`・`out_dir`）はローカルにだけ書く。作業ツリー（リンクされた worktree なら本体も）との `path` 一致を最優先し、次に主リポジトリ名（単独リポジトリなら作業ツリー名）で照合する（worktree の末尾 slug 名では照合しない）。`view` / `check` は既定・単一の項目を省略でき、`<プロファイル>:<項目>` で同一リポジトリ内の別プロファイル・項目を明示できる（無関係なリポジトリからは実行できない）。
+- **試運転の囲い**: `bwrap --unshare-net` でネットワーク名前空間を分離する。ホスト `/` を丸ごと bind せず、直下のエントリを読み取り専用で重ねる。共有の一時領域・ホームを空で覆い、`runner.toml` と追記の `visible.read` / `visible.write`、作業ツリー（`.tmp/` を含む）と検証済みの Git 管理領域はすべて `--ro-bind`。追加マウントのないルート直下も末尾の `--remount-ro /` で書けなくする。実データは `/data` に `--ro-bind`、`/out` は通常 RAM 上の `tmpfs`。`check` の `out_dir` を指定するなら、runner のマスク領域（ホーム、`/tmp`、`/mnt` など）そのものではなく配下にあり、作業ツリー・可視・秘密・制御・システム領域と交差しない既存ディレクトリに限り、`/out` に書き込み可で重ねる。マスク領域外は通常の囲いからも読み取れるため指定できない。`check` の出力キャプチャは定数メモリの行リングバッファで行い、長大な進捗ログでも途中停止せず完走させる。
+- **受け渡しと受容する限界**: `view` は出力量（既定上限 256 KiB、`max_inbox_bytes` で最大 100 MiB）・時間を制限し、空・不正な UTF-8 / JSON・子の失敗を拒否する。サブディレクトリから起動した場合も、投函先は常にその作業ツリー根（`repo.work`）の `.tmp/inbox/` になり、`O_NOFOLLOW` と `dir_fd` で辿って単独の通常ファイルにだけ原子的に置き換える。AI へ生ログや `check` の出力を渡さない。**受容する前提**: 内容の無毒化は登録コマンドの責任であり、作業ツリー内のスクリプトやパッケージを `view` / `check` に登録する場合は AI がそのコードを編集できるため、人間が必要に応じて差分（`git diff`）を確認した上で実行するか、作業ツリー外の固定ツールを指定する（`/run` 配下のホスト IPC ソケットや `/proc/self/mountinfo` も登録コマンドからは見える前提とする）。
+- **秘密と信頼境界**: 既定パスの `handoff.local.toml` は runner の `hide.files` と権限の `path` deny で隠し、AI の直接・パス修飾・主要シェル/Python 経由の `ph` / `pib-handoff` 呼び出し（`executable_*` を含む）は `bash` deny（`env` 等の汎用ラッパー経由は床の `ask`）で止める。`ship` / `apply` が直接呼ぶのは作業ツリー内の `PATH` を除いて解決したホスト CLI に限り、`ship` では `GIT_*`・`MISE_*` 環境変数の除去と `MISE_IGNORED_CONFIG_PATHS` で作業ツリーの `mise.toml` 読込も抑止する。ローカル Git 設定の事前検査（`core.hooksPath`・`core.sshCommand`・`core.fsmonitor`・`core.askPass`・`core.gitProxy`・`credential.*`・`protocol.ext.allow`・`gpg.*.program`）および通常 push 時のローカル `.git/hooks/pre-push`・未コミット `.pre-commit-config.yaml` 拒否は多層防御であり、既存のグローバル保護 `pre-push` hook から追跡済み `.pre-commit-config.yaml` への委譲自体は維持するため、利用者が信頼するリポジトリで使う。マウントや投函と同時に悪意あるホストプロセスがパスを付け替える場合までは保証しない。
 
 ## 仕組み
 
@@ -206,7 +227,7 @@ protect = true
    - 利用者の `settings.json` の `shellPath` が、配備した `pib-shell` の**絶対パスそのもの**（`~/` の略記は可）でない。**別名（シンボリックリンク）は認めない**: 作業ツリーの中のリンクを、囲いの内側から別のシェルへ付け替えられる（pi は値を realpath にせず、そのパスを実行する）。
    - `HOME` と `PI_CODING_AGENT_DIR`（`~`・`~/` の略記は展開して判定）が、**正規の絶対パス**（`.`・`..`・連続する `/`・末尾の `/`・先頭の `//` を含まない）でない。pi は設定のパスを、文字列だけで整える（Node の `join`。`~//x` はホームの下の `x`、`link/../x` は `link` の親の `x`）。OS は、シンボリックリンクを辿ってから `..` を解く。この違いで、pib が検査する設定と pi が読む設定が別になりうる（既定の設定ディレクトリは `HOME/.pi/agent` なので、`HOME` も同じ）。`pib` は pi の解釈を再現せず、**食い違いようのない表記だけを受け付ける**（相対パス・`file://` も不可）。
    - `/usr/bin/python3` が無い（runner は書き換えられないシステムの Python で動かす）。
-   - 置き場のディレクトリ（`~/.local/bin`・`~/.config/pi-sandbox`・`~/.pi/agent`・`~/.pi/agent/bin`・`~/.pi/agent/local-packages`・`~/.pi/agent/extensions`）と、制御ファイル（`pi-sandbox-runner`・`pib-shell`・`runner.toml`・`runner.local.toml`・`~/.pi/agent/settings.json`・`pi-sandbox-toggle`・`pi-permission-system/config.json` / `config.local.json`・pi が直接実行する管理済みの `bin/fd`・`bin/rg`・`bin/pi`）が、リンクなどで既定の位置の外を指している（ファイルの道具の拒否は名前に付くので、リンク先を直接指されると効かない。`runner` 自体は設定のリンクを読めるが、`pib` は起動しない）。
+   - 置き場のディレクトリ（`~/.local/bin`・`~/.config/pi-sandbox`・`~/.pi/agent`・`~/.pi/agent/bin`・`~/.pi/agent/local-packages`・`~/.pi/agent/extensions`）と、制御ファイル（`pi-sandbox-runner`・`pib-shell`・`pib-handoff`・`ph`・`runner.toml`・`runner.local.toml`・`handoff.toml`・`handoff.local.toml`・`~/.pi/agent/settings.json`・`pi-sandbox-toggle`・`pi-permission-system/config.json` / `config.local.json`・pi が直接実行する管理済みの `bin/fd`・`bin/rg`・`bin/pi`）が、リンクなどで既定の位置の外を指している（ファイルの道具の拒否は名前に付くので、リンク先を直接指されると効かない。`runner` 自体は設定のリンクを読めるが、`pib` は起動しない）。
    - `--approve` / `-a` が引数にある。`pib` は pi を**常に `--no-approve` で起動する**。プロジェクトの `.pi/settings.json` は利用者の設定に勝ち、`shellPath` を上書きできる。起動時の作業ディレクトリを検査するだけでは、セッションの再開（`--session`）や `/resume` で別のディレクトリのセッションへ移ったときに、その設定を検査できない。`--no-approve` は、実行時（runtime）に、プロジェクトの `.pi/` の設定・拡張・MCP を読まない（pi の project trust の仕様で、コマンドラインの指定が最優先。実測: 作業ツリーの `shellPath` が、`--no-approve` なしでは効き、ありでは無視された）。**起動時の例外**: セッション保存先の `sessionDir` だけは、信頼の判断より前に読まれる（pi 同梱の文書 security.md の「Understand project trust」）。これは `shellPath` に影響しない。runtime は別の設定管理を、プロジェクトを信頼しない状態で作る（pi 1.5.0 のソースで確認）。**代償**: `pib` の実行では、プロジェクトの `.pi/` の設定（例: データセットを読み取り専用にする権限の設定）が効かない。そういう作業は `pi` で行うか、見せたい場所を `runner.local.toml` の `visible` に足す。
    - 早期の警告として、作業ツリーの `.pi/settings.json` に `shellPath` のキーがあり値が `pib-shell` の絶対パスそのものでない（`null`・`false`・`0` も含む）、または読めない（壊れた JSON・オブジェクトでない・ディレクトリ・不正な文字コード。BOM は pi と同じく取り除いて読む）場合も、起動しない。保証は `--no-approve` が担い、この検査は起動時の作業ディレクトリの誤りを早く知らせるもの。
 3. **`pib --status` で、4 軸の状態といま効いている設定を確かめる**（`pi-sandbox-runner [--offline] --status` が本体で、`pib` は配備の検査と「シェル隔離・通信状態（online/offline）・組み込みツール制限・承認状態」の 4 軸要約を足して呼ぶ。bwrap は起動しない）。表示するのは、4 軸の状態・設定の場所・このマシンの追記の有無・通信（開いている／遮断）・GPU・作業ディレクトリ（`.git` を渡せない理由、ホームを含む場所では起動できない理由を含む）・見える場所（読み取り専用／書き込み可）・隠す場所・消す環境変数。`visible` / `hide` の無い場所は黙って飛ばされるので、**存在の印**を付ける: `✓` ある、`-` この PC に無い（共有の既定。入れていない道具が多いので警告しない）、`✗` **このマシンの追記なのに無い**（綴りの誤り。`hide` の綴りの誤りは、秘密を隠せないので特に注意）。使える状態なら終了コード 0、使えないなら 2（理由を列挙する）。runner が、この場所・この設定では起動できないと答えたとき（作業ディレクトリがホームかその親、`visible` がホームを指す、など）も、一覧は出したうえで 2 を返し、`pib --status` の見出しは「使えない」になる。

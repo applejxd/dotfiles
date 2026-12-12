@@ -1,7 +1,7 @@
 # pi の機能は既存の評価を先にし、自作は最後の手段にする
 
 - **ステータス**: Accepted
-- **日付**: 2026-11-09（2026-12-01 例外 8 件の再評価を実施・記録）
+- **日付**: 2026-11-09（2026-12-01 例外 8 件の再評価を実施・記録、2026-12-12 `pib` 囲いにホスト専用ゲート `ph` を統合記録）
 - **決定者**: applejxd
 - **結論**: 機能が要るときは標準機能・既存 package・公開 package・skill/MCP の順に評価し、自作は理由・維持費・撤去条件・利用者の明示承認が揃う例外に限る。AI の提案には「作らない案」を必ず含める。
 
@@ -66,7 +66,7 @@
 | 自作部品 | 理由 | 維持費 | 撤去条件 | 承認日 |
 | --- | --- | --- | --- | --- |
 | 家の検索 MCP（`home/dot_config/agents/websearch/`） | 無料枠フォールバック・秘匿検査・SSRF 対策を揃えた既製 MCP が無い | 核＋MCP 層 約 1,655 行・試験 914 行 | 同等要件の既製 MCP が現れたとき | 2026-11-08 |
-| pi 実行囲い（`pib`・`pib-shell`・`pi-sandbox-runner`、[ADR-0036](0036-pi-sandbox-shell-wrap-and-tool-policy.md)） | 拡張型は `bg_run`・`!` が抜け、既存 CLI は WSL で遅い | 3 スクリプト 約 1,043 行・試験 2,603 行。追従は `shellPath` 1 点 | pi 本体が同等 sandbox を標準搭載したとき | 2026-11-12 |
+| pi 実行囲い・境界ゲート（`pib`・`pib-shell`・`pi-sandbox-runner`・`pib-handoff`・`ph`、[ADR-0036](0036-pi-sandbox-shell-wrap-and-tool-policy.md)） | 拡張型は `bg_run`・`!` が抜け既存 CLI は WSL で遅い。ホスト越境ゲートも既製 runner（`mise`・`just` 等）には `runner.toml` 同期・逆転 RO `bwrap`・`O_NOFOLLOW` 投函・実パス秘匿が無く、新スキル化や即興ワンライナー案は引き算で却下 | 5 スクリプト 約 2,250 行・試験 約 3,590 行（`pi-sandbox-runner` の境界組み立てを共用）。追従は `shellPath` 1 点 | pi 本体が同等 sandbox とホスト境界ゲートを標準搭載したとき | 2026-11-12（2026-12-12 `ph` 追加） |
 | 実行中切替 `/sandbox`（`local-packages/pi-sandbox-toggle`、[ADR-0040](0040-pi-sandbox-session-toggle.md)） | 公開拡張は bash ツール限定で GPU 非対応。標準切替も `bwrap` 連動のファイル境界・範囲限定 authorizer も無い | 拡張 2 ファイル（`index.ts`・`policy.ts`）＋単体/E2E 試験。追従は `shellPath`・`createLocalBashOperations`・`registerAuthorizer` の 3 点 | pi 本体が実行中切替の sandbox を持ったとき | 2026-11-15（2026-12-12 P0/P1 整備） |
 | `pi-permission-explain` フォーク（`local-packages/pi-permission-explain`） | `Ctrl+E` で説明表示時に未回答タイマーを止めたい | 約 443 行（上流 0.1.1 への改変 3 点） | 上流が同等修正を取り込んだとき | 2026-11-15 |
 | `t3-usage-status`（`local-packages/t3-usage-status`） | T3 Code 入力欄バナーに費用・CH%・使用率を出す既製品が無い | 拡張 約 100 行・試験 約 300 行 | T3 Code 本体が費用・CH%・使用率を表示したとき | 2026-11-19 |
@@ -125,6 +125,7 @@
   - 2026-11-18: 4 件時点で再評価し維持を決定した（[監査記録](../research/agents/harness-optimization-audit-2026-11.md)）。
   - 2026-12-01: 8 件時点で全体再評価を実施し、全 8 件の維持を決定した（上の「例外 8 件の再評価（2026-12-01）」）。
   - 2026-12-09: `pi-worktree-trust` を 9 件目の例外として追加した（全体再評価は次の 10 件到達または定期トリガーで実施する）。
+  - 2026-12-12: 既存の `pi 実行囲い`（ADR-0036）の人間側入口として `pib-handoff` / `ph` を統合した（新スキル作成は見送り、例外総数は 9 件を維持）。
 - 次回の全体再評価トリガー: 例外が **10 件に達したとき**、または **前回評価（2026-12-01）から 3 か月経過したとき**（2027-03 目途）、または Pi / T3 Code のメジャー更新時。
 
 ## 関連 ADR

@@ -603,6 +603,24 @@ def test_stock_agents_md_has_no_harness_words(tmp_path):
         assert word not in text, word
 
 
+@pytest.mark.parametrize("username", ["applejxd", "tester"])
+def test_stock_agents_md_renders_the_four_handoff_rules(tmp_path, username):
+    text = render_file("dot_pi/agent/AGENTS.md.tmpl", tmp_path, username=username)
+    section = text.split("## 確認（ask）と安全\n", 1)[1]
+    lines = section.split("**ハンドオフ札（人間ゲートの手順案内）**:\n\n", 1)[1].split("\n\n", 1)[0].splitlines()
+    assert len(lines) == 4
+    markers = (
+        ("最大 1 コードブロック", "今すぐ貼る"),
+        ("外部待ちターン", "コードブロック禁止"),
+        ("<PATH>", "`ph`", ".tmp/inbox/", "番号付き"),
+        ("リポジトリ直下の `.tmp/inbox/`", "境界外か揮発領域"),
+    )
+    for index, (line, required) in enumerate(zip(lines, markers, strict=True), 1):
+        assert line.startswith(f"{index}. ")
+        assert all(marker in line for marker in required)
+    assert all(word not in text for word in (*HARNESS_WORDS, "applejxd/dotfiles"))
+
+
 def test_stock_agents_md_adds_the_tailnet_policy_only_on_personal_machines(tmp_path):
     """開発中の Web サービスを tailnet だけに公開する指示は、家の機 (is-work でない) にだけ足す。会社 PC には出さない。"""
     personal = render_file("dot_pi/agent/AGENTS.md.tmpl", tmp_path, username="applejxd")

@@ -39,6 +39,7 @@ PROTECTED_EXACT_CASED: frozenset[str] = frozenset(
         "home/.chezmoitemplates/pi-mcp-servers.toml",
         "home/.chezmoitemplates/pi-permission-policy.json",
         "home/dot_local/bin/executable_pi-sandbox-runner",
+        "home/dot_local/bin/executable_ph",
         "home/dot_pi/agent/modify_mcp.json.py.tmpl",
         "home/dot_pi/agent/modify_settings.json.py.tmpl",
         "scripts/agents/validate_mcp.py",
@@ -52,6 +53,7 @@ PROTECTED_EXACT_CASED: frozenset[str] = frozenset(
         "scripts/gitleaks_prepush.py",
         "scripts/isolated_smoke.py",
         "scripts/lint_templates.py",
+        "scripts/pi_sandbox_selftest.py",
         "test/conftest.py",
         "test/agents/agents_common.py",
         "test/agents/conftest.py",
@@ -61,6 +63,7 @@ PROTECTED_EXACT_CASED: frozenset[str] = frozenset(
         "test/test_ci_policy.py",
         "test/test_isolated_smoke.py",
         "test/test_pi_permission_decisions.py",
+        "test/test_pib_handoff.py",
     )
 )
 PROTECTED_EXACT: frozenset[str] = frozenset(p.lower() for p in PROTECTED_EXACT_CASED)
