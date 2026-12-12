@@ -936,6 +936,49 @@ def _status_env(tmp_path, shared="version = 1\n", local=None):
     return {runner.CONFIG_ENV: str(conf)}
 
 
+def test_policy_snapshot_exports_expanded_and_resolved_boundaries_and_rejects_home_in_visible(
+    tmp_path,
+):
+    """pi-sandbox-toggle が参照する境界スナップショット: runner.toml + runner.local.toml を合成し、リンク解決先も含めて出す。"""
+    env = _status_env(
+        tmp_path,
+        shared='version = 1\n[visible]\nread = ["~/.cargo"]\n[hide]\ndirs = ["~/.ssh"]\nfiles = ["~/.bash_history"]\n',
+        local='version = 1\n[visible]\nwrite = ["/opt/cache"]\n[hide]\nfiles = ["~/secret-link"]\n',
+    )
+    fake = shell_fake(
+        dirs={"/home/u/.ssh", "/real/cache"},
+        files={"/real/secret.txt"},
+        links={"/opt/cache": "/real/cache", "/home/u/secret-link": "/real/secret.txt"},
+    )
+    snap = runner.policy_snapshot(env, fake.host())
+    assert "/home/u/.cargo" in snap["visible_read"]
+    assert "/opt/cache" in snap["visible_write"] and "/real/cache" in snap["visible_write"]
+    assert "/home/u/.ssh" in snap["hide_dirs"]
+    assert "/home/u/secret-link" in snap["hide_files"] and "/real/secret.txt" in snap["hide_files"]
+    assert "/home/u" in snap["mask_roots"] and "/tmp" in snap["mask_roots"]
+    assert snap["git_protect"] is True
+
+    bad_env = _status_env(tmp_path, shared='version = 1\n[visible]\nread = ["/home/u"]\n')
+    with pytest.raises(runner.RunnerError, match="ホーム"):
+        runner.policy_snapshot(bad_env, fake.host())
+
+
+@linux_only
+def test_policy_json_cli_prints_json_and_fails_on_broken_config(tmp_path, capsys, monkeypatch):
+    def boom(*_a, **_k):
+        raise AssertionError("--policy-json は bwrap を起動しない")
+
+    monkeypatch.setattr(runner.os, "execv", boom)
+    env = _status_env(tmp_path, shared='version = 1\n[hide]\ndirs = ["~/.ssh"]\n')
+    assert runner.main(["--policy-json"], {**env, "HOME": str(tmp_path)}) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert f"{tmp_path}/.ssh" in payload["hide_dirs"]
+
+    broken = _status_env(tmp_path, shared="version = 99\n")
+    assert runner.main(["--policy-json"], {**broken, "HOME": str(tmp_path)}) == 2
+    assert "pi-sandbox-runner:" in capsys.readouterr().err
+
+
 def test_status_flags_only_missing_entries_added_on_this_machine(tmp_path):
     """無い場所は黙って飛ばされる。このマシンの追記だけ ✗ で警告し、共有の既定 (入れていない道具) は - にとどめる。"""
     env = _status_env(
@@ -2663,6 +2706,66 @@ def test_pib_runs_pi_with_the_sandbox_requested_and_passes_arguments_through(
     result = run_pib(home, fake_pi(tmp_path), args, cwd=work)
     assert result.returncode == 0, result.stderr
     assert (tmp_path / "pi-args").read_text(encoding="utf-8").split("\n")[:-1] == [mode, *passed]
+
+
+def test_pib_describe_layers_reports_all_four_dimensions_accurately(tmp_path):
+    """pib --status の 4 軸表示: 配備未完了時は未配備を正直に示し、配備完了時は online/offline・境界ガード・ask ゼロ連動を示す。"""
+    home, _ = make_setup(tmp_path)
+    partial = "\n".join(pib.describe_layers(home, False, ready=True))
+    assert "シェル隔離: 有効" in partial
+    assert "通信状態: online" in partial
+    assert "組み込みツール制限: 一部未配備" in partial
+    assert "承認状態: 通常確認" in partial
+
+    (home / ".pi" / "agent" / "settings.json").write_text(
+        json.dumps(
+            {
+                "shellPath": str(home / ".local" / "bin" / "pib-shell"),
+                "packages": ["./local-packages/pi-sandbox-toggle"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    toggle_src = home / ".pi" / "agent" / "local-packages" / "pi-sandbox-toggle" / "src"
+    toggle_src.mkdir(parents=True)
+    (toggle_src / "index.ts").write_text("// ok\n", encoding="utf-8")
+    (toggle_src / "policy.ts").write_text("// ok\n", encoding="utf-8")
+    perm_dir = home / ".pi" / "agent" / "extensions" / "pi-permission-system"
+    perm_dir.mkdir(parents=True)
+    (perm_dir / "config.json").write_text(
+        json.dumps({"authorizerChain": ["pi-sandbox"], "permission": {"bash": {"*": "allow"}}}),
+        encoding="utf-8",
+    )
+
+    full_on = "\n".join(pib.describe_layers(home, False, ready=True))
+    full_off = "\n".join(pib.describe_layers(home, True, ready=True))
+    not_ready = "\n".join(pib.describe_layers(home, False, ready=False))
+    assert "シェル隔離: 有効" in full_on
+    assert "通信状態: online" in full_on and "通信状態: offline" in full_off
+    assert "組み込みツール制限: 配備確認済み" in full_on and "dangling symlink" in full_on
+    assert "承認状態: 境界内 ask ゼロ連動" in full_on and "既定 OFF" in full_on
+    assert "シェル隔離: 使えない" in not_ready
+
+
+@linux_only
+def test_pib_refuses_linked_toggle_or_permission_control_files(tmp_path):
+    """組み込みツール境界ガード・権限設定のファイルが既定位置の外へのリンクなら pib は起動を拒否する。"""
+    for rel in (
+        ".pi/agent/local-packages/pi-sandbox-toggle/src/index.ts",
+        ".pi/agent/local-packages/pi-sandbox-toggle/src/policy.ts",
+        ".pi/agent/extensions/pi-permission-system/config.json",
+    ):
+        sub = tmp_path / rel.replace("/", "_")
+        sub.mkdir()
+        home, env = make_setup(sub)
+        target = home / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        outside = sub / "work" / "evil"
+        outside.parent.mkdir(parents=True, exist_ok=True)
+        outside.write_text("{}", encoding="utf-8")
+        target.symlink_to(outside)
+        found = pib.problems(env, home, sub / "work")
+        assert any(str(target) in line and "既定の位置の外" in line for line in found), (rel, found)
 
 
 @linux_only

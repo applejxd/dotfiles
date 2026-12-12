@@ -351,9 +351,21 @@ def test_sandbox_control_paths_are_denied_by_an_explicit_rule(tmp_path):
         "~/.config/pi-sandbox/runner.local.toml",
         "~/.pi/agent/settings.json",
         "~/.pi/agent/local-packages/pi-sandbox-toggle/src/index.ts",
+        "~/.pi/agent/local-packages/pi-sandbox-toggle/src/policy.ts",
         "~/.pi/agent/local-packages/pi-sandbox-toggle/package.json",
         "~/.pi/agent/extensions/pi-permission-system/config.json",
         "~/.pi/agent/extensions/pi-permission-system/config.local.json",
+        "~/repo/.git/config",
+        "~/repo/.git/config.worktree",
+        "~/repo/.git/worktrees/wt/config.worktree",
+        "~/repo/.git/hooks",
+        "~/repo/.git/hooks/pre-commit",
+        "~/.bashrc",
+        "~/.zshrc",
+        "~/.zshenv",
+        "~/.profile",
+        "~/.config/shell",
+        "~/.config/shell/shellrc.sh",
     ]
     result = run_engine(tmp_path, surface=[("path_write", p.replace("~", "$HOME", 1)) for p in paths])
     bad = [

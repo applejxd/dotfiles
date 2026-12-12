@@ -971,11 +971,33 @@ def test_permission_explain_local_package_is_wired_and_patched():
 
 @pytest.mark.parametrize(("os_name", "wired"), [("linux", True), ("darwin", False), ("windows", False)])
 def test_sandbox_toggle_local_package_is_wired_on_linux_only(tmp_path, os_name, wired):
-    """囲いをセッション途中で切り替える /sandbox 拡張。囲い (bwrap・pib-shell) が Linux だけなので配備も Linux だけ。"""
+    """囲いをセッション途中で切り替える /sandbox 拡張。囲い (bwrap・pib-shell) が Linux だけなので配備も Linux だけ。
+    Linux では tool_call 境界ガードと permissions:ready 購読が先に働くよう permission-system より前に置く。"""
     text = render('{{ includeTemplate "pi-stock-packages" . }}', tmp_path, os_name=os_name)
     packages = [line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#")]
     assert ("./local-packages/pi-sandbox-toggle" in packages) is wired
+    if wired:
+        perm_idx = next(i for i, p in enumerate(packages) if p.startswith("npm:@gotgenes/pi-permission-system@"))
+        assert packages.index("./local-packages/pi-sandbox-toggle") < perm_idx
     assert len(packages) == len(set(packages))
+
+
+def test_permission_config_wires_pi_sandbox_authorizer_on_linux_only(tmp_path):
+    """Linux だけ authorizerChain に pi-sandbox を入れ、利用者が追加した他のリンクは保つ。非 Linux では unregistered 警告防止のため外す。"""
+    linux_script = permission_script(tmp_path, os_name="linux")
+    out_empty = json.loads(run_script(linux_script, ""))
+    assert out_empty["authorizerChain"] == ["pi-sandbox"]
+    out_custom = json.loads(run_script(linux_script, json.dumps({"authorizerChain": ["custom-link", "pi-sandbox"]})))
+    assert out_custom["authorizerChain"] == ["pi-sandbox", "custom-link"]
+    assert json.loads(run_script(linux_script, json.dumps(out_custom))) == out_custom
+
+    for non_linux in ("darwin", "windows"):
+        other_script = permission_script(tmp_path, os_name=non_linux)
+        assert "authorizerChain" not in json.loads(run_script(other_script, ""))
+        cleaned = json.loads(run_script(other_script, json.dumps({"authorizerChain": ["pi-sandbox"]})))
+        assert "authorizerChain" not in cleaned
+        kept = json.loads(run_script(other_script, json.dumps({"authorizerChain": ["pi-sandbox", "custom-link"]})))
+        assert kept["authorizerChain"] == ["custom-link"]
 
 
 def test_t3_usage_status_line_is_unconditional_in_the_stock_packages_template():

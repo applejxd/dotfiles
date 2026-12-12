@@ -33,6 +33,13 @@ WINDOWS_BASH_RULES: dict[str, object] = {
 {{- else }}
 WINDOWS_BASH_RULES: dict[str, object] = {}
 {{- end }}
+{{- if eq (default "" .os) "linux" }}
+# Linux 限定: pi-sandbox-toggle が登録する pi-sandbox authorizer リンクを有効化する（sandbox OFF 時は常に defer）。
+# 非 Linux では pi-sandbox-toggle を配備しないため、unregistered link 警告を避けて除去する。see ADR-0040
+LINUX_SANDBOX_AUTHORIZER = True
+{{- else }}
+LINUX_SANDBOX_AUTHORIZER = False
+{{- end }}
 
 # 拡張の既定 (docs/configuration.md の Runtime Knobs)。既存のファイルに無いときだけ補う
 # yoloMode は 45.0.0 (#1118) で廃止され per-session の auto-approve に置き換わったため設定しない
@@ -100,6 +107,18 @@ def main() -> int:
         merged = dict(current) if isinstance(current, dict) else {}
         merged.update(shell_tools)  # リポジトリの項目だけ置き換え、利用者の他の項目は保つ
         data["shellTools"] = merged
+    existing_chain = data.get("authorizerChain")
+    extra_links = (
+        [x for x in existing_chain if isinstance(x, str) and x and x != "pi-sandbox"]
+        if isinstance(existing_chain, list)
+        else []
+    )
+    if LINUX_SANDBOX_AUTHORIZER:
+        data["authorizerChain"] = ["pi-sandbox", *extra_links]
+    elif extra_links:
+        data["authorizerChain"] = extra_links
+    else:
+        data.pop("authorizerChain", None)
     json.dump(data, sys.stdout, indent=2, ensure_ascii=False)
     sys.stdout.write("\n")
     return 0

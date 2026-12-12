@@ -1,11 +1,14 @@
 # pi の囲いと YOLO をセッション途中で `/sandbox` で切り替える
 
-- **ステータス**: Accepted（2026-12-01 改定: `@gotgenes/pi-permission-system` `45.0.0` でファイル設定 `yoloMode` が廃止されたことに伴い、YOLO 連動を撤去し囲い切替へ専念）
-- **日付**: 2026-11-15（2026-12-01 部分改定）
+- **ステータス**: Accepted（2026-12-01 改定で `yoloMode` 連動を撤去、2026-12-12 改定で組み込みファイルツール境界ガードと `authorizerChain: ["pi-sandbox"]` による範囲限定連動を追加）
+- **日付**: 2026-11-15（2026-12-01・2026-12-12 部分改定）
 - **決定者**: applejxd
-- **結論**: Linux/WSL 専用ローカル拡張 `pi-sandbox-toggle` で `/sandbox [on|offline|off|status]` を提供し、利用者の明示コマンドだけでコマンド実行の囲い（`PIB_SANDBOX`）を切り替える。モデルから呼べるツールは登録しない。権限の自動承認（`auto-approve`）とは連動せず、必要時は利用者が `/permission-system:auto-approve` で別途切り替える。
+- **結論**: Linux/WSL 専用ローカル拡張 `pi-sandbox-toggle` で `/sandbox [on|offline|off|status]` を提供し、① 利用者の明示コマンドだけでコマンド実行の囲い（`PIB_SANDBOX`）を切り替える（ツール未登録）、② `PIB_SANDBOX` 有効中は `bwrap` 外で動く組み込みファイルツール（`read`/`write`/`edit`/`grep`/`find`/`ls`）にもカーネル準拠 symlink 解決（dangling symlink 含む）で同一境界を強制する、③ 無条件の全体 `auto-approve` は常時化せず、`@gotgenes/pi-permission-system` の `authorizerChain: ["pi-sandbox"]` で検証済み囲い内の通常開発操作だけを `ask` ゼロにし外部実在パスは拒否する。
 
-> **部分改定（2026-12-01）**: `@gotgenes/pi-permission-system` `45.0.0`（`#1118`）でファイル設定 `yoloMode` が廃止され、セッション単位・メモリ内のみの `auto-approve` へ移行し、`46.0.0`（`#1126`）で旧設定ファイル（`pi-permissions.jsonc`）の読み込みも廃止された。46.1.0 の実装精査の結果、(1) 外部拡張から `AutoApproval` を操作・参照する公開 API やイベントは存在せず、`pi.sendUserMessage` で `/permission-system:auto-approve` を代行送信する経路も pi 1.6.1 `docs/extensions.md` の仕様上ストリーミング中は `deliverAs` 必須・コマンドハンドラ完了を同期待機する仕組みが無いため安全な切替順序（先解除）を保証できない、(2) `registerAuthorizer`（`authorizerChain`）は bounded-delegation envelope で `path` / `external_directory` の `allow` が `defer` され `auto-approve` を再現できず、`config.json` への `authorizerChain` 追加も要る、(3) `pib` で `--auto-approve` を自動付与すると `/sandbox off` で自動解除できず囲いなしの `auto-approve` 状態を作り得るため不採用とした。これにより本 ADR の決定事項 3（YOLO 連動・`PROTECTED_PATHS` 検査・起動時 YOLO 同期・`projectYoloProblem`）を撤去し、`/sandbox` は囲い（`PIB_SANDBOX`）の切替・probe 検証・ステータス表示・`auto-approve` 手動操作の案内へ専念する（案 A）。決定事項 1・2・4 の中核（コマンド入口・probe 検証・排他・`path_write` 保護）は引き続き有効。以下の本文は当初決定の記録を保持しつつ、撤去・変更点を注記する。
+> **部分改定（2026-12-01 / 2026-12-12）**:
+>
+> - **2026-12-01**: `@gotgenes/pi-permission-system` `45.0.0`（`#1118`）でファイル設定 `yoloMode` が廃止されセッション単位の `auto-approve` へ移行し、`46.0.0`（`#1126`）で旧設定読込も廃止された。外部から `AutoApproval` を安全に連動解除する公開 API が無いため、無条件の `auto-approve` 連動（`pib --auto-approve` 自動付与や `sendUserMessage` 代行）は不採用とし `yoloMode` 書換えを撤去した。
+> - **2026-12-12（P0・P1 最小整備）**: 実践投入に向け、全体 `auto-approve` を使わずに「外側の死角封鎖（P0）」と「境界内の通常開発 `ask` ゼロ化（P1）」を両立させた。(P0) `pi-sandbox-toggle` の `tool_call` で `pi-sandbox-runner --policy-json`（`runner.local.toml` 含む）を読み、未作成末端の dangling symlink まで展開して作業領域外・秘密・`.git` 制御領域を拒否する（あわせて `pi-permission-policy.json` の `path_write` deny に `*/.git/{config,config.worktree,hooks}` とシェル起動ファイルを追加）。(P1) Linux の生成 `config.json` にだけ `"authorizerChain": ["pi-sandbox"]` を注入し、probe 検証済みの囲い稼働中だけ、内側コマンドがポリシー `allow` かつ外部パスを含まない合成 `bash` フロア（`env`/`xargs`/`find -exec`/`bash -c`/クォート済み heredoc）と `nothing-on-disk` ライセンス付き非実在パス引数を `allow`、ホスト実在の外部パス `ask` を `deny`、明示 `ask`（`gh pr create`・`ssh` 等）を `defer` にする。`/sandbox off` や未検証時は常に `defer` を返し囲い外での無承認実行を起こさない。
 
 ## コンテキスト
 
@@ -27,7 +30,7 @@
 
 1. コマンド入口: `home/dot_pi/agent/local-packages/pi-sandbox-toggle` で `/sandbox [on|offline|off|status]` を配る（Linux 専用。引数なしはトグル）。モデルが呼べるツールは登録せず、外すときは確認を出す。
 2. 有効化時の検証: `shellPath` が配備先の `pib-shell` であることを検査し、環境変数更新後に試し実行して囲いが効いている印を確認する。失敗時は元に戻す。
-3. ~~YOLO 連動の安全順序~~（2026-12-01 撤去）: 当初は `config.json` の `yoloMode` を連動切替していたが、45.0.0 での `yoloMode` 廃止に伴い撤去。囲いの切替では権限設定ファイルを読み書きせず、`/sandbox` の出力で `/permission-system:auto-approve on|off`（または `/permission-system`）による手動切替を案内する。なお囲い・権限設定の制御ファイル（`config.local.json` を含む 10 パス）の明示 `path_write` deny は `test/test_pi_permission_decisions.py` で引き続き固定する。
+3. 範囲限定の権限連動とファイルツール境界ガード（2026-12-01 旧 `yoloMode` 撤去、2026-12-12 再設計）: 設定ファイルを書き換える全体自動承認は行わず、① `PIB_SANDBOX` 有効中の組み込みファイルツール境界ガード（dangling symlink 展開・`runner.local.toml` 反映）と、② Linux 限定の `authorizerChain: ["pi-sandbox"]` による検証済み囲い内の合成 `bash` フロア・非実在パス引数の自動許可（および実在外部パス `ask` の自動拒否）を行う。囲い・権限・`.git`・シェル起動ファイルの明示 `path_write` deny は `test/test_pi_permission_decisions.py` で固定する。
 4. 排他と保護: 切替中の多重起動を断る。`pib-shell` は囲いなし時も元の `PATH` を渡す。`~/.pi/agent/local-packages` を `path_write` deny に含める。
 
 維持費と撤去条件は [ADR-0031](0031-evaluate-existing-extensions-first.md) に記録した。詳細仕様は [pi-sandbox-runner 仕様の「実行中の切り替え」](../spec/sandbox/pi-sandbox-runner.md#実行中の切り替え) を参照。

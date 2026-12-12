@@ -9,12 +9,12 @@ pi-web-access は入れない (家の検索は自作の MCP websearch に揃え�
 npm:pi-subagents@0.90.0
 npm:@juicesharp/rpiv-todo@2.16.0
 npm:@juicesharp/rpiv-ask-user-question@2.16.0
-npm:@gotgenes/pi-permission-system@46.1.0
-./local-packages/pi-permission-explain
-./local-packages/t3-usage-status
 {{ if eq .chezmoi.os "linux" -}}
 ./local-packages/pi-sandbox-toggle
 {{ end -}}
+npm:@gotgenes/pi-permission-system@46.1.0
+./local-packages/pi-permission-explain
+./local-packages/t3-usage-status
 npm:cc-safety-net@2.9.0
 npm:pi-background@0.4.8
 npm:@narumitw/pi-plan-mode@0.63.4

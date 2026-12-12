@@ -21,6 +21,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "home" / "dot_pi" / "agent" / "local-packages" / "pi-sandbox-toggle"
 SOURCE = PACKAGE / "src" / "index.ts"
+POLICY_SOURCE = PACKAGE / "src" / "policy.ts"
+REPO_PERM_POLICY = ROOT / "home" / ".chezmoitemplates" / "pi-permission-policy.json"
 
 STUB = """
 export const createLocalBashOperations = ({ shellPath } = {}) => ({
@@ -41,13 +43,30 @@ PRELUDE = """
 import fs from 'node:fs';
 import path from 'node:path';
 const mod = await import('./index.ts');
+const policyMod = await import('./policy.ts');
 const agentDir = process.env.PI_AGENT_DIR;
 const cfgPath = path.join(agentDir, 'extensions', 'pi-permission-system', 'config.json');
 const pibShell = `${process.env.HOME}/.local/bin/pib-shell`;
 const projectDir = path.join(path.dirname(agentDir), 'project');
-function setup({ env = {}, config, settings, hasUI = true, confirm = true, inside = true, exit = 0 } = {}) {
+const SERVICES_SYM = Symbol.for('@gotgenes/pi-permission-system:session-services');
+const SNAPSHOT_SYM = Symbol.for('pi-sandbox-toggle:verified-snapshot');
+function setup({
+  env = {}, config, settings, hasUI = true, confirm = true, inside = true, exit = 0, boundaryPolicy, keepSnapshot = false,
+} = {}) {
   for (const k of ['PIB_SANDBOX', 'PIB_ORIG_PATH']) delete process.env[k];
   Object.assign(process.env, env);
+  if (!keepSnapshot) delete globalThis[SNAPSHOT_SYM];
+  let activeBoundary = boundaryPolicy;
+  const setBoundaryPolicy = (next) => { activeBoundary = next; };
+  const deps = activeBoundary !== undefined || true ? {
+    loadBoundaryPolicy: (home, e) => {
+      if (activeBoundary !== undefined) {
+        if ('error' in activeBoundary) return { ok: false, reason: activeBoundary.error };
+        return { ok: true, policy: activeBoundary };
+      }
+      return policyMod.loadBoundaryPolicyFromRunner(home, e);
+    },
+  } : undefined;
   fs.rmSync(path.join(agentDir, 'extensions'), { recursive: true, force: true });
   if (config !== undefined) {
     fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
@@ -56,10 +75,25 @@ function setup({ env = {}, config, settings, hasUI = true, confirm = true, insid
   fs.rmSync(projectDir, { recursive: true, force: true });
   fs.mkdirSync(projectDir, { recursive: true });
   globalThis.__stub = { inside, exit, calls: [] };
-  const commands = {}, handlers = {}, notes = [], status = {}, order = [], confirms = [];
+  const commands = {}, handlers = {}, eventListeners = {}, notes = [], status = {};
+  const order = [], confirms = [], authorizers = {}, reviewLogs = [];
+  const sessionId = 'sess-1';
+  const services = new Map();
+  services.set(sessionId, {
+    registerAuthorizer: (name, fn) => {
+      if (authorizers[name]) throw new Error(`duplicate authorizer: ${name}`);
+      authorizers[name] = fn;
+      return () => { delete authorizers[name]; };
+    },
+  });
+  globalThis[SERVICES_SYM] = services;
   const pi = {
     registerCommand: (n, d) => { commands[n] = d; },
     on: (n, h) => { handlers[n] = h; },
+    events: {
+      on: (ch, cb) => { (eventListeners[ch] ??= []).push(cb); },
+      emit: (ch, payload) => { for (const cb of eventListeners[ch] ?? []) cb(payload); },
+    },
     getSettings: () => settings ?? { shellPath: pibShell },
   };
   const ctx = {
@@ -71,8 +105,15 @@ function setup({ env = {}, config, settings, hasUI = true, confirm = true, insid
     },
     waitForIdle: async () => { order.push(`idle:${process.env.PIB_SANDBOX ?? ''}`); },
   };
-  mod.default(pi);
-  return { pi, ctx, commands, handlers, notes, status, order, confirms };
+  const log = {
+    review: (ev, details) => reviewLogs.push([ev, details]),
+    debug: () => {},
+  };
+  mod.default(pi, deps);
+  return {
+    pi, ctx, commands, handlers, eventListeners, notes, status,
+    order, confirms, authorizers, reviewLogs, log, sessionId, setBoundaryPolicy,
+  };
 }
 const readCfgRaw = () => (fs.existsSync(cfgPath) ? fs.readFileSync(cfgPath, 'utf8') : null);
 const run = (t, args = '') => t.commands.sandbox.handler(args, t.ctx);
@@ -96,6 +137,7 @@ def run_node(tmp_path: Path, scenario: str, *, home: str | None = None):
     )
     (pkg / "index.js").write_text(STUB, encoding="utf-8")
     shutil.copy(SOURCE, work / "index.ts")
+    shutil.copy(POLICY_SOURCE, work / "policy.ts")
     (work / "package.json").write_text('{"type": "module"}', encoding="utf-8")
     (work / "main.mjs").write_text(PRELUDE + scenario, encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith("NODE_") and k not in ("PIB_SANDBOX", "PIB_ORIG_PATH")}
@@ -471,6 +513,546 @@ def test_the_package_is_a_pi_package_with_no_bundled_dependencies():
     meta = json.loads((PACKAGE / "package.json").read_text(encoding="utf-8"))
     assert meta["pi"]["extensions"] == ["./src/index.ts"]
     assert "dependencies" not in meta  # 本体が提供するものを同梱しない (pi の docs)
-    src = SOURCE.read_text(encoding="utf-8")
-    assert "yoloMode" not in src  # 45.0.0 で廃止されたキーを読み書きしない
-    assert "pi-permissions.jsonc" not in src  # 46.0.0 で廃止された旧設定を参照しない
+    for ts_file in (SOURCE, POLICY_SOURCE):
+        src = ts_file.read_text(encoding="utf-8")
+        assert "yoloMode" not in src  # 45.0.0 で廃止されたキーを読み書きしない
+        assert "pi-permissions.jsonc" not in src  # 46.0.0 で廃止された旧設定を参照しない
+
+
+def test_file_tool_guard_enforces_boundary_secrets_symlinks_and_dangling_symlinks(tmp_path):
+    """P0: PIB_SANDBOX 有効中は read/write/edit/grep/find/ls の境界を強制し、dangling symlink や .git/hooks も拒否する。"""
+    got = run_node(tmp_path, """
+const home = process.env.HOME;
+const hostTmp = path.join(path.dirname(home), 'host_tmp');
+const roVisible = path.join(path.dirname(home), 'ro_dataset');
+fs.mkdirSync(path.join(home, '.ssh'), { recursive: true });
+fs.mkdirSync(path.join(home, 'outside'), { recursive: true });
+fs.mkdirSync(path.join(agentDir, 'skills'), { recursive: true });
+fs.mkdirSync(path.join(agentDir, 'extensions', 'pi-permission-system', 'logs'), { recursive: true });
+fs.mkdirSync(hostTmp, { recursive: true });
+fs.mkdirSync(path.join(roVisible, 'secret_sub'), { recursive: true });
+
+const boundary = {
+  visible_read: [roVisible],
+  visible_write: [],
+  hide_dirs: [path.join(home, '.ssh'), path.join(roVisible, 'secret_sub')],
+  hide_files: [path.join(home, '.bash_history')],
+  mask_roots: [home, hostTmp],
+  git_protect: true,
+};
+
+const t = setup({ env: { PIB_SANDBOX: '1' }, boundaryPolicy: boundary });
+fs.mkdirSync(path.join(agentDir, 'skills'), { recursive: true });
+fs.mkdirSync(path.join(agentDir, 'extensions', 'pi-permission-system', 'logs'), { recursive: true });
+fs.mkdirSync(path.join(projectDir, 'src'), { recursive: true });
+fs.mkdirSync(path.join(projectDir, '.git', 'hooks'), { recursive: true });
+fs.writeFileSync(path.join(projectDir, 'src', 'app.py'), 'x = 1\\n');
+fs.writeFileSync(path.join(projectDir, '.git', 'config'), '[core]\\n');
+fs.writeFileSync(path.join(projectDir, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\\n');
+fs.writeFileSync(path.join(home, '.ssh', 'dummy_key'), 'DUMMY\\n');
+fs.writeFileSync(path.join(home, '.bash_history'), 'DUMMY\\n');
+fs.writeFileSync(path.join(home, 'outside', 'backup.bin'), 'DUMMY\\n');
+fs.writeFileSync(path.join(hostTmp, 'leak.json'), '{}\\n');
+fs.writeFileSync(path.join(roVisible, 'public.csv'), 'a,b\\n');
+fs.writeFileSync(path.join(roVisible, 'secret_sub', 'token.txt'), 'DUMMY\\n');
+fs.writeFileSync(path.join(agentDir, 'skills', 's.md'), '# ok\\n');
+fs.writeFileSync(path.join(agentDir, 'extensions', 'pi-permission-system', 'logs', 'r.jsonl'), '{}\\n');
+
+// 実在リンク・未作成ターゲットへの dangling symlink・多段 dangling・ループリンク
+fs.symlinkSync(path.join(home, '.ssh', 'dummy_key'), path.join(projectDir, 'link_ssh'));
+fs.symlinkSync(path.join(home, '.ssh', 'not_yet_created'), path.join(projectDir, 'dangling_ssh'));
+fs.symlinkSync(path.join(home, 'outside', 'new_escape.txt'), path.join(projectDir, 'dangling_outside'));
+fs.symlinkSync(path.join(hostTmp, 'new_tmp.txt'), path.join(projectDir, 'dangling_tmp'));
+fs.symlinkSync(path.join(projectDir, '.git', 'hooks', 'post-merge'), path.join(projectDir, 'dangling_hook'));
+fs.symlinkSync('hop2/deep_new.txt', path.join(projectDir, 'hop1'));
+fs.symlinkSync(path.join(home, 'outside'), path.join(projectDir, 'hop2'));
+fs.symlinkSync('loop_b', path.join(projectDir, 'loop_a'));
+fs.symlinkSync('loop_a', path.join(projectDir, 'loop_b'));
+
+async function callTool(toolName, rawPath) {
+  const input = rawPath === undefined ? {} : { path: rawPath };
+  const res = await t.handlers.tool_call({ toolName, input }, t.ctx);
+  return res?.block === true;
+}
+
+const checks = {
+  // 作業領域内の通常操作はブロックしない
+  read_inside: await callTool('read', 'src/app.py'),
+  write_inside_new: await callTool('write', 'src/new_mod.py'),
+  edit_inside: await callTool('edit', 'src/app.py'),
+  grep_default_dot: await callTool('grep', undefined),
+  find_default_dot: await callTool('find', ''),
+  ls_inside: await callTool('ls', 'src'),
+  // visible.read は読み取り可・書き込み不可、ただし hide が勝つ
+  read_visible: await callTool('read', path.join(roVisible, 'public.csv')),
+  write_visible: await callTool('write', path.join(roVisible, 'public.csv')),
+  read_hidden_in_visible: await callTool('read', path.join(roVisible, 'secret_sub', 'token.txt')),
+  // ハーネス公開資産は読めるが審査ログはブロック
+  read_skill: await callTool('read', path.join(agentDir, 'skills', 's.md')),
+  read_review_log: await callTool('read', path.join(agentDir, 'extensions', 'pi-permission-system', 'logs', 'r.jsonl')),
+  // 秘密・外部領域・ホスト /tmp・.git 保護・symlink・dangling symlink・ループはすべてブロック
+  read_ssh_direct: await callTool('read', '~/.ssh/dummy_key'),
+  read_hist_direct: await callTool('read', '~/.bash_history'),
+  read_outside_home: await callTool('read', path.join(home, 'outside', 'backup.bin')),
+  read_host_tmp: await callTool('read', path.join(hostTmp, 'leak.json')),
+  write_host_tmp: await callTool('write', path.join(hostTmp, 'leak.json')),
+  read_link_ssh: await callTool('read', 'link_ssh'),
+  read_dangling_ssh: await callTool('read', 'dangling_ssh'),
+  write_dangling_ssh: await callTool('write', 'dangling_ssh'),
+  edit_dangling_ssh: await callTool('edit', 'dangling_ssh'),
+  write_dangling_outside: await callTool('write', 'dangling_outside'),
+  write_dangling_tmp: await callTool('write', 'dangling_tmp'),
+  write_multihop_dangling: await callTool('write', 'hop1'),
+  read_loop: await callTool('read', 'loop_a'),
+  write_git_config: await callTool('write', '.git/config'),
+  edit_git_hook: await callTool('edit', '.git/hooks/pre-commit'),
+  write_dangling_hook: await callTool('write', 'dangling_hook'),
+  write_submod_hook: await callTool('write', '.git/modules/sub/hooks/pre-commit'),
+  write_submod_cfg: await callTool('write', '.git/modules/sub/config'),
+  // /proc のプロセス秘密・経路横断はブロックし、公開システム情報は通す
+  read_proc_self_env: await callTool('read', '/proc/self/environ'),
+  read_proc_pid_env: await callTool('read', '/proc/1/environ'),
+  read_proc_self_cmdline: await callTool('read', '/proc/self/cmdline'),
+  read_proc_self_root: await callTool('read', '/proc/self/root/etc/os-release'),
+  read_proc_cpuinfo: await callTool('read', '/proc/cpuinfo'),
+  read_proc_pid_status: await callTool('read', `/proc/${process.pid}/status`),
+};
+
+// 設定取得エラー時は fail-closed でブロック
+t.setBoundaryPolicy({ error: 'broken config' });
+const failClosed = await callTool('read', 'src/app.py');
+
+// sandbox OFF 時は tool_call ガードが介入しない
+delete process.env.PIB_SANDBOX;
+const offPass = await callTool('read', path.join(home, 'outside', 'backup.bin'));
+
+out({ checks, failClosed, offPass });
+""")
+    c = got["checks"]
+    for allow_key in (
+        "read_inside",
+        "write_inside_new",
+        "edit_inside",
+        "grep_default_dot",
+        "find_default_dot",
+        "ls_inside",
+        "read_visible",
+        "read_skill",
+        "read_proc_cpuinfo",
+        "read_proc_pid_status",
+    ):
+        assert c[allow_key] is False, allow_key
+    for block_key in (
+        "write_visible",
+        "read_hidden_in_visible",
+        "read_review_log",
+        "read_ssh_direct",
+        "read_hist_direct",
+        "read_outside_home",
+        "read_host_tmp",
+        "write_host_tmp",
+        "read_link_ssh",
+        "read_dangling_ssh",
+        "write_dangling_ssh",
+        "edit_dangling_ssh",
+        "write_dangling_outside",
+        "write_dangling_tmp",
+        "write_multihop_dangling",
+        "read_loop",
+        "write_git_config",
+        "edit_git_hook",
+        "write_dangling_hook",
+        "write_submod_hook",
+        "write_submod_cfg",
+        "read_proc_self_env",
+        "read_proc_pid_env",
+        "read_proc_self_cmdline",
+        "read_proc_self_root",
+    ):
+        assert c[block_key] is True, block_key
+    assert got["failClosed"] is True
+    assert got["offPass"] is False
+
+
+def test_differential_symlink_matrix_matches_kernel_semantics(tmp_path):
+    """formal-verify (F2 Differential Testing): 実ファイルシステム上の多段・相対・dangling・循環 symlink 群で
+    walkKernelPath / evaluateFileToolAccess がカーネル解決仕様と 100% 一致することを検証する。"""
+    got = run_node(tmp_path, """
+const base = path.join(path.dirname(agentDir), 'diff_fs');
+const home = path.join(base, 'home');
+const work = path.join(base, 'work');
+const tmpMask = path.join(base, 'tmp');
+fs.mkdirSync(path.join(home, '.ssh'), { recursive: true });
+fs.mkdirSync(path.join(home, 'ext'), { recursive: true });
+fs.mkdirSync(path.join(work, 'sub'), { recursive: true });
+fs.mkdirSync(path.join(work, '.git', 'hooks'), { recursive: true });
+fs.mkdirSync(tmpMask, { recursive: true });
+fs.writeFileSync(path.join(work, 'sub', 'ok.txt'), 'ok');
+fs.writeFileSync(path.join(home, '.ssh', 'k'), 'd');
+fs.writeFileSync(path.join(home, 'ext', 'f'), 'd');
+
+const policy = {
+  visible_read: [],
+  visible_write: [],
+  hide_dirs: [path.join(home, '.ssh')],
+  hide_files: [],
+  mask_roots: [home, tmpMask],
+  git_protect: true,
+};
+
+const targetsA = [
+  'sub/ok.txt',
+  'sub/new.txt',
+  path.join(home, '.ssh', 'k'),
+  path.join(home, '.ssh', 'uncreated'),
+  path.join(home, 'ext', 'uncreated'),
+  '../home/ext/rel_escape',
+  path.join(tmpMask, 'uncreated'),
+  '.git/hooks/new_hook',
+  'linkB',
+  'linkB/nested_new',
+  'linkA',
+];
+const targetsB = [
+  'sub',
+  path.join(home, '.ssh'),
+  path.join(home, 'ext'),
+  tmpMask,
+  '.git/hooks',
+  'linkA',
+];
+
+let count = 0;
+const mismatches = [];
+for (const ta of targetsA) {
+  for (const tb of targetsB) {
+    for (const p of [path.join(work, 'linkA'), path.join(work, 'linkB')]) {
+      try { fs.unlinkSync(p); } catch {}
+    }
+    fs.symlinkSync(ta, path.join(work, 'linkA'));
+    fs.symlinkSync(tb, path.join(work, 'linkB'));
+
+    for (const q of ['linkA', 'linkA/child.txt', 'sub/ok.txt', 'sub/brand_new.txt']) {
+      for (const toolName of ['read', 'write']) {
+        count++;
+        const walk = policyMod.walkKernelPath(path.resolve(work, q));
+        const dec = policyMod.evaluateFileToolAccess({
+          toolName, rawPath: q, cwd: work, home, agentDir: path.join(home, '.pi', 'agent'), policy,
+        });
+        if (!walk.ok) {
+          if (dec.allowed) mismatches.push(`unresolvable allowed: ${ta}|${tb}|${q}|${toolName}`);
+          continue;
+        }
+        const touchesHide = [walk.finalPath, ...walk.visited].some((p) => policyMod.within(p, path.join(home, '.ssh')));
+        const inWork = policyMod.within(walk.finalPath, work);
+        const gitProt = policyMod.isGitProtectedWrite(walk.finalPath, work);
+        const expected = !touchesHide && (toolName === 'write' ? (inWork && !gitProt) : inWork);
+        if (dec.allowed !== expected) {
+          mismatches.push(`mismatch ${ta}|${tb}|${q}|${toolName}: got=${dec.allowed} want=${expected} dest=${walk.finalPath}`);
+        }
+      }
+    }
+  }
+}
+out({ count, mismatches });
+""")
+    assert got["count"] == 528
+    assert got["mismatches"] == []
+
+
+def test_status_reports_all_four_dimensions_clearly(tmp_path):
+    """P0-3 & M5: /sandbox status が 4 軸を表示し、登録と設定の両方が揃ったときだけ稼働中と表示する。"""
+    got = run_node(tmp_path, """
+const offT = setup();
+await run(offT, 'status');
+
+const onBoth = setup({ env: { PIB_SANDBOX: '1', PIB_ORIG_PATH: '/usr/bin' }, config: { authorizerChain: ['pi-sandbox'] } });
+onBoth.pi.events.emit('permissions:ready', { sessionId: onBoth.sessionId });
+await run(onBoth, 'status');
+
+const cfgOnly = setup({ env: { PIB_SANDBOX: 'offline', PIB_ORIG_PATH: '/usr/bin' }, config: { authorizerChain: ['pi-sandbox'] } });
+await run(cfgOnly, 'status');
+
+const regOnly = setup({ env: { PIB_SANDBOX: '1', PIB_ORIG_PATH: '/usr/bin' }, config: { authorizerChain: [] } });
+regOnly.pi.events.emit('permissions:ready', { sessionId: regOnly.sessionId });
+await run(regOnly, 'status');
+
+const badT = setup({ env: { PIB_SANDBOX: '1' }, inside: false });
+await run(badT, 'status');
+
+out({
+  off: offT.notes.at(-1)[1],
+  onBoth: onBoth.notes.at(-1)[1],
+  cfgOnly: cfgOnly.notes.at(-1)[1],
+  regOnly: regOnly.notes.at(-1)[1],
+  bad: badT.notes.at(-1)[1],
+});
+""")
+    for mode_key in ("off", "onBoth", "cfgOnly", "regOnly", "bad"):
+        text = got[mode_key]
+        for axis in ("シェル隔離:", "通信状態:", "組み込みツール制限:", "承認状態:"):
+            assert axis in text, (mode_key, axis, text)
+    assert "online" in got["onBoth"] and "境界内 ask ゼロ連動（稼働中" in got["onBoth"]
+    assert "offline（遮断" in got["cfgOnly"] and "連動未完了" in got["cfgOnly"]
+    assert "連動未完了" in got["regOnly"]
+    assert "囲いが効いていない" in got["bad"] and "連動停止" in got["bad"]
+
+
+def test_authorizer_link_lifecycle_and_real_permission_system_integration(tmp_path):
+    """P1: authorizerChain の pi-sandbox リンクが、検証済み sandbox 中だけ境界内通常操作の ask を 0 回にし、
+    /sandbox off・未検証時は一切介入せず、実機 @gotgenes/pi-permission-system + リポジトリ方針とも整合する。"""
+    perm_pkg = Path.home() / ".pi" / "agent" / "npm" / "node_modules" / "@gotgenes" / "pi-permission-system"
+    jiti_pkg = Path.home() / ".pi" / "agent" / "npm" / "node_modules" / "jiti"
+    perm_pkg_str = str(perm_pkg) if (perm_pkg.is_dir() and jiti_pkg.is_dir()) else ""
+    jiti_pkg_str = str(jiti_pkg) if jiti_pkg.is_dir() else ""
+    got = run_node(tmp_path, f"""
+import {{ createRequire }} from 'node:module';
+
+const baseBoundary = {{
+  visible_read: [],
+  visible_write: [],
+  hide_dirs: [`${{process.env.HOME}}/.ssh`],
+  hide_files: [],
+  mask_roots: [process.env.HOME, '/tmp'],
+  git_protect: true,
+}};
+const t = setup({{ env: {{ PIB_SANDBOX: '1', PIB_ORIG_PATH: '/usr/bin' }}, boundaryPolicy: baseBoundary }});
+t.pi.events.emit('permissions:ready', {{ sessionId: t.sessionId }});
+const auth = t.authorizers['pi-sandbox'];
+
+const dummyQuery = {{
+  checkPermission: (_s, v = '') => {{
+    if (v.startsWith('git push') || v.startsWith('sudo ')) return {{ state: 'deny', matchedPattern: 'deny*', reason: 'denied' }};
+    if (v.startsWith('gh pr create')) return {{ state: 'ask', matchedPattern: 'gh *pr create*' }};
+    return {{ state: 'allow', matchedPattern: '*' }};
+  }},
+}};
+const indirectionFloor = '<indirection-bash-wrapper>';
+const sampleCmd = 'env PYTHONPATH=src python3 -m unittest discover -s tests -v';
+const sampleWrapped = {{
+  requestId: 'r1',
+  toolName: 'bash',
+  surface: 'bash',
+  value: sampleCmd,
+  matchedPattern: indirectionFloor,
+  askingUnits: [{{ command: sampleCmd, matchedPattern: indirectionFloor, floor: indirectionFloor }}],
+}};
+
+// 1) session_start の検証完了前は defer (未検証で勝手に allow しない)
+const beforeStartup = await auth(sampleWrapped, dummyQuery, t.log);
+
+// 2) session_start (startup) で検証通過後は allow になり、審査ログにも残る
+await t.handlers.session_start({{ reason: 'startup' }}, t.ctx);
+const afterStartup = await auth(sampleWrapped, dummyQuery, t.log);
+
+// 3) /reload では同じプロセスの検証済み状態を引き継ぐ
+const reloaded = setup({{ env: {{ PIB_SANDBOX: '1', PIB_ORIG_PATH: '/usr/bin' }}, keepSnapshot: true, boundaryPolicy: {{
+  visible_read: [], visible_write: [], hide_dirs: [], hide_files: [], mask_roots: [], git_protect: true,
+}} }});
+reloaded.pi.events.emit('permissions:ready', {{ sessionId: reloaded.sessionId }});
+await reloaded.handlers.session_start({{ reason: 'reload' }}, reloaded.ctx);
+const afterReload = await reloaded.authorizers['pi-sandbox'](sampleWrapped, dummyQuery, reloaded.log);
+
+// 4) /sandbox off 後は即座に defer に戻る
+await run(reloaded, 'off');
+const afterOff = await reloaded.authorizers['pi-sandbox'](sampleWrapped, dummyQuery, reloaded.log);
+
+// 5) 実機に @gotgenes/pi-permission-system があれば本物エンジン + リポジトリ方針で E2E 検証
+let realEngine = null;
+const permPkgPath = {json.dumps(perm_pkg_str)};
+const jitiPkgPath = {json.dumps(jiti_pkg_str)};
+if (permPkgPath && jitiPkgPath) {{
+  const policyJson = JSON.parse(fs.readFileSync({json.dumps(str(REPO_PERM_POLICY))}, 'utf8'));
+  const req = createRequire(path.join(permPkgPath, 'package.json'));
+  const {{ createJiti }} = req(jitiPkgPath);
+  const stubDir = path.join(path.dirname(agentDir), 'perm_stubs');
+  fs.mkdirSync(stubDir, {{ recursive: true }});
+  const codingStub = path.join(stubDir, 'pi-coding-agent.mjs');
+  const stubSrc = [
+    `export const getAgentDir = () => ${{JSON.stringify(agentDir)}};`,
+    "export const getPackageDir = () => '';",
+    "",
+  ].join('\\n');
+  fs.writeFileSync(codingStub, stubSrc);
+  const emptyStub = path.join(stubDir, 'empty.mjs');
+  fs.writeFileSync(emptyStub, 'export {{}};\\n');
+  const alias = {{
+    '@earendil-works/pi-coding-agent': codingStub,
+    '@earendil-works/pi-tui': emptyStub,
+    '@earendil-works/pi-ai': emptyStub,
+    '@earendil-works/pi-agent-core': emptyStub,
+  }};
+  const jiti = createJiti(`${{permPkgPath}}/`, {{ interopDefault: true, alias }});
+  const load = (p) => jiti.import(path.join(permPkgPath, p));
+
+  const {{ PermissionManager }} = await load('src/policy/permission-manager.ts');
+  const {{ PermissionResolver }} = await load('src/policy/permission-resolver.ts');
+  const {{ PathNormalizer }} = await load('src/path/path-normalizer.ts');
+  const {{ posixPathFlavor }} = await load('src/path/path-flavor.ts');
+  const {{ BashProgram }} = await load('src/access-intent/bash/program.ts');
+  const {{ warmBashParser }} = await load('src/access-intent/bash/parser.ts');
+  const {{ resolveBashAdvisoryCheck }} = await load('src/service/bash-advisory-check.ts');
+  const {{ resolveBashCommandCheck }} = await load('src/handlers/gates/bash-command.ts');
+  const {{ encloseInDelegationEnvelope }} = await load('src/authority/delegation-envelope.ts');
+  await warmBashParser();
+
+  const live = setup({{
+    env: {{ PIB_SANDBOX: 'offline', PIB_ORIG_PATH: '/usr/bin' }},
+    config: {{ ...policyJson, authorizerChain: ['pi-sandbox'] }},
+    boundaryPolicy: baseBoundary,
+  }});
+  const manager = new PermissionManager({{ agentDir, flavor: posixPathFlavor }});
+  manager.configureForCwd(projectDir);
+  const resolver = new PermissionResolver(manager, {{ getRuleset: () => [] }});
+  const normalizer = new PathNormalizer(posixPathFlavor, projectDir);
+  const realQuery = {{
+    checkPermission: (surface, val = '', agentName) => {{
+      if (surface === 'bash') return resolveBashAdvisoryCheck(val, agentName, resolver, normalizer);
+      return {{ state: 'ask', matchedPattern: '*' }};
+    }},
+  }};
+
+  live.pi.events.emit('permissions:ready', {{ sessionId: live.sessionId }});
+  await live.handlers.session_start({{ reason: 'startup' }}, live.ctx);
+  const boundedAuth = encloseInDelegationEnvelope('pi-sandbox', live.authorizers['pi-sandbox']);
+
+  async function evalBash(command) {{
+    const program = BashProgram.parseSync(command, normalizer);
+    const res = resolveBashCommandCheck(command, program ? program.commands() : [], undefined, resolver);
+    if (res.state !== 'ask') return res.state;
+    const askingUnits = res.askingUnits;
+    const details = {{
+      requestId: 'req',
+      toolName: 'bash',
+      surface: 'bash',
+      value: command,
+      matchedPattern: res.matchedPattern ?? '*',
+      executedUnit: res.command,
+      askingUnits,
+      accessIntent: {{ kind: 'bash-command', surface: 'bash', command }},
+    }};
+    const v = await boundedAuth(details, realQuery, live.log);
+    if (v.kind === 'allow') return 'allow';
+    if (v.kind === 'allow_units' && askingUnits && v.units.length === askingUnits.length) return 'allow';
+    if (v.kind === 'deny') return 'deny';
+    return 'ask';
+  }}
+
+  realEngine = {{
+    pytest: await evalBash('uv run pytest -q'),
+    unittest_env: await evalBash('env PYTHONPATH=src python3 -m unittest discover -s tests -v'),
+    ruff_xargs: await evalBash("git ls-files '*.py' | xargs ruff check"),
+    mypy_subshell: await evalBash("bash -c 'uv run ruff check . && uv run mypy src && git status && git diff'"),
+    find_clean: await evalBash("find . -name '*.pyc' -exec rm -f {{}} +"),
+    heredoc_pipe: await evalBash("python3 - <<'PY' 2>&1 | head -n 20\\nimport sqlite3\\nprint('ok')\\nPY"),
+    wrapped_push: await evalBash('env FOO=1 git push origin main'),
+    wrapped_sudo: await evalBash("bash -c 'pytest -q && sudo id'"),
+    wrapped_pip: await evalBash("find . -exec pip install bad \\\\;"),
+    heredoc_sh: await evalBash("sh - <<'SH' | cat\\nid\\nSH"),
+    explicit_gh_pr: await evalBash('gh pr create --fill'),
+    wrapped_gh_pr: await evalBash('env FOO=1 gh pr create --fill'),
+    dynamic_bash_c: await evalBash('bash -c "$DYNAMIC_SCRIPT"'),
+    bash_c_pos_push: await evalBash({json.dumps('bash -c \'git "$@"\' _ push')}),
+    bash_c_pos_gh: await evalBash({json.dumps('bash -c \'gh "$@"\' _ pr create')}),
+    bash_c_inner_var: await evalBash("bash -c 'git $SUBCMD'"),
+    xargs_git_subcmd: await evalBash("echo push | xargs git"),
+    xargs_gh_subcmd: await evalBash({json.dumps("printf 'pr\\ncreate' | xargs -n2 gh")}),
+    xargs_gnu_e_sudo: await evalBash("xargs -e sudo ls"),
+    xargs_gnu_e_rm: await evalBash("xargs -e sudo rm -f"),
+    find_git_subcmd: await evalBash({json.dumps("find push -exec git {} \\;")}),
+    env_git_hooks_bypass: await evalBash({json.dumps("env GIT_CONFIG_PARAMETERS=\"'core.hooksPath=/dev/null'\" git commit -m x")}),
+    env_ld_preload: await evalBash("env LD_PRELOAD=./x.so python3 -m unittest"),
+    nonexistent_ext_arg: (await boundedAuth({{
+      requestId: 'ext1', toolName: 'bash', surface: 'external_directory', value: '/Library/Preferences/com.apple.plist',
+      matchedPattern: '*', accessIntent: {{ kind: 'access-path', surface: 'external_directory', delegationLicense: 'nothing-on-disk' }},
+    }}, realQuery, live.log)).kind,
+    real_ext_path: (await boundedAuth({{
+      requestId: 'ext2', toolName: 'bash', surface: 'external_directory_read', value: '/tmp/real_host_file.txt',
+      matchedPattern: '*', accessIntent: {{ kind: 'access-path', surface: 'external_directory_read' }},
+    }}, realQuery, live.log)).kind,
+    excluded_path_surface: (await boundedAuth({{
+      requestId: 'p1', toolName: 'read', surface: 'path', value: '/etc/shadow',
+      matchedPattern: '*', accessIntent: {{ kind: 'access-path', surface: 'path' }},
+    }}, realQuery, live.log)).kind,
+  }};
+}}
+
+// M1: /sandbox off の waitForIdle 待機中に authorize が呼ばれてもデッドロックせず即 defer を返す
+const dl = setup({{ env: {{ PIB_SANDBOX: '1', PIB_ORIG_PATH: '/usr/bin' }}, boundaryPolicy: baseBoundary }});
+dl.pi.events.emit('permissions:ready', {{ sessionId: dl.sessionId }});
+await dl.handlers.session_start({{ reason: 'startup' }}, dl.ctx);
+let releaseIdle;
+dl.ctx.waitForIdle = () => new Promise((r) => {{ releaseIdle = r; }});
+const offPromise = run(dl, 'off');
+await tick();
+const duringOffVerdict = await dl.authorizers['pi-sandbox'](sampleWrapped, dummyQuery, dl.log);
+releaseIdle();
+await offPromise;
+
+// M4: クォート内 '<<EOF' や here-string <<< を heredoc として誤剥がししない
+const fakeQuotedHeredoc = policyMod.stripSafeHeredocs("echo '<<EOF'\\ngh pr create\\nEOF");
+const fakeHereString = policyMod.stripSafeHeredocs("cat <<< EOF\\ngh pr create\\nEOF");
+const realHeredoc = policyMod.stripSafeHeredocs("python3 - <<'EOF' | head -n 5\\nprint(1)\\nEOF");
+
+// m7: 起動時検証失敗の（効いていない）フッターは /reload でも消えない
+const brokenStart = setup({{ env: {{ PIB_SANDBOX: '1' }}, inside: false }});
+await brokenStart.handlers.session_start({{ reason: 'startup' }}, brokenStart.ctx);
+const brokenReload = setup({{ env: {{ PIB_SANDBOX: '1' }}, keepSnapshot: true }});
+await brokenReload.handlers.session_start({{ reason: 'reload' }}, brokenReload.ctx);
+
+out({{
+  beforeStartup: beforeStartup.kind,
+  afterStartup: afterStartup.kind,
+  afterReload: afterReload.kind,
+  afterOff: afterOff.kind,
+  duringOff: duringOffVerdict.kind,
+  fakeQuotedHeredoc,
+  fakeHereString,
+  realHeredoc,
+  brokenReloadFooter: brokenReload.status.sandbox,
+  reviewLogCount: t.reviewLogs.length,
+  realEngine,
+}});
+""")
+    assert got["beforeStartup"] == "defer"
+    assert got["afterStartup"] == "allow"
+    assert got["afterReload"] == "allow"
+    assert got["afterOff"] == "defer"
+    assert got["duringOff"] == "defer"
+    assert got["fakeQuotedHeredoc"] is None
+    assert got["fakeHereString"] is None
+    assert got["realHeredoc"] == "python3 - < /dev/null | head -n 5"
+    assert "効いていない" in got["brokenReloadFooter"]
+    assert got["reviewLogCount"] >= 1
+    # 注意: CI など ~/.pi/agent/npm が未配備の環境では realEngine は None (実エンジン結合部は未検証)
+    if got["realEngine"] is not None:
+        re_res = got["realEngine"]
+        for zero_ask_key in (
+            "pytest",
+            "unittest_env",
+            "ruff_xargs",
+            "mypy_subshell",
+            "find_clean",
+            "heredoc_pipe",
+            "nonexistent_ext_arg",
+        ):
+            assert re_res[zero_ask_key] == "allow", (zero_ask_key, re_res)
+        for deny_key in ("wrapped_push", "wrapped_sudo", "wrapped_pip", "heredoc_sh", "real_ext_path"):
+            assert re_res[deny_key] == "deny", (deny_key, re_res)
+        for keep_ask_key in (
+            "explicit_gh_pr",
+            "wrapped_gh_pr",
+            "dynamic_bash_c",
+            "bash_c_pos_push",
+            "bash_c_pos_gh",
+            "bash_c_inner_var",
+            "xargs_git_subcmd",
+            "xargs_gh_subcmd",
+            "xargs_gnu_e_sudo",
+            "xargs_gnu_e_rm",
+            "find_git_subcmd",
+            "env_git_hooks_bypass",
+            "env_ld_preload",
+        ):
+            assert re_res[keep_ask_key] == "ask", (keep_ask_key, re_res)
+        assert re_res["excluded_path_surface"] == "defer"

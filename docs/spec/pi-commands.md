@@ -78,7 +78,7 @@ pi 本体が組み込みで読み込む拡張（`dist/extensions/`）が登録�
 
 | コマンド | 内容 |
 | --- | --- |
-| `/sandbox` | コマンド実行の囲い（`pib`）を、セッションの途中で切り替える（`/sandbox [on\|offline\|off\|status]`。引数なしは `on` と `off` のトグル。Linux だけ。`auto-approve` とは連動しない。[仕様](sandbox/pi-sandbox-runner.md#実行中の切り替え)） |
+| `/sandbox` | コマンド実行の囲い（`pib`）をセッションの途中で切り替え、4 軸の状態（シェル隔離・通信・組み込みツール制限・承認）を確認する（`/sandbox [on\|offline\|off\|status]`。引数なしは `on` と `off` のトグル。Linux だけ。境界内の通常操作は `authorizerChain: pi-sandbox` で連動し、全体 `auto-approve` は常時化しない。[仕様](sandbox/pi-sandbox-runner.md#実行中の切り替え)） |
 
 ## package が同梱する prompt template
 
