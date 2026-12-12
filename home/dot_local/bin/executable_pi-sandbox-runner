@@ -578,6 +578,39 @@ def load_config(path: Path) -> Config:
     return merge_local(cfg, parse_local(local_text))
 
 
+def policy_snapshot(env: Mapping[str, str], host: Host) -> dict[str, object]:
+    """``--policy-json``: pi-sandbox-toggle が組み込みファイルツールの境界判定に使う設定スナップショット。"""
+    cfg = load_config(config_path(env, host.home))
+    home = host.realpath(host.home)
+
+    def expand_both(entries: Sequence[str], *, forbid_home: bool) -> list[str]:
+        out: list[str] = []
+        for raw in entries:
+            expanded = _norm(_expand(raw, host))
+            real = _norm(host.realpath(expanded))
+            if forbid_home and (_within(home, expanded) or _within(home, real)):
+                raise RunnerError(f"visible にホームか、ホームを含む場所は書けない: {raw!r}")
+            for candidate in (expanded, real):
+                if candidate not in out:
+                    out.append(candidate)
+        return out
+
+    masks: list[str] = []
+    for root in (*MASK_ROOTS, host.home, home):
+        for candidate in (_norm(root), _norm(host.realpath(root))):
+            if candidate not in masks:
+                masks.append(candidate)
+
+    return {
+        "visible_read": expand_both(cfg.visible_read, forbid_home=True),
+        "visible_write": expand_both(cfg.visible_write, forbid_home=True),
+        "hide_dirs": expand_both(cfg.hide_dirs, forbid_home=False),
+        "hide_files": expand_both(cfg.hide_files, forbid_home=False),
+        "mask_roots": masks,
+        "git_protect": cfg.git_protect,
+    }
+
+
 def describe(env: Mapping[str, str], host: Host, cwd: str, offline: bool) -> tuple[list[str], bool]:
     """``--status``: いま効いている設定の一覧 (読み取り専用) と、この場所で起動できるか。
 
@@ -669,6 +702,14 @@ def main(argv: Sequence[str], env: Mapping[str, str] | None = None) -> int:
     env = os.environ if env is None else env
     home = env.get("HOME") or str(Path.home())
     rest = list(argv)
+    if rest == ["--policy-json"]:  # pi-sandbox-toggle からの境界設定取得 (bwrap は起動しない)
+        try:
+            snap = policy_snapshot(env, Host(home=home, uid=os.getuid()))
+        except RunnerError as exc:
+            print(f"{PREFIX} {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(snap, ensure_ascii=False))
+        return 0
     offline = rest[:1] == ["--offline"]
     if rest[offline:] == ["--status"]:  # 実行せずに、いま効いている設定を見せる
         try:

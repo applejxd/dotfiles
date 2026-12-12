@@ -13,6 +13,7 @@ see docs/spec/sandbox/pi-sandbox-runner.md#導入と確認
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -24,6 +25,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 REPO_RUNNER = ROOT / "home" / "dot_local" / "bin" / "executable_pi-sandbox-runner"
 REPO_CONFIG = ROOT / "home" / "dot_config" / "pi-sandbox" / "runner.toml"
+REPO_TOGGLE_POLICY = (
+    ROOT / "home" / "dot_pi" / "agent" / "local-packages" / "pi-sandbox-toggle" / "src" / "policy.ts"
+)
+REPO_PERM_POLICY = ROOT / "home" / ".chezmoitemplates" / "pi-permission-policy.json"
+REPO_PERM_CHECK = ROOT / "test" / "agents" / "pi_stock" / "permission_check.mjs"
 
 # PTX を JIT して 1M 要素に 1 を足す。結果が合えば GPU で計算できている (torch は要らない)
 CUDA_KERNEL = r"""
@@ -151,17 +157,20 @@ def main() -> int:
             res.stderr.strip(),
         )
 
-        # 見える範囲: ホームの履歴・Windows のドライブ・共有の /tmp とソケットが見えない
+        # 見える範囲: ホームの一般ファイル・履歴の中身・Windows のドライブ・共有の /tmp とソケットが見えない
+        # 注意: hide.files (~/.bash_history 等) は bwrap が /dev/null を ro-bind するため、存在 (-e) ではなく空 (! -s) で確かめる
         shared = Path(tempfile.mkdtemp(prefix="pib-selftest-", dir="/tmp"))
         (shared / "marker").write_text("x", encoding="utf-8")
+        home_marker = home / f".pi-sandbox-selftest-vis-{os.getpid()}-{os.urandom(4).hex()}"
+        home_marker.write_text("dummy-non-secret", encoding="utf-8")
         try:
-            probes = {
-                "ホームの履歴": [home / ".bash_history", home / ".zsh_history"],
+            absent_probes = {
+                "ホームの一般ファイル": [home_marker],
                 "Windows のドライブ": [Path("/mnt/c"), Path("/mnt/d")],
                 "共有の /tmp": [shared / "marker"],
                 "tmux・X11 のソケット": [*Path("/tmp").glob("tmux-*"), Path("/tmp/.X11-unix")],
             }
-            for name, paths in probes.items():
+            for name, paths in absent_probes.items():
                 present = [p for p in paths if p.exists()]
                 if not present:
                     report.line("SKIP", f"見えない: {name}", "この機に無い")
@@ -175,7 +184,24 @@ def main() -> int:
                 report.line(
                     "FAIL" if shown else "PASS", f"見えない: {name}", ", ".join(map(str, shown))
                 )
+
+            hist_present = [p for p in (home / ".bash_history", home / ".zsh_history") if p.exists()]
+            if not hist_present:
+                report.line("SKIP", "読めない: ホームの履歴", "この機に無い")
+            else:
+                hist_shown = [
+                    p
+                    for p in hist_present
+                    if run(f'[ ! -s "{p}" ] && echo hidden || echo VISIBLE').stdout.strip()
+                    != "hidden"
+                ]
+                report.line(
+                    "FAIL" if hist_shown else "PASS",
+                    "読めない: ホームの履歴 (/dev/null で空化)",
+                    ", ".join(map(str, hist_shown)),
+                )
         finally:
+            home_marker.unlink(missing_ok=True)
             shutil.rmtree(shared, ignore_errors=True)
 
         # 秘密の隠蔽: 設定の hide のうち、この機にあるもの (見せた場所の中にあっても隠れる)
@@ -303,8 +329,276 @@ def main() -> int:
             (res.stdout + res.stderr).strip()[-120:],
         )
 
+    _check_outer_tools_and_authorizer(report)
+
     print("結果:", "FAIL あり" if report.failed else "すべて PASS (SKIP を除く)")
     return 1 if report.failed else 0
+
+
+OUTER_GUARD_PROBE = r"""
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+const [policyTsPath, baseDir] = process.argv.slice(2);
+const mod = await import(pathToFileURL(policyTsPath).href);
+
+const fakeHome = path.join(baseDir, "home");
+const work = path.join(baseDir, "work");
+const hostTmp = path.join(baseDir, "host_tmp");
+const agentDir = path.join(fakeHome, ".pi", "agent");
+
+fs.mkdirSync(path.join(fakeHome, ".ssh"), { recursive: true });
+fs.mkdirSync(path.join(fakeHome, "outside"), { recursive: true });
+fs.mkdirSync(path.join(agentDir, "skills"), { recursive: true });
+fs.mkdirSync(path.join(agentDir, "extensions", "pi-permission-system", "logs"), { recursive: true });
+fs.mkdirSync(path.join(work, "src"), { recursive: true });
+fs.mkdirSync(path.join(work, ".git", "hooks"), { recursive: true });
+fs.mkdirSync(hostTmp, { recursive: true });
+
+fs.writeFileSync(path.join(fakeHome, ".ssh", "dummy_id"), "DUMMY-NON-SECRET\n");
+fs.writeFileSync(path.join(fakeHome, "outside", "dummy.bin"), "DUMMY-OUTSIDE\n");
+fs.writeFileSync(path.join(hostTmp, "leak.txt"), "DUMMY-TMP\n");
+fs.writeFileSync(path.join(agentDir, "skills", "ok.md"), "# skill\n");
+fs.writeFileSync(path.join(agentDir, "extensions", "pi-permission-system", "logs", "review.jsonl"), "{}\n");
+fs.writeFileSync(path.join(work, "src", "app.py"), "x = 1\n");
+fs.writeFileSync(path.join(work, ".git", "config"), "[core]\n");
+fs.writeFileSync(path.join(work, ".git", "hooks", "pre-commit"), "#!/bin/sh\n");
+
+fs.symlinkSync(path.join(fakeHome, ".ssh", "dummy_id"), path.join(work, "link_secret"));
+fs.symlinkSync(path.join(fakeHome, ".ssh", "dangling_new_key"), path.join(work, "dangling_secret"));
+fs.symlinkSync(path.join(fakeHome, "outside", "dangling_out.txt"), path.join(work, "dangling_outside"));
+fs.symlinkSync(path.join(work, ".git", "hooks", "post-checkout"), path.join(work, "dangling_hook"));
+
+const boundaryPolicy = {
+  visible_read: [],
+  visible_write: [],
+  hide_dirs: [path.join(fakeHome, ".ssh")],
+  hide_files: [path.join(fakeHome, ".bash_history")],
+  mask_roots: [fakeHome, hostTmp],
+  git_protect: true,
+};
+
+const fileCases = [
+  ["read", "src/app.py", true],
+  ["write", "src/new_file.py", true],
+  ["edit", "src/app.py", true],
+  ["read", path.join(agentDir, "skills", "ok.md"), true],
+  ["read", path.join(agentDir, "extensions", "pi-permission-system", "logs", "review.jsonl"), false],
+  ["read", path.join(fakeHome, ".ssh", "dummy_id"), false],
+  ["read", "link_secret", false],
+  ["read", "dangling_secret", false],
+  ["write", "dangling_secret", false],
+  ["edit", "dangling_secret", false],
+  ["write", "dangling_outside", false],
+  ["edit", "dangling_outside", false],
+  ["read", path.join(fakeHome, "outside", "dummy.bin"), false],
+  ["read", path.join(hostTmp, "leak.txt"), false],
+  ["write", path.join(hostTmp, "leak.txt"), false],
+  ["write", ".git/config", false],
+  ["edit", ".git/hooks/pre-commit", false],
+  ["write", "dangling_hook", false],
+];
+
+const fileFailures = [];
+for (const [toolName, rawPath, want] of fileCases) {
+  const got = mod.evaluateFileToolAccess({
+    toolName,
+    rawPath,
+    cwd: work,
+    home: fakeHome,
+    agentDir,
+    policy: boundaryPolicy,
+  });
+  if (got.allowed !== want) {
+    fileFailures.push(`${toolName}(${rawPath})=>${got.allowed}`);
+  }
+}
+
+const mockQuery = {
+  checkPermission(surface, val = "") {
+    if (surface !== "bash") return { state: "ask", matchedPattern: "*" };
+    if (/^(sudo |git push)/.test(val)) return { state: "deny", matchedPattern: val.split(" ")[0] + "*", reason: "blocked" };
+    if (/^gh .*pr create/.test(val)) return { state: "ask", matchedPattern: "gh *pr create*" };
+    if (/^(env |bash -c |sh -c |find |xargs )/.test(val)) {
+      const floor = val.startsWith("bash -c") || val.startsWith("sh -c") ? "<opaque-bash-wrapper>" : "<indirection-bash-wrapper>";
+      return { state: "ask", matchedPattern: floor };
+    }
+    return { state: "allow", matchedPattern: "*" };
+  },
+};
+
+const F_IND = "<indirection-bash-wrapper>";
+const F_OPQ = "<opaque-bash-wrapper>";
+const F_SUB = "<unparsed-bash-subtree>";
+const CMD_ENV = "env PYTHONPATH=src python3 -m unittest discover -s tests -v";
+const CMD_SH = "bash -c 'uv run pytest -q && uv run ruff check . && uv run mypy src'";
+const CMD_HD = "python3 - <<'PY' 2>&1 | head -n 5\nprint(1)\nPY";
+const CMD_PUSH = "env FOO=1 git push origin main";
+
+const authCases = [
+  [
+    "env unittest",
+    {
+      toolName: "bash",
+      surface: "bash",
+      value: CMD_ENV,
+      matchedPattern: F_IND,
+      askingUnits: [{ command: CMD_ENV, matchedPattern: F_IND, floor: F_IND }],
+    },
+    "allow",
+  ],
+  [
+    "bash -c pytest+ruff+mypy",
+    {
+      toolName: "bash",
+      surface: "bash",
+      value: CMD_SH,
+      matchedPattern: F_OPQ,
+      askingUnits: [{ command: CMD_SH, matchedPattern: F_OPQ, floor: F_OPQ }],
+    },
+    "allow",
+  ],
+  [
+    "heredoc pipe",
+    {
+      toolName: "bash",
+      surface: "bash",
+      value: CMD_HD,
+      matchedPattern: F_SUB,
+      askingUnits: [{ command: CMD_HD, matchedPattern: F_SUB, floor: F_SUB }],
+    },
+    "allow",
+  ],
+  [
+    "non-existent arg nothing-on-disk",
+    {
+      toolName: "bash",
+      surface: "external_directory",
+      value: "/Library/Preferences/com.apple.plist",
+      matchedPattern: "*",
+      accessIntent: { delegationLicense: "nothing-on-disk" },
+    },
+    "allow",
+  ],
+  [
+    "real external path denied",
+    {
+      toolName: "bash",
+      surface: "external_directory_read",
+      value: path.join(hostTmp, "leak.txt"),
+      matchedPattern: "*",
+      accessIntent: {},
+    },
+    "deny",
+  ],
+  [
+    "wrapped git push denied",
+    {
+      toolName: "bash",
+      surface: "bash",
+      value: CMD_PUSH,
+      matchedPattern: F_IND,
+      askingUnits: [{ command: CMD_PUSH, matchedPattern: F_IND, floor: F_IND }],
+    },
+    "deny",
+  ],
+  [
+    "explicit gh pr create stays defer",
+    {
+      toolName: "bash",
+      surface: "bash",
+      value: "gh pr create --fill",
+      matchedPattern: "gh *pr create*",
+      askingUnits: [{ command: "gh pr create --fill", matchedPattern: "gh *pr create*" }],
+    },
+    "defer",
+  ],
+];
+
+const authFailures = [];
+for (const [label, details, want] of authCases) {
+  const got = mod.decideSandboxAsk({
+    mode: "on",
+    verified: true,
+    realCwd: work,
+    details,
+    query: mockQuery,
+    hideDirs: boundaryPolicy.hide_dirs,
+    hideFiles: boundaryPolicy.hide_files,
+  });
+  if (got.kind !== want) {
+    authFailures.push(`${label}=>${got.kind}(want ${want})`);
+  }
+}
+
+const inactiveGot = mod.decideSandboxAsk({
+  mode: "on",
+  verified: false,
+  realCwd: work,
+  details: authCases[0][1],
+  query: mockQuery,
+});
+if (inactiveGot.kind !== "defer") {
+  authFailures.push(`unverified=>${inactiveGot.kind}`);
+}
+
+console.log(JSON.stringify({ fileFailures, authFailures }));
+"""
+
+
+def _check_outer_tools_and_authorizer(report: Report) -> None:
+    """ダミーファイルと一時ディレクトリだけで、組み込みファイルツール境界 (P0) と authorizer 連動 (P1) を確かめる。"""
+    node = shutil.which("node")
+    deployed_policy = (
+        Path.home() / ".pi" / "agent" / "local-packages" / "pi-sandbox-toggle" / "src" / "policy.ts"
+    )
+    policy_ts = REPO_TOGGLE_POLICY if REPO_TOGGLE_POLICY.is_file() else deployed_policy
+    if node is None or not policy_ts.is_file():
+        report.line("SKIP", "組み込みツール境界 & P1 連動 (ダミー検証)", "node または policy.ts が無い")
+        return
+    probe = subprocess.run(
+        [node, "--experimental-strip-types", "--no-warnings", "-e", "0"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if probe.returncode != 0:
+        report.line(
+            "SKIP",
+            "組み込みツール境界 & P1 連動 (ダミー検証)",
+            "node が --experimental-strip-types に非対応",
+        )
+        return
+
+    with tempfile.TemporaryDirectory(prefix="pib-outer-selftest-") as tmp:
+        script_file = Path(tmp) / "probe.mjs"
+        script_file.write_text(OUTER_GUARD_PROBE, encoding="utf-8")
+        res = subprocess.run(
+            [node, "--experimental-strip-types", "--no-warnings", str(script_file), str(policy_ts), tmp],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+            check=False,
+        )
+        if res.returncode != 0:
+            report.line("FAIL", "組み込みツール境界 & P1 連動 (ダミー検証)", res.stderr.strip()[-160:])
+            return
+        payload = json.loads(res.stdout.strip().splitlines()[-1])
+        f_fail = payload["fileFailures"]
+        a_fail = payload["authFailures"]
+        report.line(
+            "FAIL" if f_fail else "PASS",
+            "組み込みツール境界 (P0): ダミー秘密・外部領域・symlink・dangling symlink・.git/hooks を拒否",
+            ", ".join(f_fail),
+        )
+        report.line(
+            "FAIL" if a_fail else "PASS",
+            "範囲限定 ask ゼロ連動 (P1): 境界内通常操作は allow・外部実在パスと危険コマンドは deny・明示 ask は維持",
+            ", ".join(a_fail),
+        )
 
 
 if __name__ == "__main__":

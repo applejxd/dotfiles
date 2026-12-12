@@ -17,7 +17,7 @@
 | [0036](0036-pi-sandbox-shell-wrap-and-tool-policy.md) | pi の sandbox は `shellPath` の囲いとパス判定に分ける | コマンド実行は素の `bwrap` 1 部品（許可リスト型）で囲い、ファイル操作は `pi-permission-system` で守る |
 | [0037](0037-retire-custom-profile-and-other-harnesses.md) | 旧自作基盤・他ハーネスを撤去し、Claude Code は静的設定のみ | pi の stock 構成に一本化する。Claude Code は pi と非共有の静的設定のみ配り、試験対象外とする |
 | [0038](0038-allow-chezmoi-init-dependency.md) | `chezmoi init` 前提の設計を許容 | `hooks` など設定ファイル固有の機能は `init` 前提でよい。更新手順に `init` を含め、省いても壊さない |
-| [0040](0040-pi-sandbox-session-toggle.md) | `/sandbox` で囲いをセッション途中で切替 | 切替は利用者の `/sandbox` のみ（ツール未登録）。囲い（`PIB_SANDBOX`）の切替と probe 検証に専念し、`auto-approve` とは連動しない（2026-12-01 改定） |
+| [0040](0040-pi-sandbox-session-toggle.md) | `/sandbox` で囲いをセッション途中で切替 | 切替は利用者の `/sandbox` のみ（ツール未登録）。組み込みファイルツール境界ガードと `authorizerChain: ["pi-sandbox"]` の範囲限定連動を担い、全体 `auto-approve` は常時化しない（2026-12-12 改定） |
 | [0043](0043-delegate-bounded-implementation-to-a-single-worker.md) | 常設指示で子起動を授権し、条件適合なら 1 件から委譲 | 上限は現実的な安全弁（同時 6・深さ 2 等）に絞り安全は外側権限（`external_directory: deny`）で担保する。高影響変更はコミット前に独立 `reviewer` 監査 |
 | [0044](0044-github-app-auto-merge-and-3os-ci.md) | `develop` 統合を GitHub App + 3 OS CI + CODEOWNERS Auto-Merge へ | `tachy` から `ai/*` PR を立て、通常変更は `ci-gate` 通過後に 0 承認 Squash Auto-Merge、保護パスは通常 PR Approve |
 | [0045](0045-stage3-smoke-promotion-and-safe-update.md) | 3 OS 隔離スモーク昇格と端末安全更新 CLI | `main` 昇格は手動＋3 OS 隔離スモーク＋承認。端末は `mise run safe-update` でプレフライト・自動ファイル切り戻し |
@@ -33,7 +33,7 @@
 | [0037](0037-retire-custom-profile-and-other-harnesses.md) | 旧 custom プロファイルと pi 以外のハーネスを撤去し、Claude Code は静的設定のみ予備として持つ | Accepted | 2026-11-12 | 旧 0020・0041 と撤去済み旧 ADR 群を統合 |
 | [0038](0038-allow-chezmoi-init-dependency.md) | `chezmoi init` を前提にした設計を許容する | Accepted | 2026-11-14 | CHG-0008 の禁止方針を改定 |
 | [0039](0039-merge-to-develop.md) | `develop` への統合は merge、rebase は feature の追従だけ（旧方針） | Superseded by ADR-0044 | 2026-11-14 | 外部参照保持のため残置 |
-| [0040](0040-pi-sandbox-session-toggle.md) | pi の囲いと YOLO をセッション途中で `/sandbox` で切り替える | Accepted | 2026-11-15 | 0036 の部分改定（2026-12-01 囲い切替専念へ改定） |
+| [0040](0040-pi-sandbox-session-toggle.md) | pi の囲いと YOLO をセッション途中で `/sandbox` で切り替える | Accepted | 2026-11-15 | 0036 の部分改定（2026-12-12 ファイル境界＋範囲限定連動を追加） |
 | [0043](0043-delegate-bounded-implementation-to-a-single-worker.md) | サブエージェントは常設指示で授権し、条件を満たす実装は 1 件でも委譲する | Accepted | 2026-11-26 | 旧 0033 を統合（2026-12-01 実行上限を安全弁へ改定） |
 | [0044](0044-github-app-auto-merge-and-3os-ci.md) | `develop` 統合を GitHub App + 3 OS CI + CODEOWNERS 0 承認 Auto-Merge へ移行する | Accepted | 2026-11-27 | 0039 を置換、CODEOWNERS・`tachy` へ同期 |
 | [0045](0045-stage3-smoke-promotion-and-safe-update.md) | 3 OS 隔離スモーク＋人承認で `main` へ昇格し、端末更新は自動ファイル切り戻し CLI で守る | Accepted | 2026-11-28 | 全項目実測完了（CHG-0067） |

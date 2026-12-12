@@ -2,7 +2,7 @@
   "name": "pi-sandbox-toggle-local",
   "version": "0.1.0-local.1",
   "private": true,
-  "description": "pi のコマンド実行の囲い (pib) を、セッションの途中で切り替える /sandbox (このリポジトリだけが配る自作)",
+  "description": "pi のコマンド実行の囲い (pib) の切り替え /sandbox と、組み込みファイルツール境界・権限連携 (このリポジトリだけが配る自作)",
   "type": "module",
   "keywords": [
     "pi-package",

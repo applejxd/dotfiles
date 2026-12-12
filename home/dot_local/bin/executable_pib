@@ -45,11 +45,21 @@ CONTROL_FILES = (
     ".config/pi-sandbox",
     ".pi/agent",
     ".pi/agent/bin",
+    ".pi/agent/local-packages",
+    ".pi/agent/local-packages/pi-sandbox-toggle",
+    ".pi/agent/local-packages/pi-sandbox-toggle/src",
+    ".pi/agent/extensions",
+    ".pi/agent/extensions/pi-permission-system",
     ".local/bin/pi-sandbox-runner",
     ".local/bin/pib-shell",
     ".config/pi-sandbox/runner.toml",
     ".config/pi-sandbox/runner.local.toml",
     ".pi/agent/settings.json",
+    ".pi/agent/local-packages/pi-sandbox-toggle/package.json",
+    ".pi/agent/local-packages/pi-sandbox-toggle/src/index.ts",
+    ".pi/agent/local-packages/pi-sandbox-toggle/src/policy.ts",
+    ".pi/agent/extensions/pi-permission-system/config.json",
+    ".pi/agent/extensions/pi-permission-system/config.local.json",
     # pi が直接実行する、管理済みの fd・rg と、ランチャー (リンク先を直接書かれると、bin の deny に当たらない)
     ".pi/agent/bin/fd",
     ".pi/agent/bin/rg",
@@ -75,6 +85,8 @@ pi の引数はそのまま渡る。--no-approve が常に付き (プロジェ�
 書き込めるのは、作業ディレクトリと、設定の visible.write に書いた所だけ。
 ホーム・/tmp・/mnt・/media・/run/user は空で覆われ、設定の visible に書いた所だけが見える。
 それ以外 (/usr・/etc など) は読み取り専用で見える。hide に書いた所は隠れる。GPU は使える。
+組み込みツール (read・write・edit・grep・find・ls) は bwrap の外で動くが、pi-sandbox-toggle の境界ガードと
+pi-permission-system のポリシーで作業ディレクトリ外・秘密・dangling symlink を拒否し、境界内の通常開発操作は ask なしで通す。
 
 設定:
   共有      ~/.config/pi-sandbox/runner.toml         chezmoi 管理 (直接編集しない)
@@ -259,6 +271,57 @@ def parse_args(argv: Sequence[str]) -> tuple[bool, list[str], str | None]:
     return offline, args, None
 
 
+def describe_layers(home: Path, offline: bool, *, ready: bool) -> list[str]:
+    """シェル隔離・通信状態・組み込みツール制限・承認状態の 4 軸を誤認なく表示する。"""
+    agent_dir = home / ".pi" / "agent"
+    _, settings = _load_settings(agent_dir / "settings.json")
+    packages = settings.get("packages") if isinstance(settings, dict) else None
+    has_pkg_entry = isinstance(packages, list) and "./local-packages/pi-sandbox-toggle" in packages
+    toggle_dir = agent_dir / "local-packages" / "pi-sandbox-toggle" / "src"
+    has_toggle_files = (toggle_dir / "index.ts").is_file() and (toggle_dir / "policy.ts").is_file()
+    _, perm_cfg = _load_settings(agent_dir / "extensions" / "pi-permission-system" / "config.json")
+    has_perm_cfg = isinstance(perm_cfg, dict) and isinstance(perm_cfg.get("permission"), dict)
+    chain = perm_cfg.get("authorizerChain") if isinstance(perm_cfg, dict) else None
+    has_authorizer = isinstance(chain, list) and "pi-sandbox" in chain
+
+    shell_line = (
+        "有効 (bwrap: bash / bg_run / ! / 子エージェントの bash)"
+        if ready
+        else "使えない (上の理由を解消してから起動する)"
+    )
+    net_line = (
+        "offline (遮断: --unshare-net)"
+        if offline
+        else "online (開いている — 遮断は pib --offline)"
+    )
+    if has_pkg_entry and has_toggle_files and has_perm_cfg:
+        builtin_line = (
+            "配備確認済み (read / write / edit / grep / find / ls は bwrap 外で動くが、"
+            "実行時に pi-sandbox-toggle 境界ガード + path / path_write deny で作業領域外・秘密・dangling symlink を拒否)"
+        )
+    else:
+        builtin_line = (
+            "一部未配備 (read / write / edit / grep / find / ls は bwrap 外で動く — "
+            "chezmoi apply で pi-sandbox-toggle と pi-permission-system を配備する)"
+        )
+    if has_pkg_entry and has_toggle_files and has_perm_cfg and has_authorizer:
+        approval_line = (
+            "境界内 ask ゼロ連動 (authorizerChain: pi-sandbox 配備済み — 作業領域内の通常開発操作は自動許可・"
+            "外部実在パスは拒否・明示 ask は確認。起動時の全体 auto-approve は既定 OFF)"
+        )
+    else:
+        approval_line = (
+            "通常確認 (authorizerChain: pi-sandbox 未配備 — "
+            "chezmoi apply で反映する。起動時の全体 auto-approve は既定 OFF)"
+        )
+    return [
+        f"シェル隔離: {shell_line}",
+        f"通信状態: {net_line}",
+        f"組み込みツール制限: {builtin_line}",
+        f"承認状態: {approval_line}",
+    ]
+
+
 def status(env: Mapping[str, str], home: Path, offline: bool) -> int:
     """囲いが使える状態かと、いま効いている設定 (runner の ``--status``) を表示する。終了コードは、使えるなら 0、使えないなら 2。
 
@@ -281,12 +344,15 @@ def status(env: Mapping[str, str], home: Path, offline: bool) -> int:
         detail_out, detail_err = result.stdout, result.stderr
         if result.returncode != 0:
             found.append("runner が、この場所・この設定では起動できないと報告した (下の詳細)")
-    print("囲い: " + ("使える" if not found else "使えない"))
+    ready = not found
+    print("囲い: " + ("使える" if ready else "使えない"))
     for line in found:
         print(f"  - {line}")
+    for line in describe_layers(home, offline, ready=ready):
+        print(line)
     print(detail_out, end="")
     print(detail_err, end="", file=sys.stderr)
-    return 2 if found else 0
+    return 0 if ready else 2
 
 
 def safe_path(path: str, cwd: Path) -> str:
