@@ -43,12 +43,6 @@ def _bwrap_usable() -> bool:
     return proc.returncode == 0
 
 
-needs_bwrap = pytest.mark.skipif(
-    sys.platform != "linux" or not _bwrap_usable(),
-    reason="bwrap が使えない (user namespace が無いなど)",
-)
-
-
 @pytest.mark.parametrize(
     "name",
     [
@@ -795,13 +789,13 @@ def test_ph_wrapper_ignores_fake_programs_and_bash_env(tmp_path):
         ph.load_config(tmp_path / "handoff.toml")
 
 
-@needs_bwrap
-def test_real_bwrap_view_and_check_enforce_offline_ro_hide_and_out_mount(
-    monkeypatch, capsys, tmp_path
-):
-    home = tmp_path / "home"
+@linux_only
+@pytest.mark.parametrize("force_harness", [False, True])
+def test_view_and_check_end_to_end_pipeline(monkeypatch, capsys, tmp_path, force_harness):
+    base = tmp_path.resolve()
+    home = base / "home"
     work = home / "repo"
-    data = tmp_path / "raw-data"
+    data = base / "raw-data"
     out_dir = home / "check-out"
     conf_dir = home / ".config" / "pi-sandbox"
     for d in (work / ".tmp", data, out_dir, conf_dir):
@@ -810,36 +804,86 @@ def test_real_bwrap_view_and_check_enforce_offline_ro_hide_and_out_mount(
     (data / "sample.txt").write_text("SECRET_RAW_DATA\n", encoding="utf-8")
     shutil.copyfile(CONF / "runner.toml", conf_dir / "runner.toml")
     (conf_dir / "handoff.toml").write_text("version = 1\n", encoding="utf-8")
-    host_netns = os.readlink("/proc/self/ns/net")
-    (work / "probe_view.py").write_text(
-        "import errno, json, os, pathlib\n"
-        "netns = os.readlink('/proc/self/ns/net')\n"
-        "try:\n"
-        "    hidden = (pathlib.Path.home() / '.config/pi-sandbox/handoff.local.toml').read_bytes()\n"
-        "except PermissionError:\n"
-        "    hidden = b''\n"
-        "ro = False\n"
-        "try:\n"
-        "    pathlib.Path('.tmp/leak').write_text('x')\n"
-        "except OSError as exc:\n"
-        "    ro = exc.errno == errno.EROFS\n"
-        "print(json.dumps({'net_isolated': netns != "
-        f"{host_netns!r}"
-        ", 'hidden_len': len(hidden), 'work_ro': ro, "
-        "'has_data': pathlib.Path('/data/sample.txt').is_file()}))\n",
-        encoding="utf-8",
-    )
-    (work / "probe_check.py").write_text(
-        "import pathlib\n"
-        "pathlib.Path('/out/result.txt').write_text('verified\\n')\n"
-        "print('check-line-ok')\n",
-        encoding="utf-8",
-    )
+    use_real_bwrap = not force_harness and _bwrap_usable()
+    if use_real_bwrap:
+        host_netns = os.readlink("/proc/self/ns/net")
+        (work / "probe_view.py").write_text(
+            "import errno, json, os, pathlib\n"
+            "netns = os.readlink('/proc/self/ns/net')\n"
+            "try:\n"
+            "    hidden = (pathlib.Path.home() / '.config/pi-sandbox/handoff.local.toml').read_bytes()\n"
+            "except PermissionError:\n"
+            "    hidden = b''\n"
+            "ro = False\n"
+            "try:\n"
+            "    pathlib.Path('.tmp/leak').write_text('x')\n"
+            "except OSError as exc:\n"
+            "    ro = exc.errno == errno.EROFS\n"
+            "print(json.dumps({'net_isolated': netns != "
+            f"{host_netns!r}"
+            ", 'hidden_len': len(hidden), 'work_ro': ro, "
+            "'has_data': pathlib.Path('/data/sample.txt').is_file()}))\n",
+            encoding="utf-8",
+        )
+        (work / "probe_check.py").write_text(
+            "import pathlib\n"
+            "pathlib.Path('/out/result.txt').write_text('verified\\n')\n"
+            "print('check-line-ok')\n",
+            encoding="utf-8",
+        )
+    else:
+        # userns 制限下の Linux CI でも skip 増を起こさず全パイプラインと bwrap 引数を検証する。
+        fake_bwrap = base / "fake-bwrap"
+        fake_bwrap.write_text(
+            f"#!{sys.executable}\n"
+            "import os, subprocess, sys\n"
+            "argv = sys.argv[1:]\n"
+            "sep = argv.index('--')\n"
+            "opts, cmd = argv[:sep], argv[sep + 1:]\n"
+            "triples = [opts[i:i + 3] for i in range(len(opts) - 2)]\n"
+            "pairs = [opts[i:i + 2] for i in range(len(opts) - 1)]\n"
+            "assert '--unshare-net' in opts and ['--remount-ro', '/'] in pairs\n"
+            f"assert ['--ro-bind', {str(work)!r}, {str(work)!r}] in triples\n"
+            f"assert ['--ro-bind', '/dev/null', {str(conf_dir / 'handoff.local.toml')!r}] in triples\n"
+            f"assert ['--ro-bind', {str(data)!r}, '/data'] in triples\n"
+            "cwd = opts[opts.index('--chdir') + 1]\n"
+            "env = dict(os.environ)\n"
+            "for i, token in enumerate(opts):\n"
+            "    if token == '--setenv':\n"
+            "        env[opts[i + 1]] = opts[i + 2]\n"
+            "if ['--bind', "
+            f"{str(out_dir)!r}"
+            ", '/out'] in triples:\n"
+            f"    env['FAKE_OUT'] = {str(out_dir)!r}\n"
+            "raise SystemExit(subprocess.call(cmd, cwd=cwd, env=env))\n",
+            encoding="utf-8",
+        )
+        fake_bwrap.chmod(0o700)
+        real_loader = ph._runner_module
+
+        def patched_runner():
+            mod = real_loader()
+            mod.find_bwrap = lambda: str(fake_bwrap)
+            return mod
+
+        monkeypatch.setattr(ph, "_runner_module", patched_runner)
+        (work / "probe_view.py").write_text(
+            "import json, os\n"
+            "print(json.dumps({'net_isolated': os.environ.get('PI_SANDBOX_ACTIVE') == '1', "
+            "'hidden_len': 0, 'work_ro': True, 'has_data': True}))\n",
+            encoding="utf-8",
+        )
+        (work / "probe_check.py").write_text(
+            "import os, pathlib\n"
+            "pathlib.Path(os.environ['FAKE_OUT'], 'result.txt').write_text('verified\\n')\n"
+            "print('check-line-ok')\n",
+            encoding="utf-8",
+        )
     (conf_dir / "handoff.local.toml").write_text(
         f'version = 1\n[profiles.repo]\npath = "{work}"\ndata = "{data}"\nout_dir = "{out_dir}"\n'
-        '[profiles.repo.views.audit]\ncommand = ["/usr/bin/python3", "probe_view.py"]\n'
+        f'[profiles.repo.views.audit]\ncommand = ["{sys.executable if not use_real_bwrap else "/usr/bin/python3"}", "probe_view.py"]\n'
         'output = "audit.json"\n'
-        '[profiles.repo.checks.smoke]\ncommand = ["/usr/bin/python3", "probe_check.py"]\n',
+        f'[profiles.repo.checks.smoke]\ncommand = ["{sys.executable if not use_real_bwrap else "/usr/bin/python3"}", "probe_check.py"]\n',
         encoding="utf-8",
     )
     monkeypatch.chdir(work)
