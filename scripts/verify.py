@@ -252,10 +252,12 @@ RULES: tuple[Rule, ...] = (
             "home/dot_local/bin/executable_pi-sandbox-runner",
             "home/dot_local/bin/executable_pib",
             "home/dot_local/bin/executable_pib-shell",
+            "home/dot_local/bin/executable_pib-handoff",
+            "home/dot_local/bin/executable_ph",
             "home/dot_config/pi-sandbox/**",
             "home/dot_pi/agent/local-packages/pi-sandbox-toggle/**",
         ),
-        ("test_pi_sandbox_runner", "test_pi_sandbox_toggle"),
+        ("test_pi_sandbox_runner", "test_pi_sandbox_toggle", "test_pib_handoff"),
     ),
     Rule(
         "t3-usage-status",

@@ -276,6 +276,14 @@ def test_rules_select_tests_that_read_the_file(path, test):
 
 
 
+@pytest.mark.parametrize("name", ["pib-handoff", "ph"])
+def test_pi_sandbox_rule_selects_test_pib_handoff(name):
+    path = f"home/dot_local/bin/executable_{name}"
+    result = verify.plan([path], ["test/test_pib_handoff.py"], refs={})
+    assert not result.full
+    assert result.selected == ["test/test_pib_handoff.py"]
+
+
 def test_shell_script_runs_shellcheck():
     result = _plan("home/dot_config/shell/fzf/tools.sh")
     assert any("shellcheck" in c for c in _flat(result))

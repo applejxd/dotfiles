@@ -1,0 +1,6 @@
+#!/bin/bash -p
+# ホスト側で BASH_ENV を読まず、PATH にある作業ツリーのバイナリを起動しない。
+set -u
+script=$(/usr/bin/readlink -f "$0") || exit 2
+here=$(/usr/bin/dirname "$script") || exit 2
+exec /usr/bin/python3 -I -S "$here/pib-handoff" "$@"

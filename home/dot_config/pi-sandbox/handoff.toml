@@ -1,0 +1,2 @@
+# ホスト側ゲート ph の共有設定。実データなど機械固有のパスは handoff.local.toml に書く。
+version = 1

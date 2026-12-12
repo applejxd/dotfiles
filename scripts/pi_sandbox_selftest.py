@@ -25,6 +25,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 REPO_RUNNER = ROOT / "home" / "dot_local" / "bin" / "executable_pi-sandbox-runner"
 REPO_CONFIG = ROOT / "home" / "dot_config" / "pi-sandbox" / "runner.toml"
+REPO_HANDOFF = REPO_RUNNER.with_name("executable_pib-handoff")
+REPO_PH = REPO_RUNNER.with_name("executable_ph")
 REPO_TOGGLE_POLICY = (
     ROOT / "home" / "dot_pi" / "agent" / "local-packages" / "pi-sandbox-toggle" / "src" / "policy.ts"
 )
@@ -330,6 +332,7 @@ def main() -> int:
         )
 
     _check_outer_tools_and_authorizer(report)
+    _check_handoff(report)
 
     print("結果:", "FAIL あり" if report.failed else "すべて PASS (SKIP を除く)")
     return 1 if report.failed else 0
@@ -347,6 +350,9 @@ const fakeHome = path.join(baseDir, "home");
 const work = path.join(baseDir, "work");
 const hostTmp = path.join(baseDir, "host_tmp");
 const agentDir = path.join(fakeHome, ".pi", "agent");
+const handoffLocal = path.join(fakeHome, ".config", "pi-sandbox", "handoff.local.toml");
+fs.mkdirSync(path.dirname(handoffLocal), { recursive: true });
+fs.writeFileSync(handoffLocal, "version = 1\n");
 
 fs.mkdirSync(path.join(fakeHome, ".ssh"), { recursive: true });
 fs.mkdirSync(path.join(fakeHome, "outside"), { recursive: true });
@@ -369,12 +375,13 @@ fs.symlinkSync(path.join(fakeHome, ".ssh", "dummy_id"), path.join(work, "link_se
 fs.symlinkSync(path.join(fakeHome, ".ssh", "dangling_new_key"), path.join(work, "dangling_secret"));
 fs.symlinkSync(path.join(fakeHome, "outside", "dangling_out.txt"), path.join(work, "dangling_outside"));
 fs.symlinkSync(path.join(work, ".git", "hooks", "post-checkout"), path.join(work, "dangling_hook"));
+fs.symlinkSync(handoffLocal, path.join(work, "link_handoff"));
 
 const boundaryPolicy = {
-  visible_read: [],
+  visible_read: [path.dirname(handoffLocal)],
   visible_write: [],
   hide_dirs: [path.join(fakeHome, ".ssh")],
-  hide_files: [path.join(fakeHome, ".bash_history")],
+  hide_files: [path.join(fakeHome, ".bash_history"), handoffLocal],
   mask_roots: [fakeHome, hostTmp],
   git_protect: true,
 };
@@ -401,7 +408,7 @@ const fileCases = [
 ];
 
 const fileFailures = [];
-for (const [toolName, rawPath, want] of fileCases) {
+function checkFileCase(toolName, rawPath, want) {
   const got = mod.evaluateFileToolAccess({
     toolName,
     rawPath,
@@ -414,6 +421,13 @@ for (const [toolName, rawPath, want] of fileCases) {
     fileFailures.push(`${toolName}(${rawPath})=>${got.allowed}`);
   }
 }
+for (const args of fileCases) checkFileCase(...args);
+for (const toolName of ["read", "write", "edit"]) {
+  checkFileCase(toolName, handoffLocal, false);
+  checkFileCase(toolName, "link_handoff", false);
+}
+fs.unlinkSync(handoffLocal);
+for (const toolName of ["read", "write", "edit"]) checkFileCase(toolName, "link_handoff", false);
 
 const mockQuery = {
   checkPermission(surface, val = "") {
@@ -599,6 +613,138 @@ def _check_outer_tools_and_authorizer(report: Report) -> None:
             "範囲限定 ask ゼロ連動 (P1): 境界内通常操作は allow・外部実在パスと危険コマンドは deny・明示 ask は維持",
             ", ".join(a_fail),
         )
+
+
+HANDOFF_PROBE = r"""
+import errno
+import json
+import os
+import sys
+from pathlib import Path
+
+assert os.readlink('/proc/self/ns/net') != sys.argv[2]
+assert {line.split(':')[0].strip() for line in Path('/proc/net/dev').read_text().splitlines()[2:]} == {'lo'}
+assert Path('/data/fixture').read_text() == 'dummy-data'
+for target in (Path.cwd() / '.tmp' / 'raw', Path.home() / 'cache' / 'raw', Path('/data/raw')):
+    try:
+        target.write_text('dummy-data')
+    except OSError as exc:
+        assert exc.errno == errno.EROFS, exc
+    else:
+        raise AssertionError('ホストへの書き込みが成功した')
+try:
+    secret = (Path.home() / '.config/pi-sandbox/handoff.local.toml').read_bytes()
+except PermissionError:
+    secret = b''
+assert not secret
+Path('/out/extract').write_text('dummy-data')
+assert Path('/out/extract').is_file()
+if sys.argv[1] == 'view':
+    print(json.dumps({'files': 1}))
+else:
+    for index in range(1, 8):
+        print(f'line {index}')
+"""
+
+
+def _check_handoff(report: Report) -> None:
+    with tempfile.TemporaryDirectory(prefix="pib-handoff-selftest-") as tmp:
+        base = Path(tmp).resolve()
+        home, work, data = (base / name for name in ("home", "work", "data"))
+        conf = home / ".config" / "pi-sandbox"
+        bins = base / "bin"
+        for folder in (conf, home / "cache", work / ".tmp", data, bins):
+            folder.mkdir(parents=True)
+        git("init", "-q", cwd=work)
+        for source, name in (
+            (REPO_HANDOFF, "pib-handoff"), (REPO_PH, "ph"), (REPO_RUNNER, "pi-sandbox-runner"),
+        ):
+            shutil.copyfile(source, bins / name)
+            (bins / name).chmod(0o700)
+        (data / "fixture").write_text("dummy-data", encoding="utf-8")
+        (work / "probe.py").write_text(HANDOFF_PROBE, encoding="utf-8")
+        (conf / "runner.toml").write_text(
+            'version = 1\n[visible]\nread = ["~/.config/pi-sandbox"]\nwrite = ["~/cache"]\n'
+            '[hide]\nfiles = ["~/.config/pi-sandbox/handoff.local.toml"]\n',
+            encoding="utf-8",
+        )
+        netns = os.readlink("/proc/self/ns/net")
+        (conf / "handoff.local.toml").write_text(
+            'max_check_lines = 5\ntimeout_sec = 10\n[profiles.work]\n'
+            f'data = {json.dumps(str(data))}\n'
+            '[profiles.work.views.audit]\n'
+            f'command = ["/usr/bin/python3", "-IS", "probe.py", "view", "{netns}"]\n'
+            '[profiles.work.checks.extract]\n'
+            f'command = ["/usr/bin/python3", "-IS", "probe.py", "check", "{netns}"]\n',
+            encoding="utf-8",
+        )
+        env = {"HOME": str(home), "PATH": os.defpath, "LANG": "C.UTF-8"}
+
+        def invoke(cli, *argv, **extra):
+            return subprocess.run(
+                [str(bins / cli), *argv], cwd=work, env={**env, **extra},
+                capture_output=True, text=True, encoding="utf-8", timeout=20, check=False,
+            )
+
+        blocked = [
+            invoke(cli, "--help", **{marker: "1"})
+            for cli in ("ph", "pib-handoff")
+            for marker in ("PI_SANDBOX_ACTIVE", "PIB_SANDBOX")
+        ]
+        refused = all(
+            p.returncode == 2 and not p.stdout and "ホスト側ターミナル" in p.stderr
+            for p in blocked
+        )
+        report.line("PASS" if refused else "FAIL", "ph: サンドボックス内はヘルプより先に拒否")
+        inbox = work / ".tmp" / "inbox"
+        view = invoke("ph", "view")
+        ok = view.returncode == 0 and view.stdout.splitlines() == ["OK: wrote .tmp/inbox/audit.json (13 B)"]
+        if ok:
+            ok = json.loads((inbox / "audit.json").read_text(encoding="utf-8")) == {"files": 1}
+        report.line(
+            "PASS" if ok else "FAIL", "ph view: 通信なし・秘密隠蔽・読み取り専用・投函",
+            view.stderr.strip(),
+        )
+        shutil.rmtree(inbox, ignore_errors=True)
+        external = base / "redirect"
+        external.mkdir()
+        inbox.symlink_to(external, target_is_directory=True)
+        rejected = invoke("ph", "view")
+        report.line(
+            "PASS" if rejected.returncode == 2 and not any(external.iterdir()) else "FAIL",
+            "ph view: inbox の symlink を拒否",
+            rejected.stderr.strip(),
+        )
+        check = invoke("ph", "check")
+        wanted = [
+            "line 1", "line 2", "... (3 lines omitted) ...", "line 6", "line 7",
+            "OK: check 'extract' passed",
+        ]
+        report.line(
+            "PASS" if check.returncode == 0 and check.stdout.splitlines() == wanted else "FAIL",
+            "ph check: .tmp/ は EROFS・/out に書ける・表示行数を制限",
+            (check.stderr or (check.stdout if check.returncode else "")).strip(),
+        )
+        local = conf / "handoff.local.toml"
+        before = local.read_text(encoding="utf-8")
+        private_out, visible_cache = home / "private-out", home / "cache"
+        private_out.mkdir()
+        for directory in (private_out, visible_cache):
+            local.write_text(
+                before.replace("data =", f"out_dir = {json.dumps(str(directory))}\ndata =", 1),
+                encoding="utf-8",
+            )
+            result = invoke("ph", "check")
+            output = directory / "extract"
+            ok = (
+                result.returncode == 0
+                and output.is_file()
+                and output.read_text(encoding="utf-8") == "dummy-data"
+                if directory == private_out
+                else result.returncode == 2 and not output.exists()
+            )
+            label = "マスク領域の検収先に保存" if directory == private_out else "visible.write への保存を拒否"
+            report.line("PASS" if ok else "FAIL", f"ph check: {label}", result.stderr.strip())
 
 
 if __name__ == "__main__":

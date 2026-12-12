@@ -1,0 +1,1203 @@
+#!/usr/bin/python3 -IS
+"""人間がホスト側ターミナルで使うハンドオフゲート。see docs/spec/sandbox/pi-sandbox-runner.md"""
+
+from __future__ import annotations
+
+import argparse
+import codecs
+import collections
+import contextlib
+import io
+import json
+import os
+import posixpath
+import re
+import runpy
+import secrets
+import selectors
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import time
+import tomllib
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from types import SimpleNamespace
+
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+INBOX_FILENAME = re.compile(
+    r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.(json|jsonl|txt|md|csv|tsv|yaml|yml|toml)"
+)
+REMOTE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+AI_BRANCH = re.compile(r"ai/[a-z0-9][a-z0-9._-]{0,63}")
+LOCAL_NAME = "handoff.local.toml"
+MASK_ROOTS = ("/tmp", "/var/tmp", "/mnt", "/media", "/run/user")
+SYSTEM_DIRS = (
+    "/bin",
+    "/sbin",
+    "/usr",
+    "/lib",
+    "/lib64",
+    "/etc",
+    "/proc",
+    "/sys",
+    "/dev",
+    "/boot",
+    "/run",
+    "/var/run",
+)
+COMMANDS = "status / view / check / ship / apply"
+
+
+class HandoffError(ValueError):
+    """設定・使い方・境界違反。"""
+
+
+class CaptureError(Exception):
+    """子プロセスの制限超過。"""
+
+
+@dataclass(frozen=True)
+class View:
+    command: str | tuple[str, ...]
+    output: str
+
+
+@dataclass(frozen=True)
+class Profile:
+    repo_names: tuple[str, ...]
+    path: str | None = None
+    data: str | None = None
+    out_dir: str | None = None
+    default_view: str | None = None
+    default_check: str | None = None
+    views: Mapping[str, View] = field(default_factory=dict)
+    checks: Mapping[str, str | tuple[str, ...]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Config:
+    max_inbox_bytes: int = 262_144
+    max_check_lines: int = 15
+    timeout_sec: int = 300
+    profiles: Mapping[str, Profile] = field(default_factory=dict)
+
+
+def _within(path: str, base: str) -> bool:
+    return path == base or path.startswith(base.rstrip("/") + "/")
+
+
+def _overlap(a: str, b: str) -> bool:
+    return _within(a, b) or _within(b, a)
+
+
+def _canonical(path: str) -> bool:
+    return (
+        path.startswith("/")
+        and not path.startswith("//")
+        and "\0" not in path
+        and posixpath.normpath(path) == path
+    )
+
+
+def validate_inbox_filename(name: str) -> str:
+    if not INBOX_FILENAME.fullmatch(name) or ".." in name:
+        raise HandoffError("inbox のファイル名は許可された単一の名前と拡張子に限ります")
+    return name
+
+
+def validate_data_path(
+    data_real: str, *, home_real: str, work_real: str, main_repo_real: str | None
+) -> str | None:
+    if not _canonical(data_real):
+        return "data は正規の絶対パスにしてください"
+    if data_real == "/" or _within(home_real, data_real):
+        return "data にホームまたはその親は指定できません"
+    if any(_overlap(data_real, root) for root in (work_real, main_repo_real) if root):
+        return "data は作業ツリー（本体を含む）と重ねられません"
+    return None
+
+
+def validate_out_dir_boundary(
+    out_real: str,
+    *,
+    home_real: str,
+    work_real: str,
+    main_repo_real: str | None,
+    visible_paths: Sequence[str],
+    hide_paths: Sequence[str],
+    control_paths: Sequence[str],
+    mask_roots: Sequence[str] | None = None,
+) -> str | None:
+    if not _canonical(out_real):
+        return "out_dir は正規の絶対パスにしてください"
+    if out_real == "/" or _within(home_real, out_real):
+        return "out_dir にホームまたはその親は指定できません"
+    if mask_roots is None:
+        mask_roots = (*MASK_ROOTS, home_real)
+    if not any(mask != "/" and out_real != mask and _within(out_real, mask) for mask in mask_roots):
+        return "out_dir は runner が覆う領域の配下にしてください"
+    for roots, label in (
+        (SYSTEM_DIRS, "システム領域"),
+        ((work_real, main_repo_real), "作業ツリー（本体を含む）"),
+        (visible_paths, "可視領域"),
+        (hide_paths, "秘密領域"),
+        (control_paths, "制御領域"),
+    ):
+        if any(_overlap(out_real, root) for root in roots if root):
+            return f"out_dir は{label}と重ねられません"
+    return None
+
+
+def _table(value: object, keys: set[str] | None, where: str) -> dict:
+    if not isinstance(value, dict):
+        raise HandoffError(f"{where} はテーブルにしてください")
+    if keys is not None and value.keys() - keys:
+        raise HandoffError(f"{where} に未知のキーがあります")
+    return value
+
+
+def _name(value: object, where: str) -> str:
+    if not isinstance(value, str) or not NAME.fullmatch(value):
+        raise HandoffError(f"{where} の名前が不正です")
+    return value
+
+
+def _command(value: object) -> str | tuple[str, ...]:
+    if isinstance(value, str) and value.strip() and "\0" not in value:
+        return value
+    if (
+        isinstance(value, list)
+        and value
+        and all(isinstance(v, str) and "\0" not in v for v in value)
+        and value[0].strip()
+    ):
+        return tuple(value)
+    raise HandoffError("command は空でない文字列か引数配列にしてください")
+
+
+def parse_config(text: str, *, local: bool = False) -> dict:
+    """各ファイルを合成前に検証する。local で共有設定の誤りを消せない。"""
+    try:
+        root = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise HandoffError("設定の TOML を読めません") from exc
+    _table(
+        root, {"version", "max_inbox_bytes", "max_check_lines", "timeout_sec", "profiles"}, "設定"
+    )
+    version = root.pop("version", 1 if local else None)
+    if type(version) is not int or version != 1:
+        raise HandoffError("設定には version = 1 が必要です")
+    for key, minimum in (("max_inbox_bytes", 1), ("max_check_lines", 3), ("timeout_sec", 1)):
+        if key in root and (type(root[key]) is not int or root[key] < minimum):
+            raise HandoffError(f"{key} は {minimum} 以上の整数にしてください")
+    if root.get("max_inbox_bytes", 1) > 100 * 1024 * 1024:
+        raise HandoffError("max_inbox_bytes の上限は 100 MiB です")
+    for name, profile in _table(root.get("profiles", {}), None, "profiles").items():
+        _name(name, "profile")
+        keys = {"repo_names", "default_view", "default_check", "view", "check", "views", "checks"}
+        if local:
+            keys.update(("path", "data", "out_dir"))
+        _table(profile, keys, f"profile {name}")
+        for key in ("path", "data", "out_dir"):
+            if key in profile:
+                path = profile[key]
+                if (
+                    not isinstance(path, str)
+                    or not path.startswith(("~/", "/"))
+                    or ".." in path.split("/")
+                    or "\0" in path
+                ):
+                    raise HandoffError(f"{key} は ~/ または / で始まる .. のないパスにしてください")
+        if "repo_names" in profile:
+            names = profile["repo_names"]
+            if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+                raise HandoffError("repo_names は文字列の配列にしてください")
+            profile["repo_names"] = tuple(names)
+        for kind in ("view", "check"):
+            default = f"default_{kind}"
+            if default in profile:
+                _name(profile[default], default)
+            group = f"{kind}s"
+            items = {}
+            for item, record in _table(profile.get(group, {}), None, group).items():
+                _name(item, group)
+                _table(record, {"command", "output"} if kind == "view" else {"command"}, group)
+                command = _command(record.get("command"))
+                if kind == "view":
+                    output = record.get("output", f"{item}.json")
+                    if not isinstance(output, str):
+                        raise HandoffError("output は文字列にしてください")
+                    items[item] = View(command, validate_inbox_filename(output))
+                else:
+                    items[item] = command
+            if kind in profile:
+                if kind in items:
+                    raise HandoffError(f"{kind} の短縮記法と {group}.{kind} は併用できません")
+                command = _command(profile.pop(kind))
+                items[kind] = View(command, "view.json") if kind == "view" else command
+            profile[group] = items
+    return root
+
+
+def merge_config(shared: Mapping, local: Mapping) -> Config:
+    settings = {**shared, **local}
+    before, after = shared.get("profiles", {}), local.get("profiles", {})
+    profiles = {}
+    for name in before.keys() | after.keys():
+        base, extra = before.get(name, {}), after.get(name, {})
+        fields = {"repo_names": (name,), **base, **extra}
+        for group in ("views", "checks"):
+            fields[group] = {**base.get(group, {}), **extra.get(group, {})}
+            default = fields.get(f"default_{group[:-1]}")
+            if default is not None and default not in fields[group]:
+                raise HandoffError(f"{name} の default_{group[:-1]} に対応する項目がありません")
+        profiles[name] = Profile(**fields)
+    return Config(**{**settings, "profiles": profiles})
+
+
+def config_path(env: Mapping[str, str], home: str) -> Path:
+    if env.get("PI_HANDOFF_CONFIG"):
+        return Path(env["PI_HANDOFF_CONFIG"])
+    return Path(env.get("XDG_CONFIG_HOME") or f"{home}/.config") / "pi-sandbox" / "handoff.toml"
+
+
+def load_config(path: Path) -> Config:
+    def read_optional(file: Path, *, local: bool) -> dict:
+        try:
+            file.lstat()  # 壊れたリンクを、不在扱いしない。
+        except FileNotFoundError:
+            return {}
+        try:
+            if not file.is_file():
+                raise HandoffError(f"{file.name} は読み取れる通常ファイルにしてください")
+            return parse_config(file.read_text(encoding="utf-8"), local=local)
+        except (OSError, UnicodeDecodeError) as exc:
+            raise HandoffError(f"{file.name} を UTF-8 で読み取れません") from exc
+
+    return merge_config(
+        read_optional(path, local=False), read_optional(path.with_name(LOCAL_NAME), local=True)
+    )
+
+
+def _expand(raw: str, home: str) -> str:
+    return home + raw[1:] if raw.startswith("~/") else raw
+
+
+def match_profile(
+    profiles: Mapping[str, Profile], work_real: str, main_repo_real: str | None, home: str
+) -> str | None:
+    roots = [root for root in (work_real, main_repo_real) if root]
+    canonical_name = Path(main_repo_real or work_real).name
+    for path_match in (True, False):
+        matches = []
+        for name, profile in profiles.items():
+            if path_match:
+                matches_path = (
+                    profile.path and os.path.realpath(_expand(profile.path, home)) in roots
+                )
+                if matches_path:
+                    matches.append(name)
+            elif canonical_name in profile.repo_names:
+                matches.append(name)
+        if len(matches) > 1:
+            raise HandoffError("プロファイルが複数一致します: " + ", ".join(sorted(matches)))
+        if matches:
+            return matches[0]
+    return None
+
+
+def resolve_item(
+    profiles: Mapping[str, Profile], current: str | None, kind: str, target: str | None
+) -> tuple[str, str]:
+    group = f"{kind}s"
+    if target and ":" in target:
+        name, item = target.split(":", 1)
+        if name in profiles and item in getattr(profiles[name], group):
+            return name, item
+    elif current and target and target in getattr(profiles[current], group):
+        return current, target
+    else:
+        name = target or current
+        if name and name in profiles:
+            profile = profiles[name]
+            items = getattr(profile, group)
+            default = getattr(profile, f"default_{kind}")
+            if default:
+                return name, default
+            if len(items) == 1:
+                return name, next(iter(items))
+    raise HandoffError(
+        f"{kind} を特定できません。ph status または {kind} <プロファイル>:<項目> を使ってください"
+    )
+
+
+def _runner_module():
+    # 配備された自分自身の隣を読む。cwd・PATH・Python の import 検索には委ねない。
+    here = Path(__file__).resolve()
+    prefix = "executable_" if here.name == "executable_pib-handoff" else ""
+    return SimpleNamespace(**runpy.run_path(str(here.with_name(f"{prefix}pi-sandbox-runner"))))
+
+
+def _boundary_paths(entries: Sequence[str], home: str) -> list[str]:
+    paths = []
+    for raw in entries:
+        path = "/" + posixpath.normpath(_expand(raw, home)).lstrip("/")
+        paths.extend((path, os.path.realpath(path)))
+    return paths
+
+
+def build_handoff_command(
+    runner,
+    cfg,
+    host,
+    *,
+    bwrap: str,
+    work: str,
+    env: Mapping[str, str],
+    command: str | tuple[str, ...],
+    data: str | None = None,
+    out: str | None = None,
+    root_entries: Sequence[tuple[str, str | None]] | None = None,
+) -> list[str]:
+    home = host.realpath(host.home)
+    if _within(home, work) or any(
+        _overlap(work, p) or _overlap(home, p) for p in ("/data", "/out")
+    ):
+        raise HandoffError("作業ディレクトリが広すぎるか、/data または /out と重なります")
+    args = [bwrap, "--die-with-parent", "--new-session", "--unshare-pid", "--unshare-net"]
+    entries = (
+        [
+            (entry.name, os.readlink(entry) if entry.is_symlink() else None)
+            for entry in sorted(Path("/").iterdir())
+        ]
+        if root_entries is None
+        else list(root_entries)
+    )
+    for name, link_target in entries:
+        if name in {"proc", "dev", "tmp", "mnt", "media", "data", "out"}:
+            continue
+        path = f"/{name}"
+        args += (
+            ["--symlink", link_target, path]
+            if link_target is not None
+            else ["--ro-bind", path, path]
+        )
+    args += ["--dev", "/dev", "--proc", "/proc"]
+    masked = list(
+        dict.fromkeys(
+            real
+            for p in (*runner.MASK_ROOTS, home)
+            if host.isdir(real := host.realpath(p))
+        )
+    )
+    for path in masked:
+        args += ["--tmpfs", path]
+    linked = set()
+    for raw in (*cfg.visible_read, *cfg.visible_write):
+        expanded = runner._norm(runner._expand(raw, host))
+        home_written = runner._norm(host.home)
+        written = (
+            home + expanded[len(home_written) :] if _within(expanded, home_written) else expanded
+        )
+        path = host.realpath(expanded)
+        if _within(home, path):
+            raise HandoffError("visible にホームまたはその親は指定できません")
+        if not host.exists(path):
+            continue
+        links = runner._link_args(written, masked, host)
+        for i in range(0, len(links), 3):
+            if links[i + 2] not in linked:
+                linked.add(links[i + 2])
+                args.extend(links[i : i + 3])
+        args += ["--ro-bind", path, path]
+    args += ["--ro-bind", work, work]
+    writable = [host.realpath(runner._expand(p, host)) for p in cfg.visible_write]
+    binds, _ = runner._git_worktree_binds(work, host, writable)
+    for i in range(0, len(binds), 3):
+        args += ["--ro-bind", *binds[i + 1 : i + 3]]
+    args += ["--chdir", work]
+    # Git の保護と docker 遮断を、読み取り専用の重ねの後に適用する。
+    args += runner.build_extra(cfg, args, host)
+    if data:
+        args += ["--ro-bind", data, "/data"]
+    args += ["--bind", out, "/out"] if out else ["--tmpfs", "/out"]
+    args += ["--remount-ro", "/"]
+    for name in dict.fromkeys(
+        (
+            *cfg.env_unset,
+            *runner.matching_env_names(env, cfg.env_unset_patterns),
+            "PIB_ORIG_PATH",
+            "VIRTUAL_ENV",
+        )
+    ):
+        args += ["--unsetenv", name]
+    for key, value in (
+        ("PI_SANDBOX_ACTIVE", "1"),
+        ("MISE_STATE_DIR", "/tmp/pib-mise-state"),
+        ("UV_CACHE_DIR", "/tmp/pib-uv-cache"),
+        ("UV_NO_SYNC", "1"),
+        ("TMPDIR", "/tmp"),
+    ):
+        args += ["--setenv", key, value]
+    return [*args, "--", *(["/bin/bash", "-c", command] if isinstance(command, str) else command)]
+
+
+def safe_write_inbox(work_real: str, output_name: str, payload_bytes: bytes) -> None:
+    output_name = validate_inbox_filename(output_name)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    with contextlib.ExitStack() as stack:
+
+        def directory(name: str, parent: int | None = None) -> int:
+            if parent is not None:
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(name, mode=0o700, dir_fd=parent)
+            fd = os.open(name, flags, dir_fd=parent)
+            stack.callback(os.close, fd)
+            if os.fstat(fd).st_uid != os.getuid():
+                raise HandoffError("inbox の親ディレクトリは実行利用者の所有に限ります")
+            return fd
+
+        inbox_fd = directory("inbox", directory(".tmp", directory(work_real)))
+        try:
+            old = os.lstat(output_name, dir_fd=inbox_fd)
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISREG(old.st_mode) or old.st_nlink > 1:
+                raise HandoffError("inbox の既存出力は単独の通常ファイルに限ります")
+        tmp_name = f".tmp.{os.getpid()}.{secrets.token_hex(8)}"
+        fd = os.open(
+            tmp_name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+            0o600,
+            dir_fd=inbox_fd,
+        )
+        try:
+            with os.fdopen(fd, "wb") as file:
+                file.write(payload_bytes)
+                file.flush()
+                os.fsync(file.fileno())
+            os.replace(tmp_name, output_name, src_dir_fd=inbox_fd, dst_dir_fd=inbox_fd)
+            os.fsync(inbox_fd)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tmp_name, dir_fd=inbox_fd)
+
+
+def capture_bounded(
+    argv: Sequence[str],
+    *,
+    env: Mapping[str, str],
+    max_bytes: int,
+    timeout_sec: int,
+    merge_stderr: bool,
+) -> tuple[int, bytes]:
+    """出力なし・パイプ閉鎖後の停止でも、同じ期限までに終了させる。"""
+    deadline = time.monotonic() + timeout_sec
+    with subprocess.Popen(
+        argv,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT if merge_stderr else subprocess.DEVNULL,
+    ) as proc:
+        try:
+            assert proc.stdout is not None
+            payload = bytearray()
+            with selectors.DefaultSelector() as selector:
+                selector.register(proc.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise CaptureError("タイムアウトしました")
+                    if not selector.select(min(remaining, 60)):
+                        continue
+                    chunk = os.read(proc.stdout.fileno(), min(65536, max_bytes + 1 - len(payload)))
+                    if not chunk:
+                        break
+                    payload.extend(chunk)
+                    if len(payload) > max_bytes:
+                        raise CaptureError("出力のバイト上限を超えました")
+            return proc.wait(timeout=max(0.05, deadline - time.monotonic())), bytes(payload)
+        except subprocess.TimeoutExpired as exc:
+            raise CaptureError("タイムアウトしました") from exc
+        finally:
+            if proc.poll() is None:
+                proc.kill()  # bwrap の --die-with-parent / PID 名前空間が内側も停止する。
+
+
+class StreamLineTruncator:
+    """任意長ストリームを O(max_lines * max_cols) 定数メモリで先頭・省略・末尾行へ切り詰める。"""
+
+    def __init__(self, *, max_lines: int = 15, max_cols: int = 240) -> None:
+        self.max_lines = max_lines
+        self.max_cols = max_cols
+        self.head_limit = max_lines // 2
+        self.tail_limit = max_lines - self.head_limit - 1
+        self._decoder = io.IncrementalNewlineDecoder(
+            codecs.getincrementaldecoder("utf-8")(errors="replace"), translate=True
+        )
+        self._head: list[str] = []
+        self._tail: collections.deque[str] = collections.deque(maxlen=max_lines)
+        self._total = 0
+        self._cur: list[str] = []
+        self._cur_len = 0
+        self._has_unterminated = False
+
+    def _append_chars(self, s: str) -> None:
+        if not s:
+            return
+        self._has_unterminated = True
+        need = (self.max_cols + 1) - self._cur_len
+        if need > 0:
+            take = s[:need]
+            self._cur.append(take)
+            self._cur_len += len(take)
+
+    def _clip(self, raw: str) -> str:
+        return raw if len(raw) <= self.max_cols else raw[: self.max_cols - 3] + "..."
+
+    def _emit_line(self) -> None:
+        line = self._clip("".join(self._cur))
+        self._cur.clear()
+        self._cur_len = 0
+        self._has_unterminated = False
+        self._total += 1
+        if len(self._head) < self.head_limit:
+            self._head.append(line)
+        self._tail.append(line)
+
+    def feed_text(self, chunk: str, *, final: bool = False) -> None:
+        if chunk:
+            parts = chunk.split("\n")
+            self._append_chars(parts[0])
+            for part in parts[1:]:
+                self._emit_line()
+                self._append_chars(part)
+        if final and self._has_unterminated:
+            self._emit_line()
+
+    def feed_bytes(self, data: bytes, *, final: bool = False) -> None:
+        self.feed_text(self._decoder.decode(data, final=final), final=final)
+
+    def result(self) -> list[str]:
+        if self._total <= self.max_lines:
+            return list(self._tail)
+        tail_part = list(self._tail)[-self.tail_limit :] if self.tail_limit > 0 else []
+        omitted = self._total - len(self._head) - len(tail_part)
+        marker = self._clip(f"... ({omitted} lines omitted) ...")
+        return [*self._head, marker, *tail_part]
+
+
+def capture_check_output(
+    argv: Sequence[str],
+    *,
+    env: Mapping[str, str],
+    timeout_sec: int,
+    max_lines: int = 15,
+    max_cols: int = 240,
+) -> tuple[int, list[str]]:
+    """長大ログを出す check を途中 kill せず定数メモリで完走させ、切り詰め行を返す。"""
+    deadline = time.monotonic() + timeout_sec
+    trunc = StreamLineTruncator(max_lines=max_lines, max_cols=max_cols)
+    with subprocess.Popen(
+        argv,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    ) as proc:
+        try:
+            assert proc.stdout is not None
+            with selectors.DefaultSelector() as selector:
+                selector.register(proc.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise CaptureError("タイムアウトしました")
+                    if not selector.select(min(remaining, 60)):
+                        continue
+                    chunk = os.read(proc.stdout.fileno(), 65536)
+                    if not chunk:
+                        trunc.feed_bytes(b"", final=True)
+                        break
+                    trunc.feed_bytes(chunk, final=False)
+            return proc.wait(timeout=max(0, deadline - time.monotonic())), trunc.result()
+        except subprocess.TimeoutExpired as exc:
+            raise CaptureError("タイムアウトしました") from exc
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
+def truncate_check_output(text: str, *, max_lines: int = 15, max_cols: int = 240) -> list[str]:
+    trunc = StreamLineTruncator(max_lines=max_lines, max_cols=max_cols)
+    # 文字列入力でも CRLF / CR を LF へ統一してから分割する。
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    trunc.feed_text(normalized, final=True)
+    return trunc.result()
+
+
+def _exit_code(code: int) -> int:
+    return code if code >= 0 else 128 - code
+
+
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(value)
+
+
+def run_observation(
+    args,
+    config: Config,
+    profiles_current: str | None,
+    repo,
+    home: str,
+    env: Mapping[str, str],
+    handoff_path: Path,
+) -> int:
+    kind = args.action
+    profile_name, name = resolve_item(config.profiles, profiles_current, kind, args.target)
+    profile = config.profiles[profile_name]
+    repo_roots = [r for r in (repo.work, repo.main) if r]
+    belongs = (
+        os.path.realpath(_expand(profile.path, home)) in repo_roots
+        if profile.path
+        else Path(repo.main or repo.work).name in profile.repo_names
+    )
+    if not belongs:
+        raise HandoffError(f"プロファイル {profile_name!r} は現在のリポジトリと一致しません")
+    if repo.main:
+        clean_obs = _host_env(env, (repo.work, repo.main))
+        if git_obs := _find_cli("git", clean_obs, (repo.work, repo.main)):
+            dirty = _git_read(git_obs, repo.work, clean_obs, "status", "--porcelain", "--untracked-files=no")
+            if not dirty.returncode and dirty.stdout.strip():
+                head = _git_read(git_obs, repo.work, clean_obs, "rev-parse", "--short", "HEAD")
+                sha = head.stdout.strip() or "unborn"
+                print(f"NOTE: 作業ツリーに未コミットの変更があります (HEAD {sha})", file=sys.stderr)
+    runner = _runner_module()
+    try:
+        cfg = runner.load_config(runner.config_path(env, home))
+    except runner.RunnerError as exc:
+        raise HandoffError(f"runner の設定を読み取れません: {exc}") from exc
+    cfg = replace(
+        cfg, hide_files=(*cfg.hide_files, str(handoff_path.absolute().with_name(LOCAL_NAME)))
+    )
+    host = runner.Host(home=home, uid=os.getuid())
+    home_real = host.realpath(home)
+    roots = {"home_real": home_real, "work_real": repo.work, "main_repo_real": repo.main}
+    hide = _boundary_paths((*cfg.hide_dirs, *cfg.hide_files), home)
+    control = _boundary_paths(("~/.pi", "~/.config/pi-sandbox", "~/.local/bin"), home)
+    data = None
+    if profile.data:
+        data = os.path.realpath(_expand(profile.data, home))
+        reason = validate_data_path(data, **roots)
+        if reason or any(_overlap(data, path) for path in (*hide, *control)):
+            raise HandoffError(reason or "data は秘密・制御領域と重ねられません")
+        if not os.path.exists(data):
+            raise HandoffError("data が存在しません")
+    out = None
+    if kind == "check" and profile.out_dir:
+        written = Path(_expand(profile.out_dir, home))
+        if not stat.S_ISDIR(written.lstat().st_mode):
+            raise HandoffError("out_dir はシンボリックリンクでない既存ディレクトリにしてください")
+        out = str(written.resolve(strict=True))
+        visible = _boundary_paths((*cfg.visible_read, *cfg.visible_write), home)
+        mask_roots = tuple(
+            host.realpath(p) for p in (*runner.MASK_ROOTS, home_real) if host.isdir(p)
+        )
+        reason = validate_out_dir_boundary(
+            out,
+            **roots,
+            visible_paths=visible,
+            hide_paths=hide,
+            control_paths=control,
+            mask_roots=mask_roots,
+        )
+        if reason or (data and _overlap(out, data)):
+            raise HandoffError(reason or "out_dir と data は重ねられません")
+    bwrap = runner.find_bwrap()
+    if not bwrap:
+        raise HandoffError("bwrap がシステムに見つかりません")
+    view = profile.views[name] if kind == "view" else None
+    command = view.command if view else profile.checks[name]
+    argv = build_handoff_command(
+        runner, cfg, host, bwrap=bwrap, work=repo.work, env=env, command=command, data=data, out=out
+    )
+    # bwrap 本体の動的ローダーが、マウント前に作業ツリーのライブラリを読まないようにする。
+    bwrap_env = {k: v for k, v in env.items() if not k.startswith("LD_")}
+    try:
+        if view:
+            code, payload = capture_bounded(
+                argv,
+                env=bwrap_env,
+                max_bytes=config.max_inbox_bytes,
+                timeout_sec=config.timeout_sec,
+                merge_stderr=False,
+            )
+        else:
+            code, check_lines = capture_check_output(
+                argv,
+                env=bwrap_env,
+                timeout_sec=config.timeout_sec,
+                max_lines=config.max_check_lines,
+            )
+    except CaptureError as exc:
+        print(f"ERROR: {kind} '{name}': {exc}", file=sys.stderr)
+        return 1
+    if view:
+        if code:
+            print(f"ERROR: view '{name}' failed (exit {code}): 出力は保存しません", file=sys.stderr)
+            return 1
+        try:
+            if not payload:
+                raise ValueError("empty")
+            text = payload.decode("utf-8")
+            if view.output.endswith(".json"):
+                json.loads(text, parse_constant=_reject_json_constant)
+        except (ValueError, RecursionError):
+            print(
+                f"ERROR: view '{name}': 空または UTF-8/JSON として不正な出力です", file=sys.stderr
+            )
+            return 1
+        safe_write_inbox(repo.work, view.output, payload)
+        print(f"OK: wrote .tmp/inbox/{view.output} ({len(payload)} B)")
+    else:
+        for line in check_lines:
+            print("".join(c if c.isprintable() or c == "\t" else "?" for c in line))
+        print(f"FAIL: check '{name}' exited with {code}" if code else f"OK: check '{name}' passed")
+    return _exit_code(code)
+
+
+def _excluded_cli_path(path: str, roots: Sequence[str | None], home_real: str | None) -> bool:
+    candidate = Path(path)
+    for root in roots:
+        if root is None:
+            continue
+        if home_real and Path(home_real).is_relative_to(root):
+            # HOME からの apply でも、ホストの管理する ~/.local/bin 等は残す。
+            if candidate == Path(root):
+                return True
+        elif candidate.is_relative_to(root):
+            return True
+    return False
+
+
+def safe_trusted_path(
+    env_path: str, exclude_roots: Sequence[str | None], *, home_real: str | None = None
+) -> str:
+    roots = tuple(os.path.realpath(root) for root in exclude_roots if root)
+    keep = []
+    for entry in env_path.split(os.pathsep):
+        if not os.path.isabs(entry) or ":" in os.path.splitdrive(entry)[1]:
+            continue
+        real = os.path.realpath(entry)
+        if (
+            ":" not in os.path.splitdrive(real)[1]
+            and real not in keep
+            and not any(
+                _excluded_cli_path(path, roots, home_real)
+                for path in (os.path.normpath(entry), real)
+            )
+        ):
+            keep.append(real)
+    return os.pathsep.join(keep)
+
+
+def _find_cli(name: str, env: Mapping[str, str], exclude_roots: Sequence[str | None]) -> str | None:
+    home = _home_real(env)
+    for folder in env["PATH"].split(os.pathsep):
+        if not folder:
+            continue
+        candidate = shutil.which(str(Path(folder) / name))
+        if candidate and not _excluded_cli_path(os.path.realpath(candidate), exclude_roots, home):
+            return candidate  # shim の argv[0] は CLI 名のまま渡す。
+    return None
+
+
+def _home_real(env: Mapping[str, str]) -> str:
+    return os.path.realpath(env.get("HOME") or Path.home())
+
+
+def _host_env(
+    env: Mapping[str, str],
+    roots: Sequence[str | None],
+    *,
+    ignore_mise_roots: Sequence[str | None] = (),
+) -> dict[str, str]:
+    clean = {
+        k: v
+        for k, v in env.items()
+        if not k.startswith(("GIT_", "LD_", "BASH_FUNC_", "PYTHON", "MISE_"))
+        and k
+        not in {
+            "BASH_ENV",
+            "ENV",
+            "NODE_OPTIONS",
+            "NODE_PATH",
+            "VIRTUAL_ENV",
+            "PIB_ORIG_PATH",
+            "BW_SESSION",
+        }
+    }
+    clean["PATH"] = safe_trusted_path(env.get("PATH", ""), roots, home_real=_home_real(env))
+    ignored = [os.path.realpath(r) for r in ignore_mise_roots if r]
+    if ignored:
+        clean["MISE_IGNORED_CONFIG_PATHS"] = os.pathsep.join(dict.fromkeys(ignored))
+    return clean
+
+
+@dataclass(frozen=True)
+class Repo:
+    work: str
+    main: str | None = None
+
+
+def _git_read(
+    git: str, work: str, env: Mapping[str, str], *argv: str
+) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [git, "-c", "core.fsmonitor=false", *argv],
+        cwd=work,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        check=False,
+    )
+
+
+def discover_repo(cwd: str, env: Mapping[str, str]) -> Repo:
+    cwd = os.path.realpath(cwd)
+    start = Path(cwd)
+    marker = next(
+        (p / ".git" for p in (start, *start.parents) if os.path.lexists(p / ".git")), None
+    )
+    if marker is None:
+        return Repo(cwd)
+    main_hint = None
+    if marker.is_file():
+        with marker.open("rb") as file:
+            line = os.fsdecode(file.readline(4096)).strip()
+        if line.startswith("gitdir: "):
+            gitdir = (marker.parent / line.removeprefix("gitdir: ")).resolve()
+            if gitdir.parent.name == "worktrees" and gitdir.parent.parent.name == ".git":
+                main_hint = str(gitdir.parents[2])
+    roots = (str(marker.parent), main_hint)
+    clean = _host_env(env, roots, ignore_mise_roots=roots)
+    git = _find_cli("git", clean, roots)
+    if not git:
+        raise HandoffError("信頼できる PATH に git が見つかりません")
+    top = _git_read(git, cwd, clean, "rev-parse", "--show-toplevel")
+    listing = _git_read(git, cwd, clean, "worktree", "list", "--porcelain", "-z")
+    if top.returncode or listing.returncode or not listing.stdout.startswith("worktree "):
+        raise HandoffError("Git worktree の位置を確認できません")
+    main = listing.stdout.split("\0", 1)[0].removeprefix("worktree ")
+    return Repo(os.path.realpath(top.stdout.removesuffix("\n")), os.path.realpath(main))
+
+
+def decide_ship_plan(*, is_git_repo: bool, branch: str, is_chezmoi_repo: bool, remote: str) -> str:
+    if not is_git_repo or not branch:
+        raise HandoffError("ship はブランチを checkout した Git リポジトリで使ってください")
+    if not REMOTE_NAME.fullmatch(remote):
+        raise HandoffError("remote 名が不正です")
+    if AI_BRANCH.fullmatch(branch):
+        return "tachy"
+    if is_chezmoi_repo:
+        raise HandoffError(
+            "chezmoi では tachy start <slug> で作った ai/* ブランチから ship してください"
+        )
+    return "git"
+
+
+def decide_apply_plan(
+    *, use_chezmoi: bool, is_chezmoi_repo: bool, has_ai_branches: bool
+) -> tuple[str, ...]:
+    if use_chezmoi or is_chezmoi_repo:
+        return (*(("cleanup",) if has_ai_branches else ()), "safe-update", "status")
+    if has_ai_branches:
+        return ("cleanup",)
+    raise HandoffError("apply は ai/* のある Git リポジトリか、--chezmoi を付けて使ってください")
+
+
+def _require_cli(name: str, env: Mapping[str, str], roots: Sequence[str | None]) -> str:
+    cli = _find_cli(name, env, roots)
+    if cli is None:
+        raise HandoffError(f"信頼できる PATH に {name} が見つかりません")
+    return cli
+
+
+def _validate_git_config(git: str, work: str, env: Mapping[str, str]) -> None:
+    extension = _git_read(
+        git,
+        work,
+        env,
+        "config",
+        "--local",
+        "--includes",
+        "--bool",
+        "--get",
+        "extensions.worktreeConfig",
+    )
+    if extension.returncode not in (0, 1):
+        raise HandoffError("Git のローカル設定を確認できません")
+    # 拡張未使用の複数 worktree では --worktree を Git が拒否する。
+    scopes = ("--local", "--worktree") if extension.stdout.strip() == "true" else ("--local",)
+    keys = (
+        r"^(core\.(hookspath|sshcommand|fsmonitor|askpass|gitproxy)"
+        r"|credential\..*|protocol\.ext\.allow|gpg(\..+)?\.program)$"
+    )
+    for scope in scopes:
+        result = _git_read(
+            git, work, env, "config", scope, "--includes", "--name-only", "--get-regexp", keys
+        )
+        if result.returncode != 1:
+            raise HandoffError(
+                "ホスト操作の前に Git のローカル設定（hook・SSH・fsmonitor・credential 等）を確認してください"
+            )
+
+
+def _run_cli(argv: Sequence[str], cwd: str, env: Mapping[str, str]) -> int:
+    return _exit_code(subprocess.run(argv, cwd=cwd, env=env, check=False).returncode)
+
+
+def _validate_push_hooks(git: str, repo: Repo, env: Mapping[str, str]) -> None:
+    for root in dict.fromkeys(r for r in (repo.work, repo.main) if r):
+        hook = Path(root) / ".git" / "hooks" / "pre-push"
+        if hook.is_symlink() or hook.is_file():
+            raise HandoffError("ローカルの .git/hooks/pre-push が存在するため中断します")
+    dirty = _git_read(git, repo.work, env, "status", "--porcelain", "--", ".pre-commit-config.yaml")
+    if dirty.returncode or dirty.stdout.strip():
+        raise HandoffError("未コミットの .pre-commit-config.yaml 変更があるため中断します")
+
+
+def _ship(args, repo: Repo, home: str, env: Mapping[str, str], chezmoi_root: str) -> int:
+    roots = (repo.work, repo.main)
+    is_chezmoi = repo.main == chezmoi_root
+    ignore_mise = (repo.work,) if is_chezmoi else roots
+    clean = _host_env(env, roots, ignore_mise_roots=ignore_mise)
+    git = ""
+    branch = ""
+    if repo.main:
+        git = _require_cli("git", clean, roots)
+        branch = _git_read(
+            git, repo.work, clean, "symbolic-ref", "--quiet", "--short", "HEAD"
+        ).stdout.strip()
+    remote = args.remote if args.remote is not None else "origin"
+    mode = decide_ship_plan(
+        is_git_repo=bool(repo.main),
+        branch=branch,
+        is_chezmoi_repo=is_chezmoi,
+        remote=remote,
+    )
+    if not git:
+        git = _require_cli("git", clean, roots)
+    if args.base is not None and (
+        not args.base or args.base.startswith("-") or not args.base.isprintable()
+    ):
+        raise HandoffError("base の指定が不正です")
+    if mode == "git":
+        cmds = [[git, "-c", "core.fsmonitor=false", "push", "-u", remote, "HEAD"]]
+        if args.pr:
+            gh = "gh" if args.dry_run else _require_cli("gh", clean, roots)
+            cmds.append(
+                [gh, "pr", "create", "--fill", *(["--base", args.base] if args.base else [])]
+            )
+        if args.dry_run:
+            for argv in cmds:
+                print(f"予定: {shlex.join(argv)}")
+            return 0
+        _validate_git_config(git, repo.work, clean)
+        _validate_push_hooks(git, repo, clean)
+        for argv in cmds:
+            if code := _run_cli(argv, repo.work, clean):
+                return code
+        return 0
+    tachy = _require_cli("tachy", clean, roots)
+    _validate_git_config(git, repo.work, clean)
+    app_dir = Path(home) / ".config" / "dotfiles-ai"
+    target_flags = []
+    for flag in ("remote", "base"):
+        if value := getattr(args, flag):
+            target_flags.extend((f"--{flag}", value))
+    auth = subprocess.run(
+        [tachy, "check-auth", *target_flags],
+        cwd=repo.work,
+        env=clean,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    if auth.returncode and not all((app_dir / name).is_file() for name in ("app.json", "app.pem")):
+        bw, chezmoi = (_find_cli(name, clean, roots) for name in ("bw", "chezmoi"))
+        if bw and chezmoi:
+            if args.dry_run:
+                print("予定: Bitwarden から dotfiles 管理鍵を同期")
+            else:
+                session = env.get("BW_SESSION", "")
+                if not session:
+                    print(
+                        "Bitwarden のロックを解除します。必要ならパスワードを入力してください。",
+                        file=sys.stderr,
+                    )
+                    unlock = subprocess.run(
+                        [bw, "unlock", "--raw"],
+                        cwd=home,
+                        env=clean,
+                        stdout=subprocess.PIPE,
+                        text=True,
+                        check=False,
+                    )
+                    if unlock.returncode or not (session := unlock.stdout.strip()):
+                        raise HandoffError("Bitwarden のロックを解除できません")
+                result = subprocess.run(
+                    [chezmoi, "apply", str(app_dir)],
+                    cwd=home,
+                    env={**clean, "BW_SESSION": session},
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+                if result.returncode:
+                    raise HandoffError("dotfiles 管理鍵を同期できません")
+    commit = [
+        _git_read(git, repo.work, clean, "log", "-1", f"--format=%{part}") for part in ("s", "b")
+    ]
+    if any(result.returncode for result in commit) or not (title := commit[0].stdout.strip()):
+        raise HandoffError("HEAD のコミットメッセージを読めません")
+    summary = commit[1].stdout.strip() or title
+    argv = [tachy, "finish", f"--title={title}", f"--summary={summary}"]
+    if args.dry_run:
+        argv.append("--dry-run")
+    return _run_cli([*argv, *target_flags], repo.work, clean)
+
+
+def _apply(args, repo: Repo, env: Mapping[str, str], chezmoi_root: str) -> int:
+    is_chezmoi_repo = repo.main == chezmoi_root
+    target = chezmoi_root if args.chezmoi or is_chezmoi_repo else repo.main
+    if not target:
+        decide_apply_plan(use_chezmoi=False, is_chezmoi_repo=False, has_ai_branches=False)
+    roots = (repo.work, repo.main, target)
+    clean = _host_env(env, roots)
+    git = _require_cli("git", clean, roots)
+    refs = _git_read(
+        git, target, clean, "for-each-ref", "--count=1", "--format=%(refname)", "refs/heads/ai/"
+    )
+    if refs.returncode:
+        raise HandoffError("ローカル ai/* ブランチを確認できません")
+    plan = decide_apply_plan(
+        use_chezmoi=args.chezmoi,
+        is_chezmoi_repo=is_chezmoi_repo,
+        has_ai_branches=bool(refs.stdout.strip()),
+    )
+    _validate_git_config(git, target, clean)
+    cmds = {
+        "cleanup": ("tachy", "cleanup", "--dry-run" if args.dry_run else "--verify"),
+        "safe-update": ("mise", "run", "safe-update"),
+        "status": ("pib", "--status"),
+    }
+    resolved = []
+    for step in plan:
+        name, *rest = cmds[step]
+        preview = args.dry_run and step != "cleanup"
+        resolved.append((preview, [name if preview else _require_cli(name, clean, roots), *rest]))
+    for preview, argv in resolved:
+        if preview:
+            print(f"予定: {shlex.join(argv)}")
+        elif code := _run_cli(argv, target, clean):
+            return code
+    return 0
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="ph", description="ホスト側のハンドオフゲート")
+    sub = parser.add_subparsers(dest="action", title="サブコマンド")
+    sub.add_parser("status", help="この場所のプロファイルを表示")
+    sub.add_parser("view", help="無毒化した観測ビューを .tmp/inbox/ に投函").add_argument(
+        "target", nargs="?"
+    )
+    sub.add_parser("check", help="通信とホスト書き込みを制限して実データを試運転").add_argument(
+        "target", nargs="?"
+    )
+    ship = sub.add_parser("ship", help="ブランチを提出")
+    ship.add_argument("--pr", action="store_true")
+    ship.add_argument("--remote")
+    ship.add_argument("--base")
+    ship.add_argument("--dry-run", action="store_true")
+    apply = sub.add_parser("apply", help="本体への反映と worktree の片付け")
+    apply.add_argument("--chezmoi", action="store_true")
+    apply.add_argument("--dry-run", action="store_true")
+    return parser
+
+
+def _status(cwd: str, config: Config, current: str | None, home: str) -> int:
+    print(f"カレントディレクトリ: {cwd}")
+    print(f"プロファイル: {current or '(一致プロファイルなし)'}")
+    if current is not None:
+        profile = config.profiles[current]
+        for kind, items in (("views", profile.views), ("checks", profile.checks)):
+            print(f"{kind}: " + (", ".join(sorted(items)) or "(なし)"))
+        for label, raw in (("data", profile.data), ("out_dir", profile.out_dir)):
+            value = (
+                "configured " + ("✓" if os.path.exists(_expand(raw, home)) else "✗")
+                if raw
+                else "unset"
+            )
+            print(f"{label}: {value}")
+    print(f"使い方: ph <サブコマンド> ({COMMANDS})")
+    return 0
+
+
+def main(argv: Sequence[str], env: Mapping[str, str] | None = None) -> int:
+    env = os.environ if env is None else env
+    if (
+        env.get("PI_SANDBOX_ACTIVE") not in (None, "", "0")
+        or env.get("PIB_SANDBOX")
+        or env.get("MISE_STATE_DIR") == "/tmp/pib-mise-state"
+    ):
+        print(
+            "pib-handoff: bwrap サンドボックス内からは実行できません。ホスト側ターミナルで実行してください。",
+            file=sys.stderr,
+        )
+        return 2
+    args = _parser().parse_args(argv)
+    try:
+        home = env.get("HOME") or str(Path.home())
+        cwd = os.getcwd()
+        repo = discover_repo(cwd, env)
+        chezmoi_root = os.path.realpath(Path(home) / ".local" / "share" / "chezmoi")
+        if args.action == "ship":
+            return _ship(args, repo, home, env, chezmoi_root)
+        if args.action == "apply":
+            return _apply(args, repo, env, chezmoi_root)
+        path = config_path(env, home)
+        config = load_config(path)
+        # 明示したプロファイル:項目はカレントの自動解決と独立。
+        current = (
+            None
+            if ":" in (getattr(args, "target", None) or "")
+            else match_profile(config.profiles, repo.work, repo.main, home)
+        )
+        if args.action in (None, "status"):
+            return _status(cwd, config, current, home)
+        return run_observation(args, config, current, repo, home, env, path)
+    except (HandoffError, OSError, OverflowError, subprocess.TimeoutExpired) as exc:
+        # OSError のパスには設定した実データ・出力先が含まれ得る。
+        detail = (
+            (exc.strerror or "ファイルまたはコマンドにアクセスできません")
+            if isinstance(exc, OSError)
+            else str(exc)
+        )
+        print(f"pib-handoff: {' '.join(detail.splitlines())}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
