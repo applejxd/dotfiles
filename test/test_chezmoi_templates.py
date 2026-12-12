@@ -249,9 +249,10 @@ def test_pi_t3_is_linux_only(tmp_path, os_name, ignored):
     ("os_name", "ignored"), [("windows", False), ("linux", True), ("darwin", True)]
 )
 def test_pi_t3_cmd_is_windows_only(tmp_path, os_name, ignored):
-    """Windows 版 pi-t3.cmd は Windows にだけ配り、Unix では除外する。"""
+    """Windows 版 pi-t3.cmd / pi-self-update.ps1 は Windows にだけ配り、Unix では除外する。"""
     rendered = render(home=str(tmp_path), os_name=os_name)
     assert (".local/bin/pi-t3.cmd" in rendered) is ignored
+    assert (".local/bin/pi-self-update.ps1" in rendered) is ignored
 
 
 @pytest.mark.parametrize(

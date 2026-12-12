@@ -160,7 +160,7 @@ Gitea 公式 CLI `gt`（`[tools."http:gt"]`、`bin = "gt"`）は、T3 Code 標�
 Windows の pi は、`314_agent_cli`（`home/.chezmoiscripts/300_windows/310_packages/run_onchange_after_314_agent_cli.ps1.tmpl`）が
 公式 GitHub Releases のビルド済み単体バイナリ（`pi-windows-{x64,arm64}.zip`。bun 製、Node.js 不要）を
 **SHA-256 検証付きで `%LOCALAPPDATA%\Programs\pi\current` へ展開**し、User PATH の `mise\shims` より前へ配置します。
-更新は `314_agent_cli` 内の `$piVersion` と `$piChecksums` を書き換えて `chezmoi apply` です（`pi update` では更新しません）。
+あわせて `~/.local/bin/pi-self-update.ps1` を配布し、`~/.pi/agent/settings.json`（Windows のみ）に Pi 公式の **`selfUpdateCommand`** を設定することで、**`pi update`（および T3 Code のワンクリック更新が実行する `pi update --self`）** からそのまま公式リリースの最新単体バイナリ＋同梱 `SHA256SUMS` 検証で自己更新できます。`314_agent_cli` は既存導入版が基準版以上ならダウングレードせず維持します。
 
 - **`mise`（`aqua:earendil-works/pi`）から独立させた理由**: `mise\shims\pi.cmd` を経由すると、
   未 `mise trust` のフォルダ（新規 worktree・別ホスト新規プロジェクト等）で T3 Code 等が `pi` を起動した瞬間に
@@ -190,7 +190,7 @@ Windows の pi は、`314_agent_cli`（`home/.chezmoiscripts/300_windows/310_pac
 | PATH の作り方 | `shellenv.sh` が mise の shims を先頭に置く（zsh は `.zshenv`、bash は `.bash_profile`）。優先順位は 1 本 | レジストリは Machine → User の順。`%LOCALAPPDATA%\Programs\pi\current` を `mise\shims` より前へ配置 |
 | 導入時の確認入力 | `/dev/tty` が開けなければ飛ばす。node が無ければ失敗にして次の apply で再実行 | 非対話で zip 取得・SHA-256 検証・展開・起動確認まで完結 |
 | bash | OS 標準 | Git Bash が必要 |
-| 更新 | `pi update` | `314_agent_cli` の `$piVersion` / `$piChecksums` を更新して `chezmoi apply` |
+| 更新 | `pi update` | `pi update`（T3 Code ワンクリック更新含む。`settings.json` の `selfUpdateCommand` → `~/.local/bin/pi-self-update.ps1` で公式 `SHA256SUMS` 検証・実行中 `.exe` 退避差し替え。初期導入は `314_agent_cli`） |
 
 ## pi の導入
 

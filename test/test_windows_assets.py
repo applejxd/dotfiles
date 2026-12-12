@@ -1,4 +1,5 @@
 import ast
+import contextlib
 import json
 import os
 import re
@@ -1683,3 +1684,161 @@ def test_313_mise_powershell_51_and_7_syntax_and_winget_lock_fallback(tmp_path):
                 check=False,
                 timeout=15,
             )
+
+
+def test_pi_self_update_script_and_314_non_downgrade(tmp_path):
+    """Windows 用 pi-self-update.ps1 の BOM・SHA256SUMS 検証・実行中 exe 差し替えと 314 非ダウングレードを検証する。"""
+    import hashlib
+    import http.server
+    import threading
+    import zipfile
+
+    self_update = ROOT / "home" / "dot_local" / "bin" / "pi-self-update.ps1"
+    raw = self_update.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf"), "pi-self-update.ps1 は UTF-8 BOM 付きである必要がある"
+    text = raw.decode("utf-8-sig")
+    assert "Resolve-PiNormalizedVersion" in text
+    assert "Resolve-PiExpectedSha256" in text
+    assert "SHA256SUMS" in text
+    assert "pi.exe.old." in text
+
+    script_314 = (
+        ROOT / "home" / ".chezmoiscripts" / "300_windows" / "310_packages" / "run_onchange_after_314_agent_cli.ps1.tmpl"
+    ).read_text(encoding="utf-8-sig")
+    assert "Test-PiVersionAtLeast" in script_314
+    assert "$piVersion = '1.10.0'" in script_314
+
+    if sys.platform != "win32":
+        return
+
+    ps_exe = shutil.which("powershell.exe") or shutil.which("powershell")
+    assert ps_exe, "Windows PowerShell 5.1 が見つかりません"
+
+    # 1. PS 5.1 / pwsh 7 両方で構文検証する
+    for shell_name in ("powershell.exe", "pwsh.exe"):
+        exe = shutil.which(shell_name)
+        if not exe:
+            continue
+        parse_cmd = (
+            f"$errors = $null; [void][System.Management.Automation.Language.Parser]::ParseFile("
+            f"'{self_update}', [ref]$null, [ref]$errors); "
+            f"if ($errors.Count -gt 0) {{ $errors | ForEach-Object {{ Write-Error $_.Message }}; exit 1 }}"
+        )
+        res = subprocess.run(
+            [exe, "-NoProfile", "-Command", parse_cmd],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+        )
+        assert res.returncode == 0, f"{shell_name} syntax error: {res.stderr}"
+
+    # 2. 最小のダミー pi.exe (v1.8.0 と v1.10.0) を生成し、ロック中 exe の無停止差し替え・改ざん拒否・不正バージョン拒否を実測
+    def build_dummy_exe(out_exe: Path, ver: str) -> None:
+        cs = (
+            "using System; using System.Threading;\n"
+            "public static class P { public static int Main(string[] args) {\n"
+            '  if (args.Length > 0 && args[0] == "--sleep") { Thread.Sleep(10000); return 0; }\n'
+            f'  Console.WriteLine("{ver}"); return 0;\n'
+            "} }\n"
+        )
+        cs_path = out_exe.with_suffix(".cs")
+        cs_path.write_text(cs, encoding="utf-8")
+        cmd = (
+            f"$src = Get-Content -LiteralPath '{cs_path}' -Raw; "
+            f"Add-Type -TypeDefinition $src -OutputAssembly '{out_exe}' -OutputType ConsoleApplication"
+        )
+        r = subprocess.run(
+            [ps_exe, "-NoProfile", "-Command", cmd],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+        )
+        assert r.returncode == 0, r.stderr
+
+    install_root = tmp_path / "install_root"
+    current_dir = install_root / "current"
+    current_dir.mkdir(parents=True)
+    old_exe = current_dir / "pi.exe"
+    build_dummy_exe(old_exe, "1.8.0")
+    (current_dir / ".pi-version").write_text("1.8.0\n", encoding="ascii")
+
+    new_stage = tmp_path / "new_pkg"
+    new_stage.mkdir()
+    new_exe = new_stage / "pi.exe"
+    build_dummy_exe(new_exe, "1.10.0")
+
+    serve_dir = tmp_path / "serve" / "v1.10.0"
+    serve_dir.mkdir(parents=True)
+    zip_path = serve_dir / "pi-windows-x64.zip"
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.write(new_exe, arcname="pi/pi.exe")
+    good_sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+    sums_path = serve_dir / "SHA256SUMS"
+    sums_path.write_text(f"{good_sha}  pi-windows-x64.zip\n", encoding="ascii")
+
+    class QuietHandler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, directory=str(tmp_path / "serve"), **kwargs)
+
+        def log_message(self, _fmt, *_args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    locker = subprocess.Popen([str(old_exe), "--sleep"])
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        # 2a. 不正バージョン文字列を拒否する
+        bad_ver = subprocess.run(
+            [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(self_update),
+             "-TargetVersion", "../evil", "-InstallRoot", str(install_root), "-DownloadBaseUrl", base_url, "-Arch", "x64"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+        )
+        assert bad_ver.returncode != 0
+        assert "Invalid Pi target version" in (bad_ver.stdout + bad_ver.stderr)
+
+        # 2b. SHA256SUMS 不一致を拒否し、本番 current/pi.exe (1.8.0) を無傷で保つ
+        sums_path.write_text(f"{'0' * 64}  pi-windows-x64.zip\n", encoding="ascii")
+        bad_hash = subprocess.run(
+            [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(self_update),
+             "-TargetVersion", "1.10.0", "-InstallRoot", str(install_root), "-DownloadBaseUrl", base_url, "-Arch", "x64"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+        )
+        assert bad_hash.returncode != 0
+        assert "SHA-256 mismatch" in (bad_hash.stdout + bad_hash.stderr)
+        assert (current_dir / ".pi-version").read_text(encoding="ascii").strip() == "1.8.0"
+
+        # 2c. 正常 SHA256SUMS で、旧 pi.exe が起動ロック中でも無停止で 1.10.0 へ差し替わる
+        sums_path.write_text(f"{good_sha}  pi-windows-x64.zip\n", encoding="ascii")
+        ok_run = subprocess.run(
+            [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(self_update),
+             "-TargetVersion", "1.10.0", "-InstallRoot", str(install_root), "-DownloadBaseUrl", base_url, "-Arch", "x64"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+        )
+        assert ok_run.returncode == 0, ok_run.stdout + ok_run.stderr
+        assert (current_dir / ".pi-version").read_text(encoding="ascii").strip() == "1.10.0"
+        ver_check = subprocess.run(
+            [str(old_exe), "--version"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
+        )
+        assert ver_check.returncode == 0 and ver_check.stdout.strip() == "1.10.0"
+
+        # 3. 314_agent_cli の Test-PiVersionAtLeast が 1.11.0 >= 1.10.0 を True、1.8.0 / 1.10.0-rc.1 >= 1.10.0 を False にする
+        fn_start = script_314.index("function Test-PiVersionAtLeast")
+        fn_end = script_314.index("\n}", fn_start) + 2
+        fn_body = script_314[fn_start:fn_end]
+        ver_test = subprocess.run(
+            [ps_exe, "-NoProfile", "-Command",
+             fn_body + "\n"
+             "if (-not (Test-PiVersionAtLeast -Installed '1.11.0' -Minimum '1.10.0')) { exit 11 }\n"
+             "if (-not (Test-PiVersionAtLeast -Installed '1.10.0' -Minimum '1.10.0')) { exit 12 }\n"
+             "if (Test-PiVersionAtLeast -Installed '1.8.0' -Minimum '1.10.0') { exit 13 }\n"
+             "if (Test-PiVersionAtLeast -Installed '' -Minimum '1.10.0') { exit 14 }\n"
+             "if (Test-PiVersionAtLeast -Installed '1.10.0-rc.1' -Minimum '1.10.0') { exit 15 }\n"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20,
+        )
+        assert ver_test.returncode == 0, ver_test.stdout + ver_test.stderr
+    finally:
+        locker.terminate()
+        with contextlib.suppress(Exception):
+            locker.wait(timeout=5)
+        server.shutdown()
+        thread.join(timeout=5)
