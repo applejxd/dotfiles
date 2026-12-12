@@ -18,7 +18,7 @@ chezmoi で Windows / Ubuntu / WSL / macOS の dotfiles を管理する個人用
 - `tachy promote`・`tachy init --apply`・`chezmoi apply` は人間専用。明示指示があるまで扱いも許可確認もせず「準備ができた」と報告する。
 - 生成先（`~/.pi/agent/mcp.json` 等）は触らず source state（MCP は `home/.chezmoitemplates/pi-mcp-servers.toml`）を編集する。
 - docs・コメント・コミットメッセージは日本語（Conventional Commits、件名 + 1〜3 行の要約）。`.ps1` / `.ps1.tmpl` は UTF-8 BOM、拡張子なしの `executable_*` は LF、`.cmd` は CRLF。非 Windows で `pytest.skip` される新規テストは増やさない。
-- 機能追加の前に標準機能・設定や既存の拡張を評価する。自作は最後の手段で、理由・維持費・撤去条件を記録し利用者の明示承認を得る（[ADR-0031](docs/adr/0031-evaluate-existing-extensions-first.md)）。上流パッケージ・本体起因の不具合で修正リリース待ちになった場合も独自パッチを急がず、個人環境では `schedule_task`（`bindToCurrentThread: false`, `freshSession: true`）で上流リリース監視→追従 PR 作成→完了時自己停止の運用を採る。
+- 機能追加の前に標準機能・設定や既存の拡張を評価する。自作は最後の手段で、理由・維持費・撤去条件を記録し利用者の明示承認を得る（[ADR-0031](docs/adr/0031-evaluate-existing-extensions-first.md)）。
 
 ## `ai/*` worktree の運用
 
