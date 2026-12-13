@@ -162,6 +162,24 @@ def test_every_bash_rule_is_exercised_by_the_table(engine_result):
     assert not (policy_rules - hit), f"表のどの例も当たらない規則: {sorted(policy_rules - hit)}"
 
 
+def test_docker_command_effects_stays_narrow_to_exec_and_guards_env_file():
+    """docker の commandEffects は、ホストのマウントを伴わない exec 系だけに限り、唯一のホスト読取旗 --env-file を除外する。
+
+    run / create / cp / build / compose はホストのパスを直接扱うため effects: [] にしない (fail-closed)。
+    """
+    docker = json.loads(POLICY.read_text(encoding="utf-8"))["commandEffects"]["docker"]
+    assert "effects" not in docker, "docker 全体への effects 宣言はホストパスを扱うサブコマンドまで無検証化する"
+    subs = docker["subcommands"]
+    for forbidden in ("run", "create", "cp", "build", "compose", "save", "load"):
+        assert forbidden not in subs, f"docker {forbidden} はホストファイルを扱うため inert にしない"
+    container_subs = subs["container"]["subcommands"]
+    for forbidden in ("run", "create", "cp"):
+        assert forbidden not in container_subs, f"docker container {forbidden} は inert にしない"
+    for target in (subs["exec"], container_subs["exec"]):
+        assert target["effects"] == []
+        assert "--env-file" in target["unlessOption"]
+
+
 def test_external_directory_read_keeps_denies_and_asks_after_every_allow():
     """同じ面では最後に一致した規則が勝ち、値は symlink の実体・``..`` を含む綴りのどれかに一致すればよい。
 
@@ -256,17 +274,22 @@ def test_t3_mcp_allow_list_matches_the_policy():
 
 
 def test_repo_project_permission_config_only_allows_t3_ci_rerun():
-    """この dotfiles リポジトリ限定のプロジェクト権限設定は mcp の t3-code:ci_rerun allow と
-    bash の git flow finish/integrate 系 deny のみを含む。
+    """この dotfiles リポジトリ限定のプロジェクト権限設定は mcp の t3-code:ci_rerun allow・
+    t3-code:pull_request_create の理由付き deny と、bash の git flow finish/integrate 系 deny のみを含む。
 
-    グローバルの mcp ルール（``*``: ask や pull_request_merge / review / create 等）や
+    グローバルの mcp ルール（``*``: ask や pull_request_merge / review 等）や
     グローバルの bash ルールを上書きするワイルドカードや他ツールの許可が入っていないことを、
     実エンジン不在環境でも静的に保証する。
     """
     cfg = json.loads(PROJECT_POLICY.read_text(encoding="utf-8"))
     assert set(cfg) <= {"$schema", "permission"}
     assert set(cfg["permission"]) == {"mcp", "bash"}
-    assert cfg["permission"]["mcp"] == {"t3-code:ci_rerun": "allow"}
+    mcp = cfg["permission"]["mcp"]
+    assert set(mcp) == {"t3-code:ci_rerun", "t3-code:pull_request_create"}
+    assert mcp["t3-code:ci_rerun"] == "allow"
+    pr_create = mcp["t3-code:pull_request_create"]
+    assert isinstance(pr_create, dict) and pr_create.get("action") == "deny"
+    assert isinstance(pr_create.get("reason"), str) and "tachy finish" in pr_create["reason"]
 
 
 # pi 組み込みの MCP の資源・スクリプトのツール (拡張の分類は ``mcp`` ではなく「その他の拡張ツール」)。(ツール名, 期待)
@@ -482,9 +505,9 @@ def test_project_config_recipe(tmp_path):
         )
         assert [g["action"] for g in got["surface"]] == ["allow", "allow", "allow"]
 
-        # dotfiles リポジトリの実プロジェクト設定を重ねたとき、t3-code:ci_rerun のみが allow になり、
-        # グローバルの "*: ask" や他の t3-code:*（pull_request_merge / review / create 等）は ask のまま維持されること、
-        # かつ git flow finish/integrate 系のみ deny になりグローバルの bash ルールは壊れないこと
+        # dotfiles リポジトリの実プロジェクト設定を重ねたとき、t3-code:ci_rerun のみが allow、
+        # t3-code:pull_request_create が deny になり、グローバルの "*: ask" や他の t3-code:*（pull_request_merge / review 等）は
+        # そのまま維持されること、かつ git flow finish/integrate 系のみ deny になりグローバルの bash ルールは壊れないこと
         repo_project = json.loads(PROJECT_POLICY.read_text(encoding="utf-8"))
         bash_checks = [
             ("git status", "allow"),
@@ -520,8 +543,13 @@ def test_project_config_recipe(tmp_path):
         mcp_got = proj_got["mcpTools"]
         bad_mcp = []
         for (tool, global_want), got_tool in zip(T3_TOOLS, mcp_got[:-1], strict=True):
-            want = "allow" if tool == "ci_rerun" else global_want
-            pattern = f"t3-code:{tool}" if want == "allow" else "*"
+            if tool == "ci_rerun":
+                want, pattern = "allow", "t3-code:ci_rerun"
+            elif tool == "pull_request_create":
+                want, pattern = "deny", "t3-code:pull_request_create"
+            else:
+                want = global_want
+                pattern = f"t3-code:{tool}" if want == "allow" else "*"
             if (got_tool["action"], got_tool["pattern"]) != (want, pattern):
                 bad_mcp.append(
                     f"project {tool}: 期待 {want} ({pattern}) / 実際 {got_tool['action']} ({got_tool['pattern']})"

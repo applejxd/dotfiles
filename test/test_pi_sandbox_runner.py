@@ -268,6 +268,23 @@ def test_shell_pre_binds_the_wsl_resolv_conf_after_masking_mnt():
     assert "/mnt/wsl/resolv.conf" not in plain
 
 
+def test_shipped_config_binds_ms_playwright_read_only_without_exposing_cache_root():
+    """Playwright の導入済みブラウザ (~/.cache/ms-playwright) は読み取り専用で見せ、~/.cache 全体や write には開けない。"""
+    cfg = runner.parse_config(SHIPPED_CONFIG.read_text(encoding="utf-8"))
+    assert "~/.cache/ms-playwright" in cfg.visible_read
+    assert "~/.cache/ms-playwright" not in cfg.visible_write
+    assert "~/.cache" not in (*cfg.visible_read, *cfg.visible_write)
+
+    pw = "/home/u/.cache/ms-playwright"
+    bind = ["--ro-bind", pw, pw]
+    pre, _ = runner.build_shell_pre(cfg, "/w/ws", shell_fake(dirs={pw}).host())
+    tmpfs_home = next(i for i, a in enumerate(pre) if a == "--tmpfs" and pre[i + 1] == "/home/u")
+    at = next(i for i in range(len(pre)) if pre[i : i + 3] == bind)
+    assert at > tmpfs_home
+    plain, _ = runner.build_shell_pre(cfg, "/w/ws", shell_fake().host())
+    assert pw not in plain
+
+
 def test_shipped_config_never_makes_the_whole_huggingface_cache_writable():
     """~/.cache/huggingface には認証 (token・stored_tokens) が同居する。モデルとデータセットの下だけを書き込み可にする。"""
     cfg = runner.parse_config(SHIPPED_CONFIG.read_text(encoding="utf-8"))

@@ -873,6 +873,7 @@ def test_pi_t3_defaults_sandbox_to_off_and_handles_explicit_modes(home, tmp_path
     wrapper = _pi_t3_copy(tmp_path)
     base_path = f"{bin_dir}:/usr/bin:/bin"
 
+    # 不変条件: 利用者の明示承認なしに既定 ON へ変更禁止（gh/ssh/systemctl/Docker/tachy finish を使う定期ジョブ・既存スレッド破壊防止）
     # 1) 未指定・空文字・"0"・"off"・"OFF" -> 既定 OFF ("off")
     r_unset = run([str(wrapper)], home, PATH=base_path)
     assert r_unset.returncode == 0 and r_unset.stdout.strip() == "sb=off"
