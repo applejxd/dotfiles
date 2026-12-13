@@ -994,10 +994,15 @@ def test_pi_t3_opt_in_ledger_worktree_resolution_and_override_precedence(home, t
     assert r_escape.returncode == 0 and r_escape.stdout.strip() == "sb=off"
     (repo / ".pi" / "settings.json").unlink()
 
-    # 5) 破損台帳（非 UTF-8 バイナリ）は例外で落とさず安全側 OFF
+    # 5) 破損台帳（非 UTF-8 バイナリ）は例外で落とさず安全側 OFF（CI の setlocale 警告以外の pi-t3 エラー・Traceback 無し）
     ledger.write_bytes(b"\xff\xfe\x00broken")
     r_corrupt = _run_at(repo)
-    assert r_corrupt.returncode == 0 and r_corrupt.stdout.strip() == "sb=off" and r_corrupt.stderr == ""
+    assert (
+        r_corrupt.returncode == 0
+        and r_corrupt.stdout.strip() == "sb=off"
+        and "pi-t3:" not in r_corrupt.stderr
+        and "Traceback" not in r_corrupt.stderr
+    )
 
 
 def test_pi_t3_rejects_dangerous_project_pi_overrides_in_cwd_and_ancestors(
