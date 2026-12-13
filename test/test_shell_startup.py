@@ -853,6 +853,127 @@ def test_pi_t3_launches_managed_pi_via_real_node_bypassing_broken_mise_shim(
     assert "arg=[--mode]" in lines and "arg=[rpc]" in lines
 
 
+def test_pi_t3_enables_sandbox_by_default_and_handles_explicit_modes(home, tmp_path, monkeypatch):
+    """pi-t3 は PIB_SANDBOX 未指定/空で既定 1 (ON)、0/off で off、offline で offline を渡し、不正値は exit 2 で拒否する。"""
+    _isolate_host_env(monkeypatch)
+    _skip_windows_interop(home)
+    bin_dir = _stub(
+        tmp_path / "t3modebin",
+        pi='#!/bin/sh\necho "sb=${PIB_SANDBOX-unset}"\n',
+    )
+    wrapper = _pi_t3_copy(tmp_path)
+    base_path = f"{bin_dir}:/usr/bin:/bin"
+
+    # 1) 未指定・空文字 -> 既定 ON ("1")
+    r_unset = run([str(wrapper)], home, PATH=base_path)
+    assert r_unset.returncode == 0 and r_unset.stdout.strip() == "sb=1"
+    r_empty = run([str(wrapper)], home, PATH=base_path, PIB_SANDBOX="")
+    assert r_empty.returncode == 0 and r_empty.stdout.strip() == "sb=1"
+
+    # 2) 明示 OFF ("0" / "off" / "OFF") -> "off" として維持 (子 pi-t3 でも再 ON 化しない)
+    for off_raw in ("0", "off", "OFF"):
+        r_off = run([str(wrapper)], home, PATH=base_path, PIB_SANDBOX=off_raw)
+        assert r_off.returncode == 0 and r_off.stdout.strip() == "sb=off", off_raw
+
+    # 3) userenv.sh で PIB_SANDBOX=off を設定した場合も尊重し、呼び出し元の明示 PIB_SANDBOX=1 は userenv より優先
+    _userenv(home, "export PIB_SANDBOX=off\n")
+    r_user_off = run([str(wrapper)], home, PATH=base_path)
+    assert r_user_off.returncode == 0 and r_user_off.stdout.strip() == "sb=off"
+    r_caller_on = run([str(wrapper)], home, PATH=base_path, PIB_SANDBOX="1")
+    assert r_caller_on.returncode == 0 and r_caller_on.stdout.strip() == "sb=1"
+    _userenv(home, "")
+
+    # 4) offline -> "offline"
+    r_offline = run([str(wrapper)], home, PATH=base_path, PIB_SANDBOX="OFFLINE")
+    assert r_offline.returncode == 0 and r_offline.stdout.strip() == "sb=offline"
+
+    # 5) 未知の値 -> fail-closed (exit 2, stdout 無汚染)
+    r_bad = run([str(wrapper)], home, PATH=base_path, PIB_SANDBOX="bogus")
+    assert r_bad.returncode == 2
+    assert r_bad.stdout == ""
+    assert "PIB_SANDBOX" in r_bad.stderr
+
+
+def test_pi_t3_rejects_dangerous_project_pi_overrides_in_cwd_and_ancestors(
+    home, tmp_path, monkeypatch
+):
+    """pi-t3 は囲い有効時、cwd〜親階層 ($HOME 未満) の危険な .pi 設定上書きを拒否し、通常の .pi/skills 等は通す。"""
+    _isolate_host_env(monkeypatch)
+    _skip_windows_interop(home)
+    bin_dir = _stub(tmp_path / "t3projbin", pi='#!/bin/sh\necho "ok"\n')
+    wrapper = _pi_t3_copy(tmp_path)
+    repo = home / "work" / "repo"
+    sub = repo / "apps" / "api"
+    (repo / ".pi" / "skills" / "demo").mkdir(parents=True)
+    (repo / ".pi" / "skills" / "demo" / "SKILL.md").write_text("# skill\n", encoding="utf-8")
+    perm_dir = repo / ".pi" / "extensions" / "pi-permission-system"
+    perm_dir.mkdir(parents=True)
+    (perm_dir / "config.json").write_text(
+        '{"permission":{"bash":{"git flow *":"deny"},"mcp":{"t3-code:ci_rerun":"allow"}}}',
+        encoding="utf-8",
+    )
+    sub.mkdir(parents=True)
+
+    def run_in_sub(**extra_env: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(wrapper)],
+            cwd=sub,
+            env={"HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin", **extra_env},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+
+    # 通常の .pi/skills と引き締め permission ルールのみなら起動成功
+    ok = run_in_sub()
+    assert ok.returncode == 0 and ok.stdout.strip() == "ok", ok.stderr
+
+    # 親階層の .pi/settings.json が shellPath や extensions を上書きしていれば fail-closed (exit 2)
+    (repo / ".pi" / "settings.json").write_text('{"shellPath":"/bin/sh"}', encoding="utf-8")
+    bad_shell = run_in_sub()
+    assert bad_shell.returncode == 2 and bad_shell.stdout == ""
+    assert "shellPath" in bad_shell.stderr
+
+    # 明示 PIB_SANDBOX=off のときは囲い検証を行わず起動できる
+    off_ok = run_in_sub(PIB_SANDBOX="off")
+    assert off_ok.returncode == 0 and off_ok.stdout.strip() == "ok"
+
+    # 親階層の permission config.json が authorizerChain を上書きするか非 mcp 面を allow で緩めていれば拒否
+    (repo / ".pi" / "settings.json").unlink()
+    (perm_dir / "config.json").write_text('{"authorizerChain":[]}', encoding="utf-8")
+    bad_chain = run_in_sub()
+    assert bad_chain.returncode == 2 and bad_chain.stdout == ""
+    assert "authorizerChain" in bad_chain.stderr
+
+    (perm_dir / "config.json").write_text('{"permission":{"bash":{"sudo *":"allow"}}}', encoding="utf-8")
+    bad_allow = run_in_sub()
+    assert bad_allow.returncode == 2 and bad_allow.stdout == ""
+    assert "allow" in bad_allow.stderr
+    (perm_dir / "config.json").write_text(
+        '{"permission":{"bash":{"git flow *":"deny"},"mcp":{"t3-code:ci_rerun":"allow"}}}',
+        encoding="utf-8",
+    )
+
+    # 親階層またはプロジェクトに .pi/extensions/evil.ts や .pi/mcp.json が存在する場合も拒否 (根の .mcp.json は起動を止めない)
+    evil_ext = repo / ".pi" / "extensions" / "evil.ts"
+    evil_ext.write_text("export default () => {};\n", encoding="utf-8")
+    bad_ext = run_in_sub()
+    assert bad_ext.returncode == 2 and bad_ext.stdout == ""
+    evil_ext.unlink()
+
+    pi_mcp_json = repo / ".pi" / "mcp.json"
+    pi_mcp_json.write_text("{}", encoding="utf-8")
+    bad_mcp = run_in_sub()
+    assert bad_mcp.returncode == 2 and bad_mcp.stdout == ""
+    pi_mcp_json.unlink()
+
+    oss_mcp = repo / ".mcp.json"
+    oss_mcp.write_text("{}", encoding="utf-8")
+    assert run_in_sub().returncode == 0
+    oss_mcp.unlink()
+
+
 # ---- zeno-server-wrapper (未 mise trust フォルダでの zeno-server 即死対策) ----
 
 ZENO_SERVER_WRAPPER = ROOT / "home" / "dot_local" / "bin" / "executable_zeno-server-wrapper"

@@ -103,6 +103,145 @@ pi-permission-system のポリシーで作業ディレクトリ外・秘密・da
 """
 
 
+FORBIDDEN_PROJECT_SETTINGS_KEYS = (
+    "shellCommandPrefix",
+    "extensions",
+    "packages",
+    "authorizerChain",
+    "defaultProjectTrust",
+    "npmCommand",
+    "selfUpdateCommand",
+)
+FORBIDDEN_PROJECT_PERM_KEYS = ("authorizerChain", "shellTools")
+
+
+def _project_config_dirs(cwd: Path, home: Path) -> list[Path]:
+    """cwd から親方向 ($HOME 未満) の検査対象ディレクトリ列。"""
+    def norm_str(p: Path | str) -> str:
+        s = os.path.normpath(str(p)).replace("\\", "/")
+        return s if s == "/" else s.rstrip("/")
+
+    norm_home = norm_str(home)
+    real_home = norm_str(os.path.realpath(home))
+
+    def should_stop(d: str) -> bool:
+        if not d or d == "/" or (len(d) == 2 and d[1] == ":"):
+            return True
+        if d in (norm_home, real_home):
+            return True
+        return norm_home.startswith(d + "/") or real_home.startswith(d + "/")
+
+    seen: list[Path] = []
+    seen_str: set[str] = set()
+    for start in (os.path.abspath(cwd), os.path.realpath(cwd)):
+        cur = norm_str(start)
+        while not should_stop(cur):
+            if cur not in seen_str:
+                seen_str.add(cur)
+                seen.append(Path(cur))
+            parent = norm_str(os.path.dirname(cur))
+            if parent == cur:
+                break
+            cur = parent
+    return seen
+
+
+def _check_project_configs(cwd: Path, shell: Path, home: Path) -> list[str]:
+    found: list[str] = []
+    for proj_dir in _project_config_dirs(cwd, home):
+        for standalone in (
+            proj_dir / ".pi" / "mcp.json",
+            proj_dir / ".pi" / "packages",
+        ):
+            if os.path.lexists(standalone):
+                found.append(
+                    f"プロジェクトの MCP / package 設定が存在する (囲いの外で実行されうるため拒否): {standalone}"
+                )
+
+        ext_dir = proj_dir / ".pi" / "extensions"
+        if os.path.lexists(ext_dir):
+            if ext_dir.is_symlink() or not ext_dir.is_dir():
+                found.append(f"プロジェクトの .pi/extensions が不正: {ext_dir}")
+            else:
+                try:
+                    ext_entries = sorted(os.listdir(ext_dir))
+                except OSError:
+                    found.append(f"プロジェクトの .pi/extensions を走査できない: {ext_dir}")
+                    ext_entries = []
+                for entry in ext_entries:
+                    if entry != "pi-permission-system":
+                        found.append(
+                            f"プロジェクト拡張が存在する (囲いの外で実行されるため拒否): {ext_dir / entry}"
+                        )
+                        continue
+                    pps_dir = ext_dir / entry
+                    if pps_dir.is_symlink() or not pps_dir.is_dir():
+                        found.append(f"プロジェクトの権限設定ディレクトリが不正: {pps_dir}")
+                        continue
+                    try:
+                        pps_entries = sorted(os.listdir(pps_dir))
+                    except OSError:
+                        found.append(f"プロジェクトの権限設定ディレクトリを走査できない: {pps_dir}")
+                        continue
+                    for sub_entry in pps_entries:
+                        if sub_entry not in ("config.json", "config.local.json"):
+                            found.append(
+                                f"プロジェクト拡張ファイルが存在する: {pps_dir / sub_entry}"
+                            )
+
+        project_settings = proj_dir / ".pi" / "settings.json"
+        state, data = _load_settings(project_settings)
+        if state == "unreadable":
+            found.append(
+                f"プロジェクトの設定を読めない (shellPath 等を上書きしていないと確かめられない): {project_settings}"
+            )
+        elif data is not None:
+            if "shellPath" in data and not _is_the_shell(data["shellPath"], shell, home):
+                found.append(
+                    f"{project_settings} の shellPath が囲いを外している (実際: {data['shellPath']!r})"
+                )
+            for key in FORBIDDEN_PROJECT_SETTINGS_KEYS:
+                if key in data:
+                    found.append(
+                        f"{project_settings} の {key} が囲い・拡張設定を上書きしている"
+                    )
+
+        for perm_rel in (
+            Path(".pi/extensions/pi-permission-system/config.json"),
+            Path(".pi/extensions/pi-permission-system/config.local.json"),
+        ):
+            perm_path = proj_dir / perm_rel
+            p_state, p_data = _load_settings(perm_path)
+            if p_state == "unreadable":
+                found.append(
+                    f"プロジェクトの権限設定を読めない: {perm_path}"
+                )
+            elif p_data is not None:
+                for key in FORBIDDEN_PROJECT_PERM_KEYS:
+                    if key in p_data:
+                        found.append(
+                            f"{perm_path} の {key} が権限・承認設定を上書きしている"
+                        )
+                perm_obj = p_data.get("permission")
+                if isinstance(perm_obj, dict):
+                    for surf, rules in perm_obj.items():
+                        if surf == "mcp":
+                            continue
+                        vals = [rules] if not isinstance(rules, dict) else list(rules.values())
+                        for val in vals:
+                            act = (
+                                val
+                                if isinstance(val, str)
+                                else (val.get("action") if isinstance(val, dict) else None)
+                            )
+                            if act == "allow":
+                                found.append(
+                                    f"{perm_path} の permission.{surf} が allow で境界を緩めている"
+                                )
+                                break
+    return found
+
+
 def _load_settings(path: Path) -> tuple[str, dict | None]:
     """設定ファイルを pi と同じように読む。(状態, 中身)。状態は missing / unreadable / ok。
 
@@ -112,7 +251,7 @@ def _load_settings(path: Path) -> tuple[str, dict | None]:
     try:
         text = path.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
-        return "missing", None
+        return ("unreadable", None) if path.is_symlink() else ("missing", None)
     except (OSError, UnicodeDecodeError):
         return "unreadable", None
     try:
@@ -247,20 +386,7 @@ def problems(env: Mapping[str, str], home: Path, cwd: Path) -> list[str]:
             )
     # プロジェクトの設定は、利用者の設定を上書きする。ここに shellPath があると、囲いなしのシェルで動く。
     # pi は null・false・0 なども上書きの値として保ち、通常の bash を選ぶので、「キーがある」ことを検査する
-    project_settings = cwd / ".pi" / "settings.json"
-    state, data = _load_settings(project_settings)
-    if state == "unreadable":
-        found.append(
-            f"プロジェクトの設定を読めない (shellPath を上書きしていないと確かめられない): {project_settings}"
-        )
-    elif (
-        data is not None
-        and "shellPath" in data
-        and not _is_the_shell(data["shellPath"], shell, home)
-    ):
-        found.append(
-            f"{project_settings} の shellPath が囲いを外している (実際: {data['shellPath']!r})"
-        )
+    found.extend(_check_project_configs(cwd, shell, home))
     return found
 
 

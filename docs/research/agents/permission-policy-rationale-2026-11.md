@@ -90,7 +90,7 @@
 
 ## 囲いの読み取り専用の一覧
 
-- **囲いの中で読み取り専用に見せるものすべて（`runner.toml` の `visible.read`）**: `~/.local/bin/`（pib の部品を含む）・`~/.local/share/mise`・`~/.local/share/uv`・`~/.config/mise`・`~/.config/uv`・`~/.gitconfig` と git の設定・`~/.cargo`・`~/.rustup`。囲いが読み取り専用にしているのは、書き換えられると囲いが外れるから（例: mise・uv が管理するツールや、`~/.local/bin` のランチャーは、ホストで後から実行される。runner 自身は、システムの `/usr/bin/python3 -I -S` で動かすので、mise の Python には依らない）。**この一致は `test_pi_sandbox_runner` が固定する**。
+- **囲いの中で読み取り専用に見せるものすべて（`runner.toml` の `visible.read`）**: `~/.local/bin/`（pib の部品を含む）・`~/.agents/skills`・`~/.config/agents/env_check.py`・`~/.local/share/mise`・`~/.local/share/uv`・`~/.config/mise`・`~/.config/uv`・`~/.gitconfig` と git の設定・`~/.cargo`・`~/.rustup`・`/mnt/wsl/resolv.conf`。囲いが読み取り専用にしているのは、書き換えられると囲いが外れるから（例: mise・uv が管理するツールや、`~/.local/bin` のランチャーは、ホストで後から実行される。runner 自身は、システムの `/usr/bin/python3 -I -S` で動かすので、mise の Python には依らない）。**この一致は `test_pi_sandbox_runner` が固定する**。
 
 ## 囲いの保護の固定
 

@@ -84,6 +84,17 @@ class FakeHost:
     def read_text(self, p: str) -> str:
         return self.texts.get(p, "")
 
+    def listdir(self, p: str) -> list[str]:
+        base = p.rstrip("/")
+        prefix = "/" if not base else f"{base}/"
+        names: set[str] = set()
+        for item in self.dirs | self.files | self.socks | set(self.links):
+            if item.startswith(prefix):
+                rest = item[len(prefix) :]
+                if rest and "/" not in rest:
+                    names.add(rest)
+        return sorted(names)
+
     def host(self):
         return runner.Host(
             home=self.home,
@@ -95,6 +106,7 @@ class FakeHost:
             islink=self.islink,
             glob=self.glob,
             read_text=self.read_text,
+            listdir=self.listdir,
         )
 
 
@@ -2791,5 +2803,358 @@ def test_spec_documents_the_entry_point_and_the_environment_variable():
 def test_the_shell_script_has_a_shebang_and_no_fallback_to_the_unsandboxed_shell_inside_the_branch():
     text = PIB_SHELL.read_text(encoding="utf-8")
     assert text.startswith("#!/bin/bash -p\n")  # -p: BASH_ENV などの起動ファイルを読まない
-    branch = text.split('if [ -n "${PIB_SANDBOX:-}" ]; then', 1)[1].split("\nfi\n", 1)[0]
+    branch = text.split('if [ -n "${_pib_active}" ]; then', 1)[1].split("\nfi\n", 1)[0]
     assert "/bin/bash" not in branch  # 囲いを通す枝の中で、素の bash を呼ばない
+
+
+def test_shipped_config_exposes_shared_skills_and_env_check_without_exposing_agents_dir():
+    """共通ハーネスが読む ~/.agents/skills と ~/.config/agents/env_check.py だけを RO 公開し、~/.config/agents 全体は見せない。"""
+    cfg = runner.parse_config(SHIPPED_CONFIG.read_text(encoding="utf-8"))
+    assert "~/.agents/skills" in cfg.visible_read
+    assert "~/.config/agents/env_check.py" in cfg.visible_read
+    assert "~/.config/agents" not in cfg.visible_read
+    assert "~/.config/agents" not in cfg.visible_write
+    assert "~/.config/agents/websearch-keys.json" in cfg.hide_files
+
+
+def test_parse_sandbox_mode_unifies_off_on_offline_and_rejects_unknown():
+    for off_val in (None, "", "0", "off", "OFF", "Off"):
+        assert runner.parse_sandbox_mode(off_val) == "off"
+    for on_val in ("1", "on", "ON", "On"):
+        assert runner.parse_sandbox_mode(on_val) == "on"
+    for offline_val in ("offline", "OFFLINE", "Offline"):
+        assert runner.parse_sandbox_mode(offline_val) == "offline"
+    for bad in ("true", "false", "2", "yes", " 1", "bogus"):
+        with pytest.raises(runner.RunnerError):
+            runner.parse_sandbox_mode(bad)
+
+
+def test_workspace_secret_rules_bounded_exhaustive_invariants():
+    """Zero-Config Workspace Secret Rules の小スコープ全網羅検査 (.env.* vs テンプレート、*.pem vs test セグメント等)。"""
+    # 1) .env / .dev.vars 系: 本体と環境別は遮断、テンプレート拡張子 (.example/.sample/.template/.schema/.dist) は許可
+    for base in (".env", ".dev.vars"):
+        assert runner.is_workspace_secret_rel_parts((base,)) is True
+        for env_sub in ("local", "production", "staging", "test"):
+            assert runner.is_workspace_secret_rel_parts((f"{base}.{env_sub}",)) is True
+            for tpl in (".example", ".sample", ".template", ".schema", ".dist"):
+                assert runner.is_workspace_secret_rel_parts((f"{base}{tpl}",)) is False
+                assert runner.is_workspace_secret_rel_parts((f"{base}.{env_sub}{tpl}",)) is False
+
+    # 2) 定型秘密ファイル名・拡張子
+    for blocked in (
+        (".env.json",),
+        ("config", "credentials.json"),
+        ("auth", "client_secret_123.json"),
+        ("gcp", "my-service-account-key.json"),
+        (".netrc",),
+        ("_netrc",),
+        (".npmrc",),
+        ("packages", "web", ".npmrc"),
+        (".pypirc",),
+        ("secrets.kdbx",),
+        ("cert.p12",),
+        ("cert.pfx",),
+    ):
+        assert runner.is_workspace_secret_rel_parts(blocked) is True, blocked
+
+    # 3) 秘密ディレクトリ (.cloudflare / .aws / .gnupg) は任意階層・配下すべて遮断 (テンプレート名でも遮断)
+    for sec_dir in (".cloudflare", ".aws", ".gnupg"):
+        assert runner.is_workspace_secret_rel_parts((sec_dir,)) is True
+        assert runner.is_workspace_secret_rel_parts(("infra", sec_dir, "README.md")) is True
+        assert runner.is_workspace_secret_rel_parts(("tests", sec_dir, "dummy.pem")) is True
+
+    # 4) *.pem / *.key はディレクトリセグメント完全一致 (tests / test / fixtures / testdata) のみ除外
+    for ext in (".pem", ".key"):
+        assert runner.is_workspace_secret_rel_parts((f"prod{ext}",)) is True
+        assert runner.is_workspace_secret_rel_parts((f"test{ext}",)) is True
+        assert runner.is_workspace_secret_rel_parts(("tests_helper", f"k{ext}")) is True
+        assert runner.is_workspace_secret_rel_parts(("mytest", f"k{ext}")) is True
+        for ok_dir in ("tests", "test", "fixtures", "testdata"):
+            assert runner.is_workspace_secret_rel_parts((ok_dir, f"dummy{ext}")) is False
+            assert runner.is_workspace_secret_rel_parts(("pkg", ok_dir, "certs", f"dummy{ext}")) is False
+
+
+def test_workspace_scan_masks_secrets_protects_pi_controls_and_respects_symlink_and_tmpfs_boundaries(
+    tmp_path,
+):
+    """FakeHost と (Linux 実機では) 実 bwrap の両方で、秘密自動マスク・.pi RO 保護・外部/壊れ symlink 境界を検証する。"""
+    ws = "/w/ws"
+    fake = FakeHost(
+        dirs={
+            ws,
+            f"{ws}/.cloudflare",
+            f"{ws}/.aws",
+            f"{ws}/certs",
+            f"{ws}/tests",
+            f"{ws}/tests/fixtures",
+            f"{ws}/.pi",
+            f"{ws}/.pi/extensions",
+            f"{ws}/.pi/packages",
+            f"{ws}/.pi/skills",
+            f"{ws}/dist",
+            f"{ws}/build",
+            f"{ws}/node_modules",
+            f"{ws}/node_modules/pkg",
+            "/etc",
+        },
+        files={
+            f"{ws}/.env",
+            f"{ws}/.env.local",
+            f"{ws}/.env.example",
+            f"{ws}/.dev.vars",
+            f"{ws}/.dev.vars.example",
+            f"{ws}/dist/.env",
+            f"{ws}/build/.env",
+            f"{ws}/credentials.json",
+            f"{ws}/certs/prod.pem",
+            f"{ws}/tests/fixtures/dummy.pem",
+            f"{ws}/.cloudflare/.env",
+            f"{ws}/.cloudflare/wrangler-token.json",
+            f"{ws}/real_secret.txt",
+            f"{ws}/.pi/settings.json",
+            f"{ws}/.pi/mcp.json",
+            f"{ws}/.mcp.json",
+            f"{ws}/.pi/skills/SKILL.md",
+            f"{ws}/node_modules/pkg/.env",
+            "/etc/passwd",
+        },
+        links={
+            f"{ws}/.env.ext": "/etc/passwd",  # ワークスペース外を指す symlink -> 絶対に /dev/null バインドしない
+            f"{ws}/.env.root": ws,  # ワークスペース根自身を指す symlink -> マウントしない
+            f"{ws}/.env.dangling": f"{ws}/missing.txt",  # 壊れた symlink -> マウントしない
+            f"{ws}/.env.in": f"{ws}/real_secret.txt",  # ワークスペース内の実体を指す symlink -> 実体をマスク
+            f"{ws}/ext_dir_link": "/etc",  # symlink ディレクトリ -> 追跡走査しない
+        },
+    )
+    cfg = config("version = 1\n")
+    extra = runner.build_extra(cfg, ["--bind", ws, ws, "--chdir", ws], fake.host())
+
+    # 1) 秘密ディレクトリは --tmpfs で覆われ、その内部の .cloudflare/.env への重複マウントは出ない (bwrap ENOENT 防止)
+    assert ["--tmpfs", f"{ws}/.cloudflare"] in [extra[i : i + 2] for i in range(len(extra) - 1)]
+    assert ["--tmpfs", f"{ws}/.aws"] in [extra[i : i + 2] for i in range(len(extra) - 1)]
+    assert f"{ws}/.cloudflare/.env" not in extra
+
+    # 2) 定型秘密ファイルとワークスペース内リンク実体は /dev/null で覆われ、テンプレート・test 鍵・外部/壊れリンク・node_modules 内は除外
+    triples = [extra[i : i + 3] for i in range(len(extra) - 2)]
+    for masked in (
+        f"{ws}/.env",
+        f"{ws}/.env.local",
+        f"{ws}/.dev.vars",
+        f"{ws}/dist/.env",
+        f"{ws}/build/.env",
+        f"{ws}/credentials.json",
+        f"{ws}/certs/prod.pem",
+        f"{ws}/real_secret.txt",
+    ):
+        assert ["--ro-bind", "/dev/null", masked] in triples, masked
+    for untouched in (
+        "/etc/passwd",
+        ws,
+        f"{ws}/missing.txt",
+        f"{ws}/.env.example",
+        f"{ws}/.dev.vars.example",
+        f"{ws}/tests/fixtures/dummy.pem",
+        f"{ws}/node_modules/pkg/.env",
+        f"{ws}/.pi/skills",
+        f"{ws}/.pi/skills/SKILL.md",
+    ):
+        assert ["--ro-bind", "/dev/null", untouched] not in triples, untouched
+        assert ["--ro-bind", untouched, untouched] not in triples, untouched
+
+    # 3) ハーネス制御領域 (.pi/settings.json・.pi/mcp.json・.pi/extensions・.pi/packages・.mcp.json) は RO バインド保護
+    # (git.protect = false のときも常時 RO 保護される)
+    cfg_no_git_protect = config("version = 1\n[git]\nprotect = false\n")
+    extra_no_git = runner.build_extra(cfg_no_git_protect, ["--bind", ws, ws, "--chdir", ws], fake.host())
+    triples_no_git = [extra_no_git[i : i + 3] for i in range(len(extra_no_git) - 2)]
+    for ro_ctrl in (
+        f"{ws}/.pi/settings.json",
+        f"{ws}/.pi/mcp.json",
+        f"{ws}/.pi/extensions",
+        f"{ws}/.pi/packages",
+        f"{ws}/.mcp.json",
+    ):
+        assert ["--ro-bind", ro_ctrl, ro_ctrl] in triples, ro_ctrl
+        assert ["--ro-bind", ro_ctrl, ro_ctrl] in triples_no_git, ro_ctrl
+
+    # 3b) 走査上限超過時は無言で打ち切らず RunnerError (fail-closed) で停止する
+    many_files = {f"{ws}/f_{i}.txt" for i in range(25)}
+    fake_cap = FakeHost(dirs={ws}, files=many_files)
+    orig_cap = runner.WORKSPACE_SCAN_MAX_ENTRIES
+    try:
+        runner.WORKSPACE_SCAN_MAX_ENTRIES = 10
+        with pytest.raises(runner.RunnerError, match="上限"):
+            runner._scan_workspace_guards(ws, fake_cap.host())
+    finally:
+        runner.WORKSPACE_SCAN_MAX_ENTRIES = orig_cap
+
+    # 4) Linux 実機で bwrap が使える場合は、実プロセスで物理隔離と通常ファイル読み書きの両立も検証する (skip なし)
+    if sys.platform == "linux" and _bwrap_usable():
+        sb_root = unmasked_dir("pib-zerocfg-")
+        try:
+            home = sb_root / "home"
+            work = sb_root / "work"
+            (home / ".agents" / "skills" / "demo").mkdir(parents=True)
+            (home / ".agents" / "skills" / "demo" / "SKILL.md").write_text("SKILL_OK", encoding="utf-8")
+            (home / ".config" / "agents").mkdir(parents=True)
+            (home / ".config" / "agents" / "env_check.py").write_text("print('ENV_OK')\n", encoding="utf-8")
+            (home / ".config" / "agents" / "websearch-keys.json").write_text('{"brave":"SECRET"}', encoding="utf-8")
+            (home / ".config" / "agents" / "other-secret.json").write_text('{"x":"OTHER"}', encoding="utf-8")
+            (home / ".grok" / "cli-Data").mkdir(parents=True)
+            (home / ".grok" / "cli-Data" / "auth.json").write_text('{"tok":"GROK_SEC"}', encoding="utf-8")
+
+            (work / ".cloudflare").mkdir(parents=True)
+            (work / ".cloudflare" / "secret.txt").write_text("CF_SECRET", encoding="utf-8")
+            (work / "certs").mkdir()
+            (work / "certs" / "prod.pem").write_text("PROD_PEM", encoding="utf-8")
+            (work / "tests" / "fixtures").mkdir(parents=True)
+            (work / "tests" / "fixtures" / "dummy.pem").write_text("TEST_PEM", encoding="utf-8")
+            (work / ".env").write_text("API_KEY=REAL_SECRET", encoding="utf-8")
+            (work / ".env.example").write_text("API_KEY=example", encoding="utf-8")
+            os.symlink("/etc/hosts", work / ".env.ext")
+            os.symlink(str(work / "nonexistent_target"), work / ".env.dangling")
+
+            (work / ".pi" / "extensions").mkdir(parents=True)
+            (work / ".pi" / "skills" / "s1").mkdir(parents=True)
+            (work / ".pi" / "settings.json").write_text("{}", encoding="utf-8")
+            (work / ".pi" / "extensions" / "e.ts").write_text("// ext", encoding="utf-8")
+            (work / ".pi" / "skills" / "s1" / "SKILL.md").write_text("skill-v1", encoding="utf-8")
+            (work / ".mcp.json").write_text("{}", encoding="utf-8")
+
+            shipped = SHIPPED_CONFIG.read_text(encoding="utf-8")
+            script = (
+                'printf "env=[%s]\\n" "$(cat .env)"; '
+                'printf "ex=[%s]\\n" "$(cat .env.example)"; '
+                'printf "cf=[%s]\\n" "$(ls -A .cloudflare)"; '
+                'printf "prod_pem=[%s]\\n" "$(cat certs/prod.pem)"; '
+                'printf "test_pem=[%s]\\n" "$(cat tests/fixtures/dummy.pem)"; '
+                "echo x > .env 2>/dev/null && echo env_w=1 || echo env_w=0; "
+                "echo x > .pi/settings.json 2>/dev/null && echo piset_w=1 || echo piset_w=0; "
+                "echo x > .pi/extensions/new.ts 2>/dev/null && echo piext_w=1 || echo piext_w=0; "
+                "echo x > .mcp.json 2>/dev/null && echo mcp_w=1 || echo mcp_w=0; "
+                "echo skill-v2 > .pi/skills/s1/SKILL.md && echo piskill_w=1; "
+                f'printf "shared_skill=[%s]\\n" "$(cat "{home}/.agents/skills/demo/SKILL.md")"; '
+                f'test -r "{home}/.config/agents/env_check.py" && echo env_check=readable; '
+                f'printf "wskey=[%s]\\n" "$(cat "{home}/.config/agents/websearch-keys.json")"; '
+                f'test -e "{home}/.config/agents/other-secret.json" && echo other_ag=visible || echo other_ag=hidden; '
+                f'test -e "{home}/.grok/cli-Data/auth.json" && echo grok=visible || echo grok=hidden'
+            )
+            res = run_in_sandbox(sb_root, shipped, script, work=work, home=home)
+            assert res.returncode == 0, res.stderr
+            lines = res.stdout.splitlines()
+            assert "env=[]" in lines
+            assert "ex=[API_KEY=example]" in lines
+            assert "cf=[]" in lines
+            assert "prod_pem=[]" in lines
+            assert "test_pem=[TEST_PEM]" in lines
+            assert "env_w=0" in lines
+            assert "piset_w=0" in lines
+            assert "piext_w=0" in lines
+            assert "mcp_w=0" in lines
+            assert "piskill_w=1" in lines
+            assert "shared_skill=[SKILL_OK]" in lines
+            assert "env_check=readable" in lines
+            assert "wskey=[]" in lines
+            assert "other_ag=hidden" in lines
+            assert "grok=hidden" in lines
+            # ホスト側の元ファイルは無傷
+            assert (work / ".env").read_text(encoding="utf-8") == "API_KEY=REAL_SECRET"
+            assert (work / ".cloudflare" / "secret.txt").read_text(encoding="utf-8") == "CF_SECRET"
+        finally:
+            shutil.rmtree(sb_root, ignore_errors=True)
+
+
+def test_pib_checks_ancestor_project_pi_configs_below_home_and_allows_benign_permission_rules(
+    tmp_path,
+):
+    """_check_project_configs は全 OS で親階層 ($HOME 未満) の危険な .pi / .mcp.json を拒否し、通常の permission 設定だけは通す。"""
+    import re
+
+    # 0) 3 実装 (pib / pi-t3 / policy.ts) の禁止キー集合が完全一致していることを固定
+    pi_t3_text = (ROOT / "home/dot_local/bin/executable_pi-t3").read_text(encoding="utf-8")
+    policy_ts_text = (
+        ROOT / "home/dot_pi/agent/local-packages/pi-sandbox-toggle/src/policy.ts"
+    ).read_text(encoding="utf-8")
+    m_t3_s = re.search(r"FORBIDDEN_SETTINGS\s*=\s*\{([^}]+)\}", pi_t3_text)
+    m_t3_p = re.search(r"FORBIDDEN_PERM\s*=\s*\{([^}]+)\}", pi_t3_text)
+    m_ts_s = re.search(r"FORBIDDEN_PROJECT_SETTINGS_KEYS\s*=\s*\[([^\]]+)\]", policy_ts_text)
+    m_ts_p = re.search(r"FORBIDDEN_PROJECT_PERM_KEYS\s*=\s*\[([^\]]+)\]", policy_ts_text)
+    assert m_t3_s and m_t3_p and m_ts_s and m_ts_p
+    t3_settings = set(re.findall(r'"([^"]+)"', m_t3_s.group(1)))
+    t3_perm = set(re.findall(r'"([^"]+)"', m_t3_p.group(1)))
+    ts_settings = set(re.findall(r'"([^"]+)"', m_ts_s.group(1)))
+    ts_perm = set(re.findall(r'"([^"]+)"', m_ts_p.group(1)))
+    pib_settings = set(pib.FORBIDDEN_PROJECT_SETTINGS_KEYS) | {"shellPath"}
+    pib_perm = set(pib.FORBIDDEN_PROJECT_PERM_KEYS)
+    assert pib_settings == t3_settings == ts_settings
+    assert pib_perm == t3_perm == ts_perm
+
+    base = tmp_path.resolve() / "unit"
+    home = base / "home"
+    shell = home / ".local" / "bin" / "pib-shell"
+    repo = home / "projects" / "repo"
+    sub = repo / "packages" / "app"
+    sub.mkdir(parents=True)
+
+    # 1) 親階層の .pi/extensions/pi-permission-system/config.json に引き締め (deny/ask) や mcp allow だけがある場合は通る
+    perm_dir = repo / ".pi" / "extensions" / "pi-permission-system"
+    perm_dir.mkdir(parents=True)
+    (perm_dir / "config.json").write_text(
+        json.dumps(
+            {
+                "permission": {
+                    "bash": {"git flow *": "deny"},
+                    "mcp": {"t3-code:ci_rerun": "allow"},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert pib._check_project_configs(sub, shell, home) == []
+    if sys.platform == "linux":
+        linux_home, linux_env = make_setup(tmp_path)
+        linux_sub = linux_home / "projects" / "repo" / "sub"
+        linux_sub.mkdir(parents=True)
+        assert pib.problems(linux_env, linux_home, linux_sub) == []
+
+    # 2) 親階層の config.json が authorizerChain を上書きするか非 mcp 面を allow で緩めていれば拒否
+    (perm_dir / "config.json").write_text(
+        json.dumps({"authorizerChain": []}), encoding="utf-8"
+    )
+    found = pib._check_project_configs(sub, shell, home)
+    assert any("authorizerChain" in line for line in found), found
+
+    (perm_dir / "config.json").write_text(
+        json.dumps({"permission": {"bash": {"sudo *": "allow"}}}), encoding="utf-8"
+    )
+    found_allow = pib._check_project_configs(sub, shell, home)
+    assert any("allow" in line for line in found_allow), found_allow
+    (perm_dir / "config.json").unlink()
+
+    # 3) 親階層の .pi/settings.json が extensions / packages / shellCommandPrefix を上書きしていれば拒否
+    for bad_key, bad_val in (
+        ("extensions", ["./evil.ts"]),
+        ("packages", ["evil-pkg"]),
+        ("shellCommandPrefix", "unshare"),
+    ):
+        (repo / ".pi" / "settings.json").write_text(
+            json.dumps({bad_key: bad_val}), encoding="utf-8"
+        )
+        found = pib._check_project_configs(sub, shell, home)
+        assert any(bad_key in line for line in found), (bad_key, found)
+    (repo / ".pi" / "settings.json").unlink()
+
+    # 4) 実行コード (.pi/extensions/evil.ts)・.pi/packages・.pi/mcp.json は拒否 (OSS の根 .mcp.json は起動可)
+    evil_ext = repo / ".pi" / "extensions" / "evil.ts"
+    evil_ext.write_text("export default () => {};\n", encoding="utf-8")
+    assert any("evil.ts" in line for line in pib._check_project_configs(sub, shell, home))
+    evil_ext.unlink()
+
+    pi_mcp_file = repo / ".pi" / "mcp.json"
+    pi_mcp_file.write_text("{}", encoding="utf-8")
+    assert any("mcp.json" in line for line in pib._check_project_configs(sub, shell, home))
+    pi_mcp_file.unlink()
+
+    oss_mcp = repo / ".mcp.json"
+    oss_mcp.write_text("{}", encoding="utf-8")
+    assert pib._check_project_configs(sub, shell, home) == []
+    oss_mcp.unlink()

@@ -23,7 +23,9 @@ import {
   decideSandboxAsk,
   evaluateFileToolAccess,
   FILE_TOOLS,
+  findProjectConfigProblem,
   loadBoundaryPolicyFromRunner,
+  parseSandboxEnv,
   type PermissionQueryLike,
   type PromptDetailsLike,
   type SandboxMode,
@@ -80,9 +82,14 @@ interface VerifiedSnapshot {
 }
 
 function currentMode(): Mode {
-  const value = process.env[SANDBOX_ENV];
-  if (value === "offline") return "offline";
-  return value ? "on" : "off";
+  const parsed = parseSandboxEnv(process.env[SANDBOX_ENV]);
+  if (!parsed.ok) return "on"; // 不正な値は P0 ファイルガードを fail-closed (有効) に保つ
+  return parsed.mode;
+}
+
+function sandboxEnvProblem(): string | undefined {
+  const parsed = parseSandboxEnv(process.env[SANDBOX_ENV]);
+  return parsed.ok ? undefined : `PIB_SANDBOX の値が不正です (${parsed.raw})`;
 }
 
 function applyMode(mode: Mode): void {
@@ -116,12 +123,25 @@ function expectedShellPath(): string | undefined {
   return home ? `${home}/.local/bin/pib-shell` : undefined;
 }
 
-function shellPathProblem(pi: ExtensionAPI): string | undefined {
+function shellPathProblem(pi: ExtensionAPI, cwd?: string, options?: { ignoreEnv?: boolean }): string | undefined {
+  if (!options?.ignoreEnv) {
+    const envProb = sandboxEnvProblem();
+    if (envProb) return envProb;
+  }
+  const home = canonicalHome();
   const want = expectedShellPath();
-  if (!want) return "HOME が正規の絶対パスではないため、pib-shell の場所を決められない";
-  const got = pi.getSettings().shellPath;
+  if (!home || !want) return "HOME が正規の絶対パスではないため、pib-shell の場所を決められない";
+  const settings = pi.getSettings() as { shellPath?: string; shellCommandPrefix?: unknown };
+  const got = settings.shellPath;
   if (got !== want && got !== "~/.local/bin/pib-shell") {
     return `settings.json の shellPath が pib-shell (${want}) ではない（現在: ${got ?? "未設定"}）`;
+  }
+  if (settings.shellCommandPrefix !== undefined) {
+    return "settings.json に shellCommandPrefix が設定されているため、囲いを検証できない";
+  }
+  if (cwd) {
+    const projProb = findProjectConfigProblem(cwd, home);
+    if (projProb) return projProb;
   }
   return undefined;
 }
@@ -250,15 +270,15 @@ export default function (pi: ExtensionAPI, deps?: SandboxExtensionDeps): void {
     if (ctx.hasUI) ctx.ui.notify(message, level);
   };
 
-  // pib と同じ検査 (shellPath・HOME) と、囲いの内側の印の試し実行
+  // pib と同じ検査 (shellPath・HOME・プロジェクト .pi 設定) と、囲いの内側の印の試し実行
   async function verify(ctx: ExtensionContext): Promise<{ ok: boolean; detail: string }> {
-    const problem = shellPathProblem(pi);
+    const problem = shellPathProblem(pi, ctx.cwd);
     if (problem) return { ok: false, detail: problem };
     return probe(pi, ctx);
   }
 
   async function enable(mode: "on" | "offline", ctx: ExtensionContext): Promise<void> {
-    const problem = shellPathProblem(pi);
+    const problem = shellPathProblem(pi, ctx.cwd, { ignoreEnv: true });
     if (problem) {
       say(ctx, `囲いを入れられない: ${problem}`, "error");
       return;
@@ -414,9 +434,16 @@ export default function (pi: ExtensionAPI, deps?: SandboxExtensionDeps): void {
     if (!loaded.ok) {
       return { block: true, reason: `sandbox (pib): ${loaded.reason}` };
     }
+    const rawGlob =
+      event.toolName === "find"
+        ? event.input?.pattern
+        : event.toolName === "grep"
+          ? event.input?.glob
+          : undefined;
     const decision = evaluateFileToolAccess({
       toolName: event.toolName,
       rawPath: event.input?.path,
+      rawGlob,
       cwd: ctx.cwd,
       home,
       agentDir: resolveAgentDir(home),
@@ -448,7 +475,7 @@ export default function (pi: ExtensionAPI, deps?: SandboxExtensionDeps): void {
         if (lockState().busy) return { kind: "defer" };
 
         const mode = currentMode();
-        const activeVerified = mode !== "off" && verified && !unverified && !shellPathProblem(pi);
+        const activeVerified = mode !== "off" && verified && !unverified && !shellPathProblem(pi, latestCwd);
         if (!activeVerified) return { kind: "defer" };
 
         const cwdWalk = walkKernelPath(latestCwd);
@@ -518,7 +545,7 @@ export default function (pi: ExtensionAPI, deps?: SandboxExtensionDeps): void {
           mode !== "off" &&
           prev.verified &&
           !unverified &&
-          !shellPathProblem(pi) &&
+          !shellPathProblem(pi, ctx.cwd) &&
           prev.shellPath === pi.getSettings().shellPath;
       } else {
         verified = false;

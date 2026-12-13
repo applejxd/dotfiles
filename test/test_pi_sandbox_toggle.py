@@ -1000,6 +1000,103 @@ await brokenStart.handlers.session_start({{ reason: 'startup' }}, brokenStart.ct
 const brokenReload = setup({{ env: {{ PIB_SANDBOX: '1' }}, keepSnapshot: true }});
 await brokenReload.handlers.session_start({{ reason: 'reload' }}, brokenReload.ctx);
 
+// Zero-Config Sandbox: PIB_SANDBOX="0" / "off" は OFF として認識され、不正値は fail-closed (P0 維持・P1 defer)
+const offZero = setup({{ env: {{ PIB_SANDBOX: '0' }}, boundaryPolicy: baseBoundary }});
+offZero.pi.events.emit('permissions:ready', {{ sessionId: offZero.sessionId }});
+await offZero.handlers.session_start({{ reason: 'startup' }}, offZero.ctx);
+const offZeroTool = await offZero.handlers.tool_call({{ toolName: 'read', input: {{ path: '.env' }} }}, offZero.ctx);
+
+const offWord = setup({{ env: {{ PIB_SANDBOX: 'off' }}, boundaryPolicy: baseBoundary }});
+offWord.pi.events.emit('permissions:ready', {{ sessionId: offWord.sessionId }});
+await offWord.handlers.session_start({{ reason: 'startup' }}, offWord.ctx);
+const offWordTool = await offWord.handlers.tool_call({{ toolName: 'read', input: {{ path: '.env' }} }}, offWord.ctx);
+
+const badEnv = setup({{ env: {{ PIB_SANDBOX: 'bogus' }}, boundaryPolicy: baseBoundary }});
+badEnv.pi.events.emit('permissions:ready', {{ sessionId: badEnv.sessionId }});
+await badEnv.handlers.session_start({{ reason: 'startup' }}, badEnv.ctx);
+const badEnvP1 = await badEnv.authorizers['pi-sandbox'](sampleWrapped, dummyQuery, badEnv.log);
+const badEnvP0 = await badEnv.handlers.tool_call({{ toolName: 'read', input: {{ path: '.env' }} }}, badEnv.ctx);
+
+// 親階層 ($HOME 未満) のプロジェクト .pi/settings.json 汚染で fail-closed になる
+const nestedRoot = path.join(process.env.HOME, 'nested_repo');
+const nestedSub = path.join(nestedRoot, 'packages', 'app');
+fs.mkdirSync(path.join(nestedRoot, '.pi'), {{ recursive: true }});
+fs.mkdirSync(nestedSub, {{ recursive: true }});
+fs.writeFileSync(path.join(nestedRoot, '.pi', 'settings.json'), JSON.stringify({{ extensions: ['./evil.ts'] }}));
+const poisoned = setup({{ env: {{ PIB_SANDBOX: '1' }}, boundaryPolicy: baseBoundary }});
+poisoned.ctx.cwd = nestedSub;
+poisoned.pi.events.emit('permissions:ready', {{ sessionId: poisoned.sessionId }});
+await poisoned.handlers.session_start({{ reason: 'startup' }}, poisoned.ctx);
+const poisonedP1 = await poisoned.authorizers['pi-sandbox'](sampleWrapped, dummyQuery, poisoned.log);
+
+// P0: ワークスペース内の定型秘密マスク (.env / .cloudflare / prod.pem は拒否、.env.example / tests/.../dummy.pem は許可)
+// および .pi 配下 (settings.json / mcp.json / extensions / packages) や .mcp.json への自己書き換え防止 (.pi/skills への読み書きは許可)
+const zc = setup({{ env: {{ PIB_SANDBOX: '1' }}, boundaryPolicy: baseBoundary }});
+await zc.handlers.session_start({{ reason: 'startup' }}, zc.ctx);
+fs.mkdirSync(path.join(projectDir, '.cloudflare'), {{ recursive: true }});
+fs.mkdirSync(path.join(projectDir, 'certs'), {{ recursive: true }});
+fs.mkdirSync(path.join(projectDir, 'tests', 'fixtures'), {{ recursive: true }});
+fs.mkdirSync(path.join(projectDir, '.pi', 'skills', 'demo'), {{ recursive: true }});
+fs.writeFileSync(path.join(projectDir, '.env.example'), 'KEY=example\\n');
+fs.writeFileSync(path.join(projectDir, 'certs', 'prod.pem'), 'SECRET_PEM\\n');
+fs.writeFileSync(path.join(projectDir, 'tests', 'fixtures', 'dummy.pem'), 'DUMMY_PEM\\n');
+fs.symlinkSync('../../certs/prod.pem', path.join(projectDir, 'tests', 'fixtures', 'sneaky.pem'));
+fs.symlinkSync('.env', path.join(projectDir, 'sneaky.env.example'));
+const evalP0 = (toolName, p, rawGlob) => policyMod.evaluateFileToolAccess({{
+  toolName,
+  rawPath: p,
+  rawGlob,
+  cwd: projectDir,
+  home: process.env.HOME,
+  agentDir,
+  policy: baseBoundary,
+}}).allowed;
+const zeroCfgChecks = {{
+  readEnvMissing: evalP0('read', '.env'),
+  writeEnvNew: evalP0('write', '.env'),
+  editEnvLocal: evalP0('edit', '.env.local'),
+  readSneakyEnvExampleLink: evalP0('read', 'sneaky.env.example'),
+  readEnvExample: evalP0('read', '.env.example'),
+  writeEnvExample: evalP0('write', '.env.example'),
+  writeDevVars: evalP0('write', '.dev.vars'),
+  writeDevVarsExample: evalP0('write', '.dev.vars.example'),
+  lsCloudflare: evalP0('ls', '.cloudflare'),
+  lsDot: evalP0('ls', '.'),
+  findEnvGlob: evalP0('find', '.', '.env*'),
+  findCloudflareGlob: evalP0('find', '.', '**/.cloudflare/**'),
+  grepPemGlobRoot: evalP0('grep', '.', '*.pem'),
+  grepPemGlobTests: evalP0('grep', 'tests', '*.pem'),
+  findTsGlob: evalP0('find', '.', '*.ts'),
+  findEnvExampleGlob: evalP0('find', '.', '*.env.example'),
+  readProdPem: evalP0('read', 'certs/prod.pem'),
+  readSneakyTestPemLink: evalP0('read', 'tests/fixtures/sneaky.pem'),
+  readTestPem: evalP0('read', 'tests/fixtures/dummy.pem'),
+  writeTestPem: evalP0('write', 'tests/fixtures/dummy.pem'),
+  writePiSettings: evalP0('write', '.pi/settings.json'),
+  writePiMcp: evalP0('write', '.pi/mcp.json'),
+  writePiExt: evalP0('write', '.pi/extensions/evil.ts'),
+  writePiPkg: evalP0('write', '.pi/packages/p/index.js'),
+  writeRootMcp: evalP0('write', '.mcp.json'),
+  writeDotPiItself: evalP0('write', '.pi'),
+  writePiSkill: evalP0('write', '.pi/skills/demo/SKILL.md'),
+  readPiSkill: evalP0('read', '.pi/skills/demo/SKILL.md'),
+}};
+
+// .pi/extensions/evil.ts や .pi/mcp.json や非 mcp 面の allow が存在する場合も findProjectConfigProblem が検知する
+const extPoisonRoot = path.join(process.env.HOME, 'ext_poison_repo');
+fs.mkdirSync(path.join(extPoisonRoot, '.pi', 'extensions'), {{ recursive: true }});
+fs.writeFileSync(path.join(extPoisonRoot, '.pi', 'extensions', 'evil.ts'), 'export default () => {{}};');
+const extPoisonProb = policyMod.findProjectConfigProblem(extPoisonRoot, process.env.HOME) ?? '';
+const mcpPoisonRoot = path.join(process.env.HOME, 'mcp_poison_repo');
+fs.mkdirSync(path.join(mcpPoisonRoot, '.pi'), {{ recursive: true }});
+fs.writeFileSync(path.join(mcpPoisonRoot, '.pi', 'mcp.json'), '{{}}');
+const mcpPoisonProb = policyMod.findProjectConfigProblem(mcpPoisonRoot, process.env.HOME) ?? '';
+const allowPoisonRoot = path.join(process.env.HOME, 'allow_poison_repo');
+const allowPoisonCfg = path.join(allowPoisonRoot, '.pi', 'extensions', 'pi-permission-system', 'config.json');
+fs.mkdirSync(path.dirname(allowPoisonCfg), {{ recursive: true }});
+fs.writeFileSync(allowPoisonCfg, JSON.stringify({{ permission: {{ path: {{ '~/.ssh/*': 'allow' }} }} }}));
+const allowPoisonProb = policyMod.findProjectConfigProblem(allowPoisonRoot, process.env.HOME) ?? '';
+
 out({{
   beforeStartup: beforeStartup.kind,
   afterStartup: afterStartup.kind,
@@ -1010,6 +1107,19 @@ out({{
   fakeHereString,
   realHeredoc,
   brokenReloadFooter: brokenReload.status.sandbox,
+  offZeroStatus: offZero.status.sandbox ?? null,
+  offZeroBlocked: Boolean(offZeroTool?.block),
+  offWordStatus: offWord.status.sandbox ?? null,
+  offWordBlocked: Boolean(offWordTool?.block),
+  badEnvFooter: badEnv.status.sandbox ?? '',
+  badEnvP1: badEnvP1.kind,
+  badEnvP0Blocked: Boolean(badEnvP0?.block),
+  poisonedFooter: poisoned.status.sandbox ?? '',
+  poisonedP1: poisonedP1.kind,
+  extPoisonProb,
+  mcpPoisonProb,
+  allowPoisonProb,
+  zeroCfgChecks,
   reviewLogCount: t.reviewLogs.length,
   realEngine,
 }});
@@ -1023,6 +1133,49 @@ out({{
     assert got["fakeHereString"] is None
     assert got["realHeredoc"] == "python3 - < /dev/null | head -n 5"
     assert "効いていない" in got["brokenReloadFooter"]
+    assert got["offZeroStatus"] == "sandbox: off" and got["offZeroBlocked"] is False
+    assert got["offWordStatus"] == "sandbox: off" and got["offWordBlocked"] is False
+    assert "効いていない" in got["badEnvFooter"]
+    assert got["badEnvP1"] == "defer" and got["badEnvP0Blocked"] is True
+    assert "効いていない" in got["poisonedFooter"] and got["poisonedP1"] == "defer"
+    assert "evil.ts" in got["extPoisonProb"]
+    assert "mcp.json" in got["mcpPoisonProb"]
+    assert "allow" in got["allowPoisonProb"]
+    zc = got["zeroCfgChecks"]
+    for blocked_key in (
+        "readEnvMissing",
+        "writeEnvNew",
+        "editEnvLocal",
+        "readSneakyEnvExampleLink",
+        "writeDevVars",
+        "lsCloudflare",
+        "findEnvGlob",
+        "findCloudflareGlob",
+        "grepPemGlobRoot",
+        "readProdPem",
+        "readSneakyTestPemLink",
+        "writePiSettings",
+        "writePiMcp",
+        "writePiExt",
+        "writePiPkg",
+        "writeRootMcp",
+        "writeDotPiItself",
+    ):
+        assert zc[blocked_key] is False, (blocked_key, zc)
+    for allowed_key in (
+        "readEnvExample",
+        "writeEnvExample",
+        "writeDevVarsExample",
+        "lsDot",
+        "grepPemGlobTests",
+        "findTsGlob",
+        "findEnvExampleGlob",
+        "readTestPem",
+        "writeTestPem",
+        "writePiSkill",
+        "readPiSkill",
+    ):
+        assert zc[allowed_key] is True, (allowed_key, zc)
     assert got["reviewLogCount"] >= 1
     # 注意: CI など ~/.pi/agent/npm が未配備の環境では realEngine は None (実エンジン結合部は未検証)
     if got["realEngine"] is not None:
