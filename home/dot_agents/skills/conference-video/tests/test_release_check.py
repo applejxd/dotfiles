@@ -112,6 +112,18 @@ class MachineChecksTests(ReleaseBase):
         )
         self.assertTrue(self.by_id(rc.machine_checks(self.d))["notes"].ok)
 
+    def test_proposed_note_blocks_both_full_and_pre_checks(self):
+        text = "単眼 SLAM です。"
+        key = review_sheet.note_key(text)
+        review_sheet.notes_store(self.d).update(key, None, review_sheet.make_entry(1, text, "読み"))
+        review_sheet.propose_notes(self.d, [key], "修正案")
+        for pre in (False, True):
+            c = self.by_id(rc.machine_checks(self.d, pre=pre))["notes"]
+            self.assertFalse(c.ok)
+            self.assertIn("確認待ち 1 件", c.detail)
+        review_sheet.change_status(self.d, [key], review_sheet.FIXED)
+        self.assertTrue(self.by_id(rc.machine_checks(self.d, pre=True))["notes"].ok)
+
     def test_rewrapping_stale_audio_into_a_new_video_is_not_fresh(self):
         """音声が現在の台本・辞書より古いまま、仕上げだけやり直して video.mp4 だけが新しい場合(レビュー MAJOR 1)。"""
         now = time.time()
@@ -147,6 +159,28 @@ class MachineChecksTests(ReleaseBase):
         os.utime(self.d / "video.mp4", (now - 10, now - 10))
         self.assertTrue(self.by_id(rc.machine_checks(self.d))["fresh"].ok)
 
+    def test_scenes_html_newer_than_video_is_not_fresh(self):
+        (self.d / "video_silent.mp4").write_bytes(b"silent")
+        scenes = self.d / "scenes"
+        scenes.mkdir()
+        scene_file = scenes / "01_hook.html"
+        scene_file.write_text("<main data-no-timeline></main>", encoding="utf-8")
+        now = time.time()
+        for name, ago in (
+            ("narration.txt", 90),
+            ("yomi.json", 90),
+            ("voiceover.wav", 60),
+            ("timestamps.json", 60),
+            ("script.py", 80),
+            ("video_silent.mp4", 40),
+            ("video.mp4", 10),
+        ):
+            os.utime(self.d / name, (now - ago, now - ago))
+        os.utime(scene_file, (now - 5, now - 5))
+        c = self.by_id(rc.machine_checks(self.d))["fresh"]
+        self.assertFalse(c.ok)
+        self.assertIn("scenes/01_hook.html", c.detail)
+
     def test_release_rev_changes_with_the_video_description_or_ledger(self):
         a = rc.release_rev(self.d)
         self.assertEqual(a, rc.release_rev(self.d))
@@ -176,6 +210,30 @@ class MachineChecksTests(ReleaseBase):
         self.assertFalse(self.by_id(rc.machine_checks(self.d))["credit"].ok)
         (self.d / "description.txt").unlink()
         self.assertFalse(self.by_id(rc.machine_checks(self.d))["credit"].ok)
+
+    def test_v3_visual_inputs_must_precede_both_silent_and_final_video(self):
+        now = time.time()
+        for name in ("SPEC.md", "composition.html"):
+            with self.subTest(input=name):
+                visual = self.d / name
+                visual.touch()
+                silent = self.d / "video_silent.mp4"
+                silent.touch()
+                for path, age in ((silent, 40), (visual, 20), (self.d / "video.mp4", 10)):
+                    touch_later(path, now - age)
+                fresh = self.by_id(rc.machine_checks(self.d))["fresh"]
+                self.assertFalse(fresh.ok)
+                self.assertIn(f"video_silent.mp4 より新しい入力: {name}", fresh.detail)
+                silent.unlink()
+                touch_later(visual, now)
+                fresh = self.by_id(rc.machine_checks(self.d))["fresh"]
+                self.assertFalse(fresh.ok)
+                self.assertIn(f"video.mp4 より新しい入力: {name}", fresh.detail)
+                visual.unlink()
+
+    def test_aivisspeech_credit_is_accepted(self):
+        (self.d / "description.txt").write_text("音声合成: AivisSpeech: 話者 (ACML-1.0)\n", encoding="utf-8")
+        self.assertTrue(self.by_id(rc.machine_checks(self.d))["credit"].ok)
 
     def test_pre_checks_skip_what_depends_on_the_finished_video(self):
         (self.d / "video.mp4").unlink()

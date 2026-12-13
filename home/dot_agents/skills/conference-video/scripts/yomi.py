@@ -23,12 +23,16 @@ import os
 import re
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from speech import Cue
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import state_store  # noqa: E402
 
-KATAKANA = re.compile(r"^[ァ-ヴー]+$")
+KATAKANA = re.compile(r"[ァ-ヶー]+\Z")
 LATIN = re.compile(r"[A-Za-z][A-Za-z0-9]*")
 SMALL = set("ャュョァィゥェォヮ")  # 直前の仮名と合わせて 1 モーラ
 CONFIRMED, CANDIDATE = "確認済み", "候補"
@@ -277,10 +281,6 @@ def engine_surface(surface: str) -> str:
     return re.sub(r"[^A-Za-z0-9]", "", surface) if is_compound(surface) else surface
 
 
-# 読み上げ前の整形(日本語隣の空白の除去、複合語のハイフン)は speech.py にある。
-# ENGINE に文を渡す経路は、必ず speech.prepare() を通す。
-
-
 def kana_readings_in(text: str, entries: dict) -> list[tuple[str, str]]:
     """字幕に、正式名称(辞書の表記)の代わりに読み(カタカナ)が書かれている語を求める。
 
@@ -314,11 +314,12 @@ def present_compounds(text: str, entries: dict) -> list[str]:
     return found
 
 
-def missing(text: str, entries: dict) -> list[str]:
-    """辞書に無い英字の語。複合語の表記(SLAM-MER)があればその範囲はカバーされる。
+def missing(text: str | Cue, entries: dict) -> list[str]:
+    """辞書に無い英字の語。複合語(SLAM-MER)と Cue のインライン読み指定箇所は除く。
 
     複合語だけを、前後に英数字が続かない範囲で隔てる(1 文字の表記 C が CVPR を崩さない)。
     """
+    text = text if isinstance(text, str) else text.unannotated
     masked = text
     for s in present_compounds(text, entries):
         masked = _compound_re(s).sub(" ", masked)
@@ -336,7 +337,9 @@ def engine_reading(engine, text: str, speaker: int = 2) -> str:
     ENGINE は長音を母音の繰り返し(オオ)で返すので、直前と同じ母音を持つ
     子音なしのモーラを「ー」に直す(下書き。利用者が直しやすい形にする)。
     """
-    q = engine.audio_query(text, speaker)
+    import speech
+
+    q = engine.audio_query(speech.derive_cue(text, {}, 0).spoken, speaker)
     phrases = q["accent_phrases"]
     if not phrases:
         return ""
@@ -386,7 +389,7 @@ def cmd_register(a, engine) -> int:
 def cmd_candidates(a, engine) -> int:
     import narration_check
 
-    lines = narration_check.parse_subtitles(a.narration)
+    cues = narration_check.parse_cues(a.narration)
     out = Path(a.out)
     dict_store(
         out
@@ -395,8 +398,8 @@ def cmd_candidates(a, engine) -> int:
     if out.is_file():
         known = {**known, **load(out)}
     found, seen, unknown = {}, set(), []
-    for text in lines:
-        for tok in missing(text, known):
+    for cue in cues:
+        for tok in missing(cue, known):
             if tok in seen:
                 continue
             seen.add(tok)
@@ -505,6 +508,7 @@ def cmd_confirm(a, _engine) -> int:
 
 
 def cmd_audition(a, engine) -> int:
+    import speech
     import tts_generate
     import wavutil
 
@@ -514,9 +518,8 @@ def cmd_audition(a, engine) -> int:
     out.mkdir(parents=True, exist_ok=True)
     parts, index = [], []
     for i, (surface, e) in enumerate(entries.items(), 1):
-        wav, _ = tts_generate.synth_line(
-            engine, f"{engine_surface(surface)}。", a.speaker, a.speed
-        )
+        cue = speech.derive_cue(f"{engine_surface(surface)}。", entries, i)
+        wav, _ = tts_generate.synth_line(engine, cue.spoken, a.speaker, a.speed)
         name = f"{i:02d}_{re.sub(r'[^A-Za-z0-9]+', '', surface) or 'x'}.wav"
         (out / name).write_bytes(wav)
         parts += [wav, wavutil.silence_like(wav, 0.5)]

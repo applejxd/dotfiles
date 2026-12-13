@@ -41,6 +41,8 @@ def labs(tmp_path):
     (dest / "OLD.md").write_text("stale\n", encoding="utf-8")
     (dest / ".venv").mkdir()
     (dest / ".venv" / "keep").write_text("x", encoding="utf-8")
+    (dest / "node_modules").mkdir()
+    (dest / "node_modules" / "keep").write_text("y", encoding="utf-8")
     doc = repo / "docs" / "spec" / "demo.md"
     doc.parent.mkdir(parents=True)
     doc.write_text(
@@ -64,6 +66,7 @@ def test_sync_replaces_the_copy_keeps_runtime_dirs_and_updates_the_doc(labs):
     assert (dest / "SKILL.md").read_text(encoding="utf-8") == "v1\n"
     assert not (dest / "OLD.md").exists()
     assert (dest / ".venv" / "keep").exists()
+    assert (dest / "node_modules" / "keep").exists()
     if os.name != "nt":
         assert (dest / "scripts" / "run.sh").stat().st_mode & 0o111
     text = doc.read_text(encoding="utf-8")

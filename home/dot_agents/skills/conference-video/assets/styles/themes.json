@@ -1,0 +1,150 @@
+{
+  "default_theme": "editorial-paper",
+  "themes": {
+    "editorial-paper": {
+      "id": "editorial-paper",
+      "name": "Editorial Paper",
+      "polarity": "light",
+      "opt_in_only": false,
+      "sound_preset": "light",
+      "allow_glow": false,
+      "palette": {
+        "bg": "#F4F1EA",
+        "ink": "#14161F",
+        "muted": "#67666D",
+        "accent1": "#1D4ED8",
+        "accent2": "#D9381E",
+        "grid": "#DDD8CC",
+        "axis": "#827F79"
+      },
+      "typography": {
+        "family": "Georgia, serif",
+        "annotation_px": 32
+      },
+      "motion": "ink-settle",
+      "banned": [
+        "cards",
+        "top-hud",
+        "paragraphs",
+        "neon",
+        "glass"
+      ]
+    },
+    "blueprint": {
+      "id": "blueprint",
+      "name": "Blueprint",
+      "polarity": "mid",
+      "opt_in_only": false,
+      "sound_preset": "light",
+      "allow_glow": false,
+      "palette": {
+        "bg": "#0D2B52",
+        "ink": "#F1F7FF",
+        "muted": "#85A7C9",
+        "accent1": "#F1F7FF",
+        "accent2": "#FACC15",
+        "grid": "#25466D",
+        "axis": "#6592BC"
+      },
+      "typography": {
+        "family": "ui-monospace, monospace",
+        "annotation_px": 32
+      },
+      "motion": "plotter-sweep",
+      "banned": [
+        "cards",
+        "top-hud",
+        "paragraphs",
+        "neon",
+        "glass"
+      ]
+    },
+    "swiss-signal": {
+      "id": "swiss-signal",
+      "name": "Swiss Signal",
+      "polarity": "light",
+      "opt_in_only": false,
+      "sound_preset": "light",
+      "allow_glow": false,
+      "palette": {
+        "bg": "#EAE9E5",
+        "ink": "#161616",
+        "muted": "#686868",
+        "accent1": "#161616",
+        "accent2": "#E30613",
+        "grid": "#B8B8B8",
+        "axis": "#686868"
+      },
+      "typography": {
+        "family": "Arial, sans-serif",
+        "annotation_px": 32
+      },
+      "motion": "print-snap",
+      "banned": [
+        "cards",
+        "top-hud",
+        "paragraphs",
+        "gradients",
+        "panels"
+      ]
+    },
+    "studio-light": {
+      "id": "studio-light",
+      "name": "Studio Light",
+      "polarity": "light",
+      "opt_in_only": false,
+      "sound_preset": "light",
+      "allow_glow": false,
+      "palette": {
+        "bg": "#F8FAFC",
+        "ink": "#162237",
+        "muted": "#62748A",
+        "accent1": "#245EC7",
+        "accent2": "#C24A29",
+        "grid": "#DCE3EC",
+        "axis": "#415670"
+      },
+      "typography": {
+        "family": "system-ui, sans-serif",
+        "annotation_px": 32
+      },
+      "motion": "dolly-settle",
+      "banned": [
+        "cards",
+        "top-hud",
+        "paragraphs",
+        "glow",
+        "floating-ui"
+      ]
+    },
+    "obsidian-cinema": {
+      "id": "obsidian-cinema",
+      "name": "Obsidian Cinema",
+      "polarity": "dark",
+      "opt_in_only": true,
+      "sound_preset": "dark",
+      "allow_glow": true,
+      "palette": {
+        "bg": "#02040A",
+        "ink": "#EAF0F8",
+        "muted": "#8393AE",
+        "accent1": "#F1B45F",
+        "accent2": "#D8A354",
+        "grid": "#172131",
+        "axis": "#3F5169"
+      },
+      "typography": {
+        "family": "system-ui, sans-serif",
+        "annotation_px": 32
+      },
+      "motion": "cinema-dolly",
+      "banned": [
+        "cards",
+        "top-hud",
+        "paragraphs",
+        "purple-cyan",
+        "full-screen-glow"
+      ]
+    }
+  }
+}

@@ -12,6 +12,7 @@ import tempfile
 import unittest
 import wave
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts"))
@@ -220,6 +221,42 @@ class FinishTests(unittest.TestCase):
             (self.d / "description.txt").read_text(encoding="utf-8"),
         )
 
+    def test_subs_mode_none_does_not_create_ass_and_finishes_video(self):
+        code, out = self.run_finish("--subs-mode", "none")
+        self.assertEqual(code, 0, out)
+        self.assertFalse((self.d / "subtitles.ass").exists())
+        self.assertEqual(self.probe()[0], {"video", "audio"})
+
+    def test_auto_skips_subtitles_without_libass_but_explicit_ass_fails(self):
+        with mock.patch.object(finish, "ffmpeg_filters", return_value={"drawtext"}):
+            code, out = self.run_finish("--subs-mode", "ass")
+            self.assertEqual(code, 2, out)
+            self.assertIn("libass", out)
+            self.assertFalse((self.d / "video.mp4").exists())
+            code, out = self.run_finish()
+            self.assertEqual(code, 0, out)
+            self.assertFalse((self.d / "subtitles.ass").exists())
+
+    def test_sfx_is_mixed_with_voice_and_ducked_bgm(self):
+        from sound_synth import main as synthesize
+
+        sfx = self.d / "sfx.wav"
+        self.assertEqual(synthesize(["--preset", "light", "--duration", "6", "--out", str(sfx)]), 0)
+        bgm = self.d / "bgm.wav"
+        make_voice(bgm, 3.0)
+        args = ("--subs-mode", "none", "--bgm", str(bgm))
+        code, out = self.run_finish(*args, "--sfx", "sfx.wav")
+        self.assertEqual(code, 0, out)
+        code, out = self.run_finish(*args, "--out", "baseline.mp4")
+        self.assertEqual(code, 0, out)
+
+        def audio_hash(name):
+            return subprocess.check_output([FFMPEG, "-v", "error", "-i", str(self.d / name),
+                                            "-map", "0:a:0", "-f", "hash", "-"])
+
+        self.assertNotEqual(audio_hash("video.mp4"), audio_hash("baseline.mp4"))
+        self.assertAlmostEqual(loudness(self.d / "video.mp4"), -16.0, delta=1.0)
+
     def test_existing_video_is_not_overwritten_without_force(self):
         (self.d / "video.mp4").write_bytes(b"keep")
         code, out = self.run_finish()
@@ -376,6 +413,27 @@ class FinishRobustnessTests(unittest.TestCase):
         )
         self.assertGreater(late, 30)
         self.assertLess(early, 10)
+
+    def test_aivisspeech_credit_is_burned_at_the_end_and_added_to_description(self):
+        credit = "AivisSpeech: 話者 (ACML-1.0)"
+        r = self.cli("--subs-mode", "none", "--credit", credit)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(credit, (self.d / "description.txt").read_text(encoding="utf-8"))
+        for time, comparison in [(1.0, self.assertLess), (5.0, self.assertGreater)]:
+            comparison(diff_pixels(frame_gray(self.d / "video_silent.mp4", time),
+                                   frame_gray(self.d / "video.mp4", time),
+                                   rows=(0, 60), cols=(160, 320), thr=40), 20)
+
+    def test_draft_mark_is_visible_without_libass(self):
+        (self.d / "video_silent.mp4").rename(self.d / "draft_silent.mp4")
+        with mock.patch.object(finish, "ffmpeg_filters", return_value={"drawtext"}):
+            code = finish.main(["--workdir", str(self.d), "--draft"])
+        self.assertEqual(code, 0)
+        self.assertFalse((self.d / "subtitles.draft.ass").exists())
+        for time in (0.25, 5.5):
+            src = frame_gray(self.d / "draft_silent.mp4", time)
+            out = frame_gray(self.d / "draft.mp4", time)
+            self.assertGreater(diff_pixels(src, out, rows=(0, 40), cols=(0, 150)), 20)
 
     def test_derived_files_are_not_overwritten_without_force(self):
         (self.d / "subtitles.ass").write_text("keep", encoding="utf-8")

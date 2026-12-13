@@ -21,11 +21,13 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts"))
 sys.path.insert(0, str(HERE))
 
+import assets_ledger  # noqa: E402
+import diff_reel  # noqa: E402
 import release_check  # noqa: E402
 import review_server  # noqa: E402
+import review_sheet  # noqa: E402
 import yomi  # noqa: E402
 from dict_fixture import write_assets, write_dict  # noqa: E402
-import assets_ledger  # noqa: E402
 
 NARRATION = """# 台本
 ```
@@ -199,10 +201,11 @@ class Base(unittest.TestCase):
                 body.setdefault("release_rev", s["release_rev"])
         elif path == "/api/approve" and body.get("status") == "未承認":
             body.setdefault("expected", self._seen_approval(s, body.get("item")))
-        elif (
-            path == "/api/narration" and isinstance(idx, int) and 0 <= idx < len(lines)
-        ):
+        elif path == "/api/narration" and isinstance(idx, int):
             body.setdefault("hash", s["hashes"]["script"])
+        elif path == "/api/handoff":
+            body.setdefault("hash", s["hashes"]["script"])
+            body.setdefault("expected", s["handoff_entry"])
         elif path == "/api/note" and isinstance(line, int):
             by_line = {n["line"]: n["text"] for n in s["notes"]}
             if "text" not in body:
@@ -351,6 +354,50 @@ class TestState(Base):
         (self.dir / "narration.txt").unlink()
         s = self.get_json()
         self.assertEqual(s["script"]["lines"][0]["text"], "単眼 SLAM です。")
+
+    def test_state_derives_cue_fields_and_checks_old_and_new_timestamps(self):
+        narr = self.dir / "narration.txt"
+        first = "- [#slam] 単眼 {SLAM|すらむ} です。"
+        narr.write_text(NARRATION.replace("- 単眼 SLAM です。", first), encoding="utf-8")
+        script = self.get_json()["script"]
+        cue = script["lines"][0]
+        self.assertEqual((cue["cue_id"], cue["raw_body"], cue["text"], cue["spoken"]),
+                         ("slam", "単眼 {SLAM|すらむ} です。", TS["subtitles"][0]["text"], "単眼スラムです。"))
+        self.assertFalse(script["stale"])  # 旧形式は subtitle のみ比較
+        subs = [{**s, "cue_id": c["cue_id"], "subtitle": c["text"], "raw_body": c["raw_body"],
+                 "spoken": c["spoken"]} for s, c in zip(TS["subtitles"], script["lines"])]
+        (self.dir / "timestamps.json").write_text(json.dumps({**TS, "subtitles": subs}), encoding="utf-8")
+        self.assertFalse(self.get_json()["script"]["stale"])
+        for new in (first.replace("すらむ", "えすらむ"), first.replace("#slam", "#s-new")):
+            with self.subTest(new=new):
+                narr.write_text(NARRATION.replace("- 単眼 SLAM です。", new), encoding="utf-8")
+                self.assertTrue(self.get_json()["script"]["stale"])
+        narr.unlink()
+        self.assertEqual(self.get_json()["script"]["lines"][0], cue)
+
+    def test_state_projects_wave_one_diff_manifest_and_reports_corrupt_files(self):
+        s = self.get_json()
+        self.assertEqual(s["diff_manifest"], {"has_reel": False, "segments": []})
+        for field in ("diff_reel", "handoff", "handoff_entry"):
+            self.assertIsNone(s[field])
+        (self.dir / diff_reel.REEL).write_bytes(VIDEO)
+        intervals = diff_reel.plan_intervals(TS, {"構図": [TS["subtitles"][i] for i in (0, 2)]}, [], pad_s=0)
+        path = self.dir / diff_reel.MANIFEST
+        path.write_text(json.dumps({"has_reel": True, "intervals": intervals}), encoding="utf-8")
+        s = self.get_json()
+        self.assertEqual(s["diff_reel"], "diff_reel.mp4")
+        self.assertTrue(s["diff_reel_rev"])
+        segments = s["diff_manifest"]["segments"]
+        self.assertEqual([(x["source_start_s"], x["source_end_s"], x["reel_start_s"]) for x in segments],
+                         [(0, 4, 0), (8, 12, 4)])
+        self.assertEqual(segments[1]["cues"][0]["reasons"], ["シーン変更: 構図"])
+        path.write_text('{"has_reel": true, "intervals": [null]}', encoding="utf-8")
+        (self.dir / "handoff.json").write_text("{壊れ", encoding="utf-8")
+        s = self.get_json()
+        self.assertEqual(s["diff_manifest"], {"has_reel": False, "segments": []})
+        self.assertIsNone(s["handoff"])
+        self.assertIsNone(s["handoff_entry"])
+        self.assertEqual(set(s["errors"]), {"diff_manifest", "handoff"})
 
     def test_broken_yomi_reports_error_not_crash(self):
         (self.dir / "yomi.json").write_text("{壊れ", encoding="utf-8")
@@ -572,6 +619,56 @@ class TestNarrationEdit(Base):
             text,
             NARRATION.replace("- 次に地図です。", "- 次に、地図の話です。"),
         )
+
+    def test_split_and_insert_preserve_cue_id_and_allocate_unused_ids(self):
+        p = self.dir / "narration.txt"
+        before = NARRATION.replace("- 単眼", "- [#c001] 単眼").replace("- 次に", "- [#map] 次に")
+        p.write_bytes(before.replace("\n", "\r\n").encode())
+        status, response = self.post("/api/narration", {
+            "op": "split", "index": 1, "text": "前半。", "second_text": "後半 {SLAM|すらむ}。",
+        })
+        self.assertEqual(status, 200, response)
+        self.assertEqual((p.parent / "narration.txt.bak").read_bytes(), before.replace("\n", "\r\n").encode())
+        self.assertIn("- [#map] 前半。\r\n- [#c002] 後半 {SLAM|すらむ}。\r\n".encode(), p.read_bytes())
+        for idx, text in ((-1, "先頭。"), (2, "途中。")):
+            status, response = self.post("/api/narration", {"op": "insert", "index": idx, "text": text})
+            self.assertEqual(status, 200, response)
+        ids = [c["cue_id"] for c in self.get_json()["script"]["lines"]]
+        self.assertEqual(ids, ["c003", "c001", "map", "c004", "c002", None])
+
+    def test_split_keeps_later_legacy_cues_at_their_video_times(self):
+        status, response = self.post("/api/narration", {
+            "op": "split", "index": 0, "text": "単眼 SLAM。", "second_text": "紹介します。",
+        })
+        self.assertEqual(status, 200, response)
+        script = self.get_json()["script"]
+        self.assertTrue(script["stale"])
+        self.assertEqual([c["start_s"] for c in script["lines"]], [0.0, None, 4.0, 8.0])
+
+    def test_insert_cue_id_is_opt_in_for_a_legacy_script(self):
+        for assign, cid in ((False, None), (True, "c001")):
+            status, response = self.post("/api/narration", {
+                "op": "insert", "index": -1, "text": "追加。", "assign_cue_id": assign,
+            })
+            self.assertEqual(status, 200, response)
+            self.assertEqual(self.get_json()["script"]["lines"][0]["cue_id"], cid)
+
+    def test_bad_cues_split_or_insert_do_not_touch_script_or_backup(self):
+        p = self.dir / "narration.txt"
+        p.write_text(NARRATION.replace("- 単眼", "- [#kept] 単眼"), encoding="utf-8")
+        before = p.read_bytes()
+        for body, code in (
+            ({"op": "split", "text": "前半。", "second_text": "[#kept] 重複"}, 400),
+            ({"text": "[#changed] 変更"}, 400),
+            ({"op": "insert", "text": "{表記|invalid}"}, 400),
+            ({"op": "split", "text": "{閉じていない", "second_text": "後半。"}, 400),
+            ({"op": "split", "text": "前半。", "second_text": "後半。", "hash": "stale"}, 409),
+        ):
+            with self.subTest(body=body):
+                status, response = self.post("/api/narration", {"index": 0, **body})
+                self.assertEqual(status, code, response)
+                self.assertEqual(p.read_bytes(), before)
+                self.assertFalse((p.parent / "narration.txt.bak").exists())
 
     def test_backup_keeps_previous_content(self):
         self.post("/api/narration", {"index": 0, "text": "変更。"})
@@ -949,6 +1046,68 @@ class TestNotes(Base):
             (self.dir / "review.csv").exists()
         )  # サーバは review.csv を書かない
 
+    def test_cue_note_follows_rewording_and_proposal_metadata_lifecycle(self):
+        p = self.dir / "narration.txt"
+        p.write_text(NARRATION.replace("- 次に", "- [#map] 次に"), encoding="utf-8")
+        status, response = self.post("/api/note", {"line": 2, "note": "読みの確認"})
+        self.assertEqual((status, response.get("id")), (200, "c:map"))
+        self.post("/api/narration", {"op": "insert", "index": -1, "text": "前置き。"})
+        self.post("/api/narration", {"index": 2, "text": "地図の生成。"})
+        note, = self.get_json()["notes"]
+        self.assertEqual((note["cue_id"], note["line"], note["stale"], note["text_changed"]), ("map", 3, False, True))
+        self.assertEqual(note["text"], "次に地図です。")
+        self.assertIsNone(note["proposal"])
+        self.assertIsNone(note["proposed_at"])
+        # 更新は最新の字幕、状態変更は指摘した時の字幕でも可能。
+        body = {"line": 3, "cue_id": "map", "text": "地図の生成。", "note": "話す速さも確認", "expected": note["entry"]}
+        status, resp = self.post("/api/note", {**body, "status": "proposed", "proposal": "読みを修正"}, auto=False)
+        self.assertEqual(status, 200, resp)
+        note, = self.get_json()["notes"]
+        self.assertTrue(note["proposed_at"])
+        proposed_at = note["proposed_at"]
+        body.update(text=note["text"], expected=note["entry"])
+        for state in ("fixed", "open"):
+            status, resp = self.post("/api/note", {**body, "status": state}, auto=False)
+            self.assertEqual(status, 200, resp)
+            note, = self.get_json()["notes"]
+            self.assertEqual(note["status"], state)
+            if state == "fixed":
+                self.assertEqual((note["proposed_at"], note["proposal"]), (proposed_at, "読みを修正"))
+                self.assertTrue(note["fixed_at"])
+            else:
+                self.assertTrue({"fixed_at", "proposed_at", "proposal"}.isdisjoint(note["entry"]))
+            body["expected"] = note["entry"]
+        p.write_text(NARRATION, encoding="utf-8")  # cue ID だけが台本から消えた
+        self.assertTrue(self.get_json()["notes"][0]["stale"])
+        status, _ = self.post("/api/note", {**body, "note": "古い指摘を上書き"}, auto=False)
+        self.assertEqual(status, 409)
+        status, _ = self.post("/api/note", {**body, "note": ""}, auto=False)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.get_json()["notes"], [])
+
+    def test_legacy_note_promotion_conflicts_atomically_if_destination_is_taken(self):
+        self.post("/api/note", {"line": 2, "note": "旧指摘"})
+        path = self.dir / "narration.txt"
+        path.write_text(NARRATION.replace("- 次に", "- [#map] 次に"), encoding="utf-8")
+        old, = self.get_json()["notes"]
+        self.assertEqual(old["cue_id"], "map")
+        body = {"line": old["line"], "cue_id": "map", "text": old["text"],
+                "note": old["note"], "expected": old["entry"], "status": "proposed"}
+        store = review_sheet.notes_store(self.dir)
+        competing = review_sheet.make_entry(2, old["text"], "並行で追加", cue_id="map")
+        store.update("c:map", None, competing)
+        before = store.path.read_bytes()
+        for attempted in (body, {k: v for k, v in body.items() if k != "cue_id"}):
+            status, _ = self.post("/api/note", attempted, auto=False)
+            self.assertEqual(status, 409)
+            self.assertEqual(store.path.read_bytes(), before)
+        store.update("c:map", competing, None)
+        status, resp = self.post("/api/note", body, auto=False)
+        self.assertEqual((status, resp["id"]), (200, "c:map"))
+        self.assertEqual(set(self.notes_json()), {"c:map"})
+        status, _ = self.post("/api/note", body, auto=False)
+        self.assertEqual(status, 409)
+
     def test_review_sheet_notes_reads_it(self):
         import review_sheet
 
@@ -1069,6 +1228,44 @@ class TestNotes(Base):
         self.assertEqual((self.dir / "notes.json").read_text(encoding="utf-8"), "{壊れ")
 
 
+class TestHandoff(Base):
+    def test_cas_sequences_and_snapshots_current_work(self):
+        (self.dir / "video.mp4").rename(self.dir / "draft.mp4")
+        p = self.dir / "narration.txt"
+        p.write_text(NARRATION.replace("- 次に", "- [#map] 次に"), encoding="utf-8")
+        self.post("/api/note", {"line": 1, "note": "未対応"})
+        self.post("/api/note", {"line": 2, "note": "読みの確認", "status": "proposed"})
+        self.post("/api/note", {"line": 3, "note": "済み", "status": "fixed"})
+        seen = self.get_json()
+        body = {"hash": seen["hashes"]["script"], "expected": None}
+        status, response = self.post("/api/handoff", body, auto=False)
+        self.assertEqual(status, 200, response)
+        first = response["handoff"]
+        self.assertEqual((first["seq"], first["prompt"], first["video_kind"]), (1, "handoff #1 を反映して", "draft"))
+        self.assertEqual(first["base_hashes"], {k: sha12(self.dir / f) for k, f in {
+            "script": "narration.txt", "yomi": "yomi.json", "assets": "assets.json", "notes": "notes.json", "video": "draft.mp4",
+        }.items()})
+        self.assertEqual(first["target_cue_ids"], ["map"])
+        self.assertEqual(first["target_note_ids"], [seen["notes"][0]["id"], "c:map"])
+        self.assertEqual([n["note"] for n in first["open_notes"]], ["未対応"])
+        self.assertEqual([n["note"] for n in first["proposed_notes"]], ["読みの確認"])
+        self.assertIn("KL", first["yomi_candidates"])
+        path = self.dir / "handoff.json"
+        before = path.read_bytes()
+        self.assertEqual(self.post("/api/handoff", body, auto=False)[0], 409)
+        self.assertEqual(path.read_bytes(), before)
+        self.post("/api/narration", {"index": 1, "text": "変更。"})
+        self.assertEqual(self.post("/api/handoff", {**body, "expected": first}, auto=False)[0], 409)
+        self.assertEqual(path.read_bytes(), before)
+        status, response = self.post("/api/handoff", {})
+        self.assertEqual(status, 200, response)
+        second = response["handoff"]
+        self.assertEqual((second["seq"], second["prompt"], second["script_stale"]), (2, "handoff #2 を反映して", True))
+        s = self.get_json()
+        self.assertEqual(s["handoff"], second)
+        self.assertEqual(s["handoff_entry"], json.loads(path.read_bytes())["entries"]["latest"])
+
+
 class TestSummary(Base):
     """AC-24: サーバなしで承認の状態と指摘件数を出す。"""
 
@@ -1096,6 +1293,16 @@ class TestSummary(Base):
         self.assertIn("構成案: 承認(承認後に変更あり)", out)
         self.assertIn("動画: 古い", out)
         self.assertIn("指摘 1 件", out)
+
+    def test_summary_counts_proposed_separately_and_shows_latest_handoff(self):
+        for line, stage in enumerate(("open", "proposed", "fixed"), 1):
+            self.post("/api/note", {"line": line, "note": stage, "status": stage})
+        for _ in range(2):
+            self.assertEqual(self.post("/api/handoff", {})[0], 200)
+        rc, out = self.run_summary()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("指摘 1 件(対応済み 1 件) / 確認待ち 1 件", out)
+        self.assertIn("最新 handoff: #2", out)
 
     def test_needs_fix_shows_the_comment(self):
         self.post(
@@ -1231,6 +1438,8 @@ class TestRobustness2(Base):
             '{"subtitles":[{"text":"あ","start_s":0,"duration_s":1,"phrases":[1]}]}',
             '{"subtitles":[{"text":"あ","start_s":0,"duration_s":1,"phrases":[{"text":5}]}]}',
             '{"subtitles":[{"text":"あ","start_s":0,"duration_s":1,"phrases":[{}]}]}',
+            '{"subtitles":[{"start_s":0,"duration_s":1,"raw_body":"あ","subtitle":"あ","spoken":"あ"}]}',
+            '{"subtitles":[{"text":"あ","start_s":0,"duration_s":1,"cue_id":5}]}',
         ]:
             (self.dir / "timestamps.json").write_text(bad, encoding="utf-8")
             s = self.get_json()
@@ -1872,6 +2081,7 @@ class TestRoutes(Base):
         "/api/yomi/delete": {"surface": "KL"},
         "/api/asset": {"file": "assets/a.png", "status": "仮", "note": ""},
         "/api/note": {"line": 1, "note": "x"},
+        "/api/handoff": {},
     }
     GARBAGE = [
         {},
@@ -1910,6 +2120,7 @@ class TestRoutes(Base):
         "/api/asset": {"状態": "仮", "古い": "値"},
         "/api/approve": {"status": "承認", "comment": "古い", "hash": "x", "at": "t"},
         "/api/note": {"note": "古い", "text": "x", "at": "t"},
+        "/api/handoff": {"seq": 1},
     }
 
     def with_seen_versions(self, path, body):
@@ -2156,6 +2367,12 @@ class TestVersionRecheckedUnderLock(Base):
         self.assertEqual(status, 409, resp)
         self.assertFalse((self.dir / "notes.json").exists())
 
+    def test_handoff_checks_script_under_the_store_lock(self):
+        with self.change_script_just_before_store_update("handoff.json", NARRATION.replace("- 次に", "- それから")):
+            status, resp = self.post("/api/handoff", {})
+        self.assertEqual(status, 409, resp)
+        self.assertFalse((self.dir / "handoff.json").exists())
+
     def test_failed_narration_save_leaves_the_original_untouched(self):
         """D-05: .bak を作った後で正本の置換に失敗しても、正本は元のままで、一時ファイルを残さない。"""
         before = (self.dir / "narration.txt").read_bytes()
@@ -2220,6 +2437,9 @@ class TestRev(Base):
             ("yomi.json", '{"schema": 1, "entries": {}}'),
             ("notes.json", '{"schema": 1, "entries": {}}'),
             ("video.mp4", "x"),
+            ("diff_reel.mp4", "x"),
+            ("diff_manifest.json", '{"has_reel": false, "intervals": []}'),
+            ("handoff.json", '{"schema": 1, "entries": {}}'),
         ]:
             with self.subTest(name):
                 before = self.rev()
@@ -2569,6 +2789,53 @@ class TestBrowserBoundary(Base):
             with self.subTest(name=name):
                 _, h, _ = self.send("GET", f"/files/{name}")
                 self.assertNotIn("content-disposition", h)
+
+
+class TestAllowOrigin(unittest.TestCase):
+    """明示オプトイン --allow-origin の厳密一致と不正値拒否。"""
+
+    def test_parse_allowed_origin_rejects_wildcards_paths_and_credentials(self):
+        self.assertEqual(
+            review_server._parse_allowed_origin("https://box.example.ts.net:10443/"),
+            ("https://box.example.ts.net:10443", "box.example.ts.net:10443"),
+        )
+        for bad in ("", "*", "https://*.ts.net", "ftp://a.example", "https://a.example/path",
+                    "https://user:pass@a.example", "https://a.example?x=1", "https://a.example#h",
+                    "https://a.example bad"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    review_server._parse_allowed_origin(bad)
+
+    def test_allow_origin_permits_only_exact_match_and_keeps_other_origins_forbidden(self):
+        td = tempfile.TemporaryDirectory(prefix="cv-rev-origin-")
+        self.addCleanup(td.cleanup)
+        d = Path(td.name)
+        (d / "narration.txt").write_text("subtitles:\n- テスト。\n", encoding="utf-8")
+        allowed = "https://box.example.ts.net:10443"
+        srv = review_server.make_server(d, port=0, allow_origins=(allowed,))
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close(), t.join(5)))
+        port = srv.server_address[1]
+
+        def req(host, origin=None):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                hdrs = {"Host": host}
+                if origin is not None:
+                    hdrs["Origin"] = origin
+                c.request("GET", "/api/state", headers=hdrs)
+                r = c.getresponse()
+                r.read()
+                return r.status
+            finally:
+                c.close()
+
+        self.assertEqual(req("box.example.ts.net:10443", allowed), 200)
+        self.assertEqual(req(f"127.0.0.1:{port}", allowed), 200)
+        self.assertEqual(req("evil.example:10443", allowed), 403)
+        self.assertEqual(req("box.example.ts.net:10443", "https://evil.example"), 403)
+        self.assertEqual(req("box.example.ts.net:10443", "http://box.example.ts.net:10443"), 403)
 
 
 class TestPageShowsErrors(unittest.TestCase):

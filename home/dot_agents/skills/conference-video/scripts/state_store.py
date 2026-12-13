@@ -26,6 +26,7 @@ import os
 import tempfile
 import time
 import uuid
+from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -152,30 +153,47 @@ class Store:
         """`key` を `expected`(見た値。新規は None)から `new` へ。`new` が None なら削除。"""
         if not isinstance(key, str):
             raise Invalid(f"キーは文字列: {key!r}")
-        try:
-            expected = _normalize(expected)
-            new = _normalize(new)
-        except (TypeError, ValueError) as e:  # NaN / 無限大 / JSON にできない値
-            raise Invalid(f"項目「{key}」の値を JSON にできません: {e}") from e
+        return self.update_many({key: (expected, new)}, guard=guard)
+
+    def update_many(
+        self,
+        changes: Mapping[str, tuple[Any, Any]],
+        guard: Callable[[], None] | None = None,
+    ) -> Snapshot:
+        """複数キーの (expected, new) を同じロック内で比較し、全件を一度に置換する。"""
+        normalized = {}
+        for key, (expected, new) in changes.items():
+            if not isinstance(key, str):
+                raise Invalid(f"キーは文字列: {key!r}")
+            try:
+                normalized[key] = (_normalize(expected), _normalize(new))
+            except (TypeError, ValueError) as e:
+                raise Invalid(f"項目「{key}」の値を JSON にできません: {e}") from e
         with self._locked():
             snap = self.read()
-            entries = dict(snap.entries)
-            current = entries.get(key)
-            if current != expected:
-                raise Conflict(current)
+            for key, (expected, _) in normalized.items():
+                current = snap.entries.get(key)
+                if current != expected:
+                    raise Conflict(current)
             if guard is not None:
                 guard()
-            if new is None:
-                if key not in entries:
-                    return snap
-                del entries[key]
-            else:
-                if self.validate:
-                    try:
-                        self.validate(key, new)
-                    except ValueError as e:
-                        raise Invalid(f"項目「{key}」が不正です: {e}") from e
-                entries[key] = new
+            entries = dict(snap.entries)
+            write = False
+            for key, (_, new) in normalized.items():
+                if new is None:
+                    if key in entries:
+                        del entries[key]
+                        write = True
+                else:
+                    if self.validate:
+                        try:
+                            self.validate(key, new)
+                        except ValueError as e:
+                            raise Invalid(f"項目「{key}」が不正です: {e}") from e
+                    entries[key] = new
+                    write = True
+            if not write:
+                return snap
             self._write(entries)
             return Snapshot(entries, value_version(entries))
 

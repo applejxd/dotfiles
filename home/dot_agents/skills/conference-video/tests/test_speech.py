@@ -84,6 +84,24 @@ class PrepareTests(unittest.TestCase):
             self.assertEqual(speech.prepare(once, ENTRIES), once)
 
 
+class DeriveCueTests(unittest.TestCase):
+    def test_derive_cue_keeps_one_source_for_both_forms(self):
+        cue = speech.derive_cue("[#part_01] {ABC|えー'びーしー} と SLAM-MER", ENTRIES, 3)
+        self.assertEqual(cue.index, 3)
+        self.assertEqual(cue.cue_id, "part_01")
+        self.assertEqual(cue.raw_body, "{ABC|えー'びーしー} と SLAM-MER")
+        self.assertEqual(cue.subtitle, "ABC と SLAM-MER")
+        self.assertEqual(cue.spoken, "エービーシーとSLAMMER")
+        self.assertEqual(cue.rules, ("inline-reading", "ja-space", "compound-hyphen"))
+
+    def test_unannotated_braces_are_not_swallowed(self):
+        raw = r"\cmd{X|や} x_{X|や} x^{B} {普通} {表記|よみ}"
+        cue = speech.parse_cue_item(raw)
+        self.assertIsNone(cue.cue_id)
+        self.assertEqual(cue.subtitle, raw.replace("{表記|よみ}", "表記"))
+        self.assertTrue(cue.spoken.endswith("ヨミ"))
+
+
 class SubtitlesStayAsWrittenTests(unittest.TestCase):
     def test_burned_subtitles_keep_the_original_text(self):
         ts = {
@@ -110,13 +128,14 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(
             set(self.calls()),
             {"tts_generate.py", "readings.py", "yomi.py"},
-            "新しい呼び出し元は speech.prepare を通し、ここに足す",
+            "新しい呼び出し元は speech.derive_cue を通し、ここに足す",
         )
 
-    def test_the_synthesis_and_reading_paths_use_prepare(self):
-        for name in ("tts_generate.py", "readings.py"):
+    def test_the_synthesis_and_reading_paths_use_derived_cues(self):
+        for name in ("tts_generate.py", "readings.py", "yomi.py"):
             src = (SCRIPTS / name).read_text(encoding="utf-8")
-            self.assertIn("speech.prepare(", src, name)
+            self.assertIn("narration_check.parse_cues(", src, name)
+            self.assertNotIn("speech.prepare(", src, name)
         self.assertNotIn("def speech_text", (SCRIPTS / "yomi.py").read_text("utf-8"))
 
 

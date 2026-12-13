@@ -202,3 +202,12 @@
 
 # 2026-12: 撤去した pi-plan-mode の設定ファイルを片付ける。
 .pi/agent/pi-plan-mode.json
+
+# 2026-12: conference-video を v2 (Manim / vendor) から v3.1 (HyperFrames 純 OSI / Node) へ刷新。
+# ソースから消えた旧 v2 資産の配備済み残骸を片付ける。
+.agents/skills/conference-video/pyproject.toml
+.agents/skills/conference-video/uv.lock
+.agents/skills/conference-video/vendor
+.agents/skills/conference-video/references/scene-patterns.md
+.agents/skills/conference-video/tests/fake_manim.py
+.agents/skills/conference-video/tests/test_vendor.py

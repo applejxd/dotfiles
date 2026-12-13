@@ -84,6 +84,7 @@ class FakeVoicevox:
         self.words = {}
         self.rates = []  # 合成ごとに先頭から使うサンプリング周波数(失敗系の試験用)
         self.kana = {}  # 文 → エンジンが返す読み(無い文は 1 文字 1 モーラとして返す)
+        self.aivm_models = None  # dict を設定すると /aivm_models を返す(AivisSpeech 互換テスト用)
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -111,15 +112,21 @@ class FakeVoicevox:
                             [
                                 {
                                     "name": "四国めたん",
+                                    "speaker_uuid": "00000000-0000-4000-8000-000000000002",
                                     "styles": [{"id": 2, "name": "ノーマル"}],
                                 },
                                 {
                                     "name": "ずんだもん",
+                                    "speaker_uuid": "00000000-0000-4000-8000-000000000003",
                                     "styles": [{"id": 3, "name": "ノーマル"}],
                                 },
                             ],
                             ensure_ascii=False,
                         ).encode()
+                    )
+                if u.path == "/aivm_models" and outer.aivm_models is not None:
+                    return self._send(
+                        json.dumps(outer.aivm_models, ensure_ascii=False).encode()
                     )
                 if u.path == "/audio_query":
                     return self._send(

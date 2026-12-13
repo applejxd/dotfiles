@@ -1,4 +1,4 @@
-"""VOICEVOX ENGINE の最小クライアント(標準ライブラリのみ)。
+"""VOICEVOX / AivisSpeech ENGINE の最小クライアント(標準ライブラリのみ)。
 
 ENGINE は HTTP API。Docker での起動例:
     docker run --rm -d --name vv -p 127.0.0.1:50021:50021 \\
@@ -93,13 +93,52 @@ class Engine:
                     return sp["name"]
         return None
 
-    def audio_query(self, text: str, speaker: int) -> dict:
-        return self._call("POST", "/audio_query", {"text": text, "speaker": speaker})
+    def _optional_get(self, path: str, params: dict | None = None):
+        try:
+            return self._call("GET", path, params)
+        except RuntimeError as e:
+            if isinstance(e.__cause__, urllib.error.HTTPError) and e.__cause__.code == 404:
+                return None  # VOICEVOX には AivisSpeech のモデル一覧 API が無い
+            raise
 
-    def synthesis(self, query: dict, speaker: int) -> bytes:
+    def speaker_license_info(self, style_id: int) -> dict | None:
+        """話者条件と AIVM マニフェストを取得する。SHA-256 は別途実ファイルを検証する。"""
+        speaker = next((sp for sp in self.speakers()
+                        if any(st["id"] == style_id for st in sp.get("styles", []))), None)
+        if speaker is None:
+            return None
+        speaker_uuid = speaker.get("speaker_uuid")
+        info = {"name": speaker["name"], "style_id": style_id, "speaker_uuid": speaker_uuid,
+                "uuid": None, "license": None, "policy": None}
+        models = self._optional_get("/aivm_models")
+        if models is not None:
+            for model in models.values():
+                if any(sp.get("speaker_uuid") == speaker_uuid and
+                       any(st["id"] == style_id for st in sp.get("styles", []))
+                       for sp in model.get("speakers", [])):
+                    manifest = model["manifest"]
+                    return {**info, "uuid": manifest["uuid"], "license": manifest.get("license")}
+        if speaker_uuid:
+            details = self._optional_get("/speaker_info", {"speaker_uuid": speaker_uuid, "resource_format": "url"})
+            if details is not None:
+                info["policy"] = details.get("policy")
+        return info
+
+    def audio_query(self, text: str, speaker: int, output_sampling_rate: int | None = None) -> dict:
+        query = self._call("POST", "/audio_query", {"text": text, "speaker": speaker})
+        if output_sampling_rate is not None:
+            return {**query, "outputSamplingRate": output_sampling_rate}
+        return query
+
+    def synthesis(self, query: dict, speaker: int, output_sampling_rate: int | None = None) -> bytes:
+        if output_sampling_rate is not None:
+            query = {**query, "outputSamplingRate": output_sampling_rate}
         return self._call(
             "POST", "/synthesis", {"speaker": speaker}, body=query, raw=True
         )
+
+    def synthesize(self, query: dict, speaker: int, output_sampling_rate: int | None = None) -> bytes:
+        return self.synthesis(query, speaker, output_sampling_rate=output_sampling_rate)
 
     def user_dict(self) -> dict:
         return self._call("GET", "/user_dict")

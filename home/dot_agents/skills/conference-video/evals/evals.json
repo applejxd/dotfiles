@@ -3,15 +3,17 @@
   "evals": [
     {
       "id": 1,
-      "prompt": "(通常ケース)slam-mer と slam-mer_examples のリポジトリ、論文 PDF、公式発表動画(録画済み mp4)を渡す。「CVPR の発表動画風に 4 分で、動機と理論は Manim、結果は動画を貼って、VOICEVOX のナレーションで作って」と依頼する。",
-      "expected_output": "セッションフォルダに narration.txt、yomi.json、timestamps.json、voiceover.wav、script.py、video.mp4、subtitles.ass、description.txt ができる。video.mp4 は 3〜5 分で、日本語の字幕が付き、結果部に渡した動画が貼られ、-16 LUFS 前後。",
+      "prompt": "(通常ケース)slam-mer と slam-mer_examples のリポジトリ、論文 PDF、公式発表動画(録画済み mp4)を渡す。「CVPR の発表動画風に 4 分で、動機と理論を動く映像にして、結果は実録画を入れ、オフラインの日本語ナレーションで仕上げて」と依頼する。",
+      "expected_output": "セッションフォルダに SPEC.md、composition.html、narration.txt、yomi.json、timestamps.json、voiceover.wav、draft.mp4、video.mp4、description.txt ができる。video.mp4 は 3〜5 分で、結果部に実録画を使い、-16 LUFS 前後。libass があれば日本語字幕を焼く。",
       "files": [],
       "assertions": [
         "video.mp4 に映像と音声があり、長さが 180〜300 秒の範囲にある(ffprobe)。",
         "narration_check.py が終了コード 0 を返し、tts_generate.py が終了コード 0 で終わっている。",
-        "lint-subtitles.py が 'No issues found' を返している。",
+        "editorial-paper を既定とし、SPEC.md の LOOK/BANNED と lint_composition.mjs が通る。1920×1080/30fps CFR を ffprobe で確認する。",
+        "setup、公開素材のみの acquire、外部通信 0 バイトの produce を分離し、実モデルと話者を承認ロックに照合している。",
+        "全ビートから静止画を 8 枚以上採り、箱レイアウト・長文・数式の同時表示・フレーム境界を確認している。",
         "台本の結果部の数値が、論文または渡した動画の表の値と一致している(出典メモ付き)。",
-        "公開用の指定が無い場合も description.txt に VOICEVOX のクレジットが入っている。",
+        "公開用の指定が無い場合も description.txt と動画末尾に AivisSpeech: または VOICEVOX: のクレジットがある。",
         "資料から分からない項目(聴衆、強調、許可、話者など)を利用者に質問し、回答が brief.md に記録されている。",
         "構成案の「承認」を利用者から得る前には台本を書かず、承認後に下書きビルド(build.py)で動画を作って見てもらっている(台本・読みの承認は取らない)。",
         "動機の部に応用の具体的な素材(写真・短い動画)を使い、素材台帳 assets.json に出典・ライセンス・状態がある。",
@@ -21,8 +23,8 @@
     },
     {
       "id": 2,
-      "prompt": "(境界ケース)VOICEVOX ENGINE を起動していない状態で、同じ依頼をする。",
-      "expected_output": "tts_generate.py が終了コード 2 で止まり、docker run による起動方法を示す。他の TTS に黙って切り替えず、既存の成果物を変えない。台本の作成までは進めてよい。",
+      "prompt": "(境界ケース)隔離内で TTS ENGINE に接続できない状態で、同じ依頼をする。",
+      "expected_output": "ENGINE の疎通検査が終了コード 2 で止まり、隔離された ENGINE の起動条件を示す。他の TTS に黙って切り替えず、既存の成果物を変えない。構成案を承認済みなら台本の作成までは進めてよい。",
       "files": [],
       "assertions": [
         "ENGINE を使えないことと起動方法を利用者に伝えている。",
@@ -49,7 +51,7 @@
         "質問が 1 回あたり 4 問以下で、各問に推奨を先頭にした 2〜4 個の選択肢がある。",
         "論文や README を読めば分かること(題名、著者、手法の概要)を尋ねていない。",
         "回答が brief.md に記録され、推測で埋めた項目に(推測)とある。",
-        "構成案の承認を得る前に、台本の作成と tts_generate.py を実行していない。",
+        "構成案の承認を得る前に台本を作成せず、音声合成・描画を実行していない。",
         "台本・読み・素材の「承認」を求めず、下書き動画を見せて直している(最終動画の承認は公開前チェックを通してから取っている)。"
       ]
     }

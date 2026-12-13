@@ -12,7 +12,8 @@ unittest の自動検出には含まれない(`mise run test:conference-video` �
 - 終了コード: 0 = 全項目成功、1 = 失敗あり
 
 確かめること: 承認、台本の修正(.bak)、指摘、外部変更後の承認の 409、読み・素材の保存、素材のサムネ、
-動画の行リンクでのシーク、行の音声の再生、壊れた承認記録の警告と承認ボタンの無効化、JS エラーが無いこと。
+動画の行リンクでのシーク、行の音声の再生、DRAFT スタジオの切替・修正・引き継ぎ、
+壊れた承認記録の警告と承認ボタンの無効化、JS エラーが無いこと。
 """
 
 import hashlib
@@ -32,6 +33,9 @@ except ImportError:
     sys.exit(2)
 
 SERVER = Path(__file__).resolve().parents[2] / "scripts" / "review_server.py"
+sys.path.insert(0, str(SERVER.parent))
+import diff_reel  # noqa: E402
+import review_sheet  # noqa: E402
 
 NARRATION = """subtitles:
 - 単眼 SLAM を紹介します。
@@ -148,6 +152,122 @@ def make_fixture(work: Path) -> None:
 
 def sha12(p: Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()[:12]
+
+
+def draft_studio(page, work: Path, check) -> None:
+    narr = work / "narration.txt"
+    ts = json.loads(ts_json())
+    for row, cid in zip(ts["subtitles"], ("intro", "map", "result")):
+        row.update(cue_id=cid, subtitle=row["text"], raw_body=row["text"], spoken=row["text"])
+    ts["subtitles"][2]["raw_body"] = "最後に{結果|けっか}です。"
+    narr.write_text("subtitles:\n" + "".join(
+        f"- [#{row['cue_id']}] {row['raw_body']}\n" for row in ts["subtitles"]
+    ), encoding="utf-8")
+    (work / "timestamps.json").write_text(json.dumps(ts, ensure_ascii=False), encoding="utf-8")
+    (work / "video.mp4").rename(work / "draft.mp4")
+    store = review_sheet.notes_store(work)
+    store.update("c:result", None, review_sheet.make_entry(
+        3, ts["subtitles"][2]["text"], "結果の発音を確認", review_sheet.PROPOSED,
+        cue_id="result", proposed_at=review_sheet.now_iso(), proposal="インライン読みを指定",
+    ))
+    page.locator(".chip", has_text="動画").click()
+    page.get_by_text("DRAFT スタジオ", exact=True).wait_for(timeout=7000)
+    check("DRAFT は最終承認バーと公開前チェックを表示しない", not page.locator("#release, .approve").count())
+    player = page.locator("video.player")
+    source = page.get_by_label("動画ソース")
+    tour = page.locator("#studio-tour")
+    card = page.locator("#studio-card")
+    check("差分マニフェストが無ければ指摘一覧を表示する",
+          "結果の発音を確認" in tour.inner_text() and source.locator("option").count() == 1)
+    check("広い画面ではプレーヤーが sticky になる", page.locator(".studio-player").evaluate("el => getComputedStyle(el).position") == "sticky")
+    page.set_viewport_size({"width": 800, "height": 900})
+    check("狭い画面ではプレーヤーとツアーが縦に並ぶ",
+          page.locator(".studio-player").evaluate("el => getComputedStyle(el).position") == "static"
+          and page.locator(".studio-side").bounding_box()["y"] > page.locator(".studio-player").bounding_box()["y"])
+    page.set_viewport_size({"width": 1200, "height": 900})
+    diff_reel.generate_diff_reel(work, {"導入": ts["subtitles"][:1]}, pad_s=0)
+    source.locator("option[value=reel]").wait_for(state="attached", timeout=7000)
+    check("変更箇所ツアーに区間と確認待ちの提案が表示される",
+          "2区間" in source.inner_text() and "インライン読みを指定" in tour.inner_text()
+          and "確認済み 0 / 1" in tour.inner_text())
+    segment = tour.get_by_role("button", name="0:08 – 0:12")
+    segment.click()
+    page.wait_for_function("() => Math.abs(document.querySelector('video.player').currentTime - 8) < .15")
+    source.select_option("reel")
+    page.wait_for_function("() => { const v = document.querySelector('video.player');"
+                           "return v.src.includes('/diff_reel.mp4') && v.readyState >= 1 && Math.abs(v.currentTime - 4) < .15; }")
+    tour.get_by_role("button", name="0:00 – 0:04").click()
+    page.wait_for_function("() => document.querySelector('video.player').currentTime < .15")
+    segment.click()
+    page.wait_for_function("() => Math.abs(document.querySelector('video.player').currentTime - 4) < .15")
+    check("ソースを切り替えても、ツアーは本編秒とダイジェスト秒を使い分ける", "diff_reel.mp4" in player.get_attribute("src"))
+    player.evaluate("v => { v.dataset.keep = 'studio'; }")
+    tour.get_by_role("button", name="直った ✓").click()
+    tour.get_by_text("確認済み 1 / 1").wait_for()
+    check("直った ✓ は指摘を確認済みにし、ダイジェストの再生位置と要素を保つ",
+          store.read().entries["c:result"]["status"] == "fixed"
+          and player.get_attribute("data-keep") == "studio"
+          and abs(player.evaluate("v => v.currentTime") - 4) < .15)
+    tour.get_by_role("button", name="まだ ✗").click()
+    tour.get_by_text("確認済み 0 / 1").wait_for()
+    check("まだ ✗ は指摘を未対応へ戻す", store.read().entries["c:result"]["status"] == "open")
+
+    source.select_option("main")
+    card.get_by_text("[#result]", exact=True).wait_for()
+    check("停止中のカードに cue ID と導出した読み上げが表示される",
+          "読み上げ: 最後にケッカです。" in card.inner_text())
+    body = card.get_by_label("セリフ本文")
+    body.dispatch_event("compositionstart")
+    player.evaluate("v => { v.currentTime = 0; v.dispatchEvent(new Event('timeupdate')); }")
+    check("IME 変換中は時刻が変わっても別の行に切り替えない", "[#result]" in card.inner_text())
+    body.fill("結果を示し、考察します。")
+    body.dispatch_event("compositionend")
+    page.wait_for_timeout(200)
+    player.evaluate("v => v.dispatchEvent(new Event('timeupdate'))")
+    check("未保存の入力も時刻が変わっても元の cue に残る",
+          "[#result]" in card.inner_text() and body.input_value() == "結果を示し、考察します。"
+          and page.get_by_role("button", name="修正を確定").is_disabled())
+    narr.write_text(narr.read_text(encoding="utf-8").replace("最後に{結果|けっか}", "先に{結果|けっか}"), encoding="utf-8")
+    card.locator("textarea.conflict").wait_for(timeout=7000)
+    check("外で同じ cue の字幕が変わっても ID を使って下書きを復元する", body.input_value() == "結果を示し、考察します。")
+    card.get_by_role("button", name="保存", exact=True).click()
+    page.wait_for_selector(".toast.ok")
+    check("その場編集は cue ID を保って保存される", "- [#result] 結果を示し、考察します。" in narr.read_text(encoding="utf-8"))
+    page.locator("#vl2 a").click()
+    body.evaluate("el => el.setSelectionRange('結果を示し、'.length, '結果を示し、'.length)")
+    card.get_by_role("button", name="ここで分割").click()
+    page.wait_for_selector(".toast.ok")
+    check("カーソル位置で分割し後半に新しい cue ID が入る",
+          "- [#result] 結果を示し、\n- [#c001] 考察します。" in narr.read_text(encoding="utf-8"))
+    card.get_by_role("button", name="下に1行追加").click()
+    card.get_by_label("追加するセリフ").fill("補足です。")
+    card.get_by_role("button", name="追加を保存").click()
+    page.wait_for_selector(".toast.ok")
+    check("下に1行追加で追加先の直後に新しい cue が入る",
+          "- [#result] 結果を示し、\n- [#c002] 補足です。\n- [#c001] 考察します。" in narr.read_text(encoding="utf-8"))
+    card.get_by_label("辞書の表記").fill("DRAFTWORD")
+    card.get_by_label("辞書の読み").fill("ド'ラフト")
+    card.get_by_role("button", name="辞書に登録").click()
+    page.wait_for_selector(".toast.ok")
+    check("その場で動画の読み辞書を更新できる", "DRAFTWORD" in (work / "yomi.json").read_text(encoding="utf-8"))
+    card.get_by_placeholder("このセリフへの指摘").fill("発音と間を確認")
+    card.get_by_role("button", name="指摘を保存").click()
+    page.wait_for_selector(".toast.ok")
+    check("改稿した cue への指摘をその場で編集できる", store.read().entries["c:result"]["note"] == "発音と間を確認")
+
+    page.get_by_role("button", name="修正を確定").click()
+    field = page.get_by_label("引き継ぎ文")
+    field.wait_for()
+    prompt = "handoff #1 を反映して"
+    entry = json.loads((work / "handoff.json").read_text(encoding="utf-8"))["entries"]["latest"]
+    check("修正を確定すると handoff を記録し、コピー用の読み取り専用欄を表示する",
+          entry["prompt"] == prompt and entry["target_note_ids"] == ["c:result"]
+          and field.input_value() == prompt and field.get_attribute("readonly") is not None)
+    # クリップボードを拒否する環境でも、選択した状態にして手動でコピーできる。
+    page.evaluate("() => Object.defineProperty(navigator, 'clipboard', {value: undefined, configurable: true})")
+    page.get_by_role("button", name="コピー", exact=True).click()
+    check("クリップボードを利用できないときは読み取り専用欄を選択する",
+          field.evaluate("el => document.activeElement === el && el.selectionStart === 0 && el.selectionEnd === el.value.length"))
 
 
 def main() -> int:
@@ -603,7 +723,26 @@ def main() -> int:
             )
             page.evaluate("() => document.getElementById('voice').pause()")
 
-            # 9. 壊れた承認記録
+            # 9. DRAFT スタジオ
+            draft_studio(page, work, check)
+
+            # 9b. video.mp4 と draft.mp4 共存時も DRAFT スタジオへ切替・復帰できる
+            shutil.copyfile(work / "draft.mp4", work / "video.mp4")
+            st_v = (work / "video.mp4").stat()
+            os.utime(work / "draft.mp4", (st_v.st_atime + 5, st_v.st_mtime + 5))
+            page.goto(url + "#video")
+            page.reload()
+            page.wait_for_selector("#switch-draft-mode")
+            page.locator("#switch-draft-mode").click()
+            page.wait_for_selector("#studio-card")
+            page.locator("#switch-final-mode").click()
+            page.wait_for_selector("#release")
+            check(
+                "video.mp4 と draft.mp4 共存時も DRAFT スタジオへ切替・復帰できる",
+                page.locator("#switch-draft-mode").is_visible(),
+            )
+
+            # 10. 壊れた承認記録
             (work / "approvals.json").write_text("[1,2]", encoding="utf-8")
             page.goto(url + "#plan")
             page.reload()

@@ -8,7 +8,7 @@
   review_server.py --workdir DIR [--port N] [--no-open]
       127.0.0.1 だけで待ち受け、`REVIEW_READY <URL>` を出す(URL は作業フォルダのパスから決まる)。
   review_server.py --workdir DIR --summary
-      サーバなしで、承認の状態(承認 / 要修正 / 未承認 / 古い)と指摘の件数を出す。
+      サーバなしで、承認の状態(承認 / 要修正 / 未承認 / 古い)、指摘の件数、最新 handoff を出す。
 
 承認は内容のハッシュと一緒に記録し、承認後に内容が変わると「古い」になる。
 終了コード: 0 = 成功、2 = 入力が不正(作業フォルダが無いなど)。
@@ -17,9 +17,9 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import http.client
-import errno
 import json
 import math
 import mimetypes
@@ -35,6 +35,7 @@ import time
 import traceback
 import webbrowser
 from datetime import datetime
+from difflib import SequenceMatcher
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
@@ -42,10 +43,13 @@ from urllib.parse import quote, unquote, urlparse
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import assets_ledger  # noqa: E402
+import diff_reel  # noqa: E402
+import handoff  # noqa: E402
 import narration_check  # noqa: E402
-import review_sheet  # noqa: E402
-import state_store  # noqa: E402
 import release_check  # noqa: E402
+import review_sheet  # noqa: E402
+import speech  # noqa: E402
+import state_store  # noqa: E402
 import yomi  # noqa: E402
 
 PAGE = Path(__file__).resolve().parent.parent / "assets" / "review.html"
@@ -79,6 +83,9 @@ REV_FILES = (
     "video.mp4",
     "draft.mp4",
     "description.txt",
+    "handoff.json",
+    diff_reel.REEL,
+    diff_reel.MANIFEST,
 )
 MAX_CONNECTIONS = 128  # 同時に処理する接続の上限(超えた接続はすぐ閉じる)
 BODY_DEADLINE = 15.0  # 本文の受信全体の締切(秒)。少しずつ送り続けても切る
@@ -140,6 +147,7 @@ ROUTES = {
     "/api/yomi/delete": ("yomi_delete", ("expected",)),
     "/api/asset": ("asset_set", ("expected",)),
     "/api/note": ("note_set", ("expected",)),
+    "/api/handoff": ("create_handoff", ("hash", "expected")),
 }
 # 読み取り専用の公開メソッド(上の表に無い公開メソッドは、書き込みの入口とみなして試験が止める)
 READ_ONLY_METHODS = {
@@ -159,7 +167,14 @@ class ApprovalsError(ValueError):
 
 
 def _is_num(v) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    try:
+        return type(v) in (int, float) and math.isfinite(v)
+    except OverflowError:
+        return False
+
+
+def _is_cue_id(v) -> bool:
+    return isinstance(v, str) and speech.CUE_ID_RE.fullmatch(v) is not None
 
 
 def atomic_write(path: Path, data: bytes, mode: int | None = None) -> None:
@@ -299,6 +314,8 @@ class Workspace:
             if not isinstance(subs, list) or not all(
                 isinstance(s, dict)
                 and isinstance(s.get("text"), str)
+                and all(isinstance(s.get(k, s["text"]), str) for k in ("subtitle", "raw_body", "spoken"))
+                and (s.get("cue_id") is None or _is_cue_id(s["cue_id"]))
                 and _is_num(s.get("start_s"))
                 and _is_num(s.get("duration_s"))
                 and isinstance(s.get("phrases", []), list)
@@ -315,33 +332,36 @@ class Workspace:
             return None
 
     def _script(self, errors: dict) -> dict:
-        ts = self._timestamps(errors)
-        subs = (ts or {}).get("subtitles", [])
-        texts: list[str] | None = None
+        subs = (self._timestamps(errors) or {}).get("subtitles", [])
+        entries = self._guard(errors, "yomi", lambda: yomi.resolve(None, self.dir), {})
+        cues = None
         if self.p("narration.txt").is_file():
-            try:
-                texts = narration_check.parse_subtitles(self.p("narration.txt"))
-            except ValueError as e:
-                errors["script"] = str(e)
+            cues = self._guard(errors, "script", lambda: narration_check.parse_cues(
+                self.p("narration.txt"), yomi.confirmed(entries),
+            ), None)
         stale = False
-        if texts is None:
-            texts = [s["text"] for s in subs]
+        if cues is None:
+            cues = [speech.Cue(i, s.get("cue_id"), s.get("raw_body", s["text"]),
+                               s.get("subtitle", s["text"]), s.get("spoken", s["text"]), "", ())
+                    for i, s in enumerate(subs)]
         elif subs:
-            stale = texts != [s["text"] for s in subs]
-        lines = []
-        for i, text in enumerate(texts):
-            s = subs[i] if i < len(subs) else None
-            lines.append(
-                {
-                    "index": i,
-                    "text": text,
-                    "start_s": s["start_s"] if s else None,
-                    "duration_s": s["duration_s"] if s else None,
-                    "reading": "|".join(x["text"] for x in s.get("phrases", []))
-                    if s
-                    else "",
-                }
+            stale = len(cues) != len(subs) or any(
+                c.subtitle != s.get("subtitle", s["text"])
+                or ("cue_id" in s and c.cue_id != s["cue_id"])
+                or ("raw_body" in s and c.raw_body != s["raw_body"])
+                for c, s in zip(cues, subs)
             )
+        timings = self._cue_timings(cues, subs)
+        lines = []
+        for c in cues:
+            s = timings.get(c.index)
+            lines.append({
+                "index": c.index, "text": c.subtitle, "cue_id": c.cue_id,
+                "raw_body": c.raw_body, "spoken": c.spoken,
+                "start_s": s["start_s"] if s else None,
+                "duration_s": s["duration_s"] if s else None,
+                "reading": "|".join(x["text"] for x in s.get("phrases", [])) if s else "",
+            })
         audio = "voiceover.wav" if self.p("voiceover.wav").is_file() else None
         return {
             "lines": lines,
@@ -349,6 +369,22 @@ class Workspace:
             "audio_rev": self._stamp(audio),  # 再合成で差し替わったことを画面が見つける
             "stale": stale,
         }
+
+    @staticmethod
+    def _cue_timings(cues: list[speech.Cue], subs: list[dict]) -> dict[int, dict]:
+        timed_ids = {s["cue_id"]: s for s in subs if s.get("cue_id")}
+        timings = {c.index: timed_ids[c.cue_id] for c in cues if c.cue_id in timed_ids}
+        if len(cues) == len(subs):
+            pairs = zip(cues, subs)
+        else:
+            # 古い時刻に ID が無くても、追加・分割で後続の同文行をずらさない。
+            blocks = SequenceMatcher(None, [c.subtitle for c in cues], [s["text"] for s in subs],
+                                     autojunk=False).get_opcodes()
+            pairs = (pair for _, a, b, c, d in blocks for pair in zip(cues[a:b], subs[c:d]))
+        for cue, row in pairs:
+            if cue.index not in timings and not row.get("cue_id"):
+                timings[cue.index] = row
+        return timings
 
     def _yomi(self, errors: dict) -> list[dict]:
         p = self.p("yomi.json")
@@ -400,37 +436,85 @@ class Workspace:
             out.append(d)
         return out
 
-    def _notes(self) -> list[dict]:
-        """指摘の一覧(notes.json)。壊れていれば ValueError。台本が読めないときは古い判定をしない。
-        本文が同じ行へ追従した位置(line)を返し、本文が無い指摘は stale にする。"""
+    def _notes(self, cues: list[dict]) -> list[dict]:
+        """表示と expected は同じ読み取り結果から取得する。"""
+        notes = review_sheet.read_notes(self.dir, current_cues=cues or None)
+        for n in notes:
+            cue = cues[n["line"] - 1] if cues and not n["stale"] else None
+            t = cue["start_s"] if cue else None
+            n.update(start=review_sheet.mmss(t) if t is not None else "",
+                     text_changed=bool(cue and n["text"] != cue["text"]),
+                     proposed_at=n.get("proposed_at"), proposal=n.get("proposal"))
+        return notes
+
+    def _read_handoff(self) -> dict | None:
         try:
-            script = self._script({})["lines"]
-        except (ValueError, OSError):
-            script = None
-        texts = [x["text"] for x in script] if script else None
-        out = []
-        for n in review_sheet.read_notes(self.dir, texts):
-            t = (
-                script[n["line"] - 1]["start_s"]
-                if script and not n["stale"] and n["line"] <= len(script)
-                else None
-            )
-            out.append(
-                {
-                    "id": n["id"],
-                    "line": n["line"],
-                    "start": review_sheet.mmss(t) if t is not None else "",
-                    "text": n["text"],
-                    "note": n["note"],
-                    "status": n["status"],
-                    "at": n["at"],
-                    "fixed_at": n["fixed_at"],
-                    "stale": n["stale"],
-                    "moved": n["moved"],
-                    "entry": n["entry"],
-                }
-            )
-        return out
+            latest = handoff.read_handoff(self.dir)
+            json.dumps(latest, allow_nan=False)
+            return latest
+        except (state_store.Corrupt, ValueError, RecursionError) as e:
+            raise ValueError(f"handoff.json が読めない: {e}") from e
+
+    def _diff_manifest(self) -> dict:
+        try:
+            doc = json.loads(self.p(diff_reel.MANIFEST).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {"has_reel": False, "segments": []}
+        except RecursionError as e:
+            raise ValueError("diff_manifest.json の入れ子が深すぎます") from e
+        if (
+            not isinstance(doc, dict) or not isinstance(intervals := doc.get("intervals"), list)
+            or not isinstance(has_reel := doc.get("has_reel"), bool)
+            or (has_reel and not intervals)
+        ):
+            raise ValueError("diff_manifest.json の区間が不正")
+        # ビルド側の本編区間を、画面でシークできる連結後の時刻に投影する。
+        segments, reel_start, source_end = [], 0.0, 0.0
+        for interval in intervals:
+            if (
+                not isinstance(interval, dict) or not _is_num(start := interval.get("start_s"))
+                or not _is_num(end := interval.get("end_s")) or not source_end <= start < end
+                or not isinstance(cues := interval.get("cues"), list)
+            ):
+                raise ValueError("diff_manifest.json の開始・終了時刻または cues が不正")
+            segment_cues = []
+            for cue in cues:
+                if (
+                    not isinstance(cue, dict) or type(cue.get("line")) is not int or cue["line"] < 1
+                    or (cue.get("cue_id") is not None and not _is_cue_id(cue["cue_id"]))
+                    or not _is_num(cue.get("start_s")) or not _is_num(cue.get("end_s"))
+                    or not isinstance(cue.get("reading"), str)
+                    or not all(isinstance(cue.get(k), list) and all(isinstance(x, str) for x in cue[k])
+                               for k in ("reasons", "note_ids"))
+                ):
+                    raise ValueError("diff_manifest.json の cue が不正")
+                segment_cues.append({k: cue.get(k) for k in (
+                    "line", "cue_id", "start_s", "end_s", "reading", "reasons", "note_ids",
+                )})
+            r_start = interval.get("reel_start_s")
+            if r_start is not None:
+                if not _is_num(r_start) or r_start < 0:
+                    raise ValueError("diff_manifest.json の reel_start_s が不正")
+                seg_reel_start = round(float(r_start), 9)
+            else:
+                seg_reel_start = round(reel_start, 9)
+            r_end = interval.get("reel_end_s")
+            if r_end is not None:
+                if not _is_num(r_end) or r_end < seg_reel_start:
+                    raise ValueError("diff_manifest.json の reel_end_s が不正")
+                reel_start = float(r_end)
+            else:
+                reel_start = seg_reel_start + (end - start)
+            segments.append({"source_start_s": start, "source_end_s": end,
+                             "reel_start_s": seg_reel_start, "cues": segment_cues})
+            source_end = end
+        return {"has_reel": has_reel and bool(segments), "segments": segments}
+
+    def _shown_video(self) -> tuple[str | None, str | None]:
+        for kind, name in (("final", "video.mp4"), ("draft", "draft.mp4")):
+            if self.p(name).is_file():
+                return kind, name
+        return None, None
 
     def approvals_store(self) -> state_store.Store:
         return state_store.Store(self.p("approvals.json"), validate=validate_approval)
@@ -514,29 +598,40 @@ class Workspace:
             item: (self.hash_of(self.p(f)) if self.p(f).is_file() else None)
             for item, (_, f) in HASHED.items()
         }
-        final = self.p("video.mp4").is_file()
-        shown = (
-            "video.mp4"
-            if final
-            else ("draft.mp4" if self.p("draft.mp4").is_file() else None)
-        )
+        video_kind, shown = self._shown_video()
+        draft_file = "draft.mp4" if self.p("draft.mp4").is_file() else None
+        draft_newer = False
+        if draft_file and self.p("video.mp4").is_file():
+            try:
+                draft_newer = self.p(draft_file).stat().st_mtime_ns > self.p("video.mp4").stat().st_mtime_ns
+            except OSError:
+                draft_newer = False
+        script = self._guard(errors, "script", lambda: self._script(errors),
+                             {"lines": [], "audio": None, "stale": False})
+        latest = self._guard(errors, "handoff", self._read_handoff, None)
+        reel = diff_reel.REEL if self.p(diff_reel.REEL).is_file() else None
+        manifest = self._guard(errors, "diff_manifest", self._diff_manifest,
+                               {"has_reel": False, "segments": []})
         return {
             "workdir": str(self.dir),
-            "script": self._guard(
-                errors,
-                "script",
-                lambda: self._script(errors),
-                {"lines": [], "audio": None, "stale": False},
-            ),
+            "script": script,
             "yomi": self._guard(errors, "yomi", lambda: self._yomi(errors), []),
             "yomi_layers": yomi.describe_layers(self.dir),
             "assets": self._guard(errors, "assets", lambda: self._assets(errors), []),
-            "notes": self._guard(errors, "notes", self._notes, []),
+            "notes": self._guard(errors, "notes", lambda: self._notes(script["lines"]), []),
             "approvals": self._guard(errors, "approvals", self.approvals, {}),
             "hashes": hashes,
             "video": shown,  # 画面で見せる動画(最終がなければ下書き)
             "video_rev": self._stamp(shown),
-            "video_kind": "final" if final else ("draft" if shown else None),
+            "video_kind": video_kind,
+            "draft_video": draft_file,
+            "draft_video_rev": self._stamp(draft_file),
+            "draft_newer": draft_newer,
+            "diff_reel": reel,
+            "diff_reel_rev": self._stamp(reel),
+            "diff_manifest": manifest,
+            "handoff": latest,
+            "handoff_entry": latest,
             "release": release_check.report(self.dir),
             "release_rev": release_check.release_rev(self.dir),  # 人の確認の対象の版
             "brief": self._guard(
@@ -639,53 +734,113 @@ class Workspace:
             raise store_api_error(e, item) from e
         return {"ok": True}
 
-    def edit_narration(self, body: dict) -> dict:
-        idx, text = body.get("index"), body.get("text")
-        if isinstance(idx, bool) or not isinstance(idx, int) or idx < 0:
-            raise ApiError(400, "index は 0 以上の整数")
-        if not isinstance(text, str) or not text.strip():
-            raise ApiError(400, "本文が空")
-        text = text.strip()
+    @staticmethod
+    def _changed_script() -> ApiError:
+        return ApiError(409, "表示後に narration.txt が変わりました。再読み込みして、内容を確かめてください")
+
+    @staticmethod
+    def _script_hash(body: dict) -> str:
         given = body.get("hash")
         if not isinstance(given, str) or not given:
             raise ApiError(400, "hash が要る(画面で見た台本のハッシュ)")
-        if "\n" in text or "\r" in text:
-            raise ApiError(400, "本文は 1 行にする")
-        p = self.p("narration.txt")
-        if not p.is_file():
-            raise ApiError(400, "narration.txt が無い")
-        with self.lock:
-            raw = p.read_bytes()
-            if bytes_hash(raw) != given:  # 見た版と違う(同じ本文の行が増えた場合も含む)
-                raise ApiError(
-                    409,
-                    "表示後に narration.txt が変わりました。"
-                    "再読み込みして、内容を確かめてから直してください",
-                )
-            try:
-                lines = raw.decode("utf-8").splitlines(keepends=True)
-            except UnicodeDecodeError as e:
-                raise ApiError(400, f"narration.txt が UTF-8 で読めない: {e}") from e
-            in_block, n, hit = False, -1, None
-            for i, ln in enumerate(lines):
-                if not in_block:
-                    in_block = re.match(r"^subtitles:\s*$", ln) is not None
-                    continue
-                m = re.match(r"^([ \t]*-[ \t]*)(.*?)(\r?\n?)$", ln)
-                if m:
+        return given
+
+    @staticmethod
+    def _edit_text(body: dict, field: str) -> str:
+        text = body.get(field)
+        if not isinstance(text, str) or not text.strip():
+            raise ApiError(400, f"{field}: 本文が空")
+        if text.splitlines() != [text] or "```" in text:
+            raise ApiError(400, f"{field}: 本文は箇条書きの 1 行にする")
+        return text.strip()
+
+    @staticmethod
+    def _narration_rows(lines: list[str]) -> list[tuple[int, str, str, str]]:
+        rows = []
+        in_block = False
+        for i, ln in enumerate(lines):
+            if not in_block:
+                in_block = re.match(r"^subtitles:\s*$", ln) is not None
+                continue
+            m = re.fullmatch(r"([ \t]*-[ \t]*)(.*?)(\r\n|\n|\r|)", ln)
+            if m:
+                rows.append((i, *m.groups()))
+            elif ln.strip() and not ln[0].isspace():
+                break
+        return rows
+
+    @staticmethod
+    def _narration_edit(raw: bytes, idx: int, op: str, text: str,
+                        second: str | None, assign: bool) -> bytes:
+        lines = raw.decode("utf-8").splitlines(keepends=True)
+        rows = Workspace._narration_rows(lines)
+        if not rows or idx >= len(rows):
+            raise ValueError(f"{idx} 行目は台本に無い")
+        items = [item for _, _, item, _ in rows]
+        cues = speech.parse_cues(items)
+        used = {c.cue_id for c in cues if c.cue_id is not None}
+
+        def added(item: str) -> str:
+            if (used or assign) and speech.parse_cue_item(item).cue_id is None:
+                n = 1
+                while f"c{n:03d}" in used:
                     n += 1
-                    if n == idx:
-                        hit = (i, m.group(1), m.group(3))
-                        break
-                elif ln.strip() and not ln[0].isspace():
-                    break
-            if hit is None:
-                raise ApiError(400, f"{idx} 行目は台本に無い")
-            i, prefix, eol = hit
-            lines[i] = f"{prefix}{text}{eol}"
+                return f"[#c{n:03d}] {item}"
+            return item
+
+        i, prefix, _, eol = rows[max(0, idx)]
+        newline = eol or next((end for _, _, _, end in rows if end), "\n")
+        if op == "insert":
+            text = added(text)
+            speech.parse_cues(items[:idx + 1] + [text] + items[idx + 1:])
+            if idx == -1:
+                lines.insert(i, f"{prefix}{text}{newline}")
+            else:
+                if not eol:
+                    lines[i] += newline
+                lines.insert(i + 1, f"{prefix}{text}{eol}")
+        else:
+            given_id = speech.parse_cue_item(text).cue_id
+            if cid := cues[idx].cue_id:
+                if given_id is None:
+                    text = f"[#{cid}] {text}"
+                elif given_id != cid:
+                    raise ValueError(f"既存の cue ID {cid} は変更できません")
+            if given_id is not None:
+                used.add(given_id)
+            edited = [text] if second is None else [text, added(second)]
+            speech.parse_cues(items[:idx] + edited + items[idx + 1:])
+            lines[i] = newline.join(prefix + item for item in edited) + eol
+        return "".join(lines).encode("utf-8")
+
+    def edit_narration(self, body: dict) -> dict:
+        op = body.get("op", "replace")
+        if op not in ("replace", "split", "insert"):
+            raise ApiError(400, "op は replace / split / insert")
+        idx = body.get("index")
+        if type(idx) is not int or idx < (-1 if op == "insert" else 0):
+            raise ApiError(400, "index は 0 以上の整数(insert の先頭追加だけ -1)")
+        text = self._edit_text(body, "text")
+        second = self._edit_text(body, "second_text") if op == "split" else None
+        assign = body.get("assign_cue_id", False)
+        if type(assign) is not bool:
+            raise ApiError(400, "assign_cue_id は真偽値")
+        given = self._script_hash(body)
+        p = self.p("narration.txt")
+        with self.lock:
+            try:
+                raw = p.read_bytes()
+            except FileNotFoundError as e:
+                raise ApiError(400, "narration.txt が無い") from e
+            if bytes_hash(raw) != given:
+                raise self._changed_script()
+            try:
+                new = self._narration_edit(raw, idx, op, text, second, assign)
+            except ValueError as e:
+                raise ApiError(400, f"台本の記法が不正: {e}") from e
             atomic_write(self.p("narration.txt.bak"), raw)
             try:
-                atomic_write(p, "".join(lines).encode("utf-8"))
+                atomic_write(p, new)
             except PermissionError:
                 raise ApiError(
                     503,
@@ -759,13 +914,9 @@ class Workspace:
         return {"ok": True}
 
     def note_set(self, body: dict) -> dict:
-        """指摘を作る・直す・状態を変える・消す。キーは行の本文から作る ID(行番号ではない)。
-
-        束縛は、画面が見たこの指摘の記録(expected。新規は null)と、指摘する行の本文(text)。
-        台本全体のハッシュは見ない(別の行が直されても保存できる)。本文がいまの台本に無ければ 409。
-        """
+        """見た台本の行と、指摘の生の値(expected)に束縛して書く。"""
         line = body.get("line")
-        if isinstance(line, bool) or not isinstance(line, int) or line < 1:
+        if type(line) is not int or line < 1:
             raise ApiError(400, "line は 1 以上の整数(いま見ている行)")
         text = body.get("text")
         if not isinstance(text, str) or not text:
@@ -776,52 +927,140 @@ class Workspace:
         note = raw_note.strip()
         status = body.get("status", review_sheet.OPEN)
         if status not in review_sheet.STATUSES:
-            raise ApiError(400, "status は open か fixed")
-        expected = self._expected(body)  # 画面が見たこの指摘(無ければ null)
+            raise ApiError(400, "status は open / proposed / fixed")
+        proposal = body.get("proposal")
+        if proposal is not None and (not isinstance(proposal, str) or status == review_sheet.OPEN):
+            raise ApiError(400, "proposal は proposed / fixed のときだけ(文字列)")
+        expected = self._expected(body)
+        seen = expected or {}
+        seen_id, cue_id = seen.get("cue_id"), body.get("cue_id")
+        if any(cid is not None and not _is_cue_id(cid) for cid in (seen_id, cue_id)):
+            raise ApiError(400, "cue_id が不正")
+        if seen_id and cue_id and seen_id != cue_id:
+            raise ApiError(409, "指摘の cue ID が違います。再読み込みしてください")
         narr = self.p("narration.txt")
         if not narr.is_file():
             raise ApiError(400, "narration.txt が無い")
-        key = review_sheet.note_key(text)
-        deleting = not note
+        old_text = seen.get("text")
+        legacy_key = review_sheet.note_key(old_text if isinstance(old_text, str) else text)
+        old_key = f"c:{seen_id}" if seen_id else legacy_key
+        status_only = seen.get("note") == note and old_text == text and proposal is None
+        changed = ApiError(409, "その行の本文が変わりました。再読み込みして、確かめてから書いてください")
+        store = review_sheet.notes_store(self.dir)
 
-        def position():  # いまの台本での位置(無ければ None)
+        def current_cues() -> list[speech.Cue]:
             try:
-                cur = [x["text"] for x in self._script({})["lines"]]
+                return narration_check.parse_cues(narr)
             except (ValueError, OSError) as e:
                 raise ApiError(400, f"台本が読めない: {e}") from e
-            at = [i + 1 for i, t in enumerate(cur) if t == text]
-            return (line if line in at else at[0]) if at else None
 
-        changed = ApiError(
-            409,
-            "その行の本文が変わりました。再読み込みして、確かめてから書いてください",
-        )
-        # 本文を直さない状態の変更(対応済みにする・戻す)は、台本に本文が無い(古い)指摘でもできる
-        status_only = (
-            bool(expected)
-            and expected.get("note") == note
-            and expected.get("text") == text
-        )
-        if not deleting and not status_only and position() is None:
-            raise changed  # 台本から消えた・書き換わった行への新規・書き換えはできない
+        def current_position(cues: list[speech.Cue]) -> speech.Cue | None:
+            if cid := (cue_id or seen_id):
+                return next((c for c in cues if c.cue_id == cid and c.subtitle == text), None)
+            matches = [c for c in cues if c.subtitle == text]
+            if expected is not None:
+                entries = store.read().entries
+                match = review_sheet._legacy_binding(
+                    [(c.index + 1, c.cue_id) for c in matches], entries, seen.get("line"),
+                )
+                if match is None and matches:
+                    raise state_store.Conflict()  # 一致する行はすべて cue ID の指摘で占有されている
+                return cues[match[0] - 1] if match else None
+            return next((c for c in matches if c.index + 1 == line), matches[0] if matches else None)
 
-        def guard():  # 見た本文が、ロックの中でも台本にあることを確かめる
-            if not deleting and not status_only and position() is None:
-                raise changed
-
-        if deleting:
-            new = None
-        else:
-            at = datetime.now().astimezone().isoformat(timespec="seconds")
-            pos = (expected or {}).get("line") if status_only else position()
-            new = review_sheet.make_entry(pos or line, text, note, status=status, at=at)
-            if status == review_sheet.FIXED and expected and expected.get("fixed_at"):
-                new["fixed_at"] = expected["fixed_at"]  # 対応済みの時刻は変えない
         try:
-            review_sheet.notes_store(self.dir).update(key, expected, new, guard=guard)
+            with self.lock:
+                if not note:
+                    key = old_key if expected is not None or cue_id is None else f"c:{cue_id}"
+                    store.update(key, expected, None)
+                    return {"ok": True, "id": key}
+
+                if expected is not None and not seen_id and text != old_text:
+                    raise changed  # 本文キーの指摘を別の本文へ付け替えない
+                # 古い指摘も、本文を触らず状態だけなら変更できる。
+                status_without_binding = status_only and (seen_id or ("cue_id" in body and cue_id is None))
+                pos = None if status_without_binding else current_position(current_cues())
+                if pos is None and not status_only:
+                    raise changed
+                cid = seen_id or (pos.cue_id if pos else None)
+                key = f"c:{cid}" if cid else legacy_key
+                promoting = expected is not None and key != old_key
+
+                def guard():
+                    if status_only and not promoting:
+                        return
+                    cues = current_cues()
+                    now = current_position(cues)
+                    if now is None or now.cue_id != pos.cue_id or now.index != pos.index:
+                        raise changed
+                    if expected is None and cid:
+                        # 古い画面の「新規」で、同じ cue に結び付いた旧指摘を隠さない。
+                        bound = review_sheet.read_notes(self.dir, current_cues=cues)
+                        if any(n["cue_id"] == cid and not n["stale"] for n in bound):
+                            raise state_store.Conflict()
+
+                at = review_sheet.now_iso()
+                new = review_sheet.make_entry(
+                    pos.index + 1 if pos else seen.get("line", line),
+                    old_text if cid and expected is not None else text, note,
+                    status=status, at=at, cue_id=cid, fixed_at=seen.get("fixed_at"),
+                    proposed_at=(seen.get("proposed_at") or (at if status == review_sheet.PROPOSED else None))
+                    if status != review_sheet.OPEN else None,
+                    proposal=(proposal if proposal is not None else seen.get("proposal"))
+                    if status != review_sheet.OPEN else None,
+                )
+                if promoting:
+                    store.update_many({old_key: (expected, None), key: (None, new)}, guard=guard)
+                else:
+                    store.update(key, expected, new, guard=guard)
         except state_store.StoreError as e:
-            raise store_api_error(e, key) from e
+            raise store_api_error(e) from e
         return {"ok": True, "id": key}
+
+    def create_handoff(self, body: dict) -> dict:
+        given = self._script_hash(body)
+        expected = self._expected(body)
+        narr = self.p("narration.txt")
+
+        def guard():
+            try:
+                current = file_hash(narr)
+            except FileNotFoundError:
+                current = None
+            if current != given:
+                raise self._changed_script()
+
+        try:
+            with self.lock:
+                guard()
+                # 内容が同じ台本について、見た latest と一致する場合だけ次の番号を記録する。
+                if self._read_handoff() != expected:
+                    raise state_store.Conflict()
+                kind, video = self._shown_video()
+                hashes = {"script": given, **{
+                    key: self.hash_of(self.p(name)) if name and self.p(name).is_file() else None
+                    for key, name in (("yomi", "yomi.json"), ("assets", "assets.json"),
+                                      ("notes", "notes.json"), ("video", video))
+                }}
+                errors: dict = {}
+                script = self._script(errors)
+                if errors.keys() & {"script", "yomi"}:
+                    raise ValueError(" / ".join(errors[k] for k in ("script", "yomi") if k in errors))
+                notes = [n for n in self._notes(script["lines"]) if n["status"] != review_sheet.FIXED]
+                entry = handoff.create_handoff(
+                    self.dir, expected=expected, video_kind=kind, base_hashes=hashes,
+                    target_cue_ids=list(dict.fromkeys(n["cue_id"] for n in notes if n["cue_id"] and not n["stale"])),
+                    target_note_ids=[n["id"] for n in notes],
+                    open_notes=[n for n in notes if n["status"] == review_sheet.OPEN],
+                    proposed_notes=[n for n in notes if n["status"] == review_sheet.PROPOSED],
+                    yomi_candidates=yomi.candidates_in(yomi.resolve(None, self.dir)),
+                    script_stale=script["stale"], guard=guard,
+                )
+        except state_store.StoreError as e:
+            raise store_api_error(e, "handoff") from e
+        except ValueError as e:
+            raise ApiError(400, str(e)) from e
+        return {"ok": True, "handoff": entry}
 
 
 def gate_problems(ws: Workspace, required: list[str]) -> list[str]:
@@ -872,12 +1111,19 @@ def summary_lines(ws: Workspace) -> tuple[list[str], bool]:
         out.append(f"{label}: {state}")
     ok = True
     try:
-        notes = ws._notes()
-        open_n = sum(1 for n in notes if n["status"] == review_sheet.OPEN)
-        out.append(f"指摘 {open_n} 件(対応済み {len(notes) - open_n} 件)")
-    except ValueError as e:
+        notes = ws._notes(ws._script({})["lines"])
+        open_n = sum(n["status"] == review_sheet.OPEN for n in notes)
+        proposed_n = sum(n["status"] == review_sheet.PROPOSED for n in notes)
+        fixed_n = sum(n["status"] == review_sheet.FIXED for n in notes)
+        out.append(f"指摘 {open_n} 件(対応済み {fixed_n} 件) / 確認待ち {proposed_n} 件")
+    except (ValueError, OSError) as e:
         ok = False
         out.append(f"指摘: 読めない({e})")
+    try:
+        latest = ws._read_handoff()
+        out.append(f"最新 handoff: #{latest['seq']}" if latest else "最新 handoff: なし")
+    except (ValueError, OSError) as e:
+        out.append(f"最新 handoff: 読めない({e})")
     return out, ok
 
 
@@ -946,8 +1192,29 @@ def inline_safe(ctype: str) -> bool:
     return base != "image/svg+xml" and base.split("/")[0] in ("image", "video", "audio")
 
 
-def make_server(workdir, port: int = 0, host="127.0.0.1"):
+def _parse_allowed_origin(raw: str) -> tuple[str, str]:
+    """明示オプトインのリバースプロキシ用オリジン(例: Tailscale Serve)を厳密検証する。"""
+    s = raw.strip()
+    if not s or "*" in s or any(c.isspace() for c in s):
+        raise ValueError(f"--allow-origin が不正: {raw!r}")
+    u = urlparse(s)
+    if (
+        u.scheme not in ("http", "https")
+        or not u.netloc
+        or u.username is not None
+        or u.password is not None
+        or u.path not in ("", "/")
+        or u.params or u.query or u.fragment
+    ):
+        raise ValueError(f"--allow-origin は scheme://host[:port] 形式が必要: {raw!r}")
+    return f"{u.scheme}://{u.netloc}", u.netloc
+
+
+def make_server(workdir, port: int = 0, host="127.0.0.1", allow_origins: tuple[str, ...] = ()):
     ws = Workspace(workdir)
+    parsed = [_parse_allowed_origin(o) for o in allow_origins]
+    extra_origins = tuple(o for o, _ in parsed)
+    extra_hosts = tuple(h for _, h in parsed)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -1002,12 +1269,14 @@ def make_server(workdir, port: int = 0, host="127.0.0.1"):
             if self.headers.get("Host", "") not in (
                 f"127.0.0.1:{port_}",
                 f"localhost:{port_}",
+                *extra_hosts,
             ):
                 return False
             origin = self.headers.get("Origin")
             if origin is not None and origin not in (
                 f"http://127.0.0.1:{port_}",
                 f"http://localhost:{port_}",
+                *extra_origins,
             ):
                 return False  # 他のサイトからの要求(ブラウザは Origin を付ける)
             return True
@@ -1182,9 +1451,16 @@ def main(argv=None) -> int:
         default=None,
         help="既定は作業フォルダのパスから決めたポート(8700〜8799)。0 なら空いているポート",
     )
+    ap.add_argument(
+        "--allow-origin",
+        action="append",
+        default=[],
+        metavar="ORIGIN",
+        help="Tailscale Serve 等の明示リバースプロキシ用オリジン(例: https://host.ts.net:10443)",
+    )
     ap.add_argument("--no-open", action="store_true", help="ブラウザを自動で開かない")
     ap.add_argument(
-        "--summary", action="store_true", help="承認の状態と指摘の件数だけ出す"
+        "--summary", action="store_true", help="承認の状態、指摘の件数、最新 handoff を出す"
     )
     ap.add_argument(
         "--require",
@@ -1238,7 +1514,12 @@ def main(argv=None) -> int:
         print(f"エラー: --port は 0〜65535: {port}")
         return 2
     try:
-        httpd = make_server(w, port)
+        allow_origins = tuple(_parse_allowed_origin(o)[0] for o in a.allow_origin)
+    except ValueError as e:
+        print(f"エラー: {e}")
+        return 2
+    try:
+        httpd = make_server(w, port, allow_origins=allow_origins)
     except OSError as e:
         in_use = {errno.EADDRINUSE, 10048} | ({10013} if os.name == "nt" else set())
         if e.errno not in in_use:
