@@ -10,7 +10,8 @@ GitHub と Gitea（v28.0.0 以上、推奨 v28.4.0+）のリポジトリへ、**
 
 | パス | いつ読む・使うか |
 | --- | --- |
-| `scripts/ai_pr_cli.py` | GitHub / Gitea 両対応の汎用 CLI（`tachy` の本体：`detect` / `doctor` / `issues` / `list` / `status` / `init` / `start` / `submit` (`finish`) / `cleanup` / `promote`）。標準ライブラリのみ（Python 3.11+） |
+| `scripts/ai_pr_cli.py` | GitHub / Gitea 両対応の汎用 CLI（`tachy` の本体：`detect` / `doctor` / `issues` / `list` / `status` / `init` / `start` / `submit` (`finish`) / `ship-tree` / `cleanup` / `promote`）。標準ライブラリのみ（Python 3.11+） |
+| `scripts/surprise_gate.py` | Reasoning-blind「驚きカード」独立判定器（元依頼文＋`git diff --no-ext-diff` のみをランダムノンス隔離で別モデル判定・fail-closed・`off`/`observe`/`enforce`） |
 | `scripts/gitea_sandbox.py` | ローカル Docker 上で専用 Gitea を無人起動（`up`）・既存リポへ並列 remote 接続（`attach`）・全境界 E2E スモーク（`smoke`）・片付け（`down`）するハーネス CLI |
 | [`references/issue-driven-workflow.md`](issue-driven-workflow.md) | **「`ai:ready` を消化して」「Issue `#N` を進めて」と言われたときに読む**（3 レーン HOTL 指針・重複着手防止・Refusal 原則・サマリ報告） |
 | [`references/gitea-parallel-sandbox.md`](gitea-parallel-sandbox.md) | **ローカル/検証用 Docker Gitea を立ち上げてスモークまたは並列リモート運用するときに必ず最初に読む**（人間への操作要求ゼロで自律完走する手順） |
@@ -19,6 +20,8 @@ GitHub と Gitea（v28.0.0 以上、推奨 v28.4.0+）のリポジトリへ、**
 | `assets/pre-receive-block-workflows.sh` | Gitea サーバ側 `hooks/pre-receive.d/block-workflows` のテンプレート |
 | `assets/codeowners.github.example` | GitHub 用 `.github/CODEOWNERS` テンプレート（最優先パス＋全候補パス保護） |
 | `assets/codeowners.gitea.example` | Gitea 用ルート `CODEOWNERS` テンプレート（Go 正規表現＋全候補パス保護） |
+| `assets/codeowners.goalposts.github.example` | GitHub 用「全リポ共通ゴールポスト 4 種」`CODEOWNERS` テンプレート（`tachy init --goalposts` 相当） |
+| `assets/codeowners.goalposts.gitea.example` | Gitea 用「全リポ共通ゴールポスト 4 種」`CODEOWNERS` テンプレート（Go 正規表現） |
 
 ## 守るべき不変条件（6 ルール）
 
@@ -82,9 +85,15 @@ tachy status           # --branch <name> 指定可 / --json で JSON 出力
 # 3. 実装・テスト・独立レビュー・ローカルコミット後、提出前のドライラン確認
 tachy finish --cwd .tmp/worktrees/<slug> --title "feat: ..." --summary "..." --dry-run
 
-# 4. 秘密スキャン + 非強制 push + PR 作成 + Squash Auto-Merge 予約（submit / finish 同義）
+# 4. 秘密スキャン + （任意）驚きカード判定 + 非強制 push + PR 作成 + Squash Auto-Merge 予約（submit / finish 同義）
 #    --issue 紐付け時は default_branch 宛てなら Closes #<N>、中間ブランチ宛てなら Refs #<N> を自動付与
 tachy finish --cwd .tmp/worktrees/<slug> --title "feat: ..." --summary "..." --strict-issue
+
+# 4b. 高速開発ゲート（無菌 pib worktree 確定ツリー再構成 + Reasoning-blind 驚きカード自動トリガー）
+#     - ゴールポスト 4 種 CODEOWNERS 生成: tachy init --goalposts
+#     - 常時有効化: git config --local tachy.surpriseMode enforce  (設定済みモードから off/observe への格下げは fail-closed 拒否。一時的に緩めるにはホスト端末で `git config --local --unset tachy.surpriseMode` 等を実行)
+#     - ホスト側 ref 監視 (systemd.path 等) からの無人公開（信頼境界: ホスト側から --surprise-mode とホスト原本 --intent-file を明示渡し）:
+tachy ship-tree --cwd .tmp/worktrees/<slug> --if-changed --surprise-mode enforce --intent-file /abs/path/to/repo/.tmp/keep/issue-N.md
 
 # 5. マージ後の安全な片付け（PR 終端状態と先端 SHA を照合し、ベースブランチを ff-only 同期）
 tachy cleanup --verify

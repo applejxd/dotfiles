@@ -1,0 +1,35 @@
+# GitHub 用 CODEOWNERS（全リポ共通ゴールポスト 4 種・最優先パス .github/CODEOWNERS に配置）
+# 業務コード src/** は含めず、末尾に `*` も書かないこと（通常変更を 0 Approve で自動マージするため）。
+# @OWNER を人間オーナーの GitHub ユーザー名へ置換する。
+
+# 1. CI・統治境界（ワークフロー・アクション・全 CODEOWNERS 候補・AI 指示ファイル）
+/.github/ @OWNER
+/.gitea/ @OWNER
+/.github/CODEOWNERS @OWNER
+/CODEOWNERS @OWNER
+/docs/CODEOWNERS @OWNER
+/.gitea/CODEOWNERS @OWNER
+/AGENTS.md @OWNER
+/CLAUDE.md @OWNER
+
+# 2. 隔離・不可逆インフラ
+pib @OWNER
+pib-* @OWNER
+/pib/ @OWNER
+/infra/ @OWNER
+/migrations/ @OWNER
+
+# 3. 外部依存・供給網（clock.py / blocklist.ts 等を誤爆しない厳密ロックファイル列挙）
+*.lock @OWNER
+*.lockb @OWNER
+package-lock.json @OWNER
+npm-shrinkwrap.json @OWNER
+pnpm-lock.yaml @OWNER
+go.sum @OWNER
+pyproject.toml @OWNER
+package.json @OWNER
+Cargo.toml @OWNER
+
+# 4. 仕様・不変条件契約
+/contracts/ @OWNER
+/tests/invariants/ @OWNER

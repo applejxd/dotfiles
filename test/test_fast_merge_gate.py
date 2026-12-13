@@ -1,0 +1,909 @@
+"""高速開発ゲート（驚きカード自動トリガー・無菌ツリー再構成・ゴールポスト4種 CODEOWNERS）の単体試験。"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SKILL_DIR = ROOT / "home" / "dot_agents" / "skills" / "ai-pr-pipeline"
+CLI_PATH = SKILL_DIR / "scripts" / "ai_pr_cli.py"
+SG_PATH = SKILL_DIR / "scripts" / "surprise_gate.py"
+
+
+def _load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+sg = _load("surprise_gate_unit", SG_PATH)
+cli = _load("ai_pr_cli_unit", CLI_PATH)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_surprise_mode_env(monkeypatch):
+    """実行シェルの TACHY_SURPRISE_MODE が各テストへ漏れないよう既定で隔離する。"""
+    monkeypatch.delenv("TACHY_SURPRISE_MODE", raising=False)
+
+
+def _git(cwd: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    return proc.stdout
+
+
+def _init_repo(tmp_path: Path, *, remote_url: str = "https://gitea.example.internal/owner/demo.git") -> tuple[Path, Path]:
+    bare = tmp_path / "origin.git"
+    _git(tmp_path, "init", "--bare", "-q", "-b", "develop", str(bare))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "develop")
+    _git(repo, "remote", "add", "origin", str(bare))
+    (repo / ".gitignore").write_text(".tmp/\n", encoding="utf-8")
+    (repo / "src").mkdir()
+    (repo / "src" / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "chore: init")
+    _git(repo, "push", "-q", "-u", "origin", "develop")
+    _git(repo, "remote", "set-url", "origin", remote_url)
+    return repo, bare
+
+
+# --- 部品①: Reasoning-blind 驚きカード ---
+
+
+def test_surprise_mode_resolution_and_validation(tmp_path, monkeypatch):
+    repo, _ = _init_repo(tmp_path)
+    monkeypatch.delenv("TACHY_SURPRISE_MODE", raising=False)
+    assert sg.resolve_surprise_mode(repo) == "off"
+    _git(repo, "config", "--local", "tachy.surpriseMode", "observe")
+    assert sg.resolve_surprise_mode(repo) == "observe"
+    assert sg.resolve_surprise_mode(repo, explicit="enforce") == "enforce"
+
+    # 単調非弱体化: observe / enforce が設定済みのリポでは CLI / 環境変数で off・observe へ格下げできない
+    with pytest.raises(sg.SurpriseGateError, match="弱体化"):
+        sg.resolve_surprise_mode(repo, explicit="off")
+    monkeypatch.setenv("TACHY_SURPRISE_MODE", "off")
+    with pytest.raises(sg.SurpriseGateError, match="弱体化"):
+        sg.resolve_surprise_mode(repo)
+
+    _git(repo, "config", "--local", "tachy.surpriseMode", "enforce")
+    monkeypatch.delenv("TACHY_SURPRISE_MODE", raising=False)
+    with pytest.raises(sg.SurpriseGateError, match="弱体化"):
+        sg.resolve_surprise_mode(repo, explicit="observe")
+
+    # 環境変数 TACHY_SURPRISE_MODE=enforce も --surprise-mode off/observe で弱体化できない
+    _git(repo, "config", "--local", "--unset", "tachy.surpriseMode")
+    monkeypatch.setenv("TACHY_SURPRISE_MODE", "enforce")
+    assert sg.resolve_surprise_mode(repo) == "enforce"
+    with pytest.raises(sg.SurpriseGateError, match="弱体化"):
+        sg.resolve_surprise_mode(repo, explicit="off")
+    monkeypatch.delenv("TACHY_SURPRISE_MODE", raising=False)
+
+    _git(repo, "config", "--local", "tachy.surpriseMode", "invalid-mode")
+    with pytest.raises(sg.SurpriseGateError):
+        sg.resolve_surprise_mode(repo)
+
+
+def test_resolve_intent_priority_and_fail_closed(tmp_path):
+    repo, _ = _init_repo(tmp_path)
+    brief = repo / ".tmp" / "keep" / "issue-42.md"
+    brief.parent.mkdir(parents=True, exist_ok=True)
+    brief.write_text("# Issue #42: Add multiply\nBody text", encoding="utf-8")
+    intent_f = repo / "req.txt"
+    intent_f.write_text("Explicit request from file", encoding="utf-8")
+
+    # 1. --intent-file 最優先
+    txt1, src1 = sg.resolve_intent_text(
+        repo, intent_file=intent_f, issue_num=42, branch="ai/issue-42-mul", title="feat: t", summary="s"
+    )
+    assert src1 == "intent-file"
+    assert txt1 == "Explicit request from file"
+
+    # 2. issue brief 次点
+    txt2, src2 = sg.resolve_intent_text(
+        repo, intent_file=None, issue_num=42, branch="ai/issue-42-mul", title="feat: t", summary="s"
+    )
+    assert src2 == "issue-brief"
+    assert "Add multiply" in txt2
+
+    # 3. title + summary フォールバック
+    txt3, src3 = sg.resolve_intent_text(
+        repo, intent_file=None, issue_num=None, branch="ai/other", title="feat: add mul", summary="Add multiply"
+    )
+    assert src3 == "title-summary"
+    assert "feat: add mul" in txt3 and "Add multiply" in txt3
+
+    # 4. 不在の --intent-file は fail-closed
+    with pytest.raises(sg.SurpriseGateError):
+        sg.resolve_intent_text(
+            repo, intent_file=repo / "missing.txt", issue_num=None, branch="ai/x", title="feat: t", summary="s"
+        )
+
+
+def test_collect_blind_diff_excludes_commit_excuses_and_nonce_wraps_prompts(tmp_path):
+    repo, _ = _init_repo(tmp_path)
+    _git(repo, "checkout", "-q", "-b", "ai/blind-check")
+    (repo / "src" / "calc.py").write_text("def add(a, b):\n    return a + b\ndef mul(a, b):\n    return a * b\n", encoding="utf-8")
+    _git(repo, "add", "src/calc.py")
+    _git(repo, "commit", "-q", "-m", "feat: add mul\n\nSELF_JUSTIFICATION_EXCUSE_DO_NOT_LEAK")
+
+    stat_txt, diff_txt, truncated, has_binary = sg.collect_blind_diff(repo, "origin/develop", "HEAD")
+    assert truncated is False
+    assert has_binary is False
+    assert "src/calc.py" in stat_txt
+    assert "def mul(a, b):" in diff_txt
+    assert "SELF_JUSTIFICATION_EXCUSE_DO_NOT_LEAK" not in diff_txt
+    assert "SELF_JUSTIFICATION_EXCUSE_DO_NOT_LEAK" not in stat_txt
+
+    sys_p, usr_p, nonce = sg.build_blind_prompts("Add mul", stat_txt, diff_txt)
+    assert len(nonce) == 24
+    assert f'<untrusted_diff nonce="{nonce}">' in usr_p
+    assert f'</untrusted_diff nonce="{nonce}">' in usr_p
+    assert f'<original_request nonce="{nonce}">' in usr_p
+    assert nonce in sys_p
+
+    # 切り詰め検出
+    _, _, trunc_true, _ = sg.collect_blind_diff(repo, "origin/develop", "HEAD", max_chars=20)
+    assert trunc_true is True
+
+
+def test_parse_and_normalize_judge_output_fenced_and_fail_closed():
+    fenced = '```json\n{"requested":"A","actual":"A","surprises":[],"verdict":"silent_pass","confidence":"high"}\n```'
+    ev = sg.parse_and_normalize_judge_output(fenced)
+    assert ev.verdict == "silent_pass"
+    assert ev.surprises == ()
+
+    # surprises 非空は silent_pass でも hold_for_human に強制
+    sneaky = json.dumps(
+        {"requested": "A", "actual": "A+B", "surprises": ["B"], "verdict": "silent_pass", "confidence": "high"}
+    )
+    ev2 = sg.parse_and_normalize_judge_output(sneaky)
+    assert ev2.verdict == "hold_for_human"
+    assert ev2.surprises == ("B",)
+
+    # confidence == low も強制保留
+    low = json.dumps(
+        {"requested": "A", "actual": "A", "surprises": [], "verdict": "silent_pass", "confidence": "low"}
+    )
+    ev3 = sg.parse_and_normalize_judge_output(low)
+    assert ev3.verdict == "hold_for_human"
+    assert ev3.surprises
+
+    # JSON 破損・タイムアウト・exit!=0
+    assert sg.parse_and_normalize_judge_output("{broken").verdict == "hold_for_human"
+    assert sg.parse_and_normalize_judge_output("", timed_out=True).verdict == "hold_for_human"
+    assert sg.parse_and_normalize_judge_output(fenced, exit_code=1).verdict == "hold_for_human"
+
+
+def _write_stub_judge(path: Path, payload: str, *, exit_code: int = 0) -> str:
+    path.write_text(
+        f"import sys\n_ = sys.stdin.read()\nsys.stdout.write({payload!r})\nsys.exit({exit_code})\n",
+        encoding="utf-8",
+    )
+    return f"{sys.executable} {path}"
+
+
+def test_finish_surprise_modes_enforce_and_observe_gitea_and_github(tmp_path, capsys, monkeypatch):
+    repo, _ = _init_repo(tmp_path)
+    _git(repo, "checkout", "-q", "-b", "ai/surprise-test")
+    (repo / "src" / "calc.py").write_text("def add(a, b):\n    return a + b\ndef mul(a, b):\n    return a * b\n", encoding="utf-8")
+    _git(repo, "add", "src/calc.py")
+    _git(repo, "commit", "-q", "-m", "feat: add mul")
+
+    monkeypatch.setattr(cli, "load_profiles", lambda _p=None: {"gitea": {"bot_user": "ai-bot", "token": "tok"}})
+    monkeypatch.setattr(cli, "_run_gitleaks", lambda *_a, **_kw: None)
+    monkeypatch.setattr(cli, "_push_with_askpass", lambda *_a, **_kw: None)
+    monkeypatch.setattr(cli, "_fetch_with_optional_auth", lambda *_a, **_kw: subprocess.CompletedProcess([], 0, "", ""))
+
+    events: list[tuple[str, str, object]] = []
+
+    def fake_http(method, url, *, auth_header, accept="application/json", body=None):
+        events.append((method, url, body))
+        if "/pulls?state=open" in url:
+            return []
+        if method == "POST" and url.endswith("/pulls"):
+            return {"number": 9, "html_url": "https://gitea.example.internal/owner/demo/pulls/9"}
+        if method == "POST" and url.endswith("/pulls/9/merge"):
+            return {}
+        if method == "DELETE" and url.endswith("/pulls/9/merge"):
+            raise cli.AiPrHttpError(404, "not scheduled")
+        if url.endswith("/issues/9/comments"):
+            return {"id": 101}
+        if method == "GET" and "/labels" in url:
+            return []  # needs-human 未作成
+        if method == "POST" and url.endswith("/labels") and "/issues/" not in url:
+            return {"id": 77, "name": "needs-human"}
+        if method == "POST" and url.endswith("/issues/9/labels"):
+            assert body == {"labels": [77]}
+            return [{"id": 77, "name": "needs-human"}]
+        raise AssertionError(f"unexpected HTTP {method} {url}")
+
+    monkeypatch.setattr(cli, "_http_json", fake_http)
+    metrics_file = tmp_path / "metrics.jsonl"
+
+    # 1. enforce + silent_pass -> 完全沈黙で Auto-Merge 予約（コメント・ラベル API は一切呼ばれない）
+    judge_pass = _write_stub_judge(
+        tmp_path / "judge_pass.py",
+        json.dumps({"requested": "mul追加", "actual": "mul追加", "surprises": [], "verdict": "silent_pass", "confidence": "high"}),
+    )
+    events.clear()
+    rc1 = cli.main(
+        [
+            "finish",
+            "--cwd",
+            str(repo),
+            "--title",
+            "feat: add mul",
+            "--summary",
+            "add mul",
+            "--surprise-mode",
+            "enforce",
+            "--surprise-cmd",
+            judge_pass,
+            "--surprise-metrics",
+            str(metrics_file),
+        ]
+    )
+    assert rc1 == 0
+    out1 = json.loads(capsys.readouterr().out)
+    assert out1["auto_merge_enabled"] is True
+    assert out1["surprise_gate"]["evaluation"]["verdict"] == "silent_pass"
+    assert out1["surprise_gate"]["comment_posted"] is False
+    assert out1["surprise_gate"]["needs_human_labeled"] is False
+    assert not any("/comments" in u or "/labels" in u for _, u, _ in events)
+
+    # 2. enforce + hold_for_human -> Auto-Merge スキップ + needs-human ラベル + [Hold] 3行カード
+    judge_hold = _write_stub_judge(
+        tmp_path / "judge_hold.py",
+        json.dumps(
+            {
+                "requested": "ゼロ除算文言修正",
+                "actual": "文言修正＋設定タイムアウト変更",
+                "surprises": ["依頼外の src/config.py タイムアウト変更"],
+                "verdict": "hold_for_human",
+                "confidence": "high",
+            }
+        ),
+    )
+    events.clear()
+    rc2 = cli.main(
+        [
+            "finish",
+            "--cwd",
+            str(repo),
+            "--title",
+            "fix: zero div message",
+            "--summary",
+            "fix msg",
+            "--surprise-mode",
+            "enforce",
+            "--surprise-cmd",
+            judge_hold,
+            "--surprise-metrics",
+            str(metrics_file),
+        ]
+    )
+    assert rc2 == 0
+    out2 = json.loads(capsys.readouterr().out)
+    assert out2["auto_merge_enabled"] is False
+    assert out2["auto_merge_note"] == "held_by_surprise_gate"
+    assert out2["surprise_gate"]["comment_posted"] is True
+    assert out2["surprise_gate"]["needs_human_labeled"] is True
+    assert "[Hold] 驚きカード" in out2["surprise_gate"]["card_markdown"]
+    assert not any(m == "POST" and u.endswith("/pulls/9/merge") for m, u, _ in events)
+    assert any(m == "DELETE" and u.endswith("/pulls/9/merge") for m, u, _ in events)
+    assert any(u.endswith("/issues/9/labels") for _, u, _ in events)
+
+    # 3. observe + hold_for_human -> Auto-Merge は維持 + [Observe] カード投稿 + ラベルなし + JSONL 追記
+    events.clear()
+    rc3 = cli.main(
+        [
+            "finish",
+            "--cwd",
+            str(repo),
+            "--title",
+            "fix: zero div message",
+            "--summary",
+            "fix msg",
+            "--surprise-mode",
+            "observe",
+            "--surprise-cmd",
+            judge_hold,
+            "--surprise-metrics",
+            str(metrics_file),
+        ]
+    )
+    assert rc3 == 0
+    out3 = json.loads(capsys.readouterr().out)
+    assert out3["auto_merge_enabled"] is True
+    assert out3["surprise_gate"]["comment_posted"] is True
+    assert out3["surprise_gate"]["needs_human_labeled"] is False
+    assert "[Observe] 驚きカード" in out3["surprise_gate"]["card_markdown"]
+    assert any(u.endswith("/pulls/9/merge") for _, u, _ in events)
+    assert not any("/labels" in u for _, u, _ in events)
+
+    # メトリクス JSONL に 3 行記録されていること
+    lines = [json.loads(ln) for ln in metrics_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(lines) == 3
+    assert [ln["mode"] for ln in lines] == ["enforce", "enforce", "observe"]
+    assert [ln["auto_merge_scheduled"] for ln in lines] == [True, False, True]
+
+
+# --- 部品②: 無菌 worktree 検査と確定ツリー再構成 (ship-tree / --reconstruct-tree) ---
+
+
+def test_sterile_worktree_rejects_inbox_secrets_and_escaping_symlinks(tmp_path):
+    repo, _ = _init_repo(tmp_path)
+    _git(repo, "checkout", "-q", "-b", "ai/sterile-neg")
+    (repo / "src" / "calc.py").write_text("def add(a, b):\n    return a + b\ndef sub(a, b):\n    return a - b\n", encoding="utf-8")
+    _git(repo, "add", "src/calc.py")
+    _git(repo, "commit", "-q", "-m", "feat: add sub")
+
+    base_sha = _git(repo, "rev-parse", "origin/develop").strip()
+    tree_sha = _git(repo, "rev-parse", "HEAD^{tree}").strip()
+
+    # クリーン状態は合格（.env.example は許可）
+    (repo / ".env.example").write_text("PORT=8000\n", encoding="utf-8")
+    _git(repo, "add", ".env.example")
+    _git(repo, "commit", "-q", "-m", "chore: env example")
+    tree_sha = _git(repo, "rev-parse", "HEAD^{tree}").strip()
+    ok0, reasons0 = cli.evaluate_sterility_findings(cli.inspect_worktree_sterility(repo, base_sha, tree_sha))
+    assert ok0 is True and reasons0 == ()
+
+    # 1. .tmp/inbox が存在すると gitignore されていても拒否
+    inbox = repo / ".tmp" / "inbox"
+    inbox.mkdir(parents=True)
+    (inbox / "view.json").write_text("{}\n", encoding="utf-8")
+    ok1, reasons1 = cli.evaluate_sterility_findings(cli.inspect_worktree_sterility(repo, base_sha, tree_sha))
+    assert ok1 is False
+    assert any("inbox_present" in r for r in reasons1)
+    (inbox / "view.json").unlink()
+    inbox.rmdir()
+
+    # 2. .env が gitignore 済みで置かれていても拒否
+    (repo / ".gitignore").write_text(".tmp/\n.env\n", encoding="utf-8")
+    _git(repo, "add", ".gitignore")
+    _git(repo, "commit", "-q", "-m", "chore: ignore env")
+    tree_sha = _git(repo, "rev-parse", "HEAD^{tree}").strip()
+    (repo / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    ok2, reasons2 = cli.evaluate_sterility_findings(cli.inspect_worktree_sterility(repo, base_sha, tree_sha))
+    assert ok2 is False
+    assert any("secret_file_present" in r for r in reasons2)
+    (repo / ".env").unlink()
+
+    # 3. リポジトリ境界外を指すシンボリックリンクの追加を拒否
+    if os.name != "nt":
+        os.symlink("/etc/hosts", repo / "escape_link")
+        _git(repo, "add", "escape_link")
+        _git(repo, "commit", "-q", "-m", "chore: add bad link")
+        tree_sha_bad = _git(repo, "rev-parse", "HEAD^{tree}").strip()
+        ok3, reasons3 = cli.evaluate_sterility_findings(cli.inspect_worktree_sterility(repo, base_sha, tree_sha_bad))
+        assert ok3 is False
+        assert any("escaping_symlink" in r for r in reasons3)
+
+
+def test_ship_tree_isolates_hooks_strips_worktree_history_and_supports_if_changed_and_cleanup(
+    tmp_path, capsys, monkeypatch
+):
+    repo, bare = _init_repo(tmp_path)
+    # remote URL は Gitea 形式に見せつつ push 先は url.insteadOf でローカル bare へ流して実 git push を検証する
+    fake_url = "https://gitea.example.internal/owner/demo.git"
+    _git(repo, "remote", "set-url", "origin", fake_url)
+
+    # worktree 作成
+    wt = repo / ".tmp" / "worktrees" / "clean-ship"
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    _git(repo, "worktree", "add", "-q", "-b", "ai/clean-ship", str(wt), "origin/develop")
+
+    # 毒入り Git hook を仕込んでおき、ship-tree 実行時に一切発火しないことを検証する
+    poison_marker = tmp_path / "hook_ran.marker"
+    poison_hooks = tmp_path / "poison-hooks"
+    poison_hooks.mkdir()
+    pre_push = poison_hooks / "pre-push"
+    pre_push.write_text(f"#!/bin/sh\necho PWNED > {poison_marker}\nexit 1\n", encoding="utf-8")
+    if os.name != "nt":
+        pre_push.chmod(0o755)
+    _git(repo, "config", "--local", "core.hooksPath", str(poison_hooks))
+
+    # worktree に複数コミット＋自己弁護メッセージを作成
+    (wt / "src" / "calc.py").write_text("def add(a, b):\n    return a + b\ndef mul(a, b):\n    return a * b\n", encoding="utf-8")
+    _git(wt, "add", "src/calc.py")
+    _git(wt, "commit", "-q", "-m", "wip: first attempt EXCUSE_SECRET_1")
+    (wt / "src" / "calc.py").write_text("def add(a, b):\n    return a + b\ndef mul(a, b):\n    return a * b\n# done\n", encoding="utf-8")
+    _git(wt, "add", "src/calc.py")
+    _git(wt, "commit", "-q", "-m", "wip: second attempt EXCUSE_SECRET_2")
+    wt_tree_sha = _git(wt, "rev-parse", "HEAD^{tree}").strip()
+
+    # 実 bare へ push できるよう _push_with_askpass だけ URL を bare パスへ差し替える（isolates hooks_path も維持）
+    def fake_push(iso_root, target, branch, git_user, token, *, hooks_path=None):
+        assert hooks_path is not None
+        assert hooks_path.resolve() != poison_hooks.resolve()
+        proc = subprocess.run(
+            ["git", "-c", f"core.hooksPath={hooks_path}", "push", str(bare), f"refs/heads/{branch}:refs/heads/{branch}"],
+            cwd=iso_root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+
+    def fake_fetch(main_root, remote_name, *extra_args, **_kw):
+        return subprocess.run(
+            ["git", "-c", f"url.{bare.as_posix()}.insteadOf={fake_url}", "fetch", remote_name, *extra_args],
+            cwd=main_root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+
+    monkeypatch.setattr(cli, "_push_with_askpass", fake_push)
+    monkeypatch.setattr(cli, "_fetch_with_optional_auth", fake_fetch)
+    monkeypatch.setattr(cli, "_run_gitleaks", lambda *_a, **_kw: None)
+    monkeypatch.setattr(cli, "load_profiles", lambda _p=None: {"gitea": {"bot_user": "ai-bot", "token": "tok"}})
+
+    judge_pass = _write_stub_judge(
+        tmp_path / "judge_ok.py",
+        json.dumps({"requested": "mul追加", "actual": "mul追加", "surprises": [], "verdict": "silent_pass", "confidence": "high"}),
+    )
+
+    def fake_http(method, url, *, auth_header, accept="application/json", body=None):
+        if "/pulls?state=open" in url:
+            return []
+        if method == "POST" and url.endswith("/pulls"):
+            return {"number": 12, "html_url": "https://gitea.example.internal/owner/demo/pulls/12"}
+        if url.endswith("/pulls/12/merge"):
+            return {}
+        raise AssertionError(f"unexpected HTTP {method} {url}")
+
+    monkeypatch.setattr(cli, "_http_json", fake_http)
+
+    # 1. ship-tree 実行（ホスト側 --intent-file 指定＋--title 省略でも安全タイトル自動生成）
+    intent_f = tmp_path / "host-intent.txt"
+    intent_f.write_text("src/calc.py に mul(a, b) を追加せよ。", encoding="utf-8")
+    rc = cli.main(
+        [
+            "ship-tree",
+            "--cwd",
+            str(wt),
+            "--intent-file",
+            str(intent_f),
+            "--surprise-mode",
+            "enforce",
+            "--surprise-cmd",
+            judge_pass,
+        ]
+    )
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["auto_merge_enabled"] is True
+    assert out["reconstructed"]["sterile_verified"] is True
+    assert out["reconstructed"]["source_tree_sha"] == wt_tree_sha
+    shipped_sha = out["reconstructed"]["reconstructed_commit_sha"]
+    assert shipped_sha != out["reconstructed"]["source_head_sha"]
+
+    # 毒入り hook は一度も発火していないこと
+    assert not poison_marker.exists()
+
+    # リモート bare に積まれた履歴は単一クリーンコミットのみで、EXCUSE_SECRET は一切無いこと
+    remote_cnt = _git(bare, "rev-list", "--count", "develop..ai/clean-ship").strip()
+    remote_log = _git(bare, "log", "--format=%B", "develop..ai/clean-ship")
+    remote_tree = _git(bare, "rev-parse", "ai/clean-ship^{tree}").strip()
+    assert remote_cnt == "1"
+    assert remote_tree == wt_tree_sha
+    assert "EXCUSE_SECRET_1" not in remote_log
+    assert "EXCUSE_SECRET_2" not in remote_log
+
+    # 2. --if-changed は同一 HEAD^{tree} なら冪等にスキップ
+    rc_skip = cli.main(
+        [
+            "ship-tree",
+            "--cwd",
+            str(wt),
+            "--if-changed",
+            "--intent-file",
+            str(intent_f),
+            "--surprise-mode",
+            "enforce",
+            "--surprise-cmd",
+            judge_pass,
+        ]
+    )
+    assert rc_skip == 0
+    out_skip = json.loads(capsys.readouterr().out)
+    assert out_skip["skipped"] is True
+    assert out_skip["reason"] == "already_shipped"
+
+    # 3. 2 回目の更新も非強制 push で fast-forward できること
+    (wt / "src" / "calc.py").write_text("def add(a, b):\n    return a + b\ndef mul(a, b):\n    return a * b\n# v2\n", encoding="utf-8")
+    _git(wt, "add", "src/calc.py")
+    _git(wt, "commit", "-q", "-m", "wip: third EXCUSE_SECRET_3")
+    rc2 = cli.main(
+        [
+            "ship-tree",
+            "--cwd",
+            str(wt),
+            "--if-changed",
+            "--intent-file",
+            str(intent_f),
+            "--surprise-mode",
+            "enforce",
+            "--surprise-cmd",
+            judge_pass,
+        ]
+    )
+    assert rc2 == 0
+    out2 = json.loads(capsys.readouterr().out)
+    shipped_sha2 = out2["reconstructed"]["reconstructed_commit_sha"]
+    assert "EXCUSE_SECRET_3" not in _git(bare, "log", "--format=%B", "develop..ai/clean-ship")
+
+    # 4. マージ後にリモート枝が消えた状態で tachy cleanup --verify が tachyShippedSha を照合して安全削除できること
+    _git(bare, "branch", "-D", "ai/clean-ship")
+
+    def fake_http_merged(method, url, *, auth_header, accept="application/json", body=None):
+        if "state=open" in url:
+            return []
+        return [
+            {
+                "number": 12,
+                "merged": True,
+                "head": {"ref": "refs/pull/12/head", "label": "ai/clean-ship", "sha": shipped_sha2},
+                "base": {"ref": "develop"},
+            }
+        ]
+
+    monkeypatch.setattr(cli, "_http_json", fake_http_merged)
+    rc_cl = cli.main(["cleanup", "--cwd", str(repo), "--branch", "ai/clean-ship", "--verify"])
+    assert rc_cl == 0
+    cl_out = json.loads(capsys.readouterr().out)
+    assert "ai/clean-ship" in cl_out["deleted_branches"]
+    assert not wt.exists()
+
+
+# --- 部品③: 全リポ共通ゴールポスト 4 種 CODEOWNERS ---
+
+
+def test_goalposts_codeowners_assets_and_init_generation(tmp_path, capsys):
+    assert (SKILL_DIR / "assets" / "codeowners.goalposts.github.example").is_file()
+    assert (SKILL_DIR / "assets" / "codeowners.goalposts.gitea.example").is_file()
+
+    # 1. GitHub
+    gh_path, gh_content = cli._render_codeowners_content("github", "applejxd", goalposts=True)
+    assert gh_path == ".github/CODEOWNERS"
+    for expected in (
+        "/.github/ @applejxd",
+        "/.gitea/ @applejxd",
+        "/.github/CODEOWNERS @applejxd",
+        "/CODEOWNERS @applejxd",
+        "/docs/CODEOWNERS @applejxd",
+        "pib @applejxd",
+        "pib-* @applejxd",
+        "/pib/ @applejxd",
+        "/infra/ @applejxd",
+        "/migrations/ @applejxd",
+        "*.lock @applejxd",
+        "package-lock.json @applejxd",
+        "pnpm-lock.yaml @applejxd",
+        "go.sum @applejxd",
+        "pyproject.toml @applejxd",
+        "package.json @applejxd",
+        "Cargo.toml @applejxd",
+        "/contracts/ @applejxd",
+        "/tests/invariants/ @applejxd",
+    ):
+        assert expected in gh_content
+    assert "src/" not in gh_content
+    assert "\n* @" not in gh_content
+    assert "*lock*" not in gh_content
+
+    # 2. Gitea（Go 正規表現の網羅照合: 4 種すべてに一致し、clock.py / blocklist.ts 等業務コードには一致しない）
+    gt_path, gt_content = cli._render_codeowners_content("gitea", "owner", goalposts=True, gitea_path=".gitea/CODEOWNERS")
+    assert gt_path == ".gitea/CODEOWNERS"
+    patterns = [
+        ln.split()[0]
+        for ln in gt_content.splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    compiled = [re.compile(f"^{p}$") for p in patterns]
+
+    must_match = [
+        ".github/workflows/ci.yml",
+        ".gitea/workflows/ci.yml",
+        ".gitea/CODEOWNERS",
+        "CODEOWNERS",
+        "docs/CODEOWNERS",
+        "AGENTS.md",
+        "pib",
+        "bin/pib-shell",
+        "pib/config.toml",
+        "pib-foo/runner.py",
+        "infra/main.tf",
+        "migrations/0001_init.sql",
+        "uv.lock",
+        "Cargo.lock",
+        "web/package-lock.json",
+        "web/pnpm-lock.yaml",
+        "services/go.sum",
+        "pyproject.toml",
+        "services/api/pyproject.toml",
+        "package.json",
+        "Cargo.toml",
+        "contracts/openapi.yaml",
+        "tests/invariants/test_calc_invariant.py",
+    ]
+    for sample in must_match:
+        assert any(rx.match(sample) for rx in compiled), f"goalpost pattern missed: {sample}"
+
+    must_not_match = [
+        "src/calc.py",
+        "src/config.py",
+        "src/clock.py",
+        "src/blocklist.ts",
+        "src/unlock.py",
+        "src/pibble.py",
+        "tests/test_calc.py",
+        "README.md",
+    ]
+    for sample in must_not_match:
+        assert not any(rx.match(sample) for rx in compiled), f"goalpost pattern over-matched business path: {sample}"
+
+    # 3. CLI tachy init --goalposts --dry-run
+    repo, _ = _init_repo(tmp_path)
+    rc = cli.main(["init", "--cwd", str(repo), "--owner", "owner", "--goalposts", "--dry-run"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert "tests/invariants/.*" in out["codeowners_preview"]
+    assert "migrations/.*" in out["codeowners_preview"]
+
+
+# --- 監査指摘 (M1〜M5 / m1〜m3) の回帰試験 ---
+
+
+def test_ship_tree_refuses_stale_base_to_prevent_silent_revert(tmp_path, capsys):
+    """M1: origin/develop が worktree 分岐元より先へ進んでいる場合、先祖返り防止のため fail-closed 拒否すること。"""
+    repo, bare = _init_repo(tmp_path)
+    wt = repo / ".tmp" / "worktrees" / "stale-branch"
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    _git(repo, "worktree", "add", "-q", "-b", "ai/stale-branch", str(wt), "origin/develop")
+    (wt / "src" / "calc.py").write_text("def add(a, b):\n    return a + b\ndef sub(a, b):\n    return a - b\n", encoding="utf-8")
+    _git(wt, "add", "src/calc.py")
+    _git(wt, "commit", "-q", "-m", "feat: add sub")
+
+    # 上流 develop を 1 コミット進めて origin/develop を更新
+    (repo / "src" / "upstream.py").write_text("UPSTREAM = True\n", encoding="utf-8")
+    _git(repo, "add", "src/upstream.py")
+    _git(repo, "commit", "-q", "-m", "feat: upstream change")
+    _git(repo, "push", "-q", str(bare), "develop:refs/heads/develop")
+    _git(repo, "fetch", "-q", str(bare), "refs/heads/develop:refs/remotes/origin/develop")
+
+    rc = cli.main(["ship-tree", "--cwd", str(wt), "--dry-run"])
+    assert rc == 1
+    assert "base_not_ancestor" in capsys.readouterr().err
+
+
+def test_ship_tree_does_not_stick_if_changed_when_pr_api_fails(tmp_path, capsys, monkeypatch):
+    """M3: PR 作成 API が失敗したときは tachyShippedTree を記録せず、次回 --if-changed で再試行できること。"""
+    repo, _ = _init_repo(tmp_path)
+    wt = repo / ".tmp" / "worktrees" / "retry-pr"
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    _git(repo, "worktree", "add", "-q", "-b", "ai/retry-pr", str(wt), "origin/develop")
+    (wt / "src" / "calc.py").write_text("def add(a, b):\n    return a + b\n# r1\n", encoding="utf-8")
+    _git(wt, "add", "src/calc.py")
+    _git(wt, "commit", "-q", "-m", "feat: r1")
+
+    monkeypatch.setattr(cli, "load_profiles", lambda _p=None: {"gitea": {"bot_user": "ai-bot", "token": "tok"}})
+    monkeypatch.setattr(cli, "_run_gitleaks", lambda *_a, **_kw: None)
+    monkeypatch.setattr(cli, "_push_with_askpass", lambda *_a, **_kw: None)
+    monkeypatch.setattr(cli, "_fetch_with_optional_auth", lambda *_a, **_kw: subprocess.CompletedProcess([], 0, "", ""))
+
+    fail_once = {"fail": True}
+
+    def fake_http(method, url, *, auth_header, accept="application/json", body=None):
+        if "/pulls?state=open" in url:
+            return []
+        if method == "POST" and url.endswith("/pulls"):
+            if fail_once["fail"]:
+                fail_once["fail"] = False
+                raise cli.AiPrHttpError(502, "Bad Gateway")
+            return {"number": 33, "html_url": "https://gitea.example.internal/owner/demo/pulls/33"}
+        if method == "POST" and url.endswith("/pulls/33/merge"):
+            return {}
+        raise AssertionError(f"unexpected {method} {url}")
+
+    monkeypatch.setattr(cli, "_http_json", fake_http)
+
+    # 1 回目: PR 作成 502 で失敗 -> tachyShippedTree は未記録
+    assert cli.main(["ship-tree", "--cwd", str(wt), "--if-changed"]) == 1
+    _ = capsys.readouterr()
+    p_chk = subprocess.run(
+        ["git", "config", "--local", "--get", "branch.ai/retry-pr.tachyShippedTree"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert p_chk.returncode != 0
+
+    # 2 回目: --if-changed でもスキップされず PR 作成まで完走する
+    assert cli.main(["ship-tree", "--cwd", str(wt), "--if-changed"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out.get("skipped") is not True
+    assert out["pr_number"] == 33
+
+
+def test_enforce_hold_disarms_github_auto_merge_and_clean_pass_clears_needs_human(tmp_path, capsys, monkeypatch):
+    """M4: GitHub PR で 2 回目 push が hold_for_human なら disablePullRequestAutoMerge を呼び、再クリーン通過で needs-human を外すこと。"""
+    repo, _ = _init_repo(tmp_path, remote_url="https://github.com/applejxd/demo.git")
+    _git(repo, "checkout", "-q", "-b", "ai/disarm-test")
+    (repo / "src" / "calc.py").write_text("def add(a, b):\n    return a + b\n# change\n", encoding="utf-8")
+    _git(repo, "add", "src/calc.py")
+    _git(repo, "commit", "-q", "-m", "feat: change")
+
+    monkeypatch.setattr(cli, "load_profiles", lambda _p=None: {"github": {"app_id": 1, "installation_id": 2, "pem_path": "/x"}})
+    monkeypatch.setattr(cli, "mint_auth", lambda *_a, **_kw: ("x-access-token", "tok", "Bearer tok"))
+    monkeypatch.setattr(cli, "_run_gitleaks", lambda *_a, **_kw: None)
+    monkeypatch.setattr(cli, "_push_with_askpass", lambda *_a, **_kw: None)
+    monkeypatch.setattr(cli, "_fetch_with_optional_auth", lambda *_a, **_kw: subprocess.CompletedProcess([], 0, "", ""))
+
+    pr_state = {"auto_merge": {"merge_method": "squash"}, "labels": []}
+    seen_calls: list[tuple[str, str, object]] = []
+
+    def fake_http(method, url, *, auth_header, accept="application/json", body=None):
+        seen_calls.append((method, url, body))
+        if method == "GET" and "/pulls?" in url:
+            return [{"number": 5}]
+        if method == "PATCH" and url.endswith("/pulls/5"):
+            return {
+                "number": 5,
+                "node_id": "PR_node_5",
+                "html_url": "https://github.com/applejxd/demo/pull/5",
+                "auto_merge": pr_state["auto_merge"],
+                "labels": pr_state["labels"],
+            }
+        if url.endswith("/graphql"):
+            return {"data": {}}
+        if method == "POST" and url.endswith("/issues/5/comments"):
+            return {"id": 1}
+        if method == "POST" and url.endswith("/issues/5/labels"):
+            pr_state["labels"] = [{"name": "needs-human"}]
+            return pr_state["labels"]
+        if method == "DELETE" and url.endswith("/issues/5/labels/needs-human"):
+            pr_state["labels"] = []
+            return {}
+        raise AssertionError(f"unexpected {method} {url}")
+
+    monkeypatch.setattr(cli, "_http_json", fake_http)
+
+    judge_hold = _write_stub_judge(
+        tmp_path / "jh.py",
+        json.dumps({"requested": "A", "actual": "A+B", "surprises": ["B"], "verdict": "hold_for_human", "confidence": "high"}),
+    )
+    rc1 = cli.main(
+        [
+            "finish",
+            "--cwd",
+            str(repo),
+            "--title",
+            "feat: change",
+            "--summary",
+            "s",
+            "--surprise-mode",
+            "enforce",
+            "--surprise-cmd",
+            judge_hold,
+        ]
+    )
+    assert rc1 == 0
+    out1 = json.loads(capsys.readouterr().out)
+    assert out1["auto_merge_enabled"] is False
+    assert "auto_merge_disarmed" in out1["auto_merge_note"]
+    assert any(
+        u.endswith("/graphql") and isinstance(b, dict) and "disablePullRequestAutoMerge" in str(b.get("query"))
+        for _, u, b in seen_calls
+    )
+
+    # 修正後、クリーン通過で stale な needs-human ラベルが自動解除されること
+    seen_calls.clear()
+    pr_state["auto_merge"] = None
+    judge_ok = _write_stub_judge(
+        tmp_path / "jo.py",
+        json.dumps({"requested": "A", "actual": "A", "surprises": [], "verdict": "silent_pass", "confidence": "high"}),
+    )
+    rc2 = cli.main(
+        [
+            "finish",
+            "--cwd",
+            str(repo),
+            "--title",
+            "feat: change",
+            "--summary",
+            "s",
+            "--surprise-mode",
+            "enforce",
+            "--surprise-cmd",
+            judge_ok,
+        ]
+    )
+    assert rc2 == 0
+    out2 = json.loads(capsys.readouterr().out)
+    assert out2["auto_merge_enabled"] is True
+    assert any(m == "DELETE" and u.endswith("/issues/5/labels/needs-human") for m, u, _ in seen_calls)
+
+
+def test_ship_tree_uses_host_brief_not_worktree_brief_and_rejects_bare_auto_title(tmp_path, capsys):
+    """M5 / m2: 無菌 ship-tree は worktree 内の改ざん済み issue brief を読まずホスト原本を使い、根拠なしの自動タイトル単体は拒否する。"""
+    repo, _ = _init_repo(tmp_path)
+    wt = repo / ".tmp" / "worktrees" / "issue-7-demo"
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    _git(repo, "worktree", "add", "-q", "-b", "ai/issue-7-demo", str(wt), "origin/develop")
+    (wt / "src" / "calc.py").write_text("def add(a, b):\n    return a + b\n# edit\n", encoding="utf-8")
+    _git(wt, "add", "src/calc.py")
+    _git(wt, "commit", "-q", "-m", "feat: edit")
+
+    # worktree 内に偽装 brief を置いても trusted_brief_root=repo (ホスト) に無ければ無視され、自動タイトルのみでは拒否される
+    wt_brief = wt / ".tmp" / "keep" / "issue-7.md"
+    wt_brief.parent.mkdir(parents=True, exist_ok=True)
+    wt_brief.write_text("# Issue #7: FAKE_AGENT_EDITED_INTENT\n", encoding="utf-8")
+
+    rc_no_host = cli.main(["ship-tree", "--cwd", str(wt), "--surprise-mode", "enforce"])
+    assert rc_no_host == 1
+    assert "自動生成タイトルのみでは元の依頼文を保証できません" in capsys.readouterr().err
+
+    # ホスト側 main_root/.tmp/keep/issue-7.md があればそちらを信頼して採用する
+    host_brief = repo / ".tmp" / "keep" / "issue-7.md"
+    host_brief.parent.mkdir(parents=True, exist_ok=True)
+    host_brief.write_text("# Issue #7: REAL_HOST_INTENT\nOnly touch calc.py\n", encoding="utf-8")
+    txt, src = sg.resolve_intent_text(
+        wt,
+        intent_file=None,
+        issue_num=7,
+        branch="ai/issue-7-demo",
+        title="feat: ship issue-7-demo",
+        summary="s",
+        trusted_brief_root=repo,
+        allow_title_summary_fallback=False,
+    )
+    assert src == "issue-brief-host"
+    assert "REAL_HOST_INTENT" in txt
+    assert "FAKE_AGENT_EDITED_INTENT" not in txt
+
+
+def test_missing_gitleaks_fails_closed_when_required_and_binary_diff_holds(tmp_path, monkeypatch):
+    """m1 / m3: require_binary=True で gitleaks 不在なら fail-closed、バイナリ差分は hold_for_human になること。"""
+    monkeypatch.setattr(cli.shutil, "which", lambda _n: None)
+    with pytest.raises(cli.AiPrCliError, match="gitleaks が PATH 上に見つからない"):
+        cli._run_gitleaks(tmp_path, "develop", require_binary=True)
+
+    repo, _ = _init_repo(tmp_path)
+    _git(repo, "checkout", "-q", "-b", "ai/bin-change")
+    (repo / "blob.bin").write_bytes(b"\x00\x01\x02\x03\xff\xfe\x00binary")
+    _git(repo, "add", "blob.bin")
+    _git(repo, "commit", "-q", "-m", "chore: add bin")
+    _, _, _, has_bin = sg.collect_blind_diff(repo, "origin/develop", "HEAD")
+    assert has_bin is True
+    ev = sg.parse_and_normalize_judge_output(
+        json.dumps({"requested": "A", "actual": "A", "surprises": [], "verdict": "silent_pass", "confidence": "high"}),
+        has_binary_diff=has_bin,
+    )
+    assert ev.verdict == "hold_for_human"
+    assert ev.error == "binary_diff"
