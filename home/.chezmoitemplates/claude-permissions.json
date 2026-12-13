@@ -132,6 +132,7 @@
     "Edit(~/.gitconfig)",
     "Edit(~/.config/git/config)",
     "Edit(~/.config/git/config.local)",
+    "Edit(~/.config/git/user)",
     "Edit(~/.config/git/ignore)",
     "Edit(~/.config/git/attributes)",
     "Edit(~/.cargo/**)",

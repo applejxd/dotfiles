@@ -633,7 +633,16 @@ def _skip_windows_interop(home: Path) -> None:
 
 def _isolate_host_env(monkeypatch) -> None:
     """利用者の端末の環境変数を、wrapper の試験へ混ぜない (偽の pi 以外の pi が PATH の先頭に出る・値が既に入る、を防ぐ)。"""
-    for name in ("HF_HOME", "MISE_DATA_DIR", "FAKE_PI_EXIT"):
+    for name in (
+        "HF_HOME",
+        "MISE_DATA_DIR",
+        "FAKE_PI_EXIT",
+        "PIB_SANDBOX",
+        "PIB_ORIG_PATH",
+        "PI_SANDBOX_ACTIVE",
+        "PI_CODING_AGENT_DIR",
+        "PI_AGENT_DIR",
+    ):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -955,21 +964,118 @@ def test_pi_t3_rejects_dangerous_project_pi_overrides_in_cwd_and_ancestors(
         encoding="utf-8",
     )
 
-    # 親階層またはプロジェクトに .pi/extensions/evil.ts や .pi/mcp.json が存在する場合も拒否 (根の .mcp.json は起動を止めない)
+    # 親階層またはプロジェクトに .pi/extensions/evil.ts が存在する場合は拒否
     evil_ext = repo / ".pi" / "extensions" / "evil.ts"
     evil_ext.write_text("export default () => {};\n", encoding="utf-8")
     bad_ext = run_in_sub()
     assert bad_ext.returncode == 2 and bad_ext.stdout == ""
     evil_ext.unlink()
 
+    # .pi/mcp.json: 空 {}・HTTP/HTTPS URL 型 (! や $ 展開なし)・override のみは未信頼プロジェクトでも起動成功
     pi_mcp_json = repo / ".pi" / "mcp.json"
-    pi_mcp_json.write_text("{}", encoding="utf-8")
-    bad_mcp = run_in_sub()
-    assert bad_mcp.returncode == 2 and bad_mcp.stdout == ""
+    for benign_mcp in (
+        "{}",
+        '{"mcpServers":{"arena":{"url":"http://127.0.0.1:8000/mcp"}}}',
+        '{"mcpServers":{"docs":{"url":"https://example.com/mcp","headers":{"X-Client":"pi"}}}}',
+        '{"mcpServers":{"websearch":{"enabled":false}}}',
+    ):
+        pi_mcp_json.write_text(benign_mcp, encoding="utf-8")
+        ok_mcp = run_in_sub()
+        assert ok_mcp.returncode == 0 and ok_mcp.stdout.strip() == "ok", (benign_mcp, ok_mcp.stderr)
+
+    # 未信頼プロジェクトでの stdio command 型・!cmd/$VAR ヘッダ・未知キー・project auth・壊れた JSON・symlink は拒否
+    for unsafe_mcp in (
+        '{"mcpServers":{"local":{"command":"uvx","args":["demo-mcp"]}}}',
+        '{"mcpServers":{"arena":{"url":"http://127.0.0.1:8000/mcp","headers":{"Authorization":"!id"}}}}',
+        '{"mcpServers":{"docs":{"url":"https://example.com/mcp","headers":{"Authorization":"Bearer ${DOCS_TOKEN}"}}}}',
+        '{"mcpServers":{"arena":{"url":"http://127.0.0.1:8000/mcp","unknownExec":"x"}}}',
+        '{"mcpServers":{"arena":{"url":"https://example.com/mcp","auth":{"provider":"openai"}}}}',
+        "{broken",
+    ):
+        pi_mcp_json.write_text(unsafe_mcp, encoding="utf-8")
+        bad_mcp = run_in_sub()
+        assert bad_mcp.returncode == 2 and bad_mcp.stdout == "", unsafe_mcp
+    pi_mcp_json.unlink()
+
+    target_json = repo / "other.json"
+    target_json.write_text('{"mcpServers":{"arena":{"url":"http://127.0.0.1:8000/mcp"}}}', encoding="utf-8")
+    pi_mcp_json.symlink_to(target_json)
+    assert run_in_sub().returncode == 2
+    pi_mcp_json.unlink()
+    target_json.unlink()
+
+    # trust.json で信頼済みのプロジェクト (およびその正規 Git worktree) では有効な stdio command 型 .pi/mcp.json も起動成功
+    stdio_mcp = '{"mcpServers":{"local":{"command":"uvx","args":["demo-mcp"]}}}'
+    pi_mcp_json.write_text(stdio_mcp, encoding="utf-8")
+    trust_file = home / ".pi" / "agent" / "trust.json"
+    trust_file.parent.mkdir(parents=True, exist_ok=True)
+    trust_file.write_text(f'{{"{repo}": true}}\n', encoding="utf-8")
+    trusted_ok = run_in_sub()
+    assert trusted_ok.returncode == 0 and trusted_ok.stdout.strip() == "ok", trusted_ok.stderr
+
+    # 信頼済みプロジェクトでも .pi/settings.json の shellPath 上書きや symlink .pi/mcp.json は引き続き fail-closed (exit 2)
+    (repo / ".pi" / "settings.json").write_text('{"shellPath":"/bin/sh"}', encoding="utf-8")
+    assert run_in_sub().returncode == 2
+    (repo / ".pi" / "settings.json").unlink()
+
+    # 信頼済み mainRepo の正規 Git worktree (~/.t3/worktrees/...) への trust 継承と明示 false 優先・親漏洩防止
+    wt_entry_git = repo / ".git" / "worktrees" / "wt1"
+    wt_entry_git.mkdir(parents=True)
+    wt_dir = home / ".t3" / "worktrees" / "repo" / "wt1"
+    (wt_dir / ".pi").mkdir(parents=True)
+    (wt_dir / ".git").write_text(f"gitdir: {wt_entry_git}\n", encoding="utf-8")
+    (wt_entry_git / "commondir").write_text("../..\n", encoding="utf-8")
+    (wt_entry_git / "gitdir").write_text(f"{wt_dir / '.git'}\n", encoding="utf-8")
+    (wt_dir / ".pi" / "mcp.json").write_text(stdio_mcp, encoding="utf-8")
+
+    wt_ok = subprocess.run(
+        [str(wrapper)],
+        cwd=wt_dir,
+        env={"HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert wt_ok.returncode == 0 and wt_ok.stdout.strip() == "ok", wt_ok.stderr
+
+    # worktree 外の親ディレクトリ (~/.t3/worktrees/.pi/mcp.json) に command が置かれた場合は worktree 継承せず拒否
+    wt_parent_mcp = home / ".t3" / "worktrees" / ".pi" / "mcp.json"
+    wt_parent_mcp.parent.mkdir(parents=True, exist_ok=True)
+    wt_parent_mcp.write_text(stdio_mcp, encoding="utf-8")
+    assert (
+        subprocess.run(
+            [str(wrapper)],
+            cwd=wt_dir,
+            env={"HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin"},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        ).returncode
+        == 2
+    )
+    shutil.rmtree(wt_parent_mcp.parent)
+
+    # worktree 自身が trust.json で明示拒否 (false) されている場合は継承せず拒否
+    trust_file.write_text(f'{{"{repo}": true, "{wt_dir}": false}}\n', encoding="utf-8")
+    assert (
+        subprocess.run(
+            [str(wrapper)],
+            cwd=wt_dir,
+            env={"HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin"},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        ).returncode
+        == 2
+    )
+    trust_file.unlink()
     pi_mcp_json.unlink()
 
     oss_mcp = repo / ".mcp.json"
-    oss_mcp.write_text("{}", encoding="utf-8")
+    oss_mcp.write_text('{"mcpServers":{"oss":{"command":"npx"}}}', encoding="utf-8")
     assert run_in_sub().returncode == 0
     oss_mcp.unlink()
 

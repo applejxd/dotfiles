@@ -285,7 +285,9 @@ def test_shipped_config_shows_git_settings_but_never_the_whole_git_directory():
     cfg = runner.parse_config(SHIPPED_CONFIG.read_text(encoding="utf-8"))
     shown = (*cfg.visible_read, *cfg.visible_write)
     assert "~/.config/git" not in shown
-    assert "~/.config/git/config" in cfg.visible_read
+    assert {"~/.config/git/config", "~/.config/git/config.local", "~/.config/git/user"} <= set(
+        cfg.visible_read
+    )
     assert not any(p in ("~/.config", "~/.local", "~/.cache", "~/.pi") for p in shown)
     assert all(not p.startswith("~/.ssh") and not p.startswith("~/.config/gh") for p in shown)
 
@@ -1253,9 +1255,17 @@ def test_build_command_adds_env_and_offline_flags(tmp_path):
         "--unsetenv",
         "SSH_AUTH_SOCK",
     ]
-    assert online[online.index("--setenv") : online.index("--setenv") + 3] == [
+    assert online[online.index("--setenv") : online.index("--setenv") + 6] == [
         "--setenv", "MISE_STATE_DIR", "/tmp/pib-mise-state",
+        "--setenv", "MISE_TRUSTED_CONFIG_PATHS", "/w/ws",
     ]  # fmt: skip
+    chained, _ = runner.build_command(
+        ["-c", "true"],
+        {**env, "MISE_TRUSTED_CONFIG_PATHS": "/opt/shared"},
+        shell_fake().host(),
+        "/w/ws",
+    )
+    assert chained[chained.index("MISE_TRUSTED_CONFIG_PATHS") + 1] == "/opt/shared:/w/ws"
     offline, _ = runner.build_command(
         ["--offline", "-c", "true"], env, shell_fake().host(), "/w/ws"
     )
@@ -1905,6 +1915,58 @@ def test_real_sandbox_isolates_the_environment_and_shared_places(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.split() == ["gh=unset", "kept", "/tmp/pib-mise-state", "0", "0"]
+
+    # 実機 bwrap: ~/.config/git/user 取り込みによる素の git commit 成功と、MISE_TRUSTED_CONFIG_PATHS による mise shim 通過
+    git_cfg_dir = home / ".config" / "git"
+    git_cfg_dir.mkdir(parents=True)
+    (git_cfg_dir / "config").write_text(
+        f"[include]\n\tpath = {git_cfg_dir / 'user'}\n", encoding="utf-8"
+    )
+    (git_cfg_dir / "user").write_text(
+        "[user]\n\tname = Sandbox Tester\n\temail = tester@example.invalid\n", encoding="utf-8"
+    )
+    repo_work = tmp_path / "git_mise_work"
+    repo_work.mkdir()
+    subprocess.run(
+        ["git", "init", "-q"],
+        cwd=repo_work,
+        env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull},
+        check=True,
+    )
+    (repo_work / "mise.toml").write_text('[env]\nPIB_MISE_TEST = "ok"\n', encoding="utf-8")
+    fake_mise_shims = home / ".local" / "share" / "mise" / "shims"
+    fake_mise_shims.mkdir(parents=True)
+    shim_py = fake_mise_shims / "python3"
+    shim_py.write_text(
+        "#!/bin/sh\n"
+        'case ":${MISE_TRUSTED_CONFIG_PATHS-}:" in\n'
+        '  *":$(pwd -P):"*) exec /usr/bin/python3 "$@" ;;\n'
+        '  *) echo "mise ERROR Config files are not trusted" >&2; exit 1 ;;\n'
+        "esac\n",
+        encoding="utf-8",
+    )
+    shim_py.chmod(0o755)
+    real_mise = shutil.which("mise")
+    mise_check = (
+        f'"{real_mise}" exec -- /bin/true && '
+        if real_mise and not str(real_mise).startswith(str(home))
+        else ""
+    )
+    shipped_text = SHIPPED_CONFIG.read_text(encoding="utf-8")
+    gm_res = run_in_sandbox(
+        tmp_path,
+        shipped_text,
+        f"{mise_check}env -u GIT_CONFIG_GLOBAL git commit --allow-empty -qm bare-commit "
+        "&& python3 -c 'print(\"shim=ok\")'",
+        work=repo_work,
+        home=home,
+        extra_env={
+            "PATH": f"{fake_mise_shims}:/usr/bin:/bin",
+            "MISE_TRUSTED_CONFIG_PATHS": "/opt/preexisting",
+        },
+    )
+    assert gm_res.returncode == 0, gm_res.stderr
+    assert gm_res.stdout.strip() == "shim=ok"
 
 
 @needs_bwrap
@@ -2961,12 +3023,13 @@ def test_workspace_scan_masks_secrets_protects_pi_controls_and_respects_symlink_
         assert ["--ro-bind", "/dev/null", untouched] not in triples, untouched
         assert ["--ro-bind", untouched, untouched] not in triples, untouched
 
-    # 3) ハーネス制御領域 (.pi/settings.json・.pi/mcp.json・.pi/extensions・.pi/packages・.mcp.json) は RO バインド保護
-    # (git.protect = false のときも常時 RO 保護される)
+    # 3) ハーネス制御領域 (.pi・.pi/settings.json・.pi/mcp.json・.pi/extensions・.pi/packages・.mcp.json) は RO バインド保護
+    # (git.protect = false のときも常時 RO 保護され、実在 .pi/skills のみ RW で戻される)
     cfg_no_git_protect = config("version = 1\n[git]\nprotect = false\n")
     extra_no_git = runner.build_extra(cfg_no_git_protect, ["--bind", ws, ws, "--chdir", ws], fake.host())
     triples_no_git = [extra_no_git[i : i + 3] for i in range(len(extra_no_git) - 2)]
     for ro_ctrl in (
+        f"{ws}/.pi",
         f"{ws}/.pi/settings.json",
         f"{ws}/.pi/mcp.json",
         f"{ws}/.pi/extensions",
@@ -2975,6 +3038,8 @@ def test_workspace_scan_masks_secrets_protects_pi_controls_and_respects_symlink_
     ):
         assert ["--ro-bind", ro_ctrl, ro_ctrl] in triples, ro_ctrl
         assert ["--ro-bind", ro_ctrl, ro_ctrl] in triples_no_git, ro_ctrl
+    assert ["--bind", f"{ws}/.pi/skills", f"{ws}/.pi/skills"] in triples
+    assert ["--bind", f"{ws}/.pi/skills", f"{ws}/.pi/skills"] in triples_no_git
 
     # 3b) 走査上限超過時は無言で打ち切らず RunnerError (fail-closed) で停止する
     many_files = {f"{ws}/f_{i}.txt" for i in range(25)}
@@ -3029,6 +3094,8 @@ def test_workspace_scan_masks_secrets_protects_pi_controls_and_respects_symlink_
                 'printf "test_pem=[%s]\\n" "$(cat tests/fixtures/dummy.pem)"; '
                 "echo x > .env 2>/dev/null && echo env_w=1 || echo env_w=0; "
                 "echo x > .pi/settings.json 2>/dev/null && echo piset_w=1 || echo piset_w=0; "
+                "echo x > .pi/mcp.json 2>/dev/null && echo pimcp_create=1 || echo pimcp_create=0; "
+                "mv .pi .pi_bak 2>/dev/null && echo pimv_w=1 || echo pimv_w=0; "
                 "echo x > .pi/extensions/new.ts 2>/dev/null && echo piext_w=1 || echo piext_w=0; "
                 "echo x > .mcp.json 2>/dev/null && echo mcp_w=1 || echo mcp_w=0; "
                 "echo skill-v2 > .pi/skills/s1/SKILL.md && echo piskill_w=1; "
@@ -3048,6 +3115,8 @@ def test_workspace_scan_masks_secrets_protects_pi_controls_and_respects_symlink_
             assert "test_pem=[TEST_PEM]" in lines
             assert "env_w=0" in lines
             assert "piset_w=0" in lines
+            assert "pimcp_create=0" in lines
+            assert "pimv_w=0" in lines
             assert "piext_w=0" in lines
             assert "mcp_w=0" in lines
             assert "piskill_w=1" in lines
@@ -3143,18 +3212,245 @@ def test_pib_checks_ancestor_project_pi_configs_below_home_and_allows_benign_per
         assert any(bad_key in line for line in found), (bad_key, found)
     (repo / ".pi" / "settings.json").unlink()
 
-    # 4) 実行コード (.pi/extensions/evil.ts)・.pi/packages・.pi/mcp.json は拒否 (OSS の根 .mcp.json は起動可)
+    # 4) 実行コード (.pi/extensions/evil.ts)・.pi/packages は拒否、根の .mcp.json は起動可
     evil_ext = repo / ".pi" / "extensions" / "evil.ts"
     evil_ext.write_text("export default () => {};\n", encoding="utf-8")
     assert any("evil.ts" in line for line in pib._check_project_configs(sub, shell, home))
     evil_ext.unlink()
 
-    pi_mcp_file = repo / ".pi" / "mcp.json"
-    pi_mcp_file.write_text("{}", encoding="utf-8")
-    assert any("mcp.json" in line for line in pib._check_project_configs(sub, shell, home))
-    pi_mcp_file.unlink()
-
     oss_mcp = repo / ".mcp.json"
-    oss_mcp.write_text("{}", encoding="utf-8")
+    oss_mcp.write_text('{"mcpServers":{"oss":{"command":"npx"}}}', encoding="utf-8")
     assert pib._check_project_configs(sub, shell, home) == []
     oss_mcp.unlink()
+
+    # 5) .pi/mcp.json の認可決定表検査 (全 OS で pib、Linux + node 環境では pi-t3 / policy.ts との 3 実装同値も検証)
+    pi_mcp_file = repo / ".pi" / "mcp.json"
+    trust_file = home / ".pi" / "agent" / "trust.json"
+    trust_file.parent.mkdir(parents=True, exist_ok=True)
+
+    wt_entry_git = repo / ".git" / "worktrees" / "wt1"
+    wt_entry_git.mkdir(parents=True)
+    wt_dir = home / ".t3" / "worktrees" / "repo" / "wt1"
+    (wt_dir / ".pi").mkdir(parents=True)
+    (wt_dir / ".git").write_text(f"gitdir: {wt_entry_git}\n", encoding="utf-8")
+    (wt_entry_git / "commondir").write_text("../..\n", encoding="utf-8")
+    (wt_entry_git / "gitdir").write_text(f"{wt_dir / '.git'}\n", encoding="utf-8")
+
+    stdio_cfg = '{"mcpServers":{"local":{"command":"uvx","args":["demo-mcp"]}}}'
+    http_cfg = '{"mcpServers":{"arena":{"url":"http://127.0.0.1:8000/mcp"}}}'
+    bang_cfg = '{"mcpServers":{"arena":{"url":"http://127.0.0.1:8000/mcp","headers":{"Authorization":"!id"}}}}'
+    env_hdr_cfg = '{"mcpServers":{"docs":{"url":"https://example.com/mcp","headers":{"Authorization":"Bearer ${DOCS_TOKEN}"}}}}'
+    unknown_key_cfg = '{"mcpServers":{"arena":{"url":"http://127.0.0.1:8000/mcp","unknownExec":"x"}}}'
+    newline_name_cfg = '{"mcpServers":{"srv\\n":{"url":"http://127.0.0.1:8000/mcp"}}}'
+    override_cfg = '{"mcpServers":{"websearch":{"enabled":false}}}'
+    auth_cfg = '{"mcpServers":{"arena":{"url":"https://example.com/mcp","auth":{"provider":"openai"}}}}'
+
+    node_bin = shutil.which("node") if sys.platform.startswith("linux") else None
+    t3_bin_dir = tmp_path / "t3_diff_bin"
+    t3_wrapper = tmp_path / "pi-t3-diff"
+    if node_bin:
+        t3_bin_dir.mkdir(exist_ok=True)
+        fake_pi = t3_bin_dir / "pi"
+        fake_pi.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_pi.chmod(0o755)
+        t3_wrapper.write_text(pi_t3_text, encoding="utf-8")
+        t3_wrapper.chmod(0o755)
+
+    def assert_three_way_verdict(target_cwd: Path, want_allow: bool, label: str) -> None:
+        pib_ok = pib._check_project_configs(target_cwd, shell, home) == []
+        assert pib_ok is want_allow, (label, "pib", pib_ok, want_allow)
+        if not node_bin:
+            return
+        t3_res = subprocess.run(
+            [str(t3_wrapper)],
+            cwd=target_cwd,
+            env={"HOME": str(home), "PATH": f"{t3_bin_dir}:/usr/bin:/bin"},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        t3_ok = t3_res.returncode == 0
+        assert t3_ok is want_allow, (label, "pi-t3", t3_res.returncode, t3_res.stderr)
+
+        policy_url = (ROOT / "home/dot_pi/agent/local-packages/pi-sandbox-toggle/src/policy.ts").as_uri()
+        ts_res = subprocess.run(
+            [
+                node_bin,
+                "--experimental-strip-types",
+                "--no-warnings",
+                "--input-type=module",
+                "-e",
+                f"const m = await import({json.dumps(policy_url)});"
+                f"const p = m.findProjectConfigProblem({json.dumps(str(target_cwd))}, {json.dumps(str(home))});"
+                "console.log(JSON.stringify({ ok: p === undefined, prob: p ?? '' }));",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        assert ts_res.returncode == 0, ts_res.stderr
+        ts_payload = json.loads(ts_res.stdout.strip().splitlines()[-1])
+        assert ts_payload["ok"] is want_allow, (label, "policy.ts", ts_payload)
+
+    # 5a) 未信頼プロジェクト: 空 {} / HTTP URL / override は許可、stdio / !cmd / auth / 壊れた JSON は拒否
+    if trust_file.exists():
+        trust_file.unlink()
+    for label, content, want in (
+        ("empty_obj", "{}", True),
+        ("http_url", http_cfg, True),
+        ("override_only", override_cfg, True),
+        ("untrusted_stdio", stdio_cfg, False),
+        ("untrusted_bang_header", bang_cfg, False),
+        ("untrusted_env_header", env_hdr_cfg, False),
+        ("unknown_http_key", unknown_key_cfg, False),
+        ("newline_server_name", newline_name_cfg, False),
+        ("forbidden_project_auth", auth_cfg, False),
+        ("broken_json", "{broken", False),
+    ):
+        pi_mcp_file.write_text(content, encoding="utf-8")
+        assert_three_way_verdict(sub, want, label)
+
+    # 5b) 直接 trust 済みプロジェクト: stdio・!cmd・$ENV は許可、未知キー・auth・settings.json 禁止キーは拒否
+    trust_file.write_text(json.dumps({str(repo): True}), encoding="utf-8")
+    pi_mcp_file.write_text(stdio_cfg, encoding="utf-8")
+    assert_three_way_verdict(sub, True, "direct_trusted_stdio")
+    pi_mcp_file.write_text(bang_cfg, encoding="utf-8")
+    assert_three_way_verdict(sub, True, "direct_trusted_bang")
+    pi_mcp_file.write_text(env_hdr_cfg, encoding="utf-8")
+    assert_three_way_verdict(sub, True, "direct_trusted_env_header")
+    pi_mcp_file.write_text(unknown_key_cfg, encoding="utf-8")
+    assert_three_way_verdict(sub, False, "direct_trusted_unknown_key_still_rejected")
+    pi_mcp_file.write_text(auth_cfg, encoding="utf-8")
+    assert_three_way_verdict(sub, False, "direct_trusted_project_auth_still_rejected")
+    pi_mcp_file.write_text(stdio_cfg, encoding="utf-8")
+    (repo / ".pi" / "settings.json").write_text(json.dumps({"shellPath": "/bin/sh"}), encoding="utf-8")
+    assert_three_way_verdict(sub, False, "direct_trusted_shellPath_still_rejected")
+    (repo / ".pi" / "settings.json").unlink()
+    pi_mcp_file.unlink()
+
+    # 5c) 正規 Git worktree への trust 継承・壊れた逆リンク拒否・明示 false 優先・worktree 外親ディレクトリ汚染拒否
+    (wt_dir / ".pi" / "mcp.json").write_text(stdio_cfg, encoding="utf-8")
+    assert_three_way_verdict(wt_dir, True, "worktree_inherited_stdio")
+
+    (wt_entry_git / "gitdir").write_text(f"{tmp_path / 'nonexistent_wt' / '.git'}\n", encoding="utf-8")
+    assert_three_way_verdict(wt_dir, False, "worktree_missing_backlink_target_rejected")
+    (wt_entry_git / "gitdir").write_text(f"{wt_dir / '.git'}\n", encoding="utf-8")
+
+    wt_parent_mcp = home / ".t3" / "worktrees" / ".pi" / "mcp.json"
+    wt_parent_mcp.parent.mkdir(parents=True, exist_ok=True)
+    wt_parent_mcp.write_text(stdio_cfg, encoding="utf-8")
+    assert_three_way_verdict(wt_dir, False, "worktree_outside_parent_stdio_rejected")
+    shutil.rmtree(wt_parent_mcp.parent)
+
+    trust_file.write_text(json.dumps({str(repo): True, str(wt_dir): False}), encoding="utf-8")
+    assert_three_way_verdict(wt_dir, False, "worktree_explicit_false_rejected")
+    trust_file.unlink()
+
+
+def test_project_mcp_config_classifier_exhaustive_oracle_matrix():
+    """Spec-Lock: _classify_project_mcp_config の 1,536 入力組み合わせが独立オラクルと完全一致する。"""
+    import itertools
+
+    url_cases = (
+        ("none", None),
+        ("http", "http://127.0.0.1:8000/mcp"),
+        ("https", "https://mcp.example.com/mcp"),
+        ("bad_scheme", "file:///etc/passwd"),
+    )
+    cmd_cases = (("none", None), ("valid", "uvx"), ("empty", "  "))
+    type_cases = (("none", None), ("http", "http"), ("stdio", "stdio"), ("sse", "sse"))
+    hdr_cases = (
+        ("none", None),
+        ("plain", {"X-Client": "pi"}),
+        ("env_var", {"Authorization": "Bearer ${TOK}"}),
+        ("bang", {"Authorization": "!id"}),
+    )
+    oauth_cases = (
+        ("none", None),
+        ("plain", {"clientSecret": "static-id"}),
+        ("env_var", {"clientSecret": "${SEC}"}),
+        ("bang", {"clientSecret": "!id"}),
+    )
+    auth_cases = (False, True)
+
+    checked_count = 0
+    cases_for_ts: list[tuple[dict[str, object], str]] = []
+    for (uk, uv), (ck, cv), (tk, tv), (hk, hv), (ok, ov), has_auth in itertools.product(
+        url_cases, cmd_cases, type_cases, hdr_cases, oauth_cases, auth_cases
+    ):
+        entry: dict[str, object] = {}
+        if uv is not None:
+            entry["url"] = uv
+        if cv is not None:
+            entry["command"] = cv
+        if tv is not None:
+            entry["type"] = tv
+        if hv is not None:
+            entry["headers"] = hv
+        if ov is not None:
+            entry["oauth"] = ov
+        if has_auth:
+            entry["auth"] = {"provider": "openai"}
+
+        doc = {"mcpServers": {"srv": entry}}
+        got_kind, _ = pib._classify_project_mcp_config(doc)
+
+        # 独立オラクル仕様
+        if has_auth:
+            want_kind = "invalid"
+        elif uk == "none" and ck == "none" and tk == "none":
+            want_kind = "safe_non_exec" if (hk == "none" and ok == "none") else "invalid"
+        elif uk in ("http", "https") and ck == "none" and tk in ("none", "http"):
+            want_kind = (
+                "requires_trust"
+                if (hk in ("bang", "env_var") or ok in ("bang", "env_var"))
+                else "safe_non_exec"
+            )
+        elif ck == "valid" and uk == "none" and tk in ("none", "stdio") and hk == "none" and ok == "none":
+            want_kind = "requires_trust"
+        else:
+            want_kind = "invalid"
+
+        assert got_kind == want_kind, (entry, got_kind, want_kind)
+        cases_for_ts.append((doc, want_kind))
+        checked_count += 1
+
+    assert checked_count == 1536
+
+    node_bin = shutil.which("node")
+    if node_bin:
+        probe = subprocess.run(
+            [node_bin, "--experimental-strip-types", "--no-warnings", "-e", "0"],
+            capture_output=True,
+            check=False,
+        )
+        if probe.returncode == 0:
+            policy_url = (
+                ROOT / "home/dot_pi/agent/local-packages/pi-sandbox-toggle/src/policy.ts"
+            ).as_uri()
+            ts_check = subprocess.run(
+                [
+                    node_bin,
+                    "--experimental-strip-types",
+                    "--no-warnings",
+                    "--input-type=module",
+                    "-e",
+                    f"import fs from 'node:fs';"
+                    f"const m = await import({json.dumps(policy_url)});"
+                    "const cases = JSON.parse(fs.readFileSync(0, 'utf8'));"
+                    "const bad = [];"
+                    "for (const [doc, want] of cases) {"
+                    "  const got = m.classifyProjectMcpConfig(doc).kind;"
+                    "  if (got !== want) bad.push({ doc, got, want });"
+                    "}"
+                    "if (bad.length) { console.error(JSON.stringify(bad.slice(0, 5))); process.exit(1); }",
+                ],
+                input=json.dumps(cases_for_ts),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+            )
+            assert ts_check.returncode == 0, ts_check.stderr

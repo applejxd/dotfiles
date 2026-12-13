@@ -140,7 +140,7 @@ function shellPathProblem(pi: ExtensionAPI, cwd?: string, options?: { ignoreEnv?
     return "settings.json に shellCommandPrefix が設定されているため、囲いを検証できない";
   }
   if (cwd) {
-    const projProb = findProjectConfigProblem(cwd, home);
+    const projProb = findProjectConfigProblem(cwd, home, undefined, resolveAgentDir(home));
     if (projProb) return projProb;
   }
   return undefined;

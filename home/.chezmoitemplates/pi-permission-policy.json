@@ -230,6 +230,8 @@
       "~/.config/git/config/*": { "action": "deny", "reason": "囲いの中で読み取り専用に見せている道具・設定（visible.read）は、ファイルの道具でも書き換えない。ホストで実行・読み込みされる。変えるのは利用者（chezmoi・mise・uv など）" },
       "~/.config/git/config.local": { "action": "deny", "reason": "囲いの中で読み取り専用に見せている道具・設定（visible.read）は、ファイルの道具でも書き換えない。ホストで実行・読み込みされる。変えるのは利用者（chezmoi・mise・uv など）" },
       "~/.config/git/config.local/*": { "action": "deny", "reason": "囲いの中で読み取り専用に見せている道具・設定（visible.read）は、ファイルの道具でも書き換えない。ホストで実行・読み込みされる。変えるのは利用者（chezmoi・mise・uv など）" },
+      "~/.config/git/user": { "action": "deny", "reason": "囲いの中で読み取り専用に見せている道具・設定（visible.read）は、ファイルの道具でも書き換えない。ホストで実行・読み込みされる。変えるのは利用者（chezmoi・mise・uv など）" },
+      "~/.config/git/user/*": { "action": "deny", "reason": "囲いの中で読み取り専用に見せている道具・設定（visible.read）は、ファイルの道具でも書き換えない。ホストで実行・読み込みされる。変えるのは利用者（chezmoi・mise・uv など）" },
       "~/.config/git/ignore": { "action": "deny", "reason": "囲いの中で読み取り専用に見せている道具・設定（visible.read）は、ファイルの道具でも書き換えない。ホストで実行・読み込みされる。変えるのは利用者（chezmoi・mise・uv など）" },
       "~/.config/git/ignore/*": { "action": "deny", "reason": "囲いの中で読み取り専用に見せている道具・設定（visible.read）は、ファイルの道具でも書き換えない。ホストで実行・読み込みされる。変えるのは利用者（chezmoi・mise・uv など）" },
       "~/.config/git/attributes": { "action": "deny", "reason": "囲いの中で読み取り専用に見せている道具・設定（visible.read）は、ファイルの道具でも書き換えない。ホストで実行・読み込みされる。変えるのは利用者（chezmoi・mise・uv など）" },

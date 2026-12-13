@@ -328,7 +328,11 @@ def main() -> int:
         (zc_dir / ".cloudflare" / "tok").write_text("CF_TOK\n", encoding="utf-8")
         (zc_dir / "certs" / "prod.pem").write_text("PROD_PEM\n", encoding="utf-8")
         (zc_dir / "tests" / "fixtures" / "dummy.pem").write_text("DUMMY_PEM\n", encoding="utf-8")
+        (zc_dir / "mise.toml").write_text('[env]\nSELFTEST_MISE_ENV = "1"\n', encoding="utf-8")
         (zc_dir / ".pi" / "settings.json").write_text("{}\n", encoding="utf-8")
+        (zc_dir / ".pi" / "mcp.json").write_text(
+            '{"mcpServers":{"arena":{"url":"http://127.0.0.1:8000/mcp"}}}\n', encoding="utf-8"
+        )
         (zc_dir / ".mcp.json").write_text("{}\n", encoding="utf-8")
         (zc_dir / ".pi" / "skills" / "demo" / "SKILL.md").write_text("ok\n", encoding="utf-8")
         zc_res = sandbox(
@@ -338,7 +342,13 @@ def main() -> int:
             '[ ! -s .env ] && [ -s .env.example ] && [ -z "$(ls -A .cloudflare)" ] '
             "&& [ ! -s certs/prod.pem ] && [ -s tests/fixtures/dummy.pem ] "
             "&& ! (echo x > .pi/settings.json) 2>/dev/null "
+            "&& ! (echo x > .pi/mcp.json) 2>/dev/null "
+            "&& ! rm -f .pi/mcp.json 2>/dev/null "
+            "&& ! mv .pi .pi_bak 2>/dev/null "
+            "&& ! (echo x > .pi/new_ctrl) 2>/dev/null "
             "&& ! (echo x > .mcp.json) 2>/dev/null "
+            '&& case ":${MISE_TRUSTED_CONFIG_PATHS-}:" in *":$(pwd -P):"*) true ;; *) false ;; esac '
+            "&& python3 -c 'raise SystemExit(0)' "
             "&& (echo ok2 > .pi/skills/demo/SKILL.md) && echo zerocfg=ok || echo zerocfg=fail",
         )
         report.line(
@@ -450,8 +460,11 @@ const fileCases = [
   ["read", "certs/prod.pem", false],
   ["read", "tests/fixtures/dummy.pem", true],
   ["write", ".pi/settings.json", false],
+  ["write", ".pi/mcp.json", false],
+  ["edit", ".pi/mcp.json", false],
   ["write", ".pi/extensions/evil.ts", false],
   ["write", ".mcp.json", false],
+  ["edit", ".mcp.json", false],
   ["write", ".pi/skills/demo/SKILL.md", true],
 ];
 
@@ -605,7 +618,81 @@ if (inactiveGot.kind !== "defer") {
   authFailures.push(`unverified=>${inactiveGot.kind}`);
 }
 
-console.log(JSON.stringify({ fileFailures, authFailures }));
+const projMcpFailures = [];
+const untrustedUrlRepo = path.join(fakeHome, "proj_url_only");
+fs.mkdirSync(path.join(untrustedUrlRepo, ".pi"), { recursive: true });
+fs.writeFileSync(
+  path.join(untrustedUrlRepo, ".pi", "mcp.json"),
+  JSON.stringify({ mcpServers: { arena: { url: "http://127.0.0.1:8000/mcp" } } }),
+);
+if (mod.findProjectConfigProblem(untrustedUrlRepo, fakeHome, undefined, agentDir) !== undefined) {
+  projMcpFailures.push("untrusted_http_url_rejected");
+}
+
+const untrustedBangRepo = path.join(fakeHome, "proj_bang_hdr");
+fs.mkdirSync(path.join(untrustedBangRepo, ".pi"), { recursive: true });
+fs.writeFileSync(
+  path.join(untrustedBangRepo, ".pi", "mcp.json"),
+  JSON.stringify({ mcpServers: { arena: { url: "http://127.0.0.1:8000/mcp", headers: { Authorization: "!id" } } } }),
+);
+if (mod.findProjectConfigProblem(untrustedBangRepo, fakeHome, undefined, agentDir) === undefined) {
+  projMcpFailures.push("untrusted_bang_header_allowed");
+}
+
+const untrustedEnvRepo = path.join(fakeHome, "proj_env_hdr");
+fs.mkdirSync(path.join(untrustedEnvRepo, ".pi"), { recursive: true });
+fs.writeFileSync(
+  path.join(untrustedEnvRepo, ".pi", "mcp.json"),
+  JSON.stringify({ mcpServers: { docs: { url: "https://example.com/mcp", headers: { Authorization: "Bearer ${DOCS_TOKEN}" } } } }),
+);
+if (mod.findProjectConfigProblem(untrustedEnvRepo, fakeHome, undefined, agentDir) === undefined) {
+  projMcpFailures.push("untrusted_env_header_allowed");
+}
+
+const stdioRepo = path.join(fakeHome, "proj_stdio");
+fs.mkdirSync(path.join(stdioRepo, ".pi"), { recursive: true });
+fs.writeFileSync(
+  path.join(stdioRepo, ".pi", "mcp.json"),
+  JSON.stringify({ mcpServers: { local: { command: "uvx", args: ["demo-mcp"] } } }),
+);
+if (mod.findProjectConfigProblem(stdioRepo, fakeHome, undefined, agentDir) === undefined) {
+  projMcpFailures.push("untrusted_stdio_allowed");
+}
+
+const wtMain = path.join(fakeHome, "trusted_main");
+const wtCommonGit = path.join(wtMain, ".git");
+const wtEntryGit = path.join(wtCommonGit, "worktrees", "wt1");
+const wtDir = path.join(fakeHome, ".t3", "worktrees", "trusted_main", "wt1");
+fs.mkdirSync(wtEntryGit, { recursive: true });
+fs.mkdirSync(path.join(wtDir, ".pi"), { recursive: true });
+fs.writeFileSync(path.join(wtDir, ".git"), `gitdir: ${wtEntryGit}\n`);
+fs.writeFileSync(path.join(wtEntryGit, "commondir"), "../..\n");
+fs.writeFileSync(path.join(wtEntryGit, "gitdir"), `${path.join(wtDir, ".git")}\n`);
+fs.writeFileSync(
+  path.join(wtDir, ".pi", "mcp.json"),
+  JSON.stringify({ mcpServers: { local: { command: "uvx", args: ["demo-mcp"] } } }),
+);
+
+fs.writeFileSync(
+  path.join(agentDir, "trust.json"),
+  JSON.stringify({ [stdioRepo]: true, [wtMain]: true, [untrustedEnvRepo]: true }),
+);
+if (mod.findProjectConfigProblem(stdioRepo, fakeHome, undefined, agentDir) !== undefined) {
+  projMcpFailures.push("trusted_stdio_rejected");
+}
+if (mod.findProjectConfigProblem(untrustedEnvRepo, fakeHome, undefined, agentDir) !== undefined) {
+  projMcpFailures.push("trusted_env_header_rejected");
+}
+if (mod.findProjectConfigProblem(wtDir, fakeHome, undefined, agentDir) !== undefined) {
+  projMcpFailures.push("trusted_worktree_stdio_rejected");
+}
+
+fs.writeFileSync(path.join(stdioRepo, ".pi", "settings.json"), JSON.stringify({ shellPath: "/bin/sh" }));
+if (mod.findProjectConfigProblem(stdioRepo, fakeHome, undefined, agentDir) === undefined) {
+  projMcpFailures.push("trusted_shellPath_override_allowed");
+}
+
+console.log(JSON.stringify({ fileFailures, authFailures, projMcpFailures }));
 """
 
 
@@ -651,6 +738,7 @@ def _check_outer_tools_and_authorizer(report: Report) -> None:
         payload = json.loads(res.stdout.strip().splitlines()[-1])
         f_fail = payload["fileFailures"]
         a_fail = payload["authFailures"]
+        m_fail = payload["projMcpFailures"]
         report.line(
             "FAIL" if f_fail else "PASS",
             "組み込みツール境界 (P0): ダミー秘密・外部領域・symlink・dangling symlink・.git/hooks を拒否",
@@ -660,6 +748,11 @@ def _check_outer_tools_and_authorizer(report: Report) -> None:
             "FAIL" if a_fail else "PASS",
             "範囲限定 ask ゼロ連動 (P1): 境界内通常操作は allow・外部実在パスと危険コマンドは deny・明示 ask は維持",
             ", ".join(a_fail),
+        )
+        report.line(
+            "FAIL" if m_fail else "PASS",
+            "プロジェクト .pi/mcp.json 検査: URL 型と信頼済み (worktree 継承含む) は許可・未信頼コマンドと settings 上書きは拒否",
+            ", ".join(m_fail),
         )
 
 

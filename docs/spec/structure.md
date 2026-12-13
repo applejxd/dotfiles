@@ -33,7 +33,7 @@ chezmoiの管理対象は `home/` 配下です。リポジトリ直下の `confi
 - ローカルの上書きは `~/.config/git/config.local`、`[user]` は `~/.config/git/user`（Bitwarden 由来。[security.md](security.md)）。
 - 旧構成の `~/.gitconfig` は `000_unix/run_once_before_006_gitconfig_migrate.sh`（Windows は `300_windows/run_once_before_300_gitconfig_migrate.ps1`）が
   `.chezmoi-old` へ退避する。目印の行が無いファイルには触らない。
-- pi の書き込み禁止は `~/.gitconfig`・`~/.config/git/config`・`~/.config/git/config.local`（`pi-permission-policy.json` の `path_write`）。
+- pi の書き込み禁止は `~/.gitconfig`・`~/.config/git/config`・`~/.config/git/config.local`・`~/.config/git/user`（`pi-permission-policy.json` の `path_write`）。
 
 ## 自動実行スクリプト
 
