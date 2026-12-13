@@ -29,6 +29,8 @@ read = [
   "~/.config/git/hooks",
   "~/.cargo",
   "~/.rustup",
+  # Playwright の導入済みブラウザ (chrome-headless-shell 等)。実行バイナリなので読み取り専用 (write にしない)。
+  "~/.cache/ms-playwright",
   # WSL2 では /etc/resolv.conf が /mnt/wsl/resolv.conf へのリンク。/mnt を覆うと名前解決が壊れる (内側の npm・pip・curl が失敗する)。
   # このファイル 1 つだけを見せる (/mnt/wsl 全体や Windows のドライブは見せない)。WSL でない機では、無い場所なので何もしない。
   "/mnt/wsl/resolv.conf",

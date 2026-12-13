@@ -11,7 +11,17 @@
     "python": { "unlessOption": ["-c", "-m"], "effects": ["read"] },
     "python.exe": { "unlessOption": ["-c", "-m"], "effects": ["read"] },
     "py": { "unlessOption": ["-c", "-m"], "effects": ["read"] },
-    "py.exe": { "unlessOption": ["-c", "-m"], "effects": ["read"] }
+    "py.exe": { "unlessOption": ["-c", "-m"], "effects": ["read"] },
+    "docker": {
+      "subcommands": {
+        "exec": { "unlessOption": ["--env-file"], "effects": [] },
+        "container": {
+          "subcommands": {
+            "exec": { "unlessOption": ["--env-file"], "effects": [] }
+          }
+        }
+      }
+    }
   },
   "permission": {
     "*": "ask",
@@ -242,6 +252,8 @@
       "~/.cargo/*": { "action": "deny", "reason": "囲いの中で読み取り専用に見せている道具・設定（visible.read）は、ファイルの道具でも書き換えない。ホストで実行・読み込みされる。変えるのは利用者（chezmoi・mise・uv など）" },
       "~/.rustup": { "action": "deny", "reason": "囲いの中で読み取り専用に見せている道具・設定（visible.read）は、ファイルの道具でも書き換えない。ホストで実行・読み込みされる。変えるのは利用者（chezmoi・mise・uv など）" },
       "~/.rustup/*": { "action": "deny", "reason": "囲いの中で読み取り専用に見せている道具・設定（visible.read）は、ファイルの道具でも書き換えない。ホストで実行・読み込みされる。変えるのは利用者（chezmoi・mise・uv など）" },
+      "~/.cache/ms-playwright": { "action": "deny", "reason": "囲いの中で読み取り専用に見せている道具・設定（visible.read）は、ファイルの道具でも書き換えない。ホストで実行・読み込みされる。変えるのは利用者（chezmoi・mise・uv など）" },
+      "~/.cache/ms-playwright/*": { "action": "deny", "reason": "囲いの中で読み取り専用に見せている道具・設定（visible.read）は、ファイルの道具でも書き換えない。ホストで実行・読み込みされる。変えるのは利用者（chezmoi・mise・uv など）" },
       "/mnt/wsl/resolv.conf": { "action": "deny", "reason": "囲いの中で読み取り専用に見せている道具・設定（visible.read）は、ファイルの道具でも書き換えない。ホストで実行・読み込みされる。変えるのは利用者（chezmoi・mise・uv など）" },
       "/mnt/wsl/resolv.conf/*": { "action": "deny", "reason": "囲いの中で読み取り専用に見せている道具・設定（visible.read）は、ファイルの道具でも書き換えない。ホストで実行・読み込みされる。変えるのは利用者（chezmoi・mise・uv など）" },
       "/etc/systemd/system": { "action": "deny", "reason": "システム全体の systemd の unit は、書けば root の権限で起動時に実行される。unit の開発は ~/.config/systemd/user かリポジトリで行い、システムへの設置は利用者が行う" },

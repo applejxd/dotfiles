@@ -1334,6 +1334,30 @@ def test_every_deny_rule_carries_a_reason():
     assert not missing, f"理由のない deny: {missing}"
 
 
+def _check_command_effects_value(value) -> None:
+    """permissions.schema.json の effects 定義 (read / write またはその配列。空配列 [] はファイル非接触)。"""
+    if isinstance(value, str):
+        assert value in ("read", "write"), value
+    else:
+        assert isinstance(value, list) and len(value) <= 1000, value
+        assert all(item in ("read", "write") for item in value), value
+
+
+def _check_command_effects_entry(entry: dict) -> None:
+    assert isinstance(entry, dict), entry
+    assert set(entry) <= {"effects", "unlessOption", "subcommands"}, entry
+    if "effects" in entry:
+        _check_command_effects_value(entry["effects"])
+    for stem in entry.get("unlessOption", []):
+        assert re.fullmatch(r"-{1,2}[^-=\s][^=\s]*", stem), stem
+    for sub, target in entry.get("subcommands", {}).items():
+        assert re.fullmatch(r"[^-\s]\S*", sub), sub
+        if isinstance(target, dict):
+            _check_command_effects_entry(target)
+        else:
+            _check_command_effects_value(target)
+
+
 def test_permission_policy_structure():
     """同梱のスキーマ (permissions.schema.json) の要点を、外部の依存なしで検査する。"""
     data = policy()
@@ -1341,11 +1365,7 @@ def test_permission_policy_structure():
         _check_state_map(value, key)
     for cmd, entry in data["commandEffects"].items():
         assert "/" not in cmd and "\\" not in cmd and " " not in cmd
-        assert set(entry) <= {"effects", "unlessOption", "subcommands"}
-        for stem in entry.get("unlessOption", []):
-            assert re.fullmatch(r"-{1,2}[^-=\s][^=\s]*", stem), stem
-        for eff in entry.get("subcommands", {}).values():
-            assert eff in ("read", "write")
+        _check_command_effects_entry(entry)
 
 
 def test_permission_policy_validates_against_bundled_schema(tmp_path):
