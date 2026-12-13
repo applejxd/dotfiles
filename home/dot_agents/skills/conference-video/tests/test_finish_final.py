@@ -111,9 +111,23 @@ class FinishFinalTests(unittest.TestCase):
         code, out = self.run_finish("--final")
         self.assertEqual(code, 2, out)
         self.assertIn("未対応", out)
+        review_sheet.propose_notes(self.d, [key], "修正済み・要確認")
+        code, out = self.run_finish("--final")
+        self.assertEqual(code, 2, out)
+        self.assertIn("確認待ち", out)
+        self.assertFalse((self.d / "video.mp4").exists())
         review_sheet.change_status(self.d, [key], review_sheet.FIXED)
         time.sleep(0.01)
         self.assertEqual(self.run_finish("--final")[0], 0)
+
+    def test_subtitle_field_wins_with_legacy_text_as_fallback(self):
+        rows = TS["subtitles"]
+        old = finish.build_ass(TS, 320, 180, "Noto Sans CJK JP")
+        self.assertIn(rows[0]["text"], old)
+        new = finish.build_ass({"subtitles": [{**rows[0], "subtitle": "表示優先"}]},
+                               320, 180, "Noto Sans CJK JP")
+        self.assertIn("表示優先", new)
+        self.assertNotIn(rows[0]["text"], new)
 
     def test_without_final_the_old_behavior_is_unchanged(self):
         write_assets(self.d / "assets.json", {"assets/a.png": {**ASSET, "状態": "仮"}})

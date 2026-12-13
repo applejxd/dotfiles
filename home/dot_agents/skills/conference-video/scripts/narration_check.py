@@ -29,8 +29,8 @@ DEFAULT_SEC_PER_CHAR = (
 )
 
 
-def parse_subtitles(path: str | Path) -> list[str]:
-    """vendor の tts-generate.py と同じ形式: `subtitles:` の下の `- ` 行。"""
+def parse_cues(path: str | Path, entries: dict | None = None) -> list[speech.Cue]:
+    """`subtitles:` の下の `- ` 行から字幕と読み上げ文を作る。"""
     text = Path(path).read_text(encoding="utf-8")
     stripped = re.sub(r"```[^\n]*\n", "", text).replace("```", "")
     m = re.search(
@@ -45,7 +45,12 @@ def parse_subtitles(path: str | Path) -> list[str]:
     ]
     if not items:
         raise ValueError("subtitles の項目が空")
-    return items
+    return speech.parse_cues(items, entries)
+
+
+def parse_subtitles(path: str | Path) -> list[str]:
+    """従来の字幕本文だけを返す。"""
+    return [c.subtitle for c in parse_cues(path)]
 
 
 def estimate_seconds(lines: list[str], sec_per_char: float) -> float:
@@ -84,27 +89,29 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
 
     try:
-        lines = parse_subtitles(a.narration)
         entries = yomi.resolve(a.yomi, Path(a.narration).resolve().parent)
+        cues = parse_cues(a.narration, entries)
+        lines = [cue.subtitle for cue in cues]
     except (ValueError, FileNotFoundError) as e:
         print(f"エラー: {e}")
         return 2
 
     issues = []
     spoken_diffs = []  # (行番号, 読み上げに渡す文, 規則の ID)
-    for i, ln in enumerate(lines, 1):
+    for cue in cues:
+        i, ln = cue.index + 1, cue.subtitle
         sym = sorted(set(SYMBOLS.findall(ln)))
         if sym:
             issues.append(
                 f"{i}行目: 読み上げに向かない記号 {' '.join(sym)}(言い換える): {ln}"
             )
-        for tok in yomi.missing(ln, entries):
+        for tok in yomi.missing(cue, entries):
             issues.append(
                 f"{i}行目: 「{tok}」が辞書にありません(yomi.py candidates で候補を作る): {ln}"
             )
         if not a.allow_candidates:
             for tok in dict.fromkeys(
-                yomi.present_compounds(ln, entries) + yomi.latin_tokens(ln)
+                yomi.present_compounds(cue.unannotated, entries) + yomi.latin_tokens(cue.unannotated)
             ):
                 if entries.get(tok, {}).get("status") == yomi.CANDIDATE:
                     issues.append(
@@ -116,9 +123,8 @@ def main(argv=None) -> int:
                     f"{i}行目: 字幕に読み「{pron}」が書かれています。正式名称「{surface}」で書き、"
                     f"読みは辞書で直します(意図したカタカナ表記なら --allow-kana): {ln}"
                 )
-        ex = speech.explain(ln, entries)
-        if ex:
-            spoken_diffs.append((i, ex[-1]["after"], [x["rule"] for x in ex]))
+        if cue.spoken != ln:
+            spoken_diffs.append((i, cue.spoken, cue.rules))
         if len(ln) > LONG_LINE:
             print(
                 f"注意: {i}行目は {len(ln)} 文字と長い(字幕が 2 行を超える): {ln[:20]}…"

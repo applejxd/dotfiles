@@ -1,403 +1,201 @@
 ---
 name: conference-video
-description: "研究のリポジトリ・論文から、3〜5 分の学会発表動画風の日本語解説動画を作る。動機と理論背景は Manim の動く映像で、結果は録画済みの実動作動画を貼り込み、VOICEVOX のナレーションと字幕を付けて video.mp4 に仕上げる。「学会動画を作って」「論文解説動画を作って」「発表動画を manim と音声合成で」「この研究の紹介動画」で使う。数学の定理・証明だけの解説、スライド資料(pptx)の作成、論文の全文翻訳、動画の公開・投稿、英語ナレーションには使わない。"
+description: "研究のリポジトリや論文から、3〜5 分の学会発表風の日本語解説動画を作る。動機・手法を HyperFrames の動画で見せ、結果は論文の数値と録画済みの実動作、音声はオフラインの AivisSpeech / VOICEVOX 互換 ENGINE を使う。『学会動画を作って』『論文解説動画』『この研究の紹介動画』で使う。静止スライド・PowerPoint、数学の定理だけの解説、全文翻訳、公開・投稿、英語ナレーションには使わない。"
 ---
 
 # conference-video
 
-研究のリポジトリや論文から、学会発表動画風の解説動画を作る。
-流れは 取材(構成案の承認) → 台本 → **下書き動画を作って見ながら直す(繰り返し)** →
-最終版(1080p) → 公開前チェック → 最終動画の承認。
-土台は `vendor/manim-skill`(MIT、`vendor/UPSTREAM.md`)で、
-音声は VOICEVOX に差し替えてある。
+研究を、**動くスライドではなく動画**で説明する。取材 → 構成案の承認 → 台本・映像設計 →
+DRAFT を見ながら修正 → 最終版 → 公開前チェック → 最終動画の承認。
+`slide-studio` の計画・テンプレート・依存とは独立している。
 
 ## 契約
 
-- 成果物: `video.mp4`、`narration.txt`、`timestamps.json`、`script.py`、
-  `subtitles.ass`、`description.txt`(クレジット入り)
-- 保存先は作業ディレクトリの外のセッションフォルダ
-  `${CONF_VIDEO_HOME:-$HOME/.conference-video}/<slug>/`(`<slug>` は
-  kebab-case の短い題名)。利用者のリポジトリは読むだけで、書き込まない
-- 既存の成果物を上書き・削除しない(`finish.py` は `--force` が無いと止まる)
-- 結果の数値・動画は、論文・公式の動画・利用者が渡したものだけを使う。
-  数値を作らない。各主張に出典(論文の節、ファイルと行)を付けて台本に
-  メモする
-- 利用者の承認は**構成案と最終動画の 2 点だけ**(ADR-0004)。構成案の承認は着手の許可で、
-  あとで構想の文書を直しても失効しない。台本・読み・素材は承認しない作業状態で、
-  構想が決まったらすぐ**下書き動画を作り**(`build.py`)、利用者が見ながら直す。
-  最終動画の承認の前に、公開前チェック(機械で確かめる項目と、人が確かめる 4 項目)を通す。
-  承認前に先へ進まない(構成案の承認の前は台本を書かない、最終動画の承認の前は公開しない)。
-  取材では利用者への質問を多くしてよいが、読めば分かることは聞かない
-- 確認・承認・修正は**確認サーバ**(`scripts/review_server.py`)の画面で取る。
-  台本・読み・素材・動画を 1 画面で見て、その場で直せる。承認は
-  `approvals.json` に内容のハッシュつきで残るので、利用者が不在でも画面に残して
-  待てる。質問ツール(`ask`)は短い選択式の質問だけに使い、承認には使わない
-  (長く不在だと無視される)
-- 公開用には VOICEVOX のクレジット(`VOICEVOX:<キャラクター名>`)を入れる。
-  キャラクターごとの利用規約は利用者が確認する
-- 外部から取得した画像・動画は、出典・ライセンス・状態を素材台帳
-  (`assets.json`。`assets_ledger.py` の `add` / `set` / `rm`)に記録し、**画面の隣に出典を出す**(論文の図・公式動画は「引用」)。規則は
-  `references/attribution.md`。公開用には「仮」の素材を使わない
-- 利用者に確認を頼むファイル(`narration.txt`、`review.csv` など)は、
-  **絶対パスで伝える**(「セッションフォルダ」とだけ言わない)。読み辞書(`yomi.json`)は手で編集せず、
-  確認画面の「読み」タブか `yomi.py set` で直す(ADR-0003)
-- `SKILL_DIR` はこの `SKILL.md` のあるフォルダ。以下のパスはそこからの相対
+- 作業先は `${CONF_VIDEO_HOME:-$HOME/.conference-video}/<slug>/` (`<slug>` は短い kebab-case)。
+  利用者のリポジトリは読むだけ。既存の成果物は許可なしに上書き・削除しない。
+  `SKILL_DIR` はこの `SKILL.md` のあるフォルダ。確認を頼むファイルは **絶対パス**で伝える。
+- 正本は `brief.md`、`narration.txt`、`SPEC.md`、`composition.html`、任意の `scenes/*.html`、
+  素材・辞書・指摘・承認。成果物は `voiceover.wav`、`timestamps.json`、`draft.mp4`、`video.mp4`、
+  `description.txt`、利用可能なら `subtitles.ass`。`build.json` はツールが `state_store` 経由で書く。
+- 数値や実動作は捏造しない。論文の節・図・表、実装のパスと行、利用者の録画など原典をメモする。
+  結果が足りなければ提供を求める。生成画像を実写として扱わない。
+- **承認は `plan` (構成案・着手の許可) と `video` (最終動画) の 2 点だけ**。確認サーバで取り、
+  会話・質問ツールで代行しない。台本・読み・素材・下書きは見る・直す作業状態で、承認項目ではない。
+- 第三者素材は [出典ポリシー](references/attribution.md) に従い、画面・説明文・台帳の 3 か所に出典を残す。
+  TTS はロック済み商用可モデルと話者条件を検査し、末尾と説明文にクレジットを入れる。
 
-## 手順
+## 0. 3 フェーズは混ぜない
 
-### 0. 事前確認
-
-```bash
-python3 SKILL_DIR/scripts/preflight.py
-```
-
-NG があれば表示どおりに直す。VOICEVOX ENGINE は
-`docker run --rm -d --name vv -p 127.0.0.1:50021:50021 voicevox/voicevox_engine:cpu-latest`。
-Manim 用の環境は `uv sync`(`UV_PROJECT_ENVIRONMENT` で置き場所を指定。
-`SKILL_DIR/pyproject.toml`)。以降の `manim` は
-`uv run --project SKILL_DIR manim` で呼ぶ。
-
-### 1. 取材(利用者への質問)と構成
-
-`references/storyline.md` を読む。**取材では、利用者への質問を多くしてよい。**
-まずリポジトリの README・docs、論文、渡された動画を読み、読めば分かることは
-聞かずに、既定値を示して確認だけ取る。分からないこと・判断が要ることは、
-推測で埋めずに聞く。**リポジトリに SDD 流の `docs/`(`spec/`・`adr/`・`research/`・
-`change/` と索引)があれば、それを構成(プロット)の材料にする**
-(対応と状態の扱いは `references/storyline.md` の「取材のしかた」)。
-
-- 質問は質問ツール(あれば)で、1 回に最大 4 問まとめ、選択肢つきで尋ねる。
-  推奨を先頭に置く。質問ツールが無ければ、番号つきで地の文で尋ねる
-- 聞く項目は `references/storyline.md` の質問表(目的と聴衆、主張、素材と許可、
-  表現、読み・用語、公開)。答えが次の質問を決めるときは、続けて尋ねる
-- 回答と判断は `assets/brief.template.md` を写した `brief.md` に記録する
-- 子エージェントは質問できない。質問が要るときは、質問の一覧を親に返して
-  止まる(推測で進めない)
-
-素材から次の構成の素材を集める。
-
-0. 冒頭: タイトルと**全体の概要図**(手法の全体像を 15〜25 秒で見せる)
-1. 動機(なぜ必要か) 2. 課題 3. 提案と理論背景 4. 結果 5. まとめ
-
-- **冒頭の概要図**: 論文の全体図(パイプライン図、アーキテクチャ図)を使う。
-  使えるかは取材で許可を聞く。許可が無い・合わないときは、論文の構成要素を
-  なぞって Manim で簡略図を自作する。理論部では同じ図を使い回し、該当する
-  ブロックを強調して「いま全体のどこか」を示す
-- **動機・課題は具体的な素材**(応用の写真や短い動画)で見せる。抜象的な
-  アイコンで済ませない。集め方は「1.5 素材の収集」
-
-動画は 3〜5 分、台本は 1 行 1 クリップ。尺の配分と、どの部を Manim の
-アニメーションにし、どの部を実動画・実写にするかを決める。
-
-**確認 1(構成案)**: 台本に進む前に、構成案(部ごとの尺、各部の要点 1 行、
-使う図・動画・写真、**冒頭の概要図の案**、出典)を `brief.md` に書き、確認サーバの
-「構成案」タブで承認してもらう(「確認サーバの使い方」)。
-
-### 1.5 素材の収集(動機・課題の具体素材と概要図)
-
-確認 1 の後、台本の前に素材を集める(素材に合わせて台本を書くため)。
-
-1. **候補を探す**: 動機・課題の場面ごとに、代表的な応用の写真・短い動画を探す
-   (例: AR グラスを使う場面、ロボットが室内を走行する場面)。検索は
-   使える検索ツールで行う(pi は MCP の `web_search` / `fetch_page`、ほかの CLI は内蔵の検索・取得ツール)
-2. **出典ポリシーに従う**(`references/attribution.md`)。素材は 3 区分:
-   確認済み(CC0 / CC BY / Pexels など許諾あり、または著者本人が許可)、
-   出典表示(許諾は未確認だが、出典を出して使う。短い・改変しない・説明の従)、
-   仮(私的な検証だけ)。確認済みを優先する。素材はすべて「画面の隣に出典を
-   出す」「説明文に出典を入れる」「台帳に記録する」。使わない素材
-   (透かし、肖像が主題、ロゴが主題、他者の発表動画の転載など)もここにある
-3. **利用者に見せて選んでもらう**: 候補の一覧(URL、ライセンス、使う場面)を
-   見せ、承認されたものだけ取得する
-4. **取得と記録**: 画像は `curl`、動画は `uvx yt-dlp`(mise の yt-dlp は古いと失敗すること
-   がある)でセッションの `assets/` に取得し、台帳を作って記録する:
-
-   ```bash
-   python3 SKILL_DIR/scripts/assets_ledger.py init assets.json
-   python3 SKILL_DIR/scripts/assets_ledger.py check assets.json
-   ```
-
-   公開用は `check --public` を通す(仮は止まる)。取得日・作者を必ず記録する。
-   取得後は確認サーバの「素材」タブで、サムネ・動画と出典を見て状態を確定して
-   もらう(不採用はメモに書いてもらい、台帳から外す)
-5. **取れないとき**: 作らずに利用者に素材の提供を求める。生成した画像を実写と
-   して見せない
-6. 取得した素材を使う場面を、台本の段階で決める(「この行で AR の写真」)
-
-### 2. 台本と音声
-
-1. `narration.txt` に話し言葉で書く(形式は下)。数式は読み上げる言い方に
-   する(`Q_3D = Q_T ∪ Q_S` ではなく「キュー三次元は、時間と空間の和集合」)。
-   各行の出典(論文の節、表、ファイル)は `brief.md` か別メモに残す。
-   **字幕は正式名称(英字・漢字・数字)で書き、読みを字幕に書いて音を合わせない**
-   (`スラマー` ではなく `SLAM-MER`。読みは辞書で直す。検査が指摘する)。
-   日本語と英数字の間の空白は、読み上げの前に自動で除かれるので気にしない
-   (書き方の約束は `references/narration-style.md`。`narration_check.py --show-spoken`
-   で、読み上げで何が変わるかが見える)
-   冒頭の行は概要図を見せながら全体の流れを 1〜2 行で言う。動機の行は
-   収集した具体素材(「この行で AR の写真」)に合わせて書く
-2. 読み辞書(`yomi.json`)を作る。層は 既定(`assets/yomi.default.json`)<
-   ユーザー共通(`$CONF_VIDEO_HOME/yomi.json`)< 動画ごと(セッションの
-   `yomi.json`)。取材で聞いた用語は先に入れる(`yomi.py set 表記 読み`)。
-   台本を書いたら、辞書に無い英字を
-   `yomi.py candidates` で候補にする(ENGINE の現在の読みが下書きで入り、状態は
-   「候補」)。形式と読みの書き方は `references/yomi.md`
-3. 検査(`narration_check.py`)と読みの確認(`readings.py`)を行う。
-   状態が「候補」の語が残っていると検査が止まる(下書きの間は `--allow-candidates` を付けてよい。
-   **最終版の前に確認済みにする**。公開前チェックと `finish.py --final` が止める)
-4. **確認 2(下書きを見て直す)**: 台本と読みの承認は取らない。台本・読みが一通りできたら、
-   候補の読みが残っていても(合成には使われない)、すぐ下書きビルドで動画を作り(下)、
-   利用者に見てもらう。直す点は画面の「指摘」「読み」「台本」で受け、直して作り直す
-5. 合成する。`--speaker`、`--speed` は任意(話者 ID は ENGINE の
-   `/speakers` で確認)。合成で `voiceover.wav` と `timestamps.json` ができる。
-   候補のままの語は辞書に使われない
-6. 実測の総時間を利用者に報告する。目標を外れたら、台本を直して 3 から
-   やり直す(直した行は再度確認を取る)。
-   **`timestamps.json` の `duration_s` が各行の時間予算になる**
-7. 合成後は利用者に「聞いて確かめて」と伝える(エージェントは音を聞けない)。
-   語ごとに確かめたいときは `yomi.py audition` の試聴音声を渡す。
-   指摘は画面の「読み」タブか `yomi.py set` で直して合成をやり直す(直した語を含む行だけ再合成される)
-
-**確認 2(下書きを見て直す)の出し方**:
-
-- 確認サーバを起動し(下)、URL を利用者に伝える。下書き動画(`draft.mp4`)は「動画」タブで
-  見られる。台本・読みはタブで全文を見て、その場で直してもらう(承認はしない)
-- 数値・固有名詞・主張の言い回しは特に確認を求める(誤りは動画では
-  直しにくい)。各部の行数、推定の総時間(`narration_check.py` の出力)、数値を含む行の
-  出典は、会話でも添える
-- 直したら下書きビルドをやり直す(変わったシーンだけ描画される)。直した指摘は
-  `review_sheet.py --fix` で「対応済み」にする
-- 次に利用者が戻ったら `review_server.py --summary` で状態を読む。
-  「要修正」はコメントを読んで直す
-
-### 確認サーバの使い方
-
-```bash
-python3 SKILL_DIR/scripts/review_server.py --workdir .             # bg_run で起動
-python3 SKILL_DIR/scripts/review_server.py --workdir . --summary   # 状態だけ読む
-```
-
-- 起動したら、表示される `REVIEW_READY <URL>` を**そのまま**利用者に伝える。
-  あわせて「作業フォルダ」の絶対パスも伝える。URL は作業フォルダのパスから決まるので、
-  同じフォルダなら再起動しても同じ(ブックマークしてよい)。127.0.0.1 のみで待ち受ける
-- 利用者が不在から戻ったときは、`--summary` の「確認画面:」行で確かめる(動いていれば URL、
-  止まっていれば「停止中」と起動コマンド)。**停止中なら再起動する**(URL は変わらない)
-- 同じフォルダですでに動いているときは、起動コマンドは新しいサーバを立てず、動いている
-  サーバの `REVIEW_READY <URL>` を出して終わる(何度呼んでもよい)
-- ポートが使用中(別の作業フォルダのサーバ、他のプログラム)なら、`--port <別の番号>` で起動し直す
-  (自動では繰り上げない。`--port 0` は空いているポート)
-- 画面の操作は、作業フォルダの既存ファイルに保存される: 台本の本文は
-  `narration.txt`(直前の内容は `.bak`)、読みは `yomi.json`、素材の状態は
-  `assets.json`、指摘は `notes.json`、承認は `approvals.json`。サーバは窓で、
-  正本はファイル
-- `yomi.json` は窓口(`state_store`)だけが書く。画面と `yomi.py` が同時に書いても更新は
-  消えない。画面で見た後にその語が別で変わっていたときは、保存が 409 になり、
-  再読み込みを求める(他の語の変更では止めない)。手で壊されているときは書かずに止める
-- `assets.json` も同じ窓口を通る(CLI と画面が競合しても更新は消えない。Excel 用は
-  `assets_ledger.py export` で書き出す。書き出し専用で、取り込みはしない)
-- 利用者が別のマシンのブラウザで見る場合は、ポート転送が要る(未検証)
-
-### 承認ゲート(先へ進む条件)
-
-先へ進む前に、次のコマンドの**終了コード**で判定する(0 = 通過、1 = 停止、2 = 引数の誤り)。
-`approvals.json` の `status` だけを見て進めてはいけない(「古い」承認を見落とす)。
-
-```bash
-python3 SKILL_DIR/scripts/review_server.py --workdir . --summary --require plan
-```
-
-承認は `plan`(構成案。着手の許可)と `video`(最終動画)の 2 項目だけ。台本・読み・素材は
-承認しないので、`--require` に指定できない(終了コード 2)。
-
-| 先へ進む操作 | `--require` |
-| --- | --- |
-| 台本を書く・素材を集める・下書きビルド・最終版の描画と仕上げ | `plan` |
-| 完成の報告・公開 | `plan,video` |
-
-最終版の前に、`finish.py --final` が公開前の機械チェック(台帳の仮・欠け、読み辞書の候補、
-未対応の指摘)を通す。通らなければ動画を作らない。`release_check.py` で、機械の項目と
-人が確かめる 4 項目(出典の表示・権利者の条件・読みの聞き取り・数値の照合)を一覧できる。
-
-最終動画の承認は、画面の「動画」タブで、公開前チェックがすべて通り、4 項目に人がチェックを
-つけたときだけできる(エージェントが代行しない)。承認後に動画が変わる、または機械チェックが
-崩れる(候補の読み・未対応の指摘が増える、など)と、ゲートは止まる。
-
-停止の理由と対応:
-
-- `未承認`: 画面で承認を依頼して待つ
-- `古い`(動画): 承認後に動画が変わった。公開前チェックをやり直し、再承認を依頼して待つ
-- `承認(承認後に変更あり)`(構成案): 止まらない。構成を大きく変えたときは、利用者に伝える
-- `要修正`: コメントを読んで直し、再確認を依頼する
-- `公開前チェックが通らない` / `人の確認が不足`(動画): 示された項目を直す
-- `読めない`: 承認済みでも対象のファイルが壊れている。ファイルを直す
-- `approvals.json` が壊れている: 内容を確認して直すか、別名に退避する(黙って作り直さない)。
-  旧形式(台本・読み・素材の承認が入っている)も同じ扱いで、退避して承認し直す
-- 承認を代行しない。`ask` や会話の「いいよ」で代用せず、`approvals.json` を直接書かない
-- ゲートを通した後でも、動画が変われば「古い」に戻る。次の操作の前にも判定する
-
-```bash
-python3 SKILL_DIR/scripts/yomi.py candidates narration.txt --out yomi.json
-python3 SKILL_DIR/scripts/narration_check.py narration.txt --target-sec 240
-python3 SKILL_DIR/scripts/readings.py --narration narration.txt
-python3 SKILL_DIR/scripts/tts_generate.py --narration narration.txt
-python3 SKILL_DIR/scripts/yomi.py audition --out audition   # 任意
-```
-
-`--yomi` を省くと、上の 3 層を合成して使う(セッションのフォルダで実行する)。
-
-`narration.txt` の形式:
-
-```text
-subtitles:
-- 最初の一行です。
-- 二行目です。
-```
-
-### 3. 描画
-
-`references/scene-patterns.md` を読む。`script.py` に 1 部 1 クラスで書く。
-
-- 各行を `self.add_subcaption(text, duration=duration_s)` にし、
-  `play()` に `run_time=` を明示、行の最後に `self.wait(max(0, dur - used))`
-- 字幕は動画に焼かない(`finish.py` が行う)。Manim 内の文字は図の説明だけ
-- 日本語は `Text(..., font="Noto Sans CJK JP")`、数式は `MathTex`
-- 結果部は `VideoMobject` で実動画を貼る(`references/scene-patterns.md`)
-- 動機・課題の写真・動画素材(1.5 で取得)は `ImageMobject` / `VideoMobject` で貼り、
-  出典(作者・ライセンス)を画面の隨に小さく出す
-- 冒頭の概要図を理論部で使い回し、説明中のブロックを強調する
-
-### 4. 検査と描画(手動。下書きは次の節の `build.py` が行う)
-
-```bash
-python3 SKILL_DIR/vendor/manim-skill/tools/lint-subtitles.py script.py
-uv run --project SKILL_DIR manim -ql script.py Scene1 Scene2 ...   # 確認用
-```
-
-リンタが通ってから描画する(終了コード 1 = 時間の不整合、2 = 模擬が不完全)。
-**描画が 1 つでも失敗したら、結合・仕上げに進まない**(古いシーン動画が残っていて、
-一見成功したように見える。`Rendered シーン名` が全シーン分出たことを確かめる)。
-描画したシーンを順に `concat.txt` に書き、
-`ffmpeg -y -f concat -safe 0 -i concat.txt -c copy video_silent.mp4`。
-
-**画質の切り替え**: スクリプト内の `config` は CLI の `-ql` / `-qh` より
-後に効く。`scene-patterns.md` のとおり環境変数
-`CONF_VIDEO_QUALITY=high` で切り替える。最終はこれを付けて再描画し、
-出力フォルダ(`1080p30` など)に合わせて `concat.txt` を直す。
-完成後は `ffprobe` で解像度と fps を確認する。
-
-### 下書きビルド(いきなり動画を作って、見ながら直す)
-
-構想(brief.md)が決まり、`narration.txt` と `script.py` ができたら、読み辞書や台本の確定を
-待たずに下書き動画を作る。利用者はこれを確認画面の「動画」タブで見て(最終版が無いときは
-下書き `draft.mp4` が出る)、流れ・読み・台本を直していく。
-
-```bash
-python3 SKILL_DIR/scripts/build.py --workdir .
-```
-
-- 流れ: 事前確認 → 音声合成(行キャッシュ) → リンタ → シーンの変更判定 → 描画 → 結合 →
-  `finish.py --draft`。各段の所要時間を表示する(目安: 1 行直して約 35 秒。
-  `docs/research/0002`)
-- **変わったシーンだけ描画する**: シーンのソース、共通部分、参照する素材、前回使った台本の行
-  (本文と時間)のどれかが変われば再描画する。判定の理由をシーンごとに表示する。
-  なぜか変わらないときは `--rerender シーン名`、疑うときは `--full`。記録は `build.json`
-- **依存の宣言**: 判定に使うのは `script.py` のソース、作業フォルダの補助 `.py`(`script.py` が import する
-  モジュール。自動で含める)、文字列リテラルで参照する素材(`.mp4` `.png` など)、台本の行。**描画時に読む
-  CSV などのデータ、パスを組み立てて選ぶ素材は、`script.py` の先頭(全シーン)かシーンのクラス属性
-  (そのシーン)で `DEPENDS = ["data.csv", "dir"]` と宣言する**(ディレクトリは中のすべてのファイル)。
-  宣言し忘れたものを直したときは `--rerender シーン名` か `--full`(直したのに映像が変わらないとき)
-- **描画が 1 つでも失敗したら結合しない**(終了コード 1)。足りないもの(manim、素材、timestamps)は
-  描画の前に全部出して止まる(終了コード 2)
-- manim はプロジェクトの venv のものを使う(既定 `uv run --project SKILL_DIR manim`。
-  `--manim` か環境変数 `CONF_VIDEO_MANIM` で変える)。システムの manim には
-  `manim_videomobject` が無い
-- 下書きは 480p15、素材は仮のままでよい。出力は `draft.mp4`(左上に DRAFT)。`video.mp4` には触れない。
-  **下書きを公開しない**。最終版は下の「仕上げ」の手順(1080p、全シーンの描画)で作る
-
-### 5. 仕上げ
-
-**最終版の手順**(下書きで直し終えてから): ① 辞書の候補を確認済みにし、素材の「仮」を
-差し替え、未対応の指摘を直して `--fix` する ② `tts_generate.py` で**再合成**する(辞書・台本を確定したので。
-時間が変わった行を確かめる)③ `CONF_VIDEO_QUALITY=high` で全シーンを
-1080p30 に描画し直し(`manim -qh`。「4. 検査と描画」)、`concat.txt` で結合して `video_silent.mp4`
-④ 下の `finish.py --final` ⑤ `release_check.py` で機械チェックを確かめる ⑥ 利用者が画面の
-「動画」タブで、公開前チェックと人の確認 4 項目を確かめて**最終動画を承認**する。
-順序(台本・辞書 → 音声 → 無音映像 → video.mp4)を守る: どこか 1 段だけやり直して古い成果物を包み直すと、
-`release_check.py` の `fresh` が止める。
-
-```bash
-python3 SKILL_DIR/scripts/finish.py --final --credit "VOICEVOX:四国めたん" \
-  --title "題名" --assets assets.json
-python3 SKILL_DIR/scripts/release_check.py --workdir .
-```
-
-字幕の焼き込み、BGM のダッキング(`--bgm`)、-16 LUFS への調整、結合を行う。
-`--final` は、公開前の機械チェック(台帳の仮・欠け、読み辞書の候補、未対応の指摘)が通らなければ
-動画を作らない(終了コード 2)。
-
-- 出力(`video.mp4`、`subtitles.ass`、`description.txt`)のどれかが
-  既にあると終了コード 2 で止まる。作り直すときだけ `--force`
-- `video.mp4` は一時ファイルで作ってから置き換える。失敗しても
-  中途半端なファイルは残らない
-- `--credit` は字幕を無効にして(`--no-subs`)も末尾に焼く
-- `--assets assets.json` は、素材台帳の出典(作者・ライセンス・URL、仮は (仮))を
-  `description.txt` に入れる。公開用は、先に `assets_ledger.py check --public`
-
-### 6. 確認
-
-- `ffprobe` で長さ・音声の有無を確認する
-- 拍ごとの静止画を見て、字幕の重なり・はみ出し・図の読みやすさを確認する
-  (`ffmpeg -ss <秒> -i video.mp4 -frames:v 1 f.png`)
-- 音声と映像の同期は、台本の各行の先頭の秒で静止画を見て確かめる
-- 利用者に動画の場所と、確認できたこと・できていないことを伝える。
-  利用者の確認は、確認サーバの「動画」タブ(再生、行へのジャンプ、指摘)で受ける。
-  vendor の動画ビューア(時刻付きメモ)も使える:
-
-  ```bash
-  python3 SKILL_DIR/vendor/manim-skill/tools/video_viewer.py \
-    video.mp4 --order concat.txt --script script.py
-  ```
-
-### 7. 聴き取りと修正
-
-1. 利用者に確認サーバの「動画」「台本」タブで、動画(下書きの間は `draft.mp4`)を見て聴いてもらい、
-   気になった行の「指摘」に書いてもらう(語単位なら `yomi.py audition` の
-   `all.wav` も)。指摘は `notes.json` に保存される(行の本文に付く。行が増減しても同じ本文の
-   行へついていき、本文が変わると「古い」と示す。自動では閉じない)。
-   `review_sheet.py` で Excel 用のシート(`review.csv`。書き出し専用)を作って見てもよい
-   (会話で「0:45 のところ、…」と伝えてもよい)。シートに直接書いても取り込まない。
-2. `review_sheet.py --notes` で**未対応**の指摘だけを読み(ID つき)、種類で直す場所を分ける。
-   **直した指摘は `review_sheet.py --fix ID...` で「対応済み」にする**(画面に確認待ちとして
-   残り、利用者が確かめて消す。対応済みを誤ったときは `--reopen`)。指摘の文言を
-   エージェントが直接編集しない。同じ指摘を何度も拾わないようにする
-3. 直したら、`tts_generate.py` が表示する「時間が変わった行」を見て、
-   再描画の要否を決める(「時間の変更なし」なら描画は不要)
-
-| 指摘 | 直す場所 | やり直し |
+| フェーズ | すること | 外部通信 |
 | --- | --- | --- |
-| 読み・アクセント | 「読み」タブか `yomi.py set` | `tts_generate.py`(該当行だけ再合成) |
-| 言い回し・数値 | `narration.txt` | 直す → 下書きビルド |
-| 間・同期・映像 | `script.py` | リンタ → 該当シーンを描画 |
+| `setup` | Node 24+、ロック済み HyperFrames 0.10.40+、Playwright Chromium Headless Shell、ffmpeg/ffprobe、日本語フォント、TTS / worker イメージの準備 | 依存の取得だけ |
+| `acquire` | 許可を確認した公開素材をローカルへ取得 | 認証なしの公開 HTTP(S) GET のみ。資料や台本を送らない |
+| `produce` | モデル束縛を確認し、台本・素材・描画・仕上げをローカルで処理 | **外部通信 0 バイト**。ネットワークを物理隔離 |
 
-下書きの間は、どの直しも `build.py` をやり直すだけでよい(変わったシーンだけ描画され、
-時間が変わらない修正は描画なしで仕上がる)。最終版は上の「最終版の手順」。
+```bash
+python3 "$SKILL_DIR/scripts/pipeline.py" setup
+python3 "$SKILL_DIR/scripts/preflight.py" --skip-tts
+python3 "$SKILL_DIR/scripts/pipeline.py" acquire --public-url "$PUBLIC_ASSET_URL" --out "$WORK/assets/clip.mp4"
+```
 
-## エラー・中断
+各フェーズ名の後に `--dry-run` を付ければ、起動・取得・制作をせず予定だけ表示する。
+`preflight.py` は `loudnorm` / `sidechaincompress` / `aresample` を必須、`ass` を任意とする。
+`libass` がなければ字幕は自動で省略できる。DRAFT 表示・末尾クレジットは `drawtext` でも描ける。
+ブラウザは `--browser-path` → `PUPPETEER_EXECUTABLE_PATH` → リポジトリの `.tmp/browsers/conference-video`
+→ スキルの同名キャッシュ → Playwright 共通キャッシュ。明示パスが不正なら次を探さない。
+Chrome for Testing の自動導入、GSAP、外部 CDN、テレメトリを使わない。実描画のブラウザは
+必ず `chrome-headless-shell`。権限や隔離の失敗を回避するため別のブラウザやクラウド TTS に切り替えない。
 
-- ENGINE に接続できない: `tts_generate.py` は終了コード 2 で止まる。
-  起動方法を示し、他の TTS に黙って切り替えない
-- 結果の動画・数値が無い: 作らずに利用者に求める。台本の結果部は
-  「ここに実動画」と明示した仮置きで止めてよい
-- 利用者に質問できない文脈(子エージェント、非対話)で承認が要る: 質問と
-  台本を返して止まる。「承認されたことにして」進めない
-- 拒否された操作(ネットワーク、権限)を迂回しない
+## 1. 取材・構成案・素材
 
-## 検証手順
+1. [構成の指針](references/storyline.md) を読み、README、論文、渡された動画を読む。SDD の `docs/` が
+   あれば索引から `spec`・`adr`・`research`・`change` をたどり、事実・判断・実測・未確定事項を区別する。
+2. 資料から分かることは既定値を示して確認だけする。聴衆、尺、主張、未公開事項、素材の許可、話者と読みを
+   **1 回 4 問まで、推奨を先頭にした選択肢つき**で尋ねる。質問できなければ質問を返して止まる。
+   [取材メモ](assets/brief.template.md) を `brief.md` に写し、回答と判断を残す。
+3. 冒頭 15〜25 秒で **全体の概要図**を出し、理論部でも同じ図を育てる。動機は応用の具体素材
+   (実写・短い動画)、続けて課題 → 提案・理論 → 結果 (実動作と原典の数値) → まとめと出典。各部の尺、
+   要点 1 行、使う素材と出典を `brief.md` に記録する。概要図の使用許可も聞く。使えなければ自作する。
+4. 「構成案」タブで `plan` の承認を得る。下のゲートが通るまで台本を書かず、合成・描画・素材取得に進まない。
+5. 公開素材の候補 (出典、ライセンス、使う場面) を確認し、`acquire` で取得する。利用者提供の非公開素材は
+   ローカルのまま扱い、外部へ出さない。`assets_ledger.py init assets.json` と `add` / `set` で台帳を更新する。
+   台帳には作者・取得日、引用なら書誌・図番号や秒範囲も記録。「確認済み」を優先し「仮」は最終版に使わない。
 
-- 決定的な検査: `mise run test:conference-video`
-  (モック VOICEVOXとモック manim と実 ffmpeg、確認サーバの API と起動、
-  下書きビルド `build.py`、公開前チェック `release_check.py`)
-- 確認サーバの画面を変えたときは、実ブラウザの検証を手元で実行する
-  (`tests/e2e/ui_e2e.py`。Playwright と ffmpeg が要る。実行方法はファイル冒頭)
-- 実エンジンでの結合・描画・同期の体感は手動の確認(未自動化)
-- 評価ケースは `evals/`。実モデルでの試験は依頼があるときだけ行い、
-  結果は `experiments/conference-video/` に残す
+### 確認サーバと承認ゲート
+
+```bash
+python3 "$SKILL_DIR/scripts/review_server.py" --workdir "$WORK"
+python3 "$SKILL_DIR/scripts/review_server.py" --workdir "$WORK" --summary
+python3 "$SKILL_DIR/scripts/review_server.py" --workdir "$WORK" --summary --require plan
+```
+
+- サーバは 127.0.0.1 だけで待ち受け、`REVIEW_READY <URL>` を出す。この URL と作業先の絶対パスを伝える。
+  同じフォルダは同じ URL。`--summary` が停止中なら起動し直す。別プロセスとポートがぶつかる場合は `--port`。
+- 台本・読み・素材・動画・指摘のタブを使う。ファイル版と一緒に承認が記録されるため、`approvals.json` を
+  直接書いたり `status` だけを見たりしない。構成案変更は「承認後に変更あり」、最終動画変更は「古い」。
+- `--require plan` の終了コード 0 で着手。未承認・要修正・読めないときは理由を示して待つ。最終報告は
+  `--require plan,video` が 0 の場合だけ。ハッシュや人の確認が古ければ、見直しと再承認を依頼する。
+
+## 2. 台本と 48 kHz 同期
+
+`narration.txt` は `subtitles:` の下に `- ` で 1 行 1 文（任意で `- [#<cue_id>] 本文` とインライン読み `{表記|よみ}` を使える）。
+`speech.derive_cue()` が表示用字幕（`subtitle`）と TTS 入力（`spoken`）を 1 箇所から単一導出する。冒頭の 1〜2 行を概要図と同期し、
+数値の出典は行番号と一緒に別メモへ。音声のために字幕の正式名称を読み仮名へ変えない。
+数式は読み上げられる言い方にする。[台本の書き方](references/narration-style.md) と [読み辞書](references/yomi.md) を守る。
+
+- 辞書は既定 < ユーザー共通 < 動画ごと。`yomi.py candidates` で英字の未登録語を候補にし、
+  `yomi.py set` または「読み」タブで修正。JSON を手で編集しない。`readings.py` と `yomi.py audition` は
+  隔離内で、行や語の試聴と確認に使える。候補は合成に使わず、最終版の前に解消する。
+- `narration_check.py narration.txt --target-sec 240 --show-spoken` で尺と読み上げ文を確認する。
+  下書きの間だけ `--allow-candidates` が使える。行キャッシュで変更のあった行を再合成する。
+- `timestamps.json` の `start_frame` / `end_frame` は、48 kHz モノラル PCM の累積サンプル前方和から
+  算出した 30fps CFR 境界。時間はフレームの半開区間で扱い、`duration_s` は報告用の実測尺として使う。
+  行が変われば以後のビート境界も比較する。
+
+## 3. 動画専用の文法・5 スタイルパック
+
+[動画専用文法](references/composition-grammar.md) を読み、[SPEC ひな形](assets/SPEC.template.md) から
+`SPEC.md` を作る。`LOOK:` に具体的な色 HEX と線幅・余白 `px`、fps・カメラ・グローの値、`BANNED:` に禁止事項を書く。
+`assets/styles/<id>/` の `DESIGN.md` / `tokens.css` / `motion.js` / `stage.html` を 1 組で参照する。
+
+| テーマ | 見せ方 |
+| --- | --- |
+| `editorial-paper` **(既定)** | 暖紙 `#F4F1EA`、墨、コバルトと朱。版ずれ、線と余白。グローなし |
+| `blueprint` | 製図の紺 `#0D2B52`、方眼、プロッタの走査 |
+| `swiss-signal` | スイス印刷、赤と黒、タイポグラフィの切り替え |
+| `studio-light` | 明るいスタジオの立体感、ドリーと落ち影 |
+| `obsidian-cinema` | 暗室の光学映像。必要な理由を SPEC に記録して `--theme obsidian-cinema --allow-dark-theme` を明示 |
+
+- 1 ビート 1 視覚現象。演出は **発話開始＋固定の実時間（秒）＋静止ホールド** を原則とし、ビート総尺に対する割合（`segProgress` 等）で伸縮させない。HTML/JS 内に字幕を二重手書きしない（`lint_composition.mjs` が検出）。
+  視線を動き・色・位置で導き、そのいずれかを次の画に引き継いでマッチカット。
+  2 カラム、箱・カード、上部 HUD、箇条書き、長文説明、紫×シアン発光は禁止。ダーク opt-in でも禁止は解除しない。
+- Canvas 2D・SVG・HTML を使う。数式はローカル KaTeX で**枠なし・同時に 1 式**。待機スロットは `opacity: 0`。
+  実動画は取得済みのローカルファイルを使い、映っている間は縮小しても読める出典を隣に出す。
+- 1920×1080 / 30fps。ルートに `data-composition-id`、`data-no-timeline`、`data-width` / `data-height`、
+  `data-start="0"`、`data-duration` を指定。`hf-seek` の `event.detail.time` だけから画を再計算する。
+  タイマー・時計・乱数・外部通信に頼らない。ローカル素材・モジュールは作業フォルダにそろえる。
+- `composition.html` 単独では `data-scene="intro" data-lines="1-2"` のようにシーンを順に並べ、シーク時に切り替える。
+  単一シーンなら全行。独立した `scenes/*.html` はファイル名の昇順で結合し、各ルートの `data-lines` で台本に対応させる。
+  シーン数と台本行数が等しければ `data-lines` を省いて各シーン 1 行にできる。範囲は 1 始まり、連続で重複なし。
+  `data-duration` は単独ファイルなら全シーンの終点、独立シーンならその尺以上にする。切り出し範囲は合成後の CFR 境界から決める。
+- 動的に選ぶローカル素材や CSV は、参照する HTML のスクリプトで `const DEPENDS = ["./data.csv", "./figures"];` と
+  宣言する。`composition.html` の依存は全シーンで共有。独立シーンの指紋にはその HTML と参照素材が入る。
+
+## 4. 隔離制作と下書き
+
+ホストに検証済みイメージを用意し、`pipeline.py sandbox create`（または同等の `docker create`）で次の **起動前状態**を用意する。ダウンロードは `setup` で済ませる。
+`sandbox create` は作業フォルダの書き込み権限・モデルライセンスロック・`docker inspect` 硬化検査を一括で強制し、失敗時は自動破棄する。`--tts-preset`（`voicevox-cpu` / `voicevox-gpu` / `aivisspeech-cpu` / `aivisspeech-gpu`）を使うとコンテナ内絶対パスをシェル引数に出さずに指定できる。状態確認は `sandbox status`、終了時は `sandbox stop`。
+
+```bash
+python3 "$SKILL_DIR/scripts/pipeline.py" sandbox create \
+  --tts-preset aivisspeech-gpu --worker-image "$WORKER_IMAGE" --host-workdir "$WORK" \
+  --model-file "$MODEL_FILE" --model-uuid "$MODEL_UUID" --model-license ACML-1.0 \
+  --model-license-lock "$LOCK" --replace
+```
+
+- `tts`: `--network none --cap-drop ALL --user <非 root UID:GID>`、公開ポートなし。
+  審査済みの実モデルを ENGINE のモデルディレクトリに **ファイル単位の読み取り専用 bind mount** で置く。
+  ENGINE の `/speakers` とモデル API で、選択スタイルがそのモデルの UUID・ライセンスに結び付いている必要がある。
+- `worker`: `--network container:tts --cap-drop ALL --user <非 root UID:GID>`、公開ポートなし。別名なら `container:<tts 名>`。
+  `python3`、Node 依存、Headless Shell、ffmpeg とフォントを導入済みにする。`/skill` にスキル、`/work` にセッションを置き、
+  コンテナを維持するプロセスを設定する。リポジトリと別の配置なら `--skill-dir` を指定し、ブラウザのパスをコンテナに設定する。
+  コンテナには Docker ソケットやホストの通信プロキシをマウントしない。信頼済みローカルイメージでのみ実行する。
+- ロックの `approved_models` には審査済みの実 UUID、実ファイルの SHA-256、`ACML-1.0` または `CC0-1.0` が必要。
+  同梱 [ロック](assets/model-licenses.lock.json) は承認モデルを含まない。`ACML-NC`・未登録・条件不明な話者では制作しない。
+  VOICEVOX 互換コマンドも同じ。既定の VOICEVOX 話者は商用モデルとして自動承認されない。
+
+```bash
+python3 "$SKILL_DIR/scripts/pipeline.py" produce --model-file "$MODEL_FILE" \
+  --model-uuid "$MODEL_UUID" --model-license ACML-1.0 --model-license-lock "$LOCK" \
+  --speaker "$STYLE_ID" --sfx --no-browser-gpu
+```
+
+`produce` は live `docker inspect` を起動前に検査し、ホスト実モデルをハッシュ・ロック照合する。
+起動後に worker 内で NIC=`lo`・非ループバック経路なし・`CapEff=0`・非 root を確認し、ENGINE にループバック接続する。
+API のスタイル束縛とコンテナ内モデルのハッシュが一致した場合だけ `build.py --isolated` に進む。
+
+`build.py` は入力を全件確認 → 音声合成 → 任意の手続き型 SFX → リント → 指紋比較 → 描画 →
+結合 → `finish.py --draft` → `diff_reel.py`（変更シーンおよび `open`/`proposed` 指摘区間だけを上下診断帯つきで繋いだ `diff_reel.mp4` と `diff_manifest.json` を自動生成）。
+リント・描画失敗で前の下書きを壊さない。指紋は SPEC・共通 HTML・選択テーマ・
+対象シーン・依存素材・該当タイムスタンプ行。`--full` で全描画、`--rerender <シーン名> ...` で指定画だけ強制する
+(`--rerender` は隔離 worker 内でモデル情報を渡して `build.py` を直接実行する場合)。
+字幕候補の確定を待たずに DRAFT を作り、利用者は確認サーバの **DRAFT 1 画面スタジオ**（sticky 動画・`draft.mp4`/`diff_reel.mp4` 切替・変更箇所ツアー・一時停止セリフのその場編集/分割/行追加/クイック辞書・「修正を確定」→ `handoff.json` ＋短文コピー）で反復する。`video.mp4` には触れない。
+`review_sheet.py --notes` と `handoff.py --workdir "$WORK" --summary` で修正依頼を拾い、直した指摘は **`review_sheet.py --propose ID... --proposal "要約"`** で `proposed`（人間確認待ち）にする。CLI `--fix` は権限境界で拒否され、`fixed` 確定は確認画面の「直った ✓」からのみ行える。
+
+## 5. QA・仕上げ・最終承認
+
+- 最終版の前に指摘を修正し、読み候補を解消し、仮素材を差し替える。隔離 `produce --full` で最新の音声と映像を作る。
+- **全ビートから 8 枚以上**のコンタクトシートで、視線、文字、数式の同時表示、クレジット・フレーム境界を目視 QA する。
+  合成前の画は隔離 worker 内の `node "$SKILL_DIR/scripts/render_hyperframes.mjs" --dir "$WORK" --stills-at 0,0.5,2 --stills-dir "$WORK/qa"` で採る。
+  独立シーンでは `--composition scenes/<name>.html` を指定。静止画キャプチャ経路は `page.route` で `file:` / `data:` 以外の要求をブロックし、
+  MP4 本描画の外部遮断は `lint_composition.mjs`（静的禁止）と `produce` コンテナ物理隔離（`--network none` / `container:tts`）で担保する。
+  仕上げ映像は `ffmpeg -ss` でフレームを取り、字幕・クレジットを再確認。`ffprobe` で尺、1920×1080、30fps CFR と音声を確認する。
+- worker 内で `isolation_guard.py` を通し、**そのビルドの** `draft_silent.mp4` を `video_silent.mp4` として用いる。
+  既存の最終入力・出力の置換は利用者が許可した場合だけ。DRAFT 表示入りの `draft.mp4` を公開しない。
+
+```bash
+python3 "$SKILL_DIR/scripts/isolation_guard.py" &&
+  python3 "$SKILL_DIR/scripts/finish.py" --workdir "$WORK" --final \
+  --credit "AivisSpeech: $SPEAKER_NAME (ACML-1.0)" --title "$TITLE" --assets assets.json --sfx sfx.wav
+python3 "$SKILL_DIR/scripts/release_check.py" --workdir "$WORK"
+```
+
+`--sfx` / `--assets` は使った場合のみ指定。`finish` は -16 LUFS、任意 BGM のダッキング、
+`sfx.wav` のミックス (既定ゲイン 0.35)、末尾のクレジットと説明文を作る。
+字幕は `--subs-mode auto|ass|none`。`ass` 明示で libass がなければ停止、`none` でも末尾クレジットは残す。
+`--credit` は `VOICEVOX:話者名` でも可。公開前の機械チェックに通らず `--final` が止まったら先に原因を直す。
+
+「動画」タブで対象が `video.mp4` であることを確かめ、人が (1) 出典表示、(2) 権利者の条件、(3) 読みの聞き取り、
+(4) 原典の数値を確認し、最終を承認する。リリース状態は `release_check.py` と `--summary --require plan,video` を使用。
+利用者に最終ファイルの絶対パスと未検証事項を伝える。公開・投稿は行わない。
+
+| 終了コード | v3 制作での扱い |
+| --- | --- |
+| `0` | 成功 |
+| `1` | リント・描画・結合・検査の失敗。古い成果物で先へ進まない |
+| `2` | 引数・入力・環境または承認前提の不備、ENGINE 接続不可 |
+| `3` | 物理隔離違反。起動条件・NIC・経路・権限を確認し、迂回しない |
+| `4` | ライセンスロック、実モデルまたは API 束縛の拒否。別モデルへ黙って切り替えない |
+
+回帰検証は `mise run test:conference-video` (標準ライブラリの Python、Node 組み込みテスト、実 ffmpeg、
+Headless Shell 導入環境で実描画)。評価ケースは `evals/`。単体試験と、実モデル・聴き取りを含む品質評価を分けて報告する。

@@ -95,16 +95,17 @@ yomi.py confirm 表記...               # 候補を確認済みにする
 ## 読み上げ前の整形(字幕は元のまま)
 
 字幕を読みやすくする書き方が、読み上げでは悪影響になることがある。字幕はそのままにし、
-**ENGINE に渡す直前の 1 か所**(`speech.prepare()`。`scripts/speech.py`)で整形する。
+**台本から字幕と読み上げ文を同時に導出する 1 か所**(`speech.derive_cue()`。`scripts/speech.py`)で整形する。
 台本は読みやすさを優先して書いてよい。規則は名前つきの表(`speech.RULES`)で、何が変わるかは
 `narration_check.py` が行ごとに注意として示し、`readings.py` が「読み上げ文」を併記する。
 
+- `inline-reading`: `narration.txt` の `{SLAM|す'らむ}` は、字幕では `SLAM`、ENGINE には `スラム` を渡す。この行だけ読みを指定し、辞書の追加は不要。
 - `ja-space`: 日本語と英数字の間の空白(`精度が 3 倍`、`SLAM を`)を除く(息継ぎの間になる)。
   英数字同士の空白(`Sparse Voxel Grid`)は残す
 - `compound-hyphen`: 複合語のハイフン(`SLAM-MER`)は ENGINE の辞書に一致しないので除いた形で渡す
 - 整形の結果は行ごとのキャッシュ鍵に入る(整形規則を変えると、影響する行だけ再合成される)
 - 規則を増やすときは、先に実エンジンで影響を確かめ(推測で入れない)、`speech.RULES` へ足し、
-  ここに書き、`tests/test_speech.py` の例を通す。ENGINE に文を渡す新しい経路も、必ず `prepare()` を通す
+  ここに書き、`tests/test_speech.py` の例を通す。台本から ENGINE に文を渡す新しい経路も、必ず `derive_cue()` を通す
 
 逆向きの問題も防ぐ: 音を合わせるために**字幕に読み(カタカナ)を書く**と、字幕が正式名称でなくなる。
 字幕は正式名称で書き、読みは辞書で直す。`narration_check.py` は、辞書の表記が行に無く、

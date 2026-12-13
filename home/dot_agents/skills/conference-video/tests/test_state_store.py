@@ -123,6 +123,32 @@ class CompareAndSwapTests(Base):
         self.assertEqual(s2.version, self.store.read().version)
 
 
+class UpdateManyTests(Base):
+    def test_renames_and_updates_in_one_replacement(self):
+        self.store.update("old", None, 1)
+        self.store.update("keep", None, 2)
+        with mock.patch.object(self.store, "_write", wraps=self.store._write) as write:
+            snap = self.store.update_many({"old": (1, None), "new": (None, 3), "keep": (2, 4)})
+        write.assert_called_once_with({"new": 3, "keep": 4})
+        self.assertEqual(snap, self.store.read())
+
+    def test_conflict_and_invalid_secondary_key_leave_original_bytes(self):
+        def validate(key, value):
+            if value < 0:
+                raise ValueError("負")
+
+        store = ss.Store(self.path, validate=validate)
+        store.update("old", None, 1)
+        store.update("taken", None, 4)
+        before = self.raw()
+        with self.assertRaises(ss.Conflict):
+            store.update_many({"old": (1, None), "taken": (None, 3)})
+        self.assertEqual(self.raw(), before)
+        with self.assertRaises(ss.Invalid):
+            store.update_many({"old": (1, None), "new": (None, -1)})
+        self.assertEqual(self.raw(), before)
+
+
 class GuardTests(Base):
     def test_guard_runs_inside_lock_and_can_refuse(self):
         self.store.update("a", None, 1)

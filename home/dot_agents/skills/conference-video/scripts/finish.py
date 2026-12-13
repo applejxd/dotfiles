@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """シーン動画 + 音声 + 字幕を 1 本の video.mp4 に仕上げる。
 
-- 字幕: timestamps.json から ASS を作って焼き込む(日本語フォントは既定 Noto Sans CJK JP)
-- 音声: voiceover.wav(+ 任意の BGM を声でダッキング)を loudnorm 2 パスで -16 LUFS に揃える
+- 字幕: libass があれば timestamps.json から ASS を焼き込む(--subs-mode で制御)
+- 音声: voiceover.wav、任意の BGM (ダッキング) と SFX を loudnorm 2 パスで -16 LUFS に揃える
 - クレジット: --credit を動画の末尾と description.txt に入れる
 
 入力(--workdir 内): video_silent.mp4, voiceover.wav, timestamps.json
@@ -14,12 +14,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
+
+from preflight import ffmpeg_filters
 
 CREDIT_PREFIX = "VOICEVOX:"
 
@@ -105,7 +109,7 @@ def build_ass(
     ]
     for s in ts["subtitles"]:
         out.append(
-            f"Dialogue: 0,{_t(s['start_s'])},{_t(s['end_s'])},Default,,0,0,0,,{wrap(s['text'], max_chars)}"
+            f"Dialogue: 0,{_t(s['start_s'])},{_t(s['end_s'])},Default,,0,0,0,,{wrap(s.get('subtitle', s['text']), max_chars)}"
         )
     if credit and video_sec:
         out.append(
@@ -181,6 +185,28 @@ def measure_loudness(
     return json.loads(m.group(0))
 
 
+def _add_sfx(graph: str, index: int, gain: float) -> str:
+    return (graph.removesuffix("[pre]") + f"[base];[{index}:a]aresample=48000,volume={gain}[fx];"
+            "[base][fx]amix=inputs=2:normalize=0:duration=longest,alimiter=limit=0.95:level=0:latency=1[pre]")
+
+
+def _mark_filters(
+    staging: Path, height: int, seconds: float, draft: bool, credit: str | None, font: str = "Noto Sans CJK JP"
+) -> str:
+    # Drawtext handles the permanent DRAFT and end credit independently of the subtitle filter.
+    filters = []
+    common = f"expansion=none:fontsize={max(10, round(height * 0.032))}:borderw=2"
+    safe_font = font.replace(":", r"\:").replace("'", r"\'")
+    if draft:
+        filters.append(f"drawtext=text=DRAFT:{common}:fontcolor=red:bordercolor=white:x=w*0.02:y=h*0.03")
+    if credit:
+        text = staging / "credit.txt"
+        text.write_text(" ".join(credit.splitlines()), encoding="utf-8")
+        filters.append(f"drawtext=textfile={staging.name}/{text.name}:{common}:font='{safe_font}':"
+                       f"fontcolor=white:bordercolor=black:x=w-tw-w*0.03:y=h*0.04:enable='gte(t,{max(0, seconds - 4):.6f})'")
+    return ",".join(filters) or "null"
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -192,14 +218,18 @@ def main(argv=None) -> int:
     ap.add_argument("--out", help="既定: video.mp4(--draft は draft.mp4)")
     ap.add_argument("--bgm", help="BGM(任意)。声でダッキングする")
     ap.add_argument("--bgm-gain", type=float, default=0.3)
+    ap.add_argument("--sfx", help="手続き型音響 WAV (任意)")
+    ap.add_argument("--sfx-volume", type=float, default=0.35)
     ap.add_argument("--font", default="Noto Sans CJK JP")
     ap.add_argument("--lufs", type=float, default=-16.0)
-    ap.add_argument("--credit", help="例: VOICEVOX:四国めたん")
+    ap.add_argument("--credit", help="例: VOICEVOX:四国めたん / AivisSpeech: 話者名 (ACML-1.0)")
     ap.add_argument("--title")
     ap.add_argument(
         "--assets", help="素材台帳(assets.json)。出典の行を description.txt に入れる"
     )
     ap.add_argument("--no-subs", action="store_true", help="字幕を焼き込まない")
+    ap.add_argument("--subs-mode", choices=("auto", "ass", "none"), default="auto",
+                    help="字幕: auto=libass があれば焼く、ass=必須、none=焼かない")
     ap.add_argument("--force", action="store_true", help="既存の出力を上書きする")
     ap.add_argument(
         "--draft",
@@ -226,7 +256,10 @@ def main(argv=None) -> int:
         a.force = True
         a.title = a.assets = a.credit = None  # 下書きは説明文を作らない
 
-    w = Path(a.workdir)
+    w = Path(a.workdir).resolve()
+    if not math.isfinite(a.sfx_volume) or not 0 <= a.sfx_volume <= 1:
+        print("エラー: --sfx-volume は 0..1 の有限数が必要")
+        return 2
     if a.final:
         import release_check
 
@@ -237,15 +270,29 @@ def main(argv=None) -> int:
                 print(f"  - {f}")
             return 2
     video, voice, tsp, out = w / a.video, w / a.voice, w / a.timestamps, w / a.out
-    need = [video, voice, tsp] + ([Path(a.bgm)] if a.bgm else [])
-    missing = [p.name for p in need if not p.is_file()]
-    if missing:
-        print(f"エラー: 入力が無い: {', '.join(missing)}")
-        return 2
+    # Accept both the legacy CWD-relative BGM and workdir-relative paths.
+    bgm = Path(a.bgm).resolve() if a.bgm and Path(a.bgm).is_file() else (w / a.bgm if a.bgm else None)
+    sfx = w / a.sfx if a.sfx else None
     if shutil.which("ffmpeg") is None:
         print("エラー: ffmpeg が見つからない")
         return 2
-    burn = bool(a.credit) or not a.no_subs or a.draft  # クレジットだけでも ASS を焼く
+    filters = ffmpeg_filters()
+    has_ass = "ass" in filters
+    if a.subs_mode == "ass" and not has_ass:
+        print("エラー: --subs-mode ass には ffmpeg の libass (ass フィルタ) が必要")
+        return 2
+    subs = has_ass and not a.no_subs and a.subs_mode != "none"
+    if a.subs_mode == "auto" and not a.no_subs and not has_ass:
+        print("警告: ffmpeg に libass (ass フィルタ) が無いため字幕焼き込みを省略します", file=sys.stderr)
+    marks = bool(a.credit or a.draft)
+    burn = has_ass and (marks or subs)
+    if marks and not has_ass and "drawtext" not in filters:
+        print("エラー: DRAFT / クレジット表示には ffmpeg の ass または drawtext が必要")
+        return 2
+    need = [video, voice, *([tsp] if subs else []), *[p for p in (bgm, sfx) if p is not None]]
+    if missing := [p.name for p in need if not p.is_file()]:
+        print(f"エラー: 入力が無い: {', '.join(missing)}")
+        return 2
     ass = w / ("subtitles.draft.ass" if a.draft else "subtitles.ass")
     desc = w / "description.txt"
     asset_lines: list[str] = []
@@ -267,103 +314,57 @@ def main(argv=None) -> int:
         print(f"エラー: 既にある: {', '.join(exists)}。上書きするなら --force")
         return 2
 
-    try:
-        ts = json.loads(tsp.read_text(encoding="utf-8"))
-        width, height, vsec = probe(video)
-    except (
-        subprocess.CalledProcessError,
-        KeyError,
-        IndexError,
-        ValueError,
-        OSError,
-    ) as e:
-        print(f"エラー: 入力を読めない({video.name} / {tsp.name}): {e}")
-        return 2
-    ass_existed = ass.exists()
-    if burn:
-        events = {"subtitles": [] if a.no_subs else ts["subtitles"]}
-        ass.write_text(
-            build_ass(
-                events,
-                width,
-                height,
-                a.font,
-                credit=a.credit,
-                video_sec=vsec,
-                draft=a.draft,
-            ),
-            encoding="utf-8",
-        )
-
     inputs = ["-i", str(video), "-i", str(voice)]
-    if a.bgm:
-        inputs += ["-stream_loop", "-1", "-i", a.bgm]
-    graph = audio_graph(bool(a.bgm), a.bgm_gain)
-
-    def fail(msg: str) -> int:
-        print(msg)
-        if burn and not ass_existed:
-            ass.unlink(missing_ok=True)  # 今回作った中間ファイルだけ消す
-        return 2
+    if bgm:
+        inputs += ["-stream_loop", "-1", "-i", str(bgm)]
+    graph = audio_graph(bool(bgm), a.bgm_gain)
+    if sfx:
+        inputs += ["-i", str(sfx)]
+        graph = _add_sfx(graph, 3 if bgm else 2, a.sfx_volume)
 
     try:
-        if a.draft:  # 下書きは音量調整(2 パス)を省く
-            m, ln = {"input_i": "未調整"}, "anull"
-        else:
-            m = measure_loudness(inputs, graph, a.lufs, vsec)
-            ln = None
-        ln = ln or (
-            f"loudnorm=I={a.lufs}:TP=-1.5:LRA=11:measured_I={m['input_i']}:measured_TP={m['input_tp']}:"
-            f"measured_LRA={m['input_lra']}:measured_thresh={m['input_thresh']}:"
-            f"offset={m['target_offset']}:linear=true"
-        )
-    except (RuntimeError, KeyError) as e:
-        return fail(f"エラー: {e}")
+        width, height, vsec = probe(video)
+        events = json.loads(tsp.read_text(encoding="utf-8")) if subs else {"subtitles": []}
+        with tempfile.TemporaryDirectory(prefix=".finish-", dir=w) as temp:
+            staging = Path(temp)
+            staged_ass = staging / ass.name
+            staged_desc = staging / desc.name
+            if burn:
+                staged_ass.write_text(build_ass(events, width, height, a.font, credit=a.credit,
+                                                video_sec=vsec, draft=a.draft), encoding="utf-8")
+                vf = f"ass={staging.name}/{ass.name}"
+            else:
+                vf = _mark_filters(staging, height, vsec, a.draft, a.credit, a.font)
+            if want_desc:
+                staged_desc.write_text(description_text(a.title, a.credit, asset_lines), encoding="utf-8")
 
-    vf = f"ass={ass.name}" if burn else "null"
-    tmp = w / f"{out.stem}.tmp{out.suffix}"  # 完成してから out に置き換える
-    tmp.unlink(missing_ok=True)
-    cmd = [
-        "ffmpeg",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-y",
-        *inputs,
-        "-filter_complex",
-        f"{graph};[pre]{ln},apad[a];[0:v]{vf}[v]",
-        "-map",
-        "[v]",
-        "-map",
-        "[a]",
-        "-t",
-        f"{vsec:.3f}",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "veryfast" if a.draft else "medium",
-        "-crf",
-        "28" if a.draft else "18",
-        "-pix_fmt",
-        "yuv420p",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "192k",
-        "-movflags",
-        "+faststart",
-        tmp.name,
-    ]
-    r = subprocess.run(cmd, cwd=w, capture_output=True, text=True)
-    if r.returncode != 0:
-        tmp.unlink(missing_ok=True)
-        return fail("エラー: ffmpeg が失敗した:\n" + r.stderr[-800:])
-    os.replace(tmp, out)
-
-    if want_desc:
-        desc.write_text(
-            description_text(a.title, a.credit, asset_lines), encoding="utf-8"
-        )
+            if a.draft:  # 下書きは音量調整 (2 パス) を省く
+                m, ln = {"input_i": "未調整"}, "anull"
+            else:
+                m = measure_loudness(inputs, graph, a.lufs, vsec)
+                ln = (
+                    f"loudnorm=I={a.lufs}:TP=-1.5:LRA=11:measured_I={m['input_i']}:measured_TP={m['input_tp']}:"
+                    f"measured_LRA={m['input_lra']}:measured_thresh={m['input_thresh']}:"
+                    f"offset={m['target_offset']}:linear=true"
+                )
+            tmp = staging / f"output{out.suffix}"
+            r = subprocess.run([
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *inputs,
+                "-filter_complex", f"{graph};[pre]{ln},apad[a];[0:v]{vf}[v]",
+                "-map", "[v]", "-map", "[a]", "-t", f"{vsec:.3f}", "-c:v", "libx264",
+                "-preset", "veryfast" if a.draft else "medium", "-crf", "28" if a.draft else "18",
+                "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-b:a", "192k", "-movflags", "+faststart", str(tmp),
+            ], cwd=w, capture_output=True, text=True)
+            if r.returncode:
+                raise RuntimeError("ffmpeg が失敗した:\n" + r.stderr[-800:])
+            os.replace(tmp, out)
+            if burn:
+                os.replace(staged_ass, ass)
+            if want_desc:
+                os.replace(staged_desc, desc)
+    except (subprocess.CalledProcessError, KeyError, IndexError, TypeError, ValueError, OSError, RuntimeError) as e:
+        print(f"エラー: 仕上げに失敗 ({video.name} / {tsp.name}): {e}")
+        return 2
     if a.draft:
         print(f"完了(下書き): {out}({vsec:.1f} 秒、{width}x{height}。DRAFT 表示つき・音量未調整)")
         return 0

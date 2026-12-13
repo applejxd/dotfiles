@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
-"""台本(narration.txt)を VOICEVOX で音声化する。vendor の tts-generate.py の VOICEVOX 版。
+"""台本(narration.txt)を VOICEVOX / AivisSpeech で音声化する。
 
-入力は同じ形式(`subtitles:` の下の `- ` 行)。出力も互換:
-- voiceover.wav  全行を連結した音声(24kHz モノラル。最終の AAC 化は finish.py)
-- timestamps.json  行ごとの start_s / end_s / duration_s(vendor と同じ)に、
-  アクセント句ごとの時刻(phrases)、話者、速度を加えたもの
+入力は `subtitles:` の下の `- ` 行。出力:
+- voiceover.wav: 全行を連結した 48 kHz・モノラル・16 bit PCM
+- timestamps.json: 既存の秒単位時刻・読み・話者情報と、累積サンプルから求めた 30fps 境界
 
 行ごとの音声は .tts-cache/ にキャッシュする。キャッシュの鍵は
-テキスト・話者・速度・読み辞書・ENGINE の版。
+テキスト・話者・速度・読み辞書・ENGINE の版（モデルをロックする場合は SHA-256 も含む）。
 
-終了コード: 0 = 成功、2 = ENGINE に接続できない・入力が不正(既存の出力は変えない)。
+終了コード: 0 = 成功、2 = ENGINE・入力のエラー、3 = 隔離違反、4 = モデルライセンス違反。
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import sys
@@ -23,10 +23,12 @@ import wave
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import isolation_guard  # noqa: E402
 import narration_check  # noqa: E402
-import speech  # noqa: E402
 import yomi  # noqa: E402
-from wavutil import concat_wavs, wav_info  # noqa: E402
+from wavutil import (  # noqa: E402
+    FPS_30, SAMPLE_RATE_48K, compute_cfr_frames, concat_wavs, ensure_pcm48k_mono, wav_info,
+)
 from voicevox_engine import (
     DEFAULT_URL,
     DOCKER_HINT,
@@ -54,7 +56,7 @@ def synth_line(
 ) -> tuple[bytes, dict]:
     q = engine.audio_query(text, speaker)
     q["speedScale"] = speed
-    wav = engine.synthesis(q, speaker)
+    wav = ensure_pcm48k_mono(engine.synthesis(q, speaker, output_sampling_rate=SAMPLE_RATE_48K))
     _, _, _, dur = wav_info(wav)
     t = float(q.get("prePhonemeLength", 0.0)) / speed
     phrases = []
@@ -73,13 +75,14 @@ def removed_lines(prev: list[dict], now: list[dict]) -> list[int]:
 
 
 def changed_lines(prev: list[dict], now: list[dict], tol: float = 0.02) -> list[int]:
-    """前回の timestamps と比べて、文・長さ(tol 秒超)・行数が変わった行(1 始まり)。"""
+    """前回の timestamps と比べて、文・読み・長さ(tol 秒超)・行数が変わった行(1 始まり)。"""
     out = []
     for i, s in enumerate(now):
         if i >= len(prev):
             out.append(i + 1)
         elif (
             prev[i].get("text") != s["text"]
+            or prev[i].get("spoken", s.get("spoken")) != s.get("spoken")
             or abs(prev[i].get("duration_s", -1) - s["duration_s"]) > tol
         ):
             out.append(i + 1)
@@ -109,17 +112,43 @@ def main(argv=None) -> int:
         help="読み辞書(JSON)。無指定なら 既定 < ユーザー共通 < workdir の yomi.json を合成",
     )
     ap.add_argument("--connect-timeout", type=float, default=5.0)
+    ap.add_argument("--isolated", action="store_true", help="物理隔離とモデルライセンスを強制する")
+    ap.add_argument("--model-license-lock", type=Path, help="モデルの許可ロック JSON ファイル")
+    ap.add_argument("--model-meta", help="検証済みモデルの uuid / sha256 / license を持つ JSON オブジェクト")
     a = ap.parse_args(argv)
+
+    if a.isolated:
+        try:
+            isolation_guard.enforce_isolation()
+        except SystemExit as e:
+            return e.code
+    # ホスト側オーケストレータが実ファイルをハッシュし、API で選択話者とモデルの
+    # UUID / license を束縛する。この CLI ではその採取済み情報と許可ロックを照合する。
+    model_sha = None
+    locked_model: dict | None = None
+    if a.isolated or a.model_license_lock is not None or a.model_meta is not None:
+        try:
+            model = json.loads(a.model_meta or "null")
+        except (ValueError, RecursionError) as e:
+            print(f"モデルライセンス違反: --model-meta が不正: {e}", file=sys.stderr)
+            return isolation_guard.EXIT_LICENSE_VIOLATION
+        lock = a.model_license_lock or isolation_guard.MODEL_LICENSE_LOCK
+        reasons = isolation_guard.check_model_license(model, lock)
+        if reasons:
+            print("モデルライセンス違反:\n  " + "\n  ".join(reasons), file=sys.stderr)
+            return isolation_guard.EXIT_LICENSE_VIOLATION
+        model_sha = model["sha256"]
+        locked_model = model
 
     work = Path(a.workdir)
     cache = work / ".tts-cache"
     try:
-        lines = narration_check.parse_subtitles(a.narration)
         entries_all = yomi.resolve(a.yomi, work)
         if a.yomi is None:
             print("読み辞書(後のものが優先):")
             print("\n".join(yomi.describe_layers(work)))
         entries = yomi.confirmed(entries_all)  # 候補は未確認のため使わない
+        cues = narration_check.parse_cues(a.narration, entries)
         pending = yomi.candidates_in(entries_all)
         if pending:
             print(
@@ -132,10 +161,6 @@ def main(argv=None) -> int:
     engine = Engine(a.engine_url, connect_timeout=a.connect_timeout)
     try:
         version = engine.version()
-        removed = yomi.prune_engine(
-            engine, entries
-        )  # 辞書に無いツールの登録を先に取り除く(空の辞書でも)
-        registered = yomi.register(engine, entries, prune=False) if entries else 0
         speaker_name = engine.speaker_name(a.speaker)
         if speaker_name is None:
             print(
@@ -144,44 +169,68 @@ def main(argv=None) -> int:
             )
             return 2
 
+        if locked_model is not None:
+            try:
+                api_info = engine.speaker_license_info(a.speaker)
+            except (KeyError, AttributeError, TypeError) as e:
+                print(f"モデルライセンス違反: ENGINE の話者情報形式が不正: {e}", file=sys.stderr)
+                return isolation_guard.EXIT_LICENSE_VIOLATION
+            api_uuid = (api_info or {}).get("uuid") if isinstance(api_info, dict) else None
+            api_license = (api_info or {}).get("license") if isinstance(api_info, dict) else None
+            if api_uuid != locked_model["uuid"] or api_license != locked_model["license"]:
+                print(
+                    f"モデルライセンス違反: 話者 ID {a.speaker} の API モデル "
+                    f"(uuid={api_uuid!r}, license={api_license!r}) がロック済みメタ "
+                    f"(uuid={locked_model['uuid']!r}, license={locked_model['license']!r}) と一致しない",
+                    file=sys.stderr,
+                )
+                return isolation_guard.EXIT_LICENSE_VIOLATION
+
+        removed = yomi.prune_engine(
+            engine, entries
+        )  # 辞書に無いツールの登録を先に取り除く(空の辞書でも)
+        registered = yomi.register(engine, entries, prune=False) if entries else 0
+
         words = yomi.engine_words(engine)  # 登録後の ENGINE の辞書を行ごとの鍵に使う
         print(
-            f"{len(lines)} 行、話者 {speaker_name}({a.speaker})、速度 {a.speed}、"
+            f"{len(cues)} 行、話者 {speaker_name}({a.speaker})、速度 {a.speed}、"
             f"辞書 {len(entries)} 語(新規 {registered}、取り除いた {removed})、ENGINE {version}"
         )
         cache.mkdir(parents=True, exist_ok=True)
-        wavs, metas, hits = [], [], 0
-        for i, text in enumerate(lines):
-            spoken = speech.prepare(
-                text, entries
-            )  # ENGINE に渡す文(日本語隣の空白・複合語のハイフンを整える)
+        wavs, metas, sample_counts, hits = [], [], [], 0
+        cache_version = str(version) if model_sha is None else f"{version}:{model_sha}"
+        for cue in cues:
             key = cache_key(
-                spoken,  # 読み上げに実際に渡す文(整形規則が変われば、影響する行だけ再合成される)
+                cue.spoken,  # 整形規則が変われば、影響する行だけ再合成される
                 a.speaker,
                 a.speed,
-                yomi.line_digest(words, spoken),
-                str(version),
+                yomi.line_digest(words, cue.spoken),
+                cache_version,
             )
             wp, mp = cache / f"{key}.wav", cache / f"{key}.json"
             if wp.is_file() and mp.is_file():
-                wav, meta = wp.read_bytes(), json.loads(mp.read_text(encoding="utf-8"))
+                wav = ensure_pcm48k_mono(wp.read_bytes())  # 旧 24 kHz キャッシュでも再合成しない
+                meta = json.loads(mp.read_text(encoding="utf-8"))
                 hits += 1
                 tag = "cache"
             else:
-                wav, meta = synth_line(engine, spoken, a.speaker, a.speed)
+                wav, meta = synth_line(engine, cue.spoken, a.speaker, a.speed)
                 wp.write_bytes(wav)
                 mp.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
                 tag = "合成"
-            print(f"  [{i}] {tag} {meta['duration_s']:.2f}s {text[:24]}")
+            with wave.open(io.BytesIO(wav)) as w:
+                samples = w.getnframes()
+            print(f"  [{cue.index}] {tag} {samples / SAMPLE_RATE_48K:.2f}s {cue.subtitle[:24]}")
             wavs.append(wav)
             metas.append(meta)
+            sample_counts.append(samples)
     except EngineUnavailable as e:
         print(
             f"エラー: {e}\nENGINE を起動してから再実行する。例:\n  {DOCKER_HINT}",
             file=sys.stderr,
         )
         return 2
-    except RuntimeError as e:
+    except (RuntimeError, ValueError, OSError, wave.Error, EOFError) as e:
         print(f"エラー: {e}", file=sys.stderr)
         return 2
 
@@ -204,29 +253,38 @@ def main(argv=None) -> int:
         ]
     except (OSError, ValueError, KeyError):
         pass  # 初回、または前の結果が読めない
-    t = 0.0
+    frames = compute_cfr_frames(sample_counts)
     subs = []
-    for i, (text, meta) in enumerate(zip(lines, metas)):
-        d = meta["duration_s"]
+    for cue, meta, timing in zip(cues, metas, frames):
+        start = timing["start_s"]
         subs.append(
             {
-                "index": i,
-                "text": text,
-                "start_s": round(t, 3),
-                "end_s": round(t + d, 3),
-                "duration_s": round(d, 3),
+                "index": timing["index"],
+                "cue_id": cue.cue_id,
+                "text": cue.subtitle,
+                "subtitle": cue.subtitle,
+                "spoken": cue.spoken,
+                "raw_body": cue.raw_body,
+                "start_s": round(start, 3),
+                "end_s": round(timing["end_s"], 3),
+                "duration_s": round(timing["duration_s"], 3),
+                "samples": timing["samples"],
+                "start_frame": timing["start_frame"],
+                "end_frame": timing["end_frame"],
                 "phrases": [
                     {
                         "text": p["text"],
-                        "start_s": round(t + p["start_s"], 3),
-                        "end_s": round(t + p["end_s"], 3),
+                        "start_s": round(start + p["start_s"], 3),
+                        "end_s": round(start + p["end_s"], 3),
                     }
                     for p in meta["phrases"]
                 ],
             }
         )
-        t += d
+    t = frames[-1]["end_s"]
     out = {
+        "fps": FPS_30,
+        "sample_rate": SAMPLE_RATE_48K,
         "total_duration_s": round(t, 3),
         "speaker": a.speaker,
         "speaker_name": speaker_name,
@@ -244,7 +302,7 @@ def main(argv=None) -> int:
         print(f"エラー: 出力を書けない: {e}", file=sys.stderr)
         return 2
     print(
-        f"完了: voiceover.wav + timestamps.json。合計 {t:.1f} 秒(キャッシュ {hits}/{len(lines)})"
+        f"完了: voiceover.wav + timestamps.json。合計 {t:.1f} 秒(キャッシュ {hits}/{len(cues)})"
     )
     if prev is not None:
         changed = changed_lines(prev, subs)
@@ -257,7 +315,7 @@ def main(argv=None) -> int:
         if changed:
             print(
                 f"時間が変わった行: {', '.join(map(str, changed))}"
-                " → これらを含むシーンを再描画する(リンタ → manim → concat → finish --force)"
+                " → これらを含むシーンを再描画する(リンタ → 描画 → 結合 → finish --force)"
             )
         elif not removed:
             print("時間の変更なし(描画のやり直しは不要。finish --force だけでよい)")

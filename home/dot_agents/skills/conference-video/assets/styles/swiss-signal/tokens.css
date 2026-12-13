@@ -1,0 +1,11 @@
+:root {
+  --bg: #EAE9E5;
+  --ink: #161616;
+  --muted: #686868;
+  --accent1: #161616;
+  --accent2: #E30613;
+  --grid: #B8B8B8;
+  --axis: #686868;
+  --font: Arial, sans-serif;
+  --annotation-size: 32px;
+}

@@ -263,10 +263,12 @@ orca/**
 .agents/skills/slide-studio/**/__pycache__/**
 
 # conference-video スキルが実行時に作る成果物 (slide-studio と同じ扱い)。
-# スキル本体 (SKILL.md / scripts / assets / references / tests / vendor / lock) は配布対象。
+# スキル本体 (SKILL.md / scripts / assets / references / evals / tests / lock ファイル) は配布対象。
 # 成果物の保存先はスキルの外 (~/.conference-video/<slug>/) なので、ここに列挙するのはツールの作業領域だけ。
 .agents/skills/conference-video/.venv
 .agents/skills/conference-video/.venv/**
+.agents/skills/conference-video/node_modules
+.agents/skills/conference-video/node_modules/**
 .agents/skills/conference-video/.pytest_cache
 .agents/skills/conference-video/.pytest_cache/**
 .agents/skills/conference-video/.ruff_cache

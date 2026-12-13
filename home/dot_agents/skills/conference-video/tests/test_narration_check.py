@@ -130,6 +130,44 @@ class NarrationCheckTests(unittest.TestCase):
         self.assertEqual(code, 2)
 
 
+class CueSyntaxTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.d = Path(temp.name)
+
+    def test_inline_reading_exempts_only_the_annotated_occurrence(self):
+        n = write(self.d, "n.txt", "subtitles:\n- [#a-1] {ABC|えーびーしー}を使う。\n- {DEF|でふ}と DEF。\n")
+        cues = nc.parse_cues(n)
+        self.assertEqual([c.cue_id for c in cues], ["a-1", None])
+        self.assertEqual(nc.parse_subtitles(n), ["ABCを使う。", "DEFと DEF。"])
+        code, out = run([str(n), "--yomi", "--show-spoken"])
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("「ABC」が辞書", out)
+        self.assertIn("「DEF」が辞書", out)
+        self.assertIn("「エービーシーを使う。」になる(inline-reading)", out)
+
+    def test_only_valid_inline_groups_are_consumed(self):
+        n = write(self.d, "n.txt", "subtitles:\n- " + r"\cmd{式|よみ} x_{式|よみ} {式}" + "\n")
+        code, out = run([str(n), "--yomi"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("読み上げに向かない記号", out)
+        self.assertIn(r"\cmd{式|よみ} x_{式|よみ} {式}", out)
+
+    def test_invalid_cue_and_reading_syntax_exits_2(self):
+        for body in (
+            "[#a] 一\n- [#a] 二", "[#] 文", "[#a+1] 文", "[#a 文", "[#a]本文", "[#a]",
+            f"[#{'a' * 33}] 文", "本文 [#a", "{|よみ}", "{　|よみ}", "{表記|}",
+            "{表記|ABC}", "{表記|か な}", "{表記|カ'ナ'}", "{表記|よみ", "{裸", "裸}",
+            "{{表記|よみ}}", "{表記|よみ|ヨミ}",
+        ):
+            with self.subTest(body=body):
+                n = write(self.d, "n.txt", f"subtitles:\n- {body}\n")
+                with self.assertRaises(ValueError):
+                    nc.parse_cues(n)
+                self.assertEqual(run([str(n), "--yomi"])[0], 2)
+
+
 class SpokenDifferenceTests(unittest.TestCase):
     """表示(字幕)と ENGINE に渡す文が違う行を、規則名つきで事前に示す(既定は要約のみ、0 を返す)。"""
 

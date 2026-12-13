@@ -28,7 +28,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 DEFAULT_SRC = Path.home() / "src" / "skill-lab"
 # 実行時に生えるもの。上流の追跡ファイルには無く、同期でも触らない比較から除く
-IGNORED = {".venv", ".pytest_cache", ".ruff_cache", ".tmp", "__pycache__"}
+IGNORED = {".venv", "node_modules", ".pytest_cache", ".ruff_cache", ".tmp", "__pycache__"}
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 COMMIT = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})\Z")
 

@@ -9,6 +9,7 @@ import time
 import unittest
 import wave
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts"))
@@ -72,6 +73,29 @@ class TtsGenerateTests(unittest.TestCase):
         second = ts["subtitles"][1]
         self.assertGreaterEqual(len(second["phrases"]), 2)
         self.assertLessEqual(second["phrases"][-1]["end_s"], second["end_s"] + 0.05)
+
+    def test_cue_timestamps_and_cache_use_subtitle_and_spoken_respectively(self):
+        script = self.d / "narration.txt"
+        with FakeVoicevox() as fake:
+            for cid, surface, reading, n in (
+                ("first", "ABC", "あーる", 2), ("renamed", "ABC社", "アール", 2),
+                ("renamed", "ABC社", "あーむ", 3),
+            ):
+                body = f"{{{surface}|{reading}}} です。"
+                script.write_text(f"subtitles:\n- [#{cid}] {body}\n- 地図。\n", encoding="utf-8")
+                code, out = self.run_tts(fake.url)
+                self.assertEqual(code, 0, out)
+                self.assertEqual(fake.synthesis_count(), n)
+                first, legacy = json.loads((self.d / "timestamps.json").read_text(encoding="utf-8"))["subtitles"]
+                self.assertEqual(first["cue_id"], cid)
+                self.assertEqual(first["raw_body"], body)
+                self.assertEqual(first["text"], first["subtitle"])
+                self.assertEqual(first["subtitle"], f"{surface} です。")
+                self.assertNotIn("{", first["spoken"])
+                self.assertIsNone(legacy["cue_id"])
+            self.assertEqual([q["text"] for _, p, q in fake.calls if p == "/audio_query"],
+                             ["アールです。", "地図。", "アームです。"])
+            self.assertEqual(first["spoken"], "アームです。")
 
     def test_cache_is_used_and_invalidated(self):
         with FakeVoicevox() as fake:
@@ -233,9 +257,15 @@ class TtsGenerateTests(unittest.TestCase):
     def test_midway_failure_exits_2_and_keeps_previous_outputs(self):
         (self.d / "timestamps.json").write_text('{"keep": true}', encoding="utf-8")
         (self.d / "voiceover.wav").write_bytes(b"keep")
-        with FakeVoicevox() as fake:
-            fake.rates = [24000, 16000, 24000]  # 2 行目だけ形式が違う
+        synthesize = tts_generate.Engine.synthesis
+
+        def broken_second_wav(engine, query, speaker, **kwargs):
+            wav = synthesize(engine, query, speaker, **kwargs)
+            return b"broken WAV" if fake.synthesis_count() == 2 else wav
+
+        with FakeVoicevox() as fake, patch.object(tts_generate.Engine, "synthesis", broken_second_wav):
             code, log = self.run_tts(fake.url)
+            self.assertEqual(fake.synthesis_count(), 2)
         self.assertEqual(code, 2, log)
         self.assertEqual(
             json.loads((self.d / "timestamps.json").read_text()), {"keep": True}

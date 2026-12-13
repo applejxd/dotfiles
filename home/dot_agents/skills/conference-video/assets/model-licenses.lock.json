@@ -1,0 +1,9 @@
+{
+  "allowed_licenses": ["ACML-1.0", "CC0-1.0"],
+  "denied_license_patterns": ["ACML-NC", "NC", "AGPL", "PolyForm"],
+  "approved_models": [],
+  "notes": {
+    "AivisSpeech": "審査済み AIVMX ごとに approved_models へ uuid（マニフェスト UUID）、sha256（実モデルファイルの SHA-256、64 桁の小文字 16 進数）、license（上記の許可 ID のいずれか）を持つオブジェクトを 1 件登録する。未登録は拒否する。",
+    "VOICEVOX": "互換 CLI の既定は四国めたん（ノーマル、スタイル ID 2）。話者独自の利用条件があり、ACML-1.0 / CC0-1.0 としては承認していない。従来経路でも話者利用条件とクレジットの確認が必要。"
+  }
+}

@@ -4,9 +4,9 @@
 機械チェック(`machine_checks`):
 - assets: 素材台帳に「仮」・出典の欠けが無い(`assets_ledger check --public` と同じ)
 - yomi: 読み辞書に状態が「候補」の語が残っていない
-- notes: 未対応(open)の指摘が無い
-- fresh: video.mp4 が、台本・script.py・辞書・台帳・音声・時刻より新しい(最新の入力から作られた)
-- credit: description.txt に VOICEVOX のクレジットがある
+- notes: 未対応(open)・確認待ち(proposed)の指摘が無い
+- fresh: video.mp4 が、台本・映像入力・辞書・台帳・音声・時刻より新しい
+- credit: description.txt に VOICEVOX または AivisSpeech のクレジットがある
 
 `--pre`(`finish.py --final` が動画を作る前に使う)は、動画の完成後にしか成り立たない fresh・credit を除く。
 機械で確かめられないこと(`HUMAN`)は、確認画面のチェックリストで人が確かめ、承認の記録に残る。
@@ -38,10 +38,11 @@ HUMAN = [
     ("numbers", "数値・固有名詞を、論文など原典と照合した"),
 ]
 HUMAN_IDS = [i for i, _ in HUMAN]
+VISUAL_INPUTS = ("SPEC.md", "composition.html", "script.py")  # v2 の入力も引き続き検査
 # fresh: video.mp4 より新しくてはいけない入力
 INPUTS = (
     "narration.txt",
-    "script.py",
+    *VISUAL_INPUTS,
     "yomi.json",
     "assets.json",
     "timestamps.json",
@@ -84,25 +85,28 @@ def _check_yomi(w: Path) -> Check:
 
 
 def _check_notes(w: Path) -> Check:
-    label = "未対応の指摘が無い"
+    label = "未対応・確認待ちの指摘が無い"
     try:
         notes = review_sheet.read_notes(w)
-    except ValueError as e:
+    except (ValueError, OSError) as e:
         return Check("notes", label, False, f"読めない: {e}")
-    open_n = [n for n in notes if n["status"] == review_sheet.OPEN]
-    if open_n:
-        return Check("notes", label, False, f"未対応 {len(open_n)} 件(--notes で一覧)")
+    open_count = sum(n["status"] == review_sheet.OPEN for n in notes)
+    proposed_count = sum(n["status"] == review_sheet.PROPOSED for n in notes)
+    if open_count or proposed_count:
+        return Check("notes", label, False, f"未対応 {open_count} 件 / 確認待ち {proposed_count} 件(--notes で一覧)")
     return Check("notes", label, True, f"対応済み {len(notes)} 件")
 
 
 # 生成経路の順序(古い→新しい)。後ろの成果物は、前の入力より新しくなければならない
 # (どこか 1 段だけやり直して、古い音声・映像を新しい動画に包み直す事故を止める)。
-CHAIN = [
-    ("voiceover.wav", ("narration.txt", "yomi.json"), "tts_generate.py で再合成する"),
-    ("timestamps.json", ("narration.txt", "yomi.json"), "tts_generate.py で再合成する"),
-    ("video_silent.mp4", ("timestamps.json", "script.py"), "build.py か manim で描画し直す"),
-    ("video.mp4", INPUTS + ("video_silent.mp4",), "finish.py --final で最終版を作り直す"),
-]
+def _chain(w: Path) -> list[tuple[str, tuple[str, ...], str]]:
+    visual = _visual_inputs(w)
+    return [
+        ("voiceover.wav", ("narration.txt", "yomi.json"), "tts_generate.py で再合成する"),
+        ("timestamps.json", ("narration.txt", "yomi.json"), "tts_generate.py で再合成する"),
+        ("video_silent.mp4", ("timestamps.json", *visual), "build.py で描画し直す"),
+        ("video.mp4", (*INPUTS, *visual, "video_silent.mp4"), "finish.py --final で最終版を作り直す"),
+    ]
 
 
 def _mtime(w: Path, name: str) -> float | None:
@@ -110,15 +114,25 @@ def _mtime(w: Path, name: str) -> float | None:
     return p.stat().st_mtime if p.is_file() else None
 
 
+def _visual_inputs(w: Path) -> tuple[str, ...]:
+    scenes_dir = w / "scenes"
+    extra = (
+        tuple(sorted(f"scenes/{p.name}" for p in scenes_dir.glob("*.html") if p.is_file()))
+        if scenes_dir.is_dir()
+        else ()
+    )
+    return VISUAL_INPUTS + extra
+
+
 def _check_fresh(w: Path) -> Check:
     label = "動画が最新の入力から作られた"
     if not (w / "video.mp4").is_file():
         return Check("fresh", label, False, "video.mp4 が無い(finish.py --final で作る)")
-    for out, ins, redo in CHAIN:
+    for out, ins, redo in _chain(w):
         t = _mtime(w, out)
         if t is None:  # 無い成果物は確かめられない(別の経路で作った)
             continue
-        newer = [n for n in ins if (m := _mtime(w, n)) is not None and m > t]
+        newer = [n for n in dict.fromkeys(ins) if (m := _mtime(w, n)) is not None and m > t]
         if newer:
             return Check(
                 "fresh", label, False,
@@ -141,7 +155,7 @@ def release_rev(workdir: Path | str) -> str:
 
 
 def _check_credit(w: Path) -> Check:
-    label = "説明文に VOICEVOX のクレジットがある"
+    label = "説明文に VOICEVOX または AivisSpeech のクレジットがある"
     p = w / "description.txt"
     if not p.is_file():
         return Check(
@@ -152,10 +166,10 @@ def _check_credit(w: Path) -> Check:
         )
     try:
         text = p.read_text(encoding="utf-8")
-    except OSError as e:
+    except (OSError, UnicodeError) as e:
         return Check("credit", label, False, f"読めない: {e}")
-    if "VOICEVOX:" not in text:
-        return Check("credit", label, False, "VOICEVOX:<キャラクター名> の行が無い")
+    if not any(prefix in text for prefix in ("VOICEVOX:", "AivisSpeech:")):
+        return Check("credit", label, False, "VOICEVOX: または AivisSpeech: の行が無い")
     return Check("credit", label, True, "")
 
 

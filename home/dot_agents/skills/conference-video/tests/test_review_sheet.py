@@ -16,6 +16,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts"))
 
 import review_sheet  # noqa: E402
+import speech  # noqa: E402
 import state_store  # noqa: E402
 
 TS = {
@@ -218,8 +219,69 @@ class NotesStoreTests(unittest.TestCase):
         )
 
 
+class CueBindingTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.d = Path(temp.name)
+
+    def test_cue_note_follows_rewording_and_movement(self):
+        store = review_sheet.notes_store(self.d)
+        store.update("c:a-1", None, review_sheet.make_entry(1, "元の本文", "指摘", cue_id="a-1"))
+        cues = speech.parse_cues(["別の行", "[#a-1] 改稿済み"])
+        note, = review_sheet.read_notes(self.d, current_cues=cues)
+        self.assertEqual((note["id"], note["line"], note["moved"], note["stale"]), ("c:a-1", 2, True, False))
+        self.assertTrue(review_sheet.read_notes(self.d, current_cues=cues[:1])[0]["stale"])
+
+    def test_spec_lock_legacy_binds_to_first_unoccupied_match_or_is_stale(self):
+        store = review_sheet.notes_store(self.d)
+        legacy = review_sheet.note_key("同じ")
+        store.update(legacy, None, review_sheet.make_entry(3, "同じ", "旧指摘"))
+        store.update("c:a", None, review_sheet.make_entry(1, "同じ", "cue 指摘", cue_id="a"))
+        # 明示 cue ID だけでは占有にならない。現在の保存行(3)より先に一致する行(2)へ付く。
+        cues = speech.parse_cues(["[#a] 同じ", "[#b] 同じ", "同じ"])
+        def bound(rows):
+            return {n["id"]: n for n in review_sheet.read_notes(
+                self.d, current_lines=[c.subtitle for c in rows], current_cues=rows,
+            )}
+
+        both = bound(cues)
+        self.assertEqual((both["c:a"]["line"], both[legacy]["line"]), (1, 2))
+        self.assertFalse(both[legacy]["stale"])
+        self.assertEqual(bound([cues[0], cues[2]])[legacy]["line"], 2)
+        self.assertTrue(bound(cues[:1])[legacy]["stale"])
+
+    def test_promote_note_preserves_data_and_conflicts_on_an_occupied_cue(self):
+        store = review_sheet.notes_store(self.d)
+        legacy = review_sheet.note_key("同じ")
+        original = review_sheet.make_entry(1, "同じ", "旧指摘", at="x")
+        store.update(legacy, None, original)
+        cues = speech.parse_cues(["途中", "[#a] 同じ"])
+        self.assertEqual(review_sheet.promote_note(self.d, legacy, cues), "c:a")
+        self.assertEqual(store.read().entries, {"c:a": {**original, "cue_id": "a", "line": 2}})
+        store.update(legacy, None, original)
+        before = store.path.read_bytes()
+        with self.assertRaises(state_store.Conflict):
+            review_sheet.promote_note(self.d, legacy, cues)
+        with self.assertRaises(state_store.Conflict):
+            review_sheet.propose_notes(self.d, [legacy], current_cues=cues)
+        self.assertEqual(store.path.read_bytes(), before)
+
+    def test_validate_status_metadata_and_cue_key_pair(self):
+        store = review_sheet.notes_store(self.d)
+        entry = review_sheet.make_entry(1, "本文", "指摘", cue_id="a")
+        for key, changes in (
+            ("c:b", {}), ("c:a", {"proposed_at": "now"}), ("c:a", {"proposal": "案"}),
+            ("c:a", {"status": "proposed", "fixed_at": "now"}),
+            ("c:a", {"status": "proposed", "proposal": 5}),
+            (review_sheet.note_key("本文"), {}),
+        ):
+            with self.subTest(key=key, changes=changes), self.assertRaises(state_store.Invalid):
+                store.update(key, None, {**entry, **changes})
+
+
 class NoteLifecycleTests(unittest.TestCase):
-    """指摘の状態(open / fixed)と CLI(--fix / --reopen / --remove / --all)。直した指摘が残り続けない。"""
+    """CLI は修正提案、確認済みへの変更は内部 API でのみ行う。"""
 
     def setUp(self):
         self._t = tempfile.TemporaryDirectory()
@@ -243,7 +305,7 @@ class NoteLifecycleTests(unittest.TestCase):
         )
 
     def test_notes_show_ids_and_open_ones_only_by_default(self):
-        run(["--workdir", str(self.d), "--fix", self.a])
+        review_sheet.change_status(self.d, [self.a], review_sheet.FIXED)
         code, out = run(["--workdir", str(self.d), "--notes"])
         self.assertEqual(code, 0, out)
         self.assertIn(self.b, out)
@@ -253,24 +315,56 @@ class NoteLifecycleTests(unittest.TestCase):
         self.assertIn(self.a, out)
         self.assertIn("対応済み", out)
 
-    def test_fix_reopen_and_remove(self):
-        code, out = run(["--workdir", str(self.d), "--fix", self.a, self.b])
+    def test_fix_is_refused_even_for_existing_ids(self):
+        before = self.st.path.read_bytes()
+        for ids in ([self.a, self.b], []):
+            code, out = run(["--workdir", str(self.d), "--fix", *ids])
+            self.assertEqual(code, 2, out)
+            self.assertIn("--propose", out)
+        self.assertEqual(self.st.path.read_bytes(), before)
+
+    def test_propose_promotes_legacy_id_and_show_lists_the_proposal(self):
+        (self.d / "narration.txt").write_text("subtitles:\n- 前置き\n- [#slam] 単眼 SLAM です。\n", encoding="utf-8")
+        code, out = run(["--workdir", str(self.d), "--propose", self.a, "--proposal", "修正した箇所"])
         self.assertEqual(code, 0, out)
+        self.assertIn("c:slam", out)
+        entries = self.st.read().entries
+        self.assertNotIn(self.a, entries)
+        note = entries["c:slam"]
+        self.assertEqual((note["line"], note["cue_id"], note["status"], note["proposal"]),
+                         (2, "slam", "proposed", "修正した箇所"))
+        self.assertIn("proposed_at", note)
+        self.assertNotIn("fixed_at", note)
+        listing = run(["--workdir", str(self.d), "--notes"])[1]
+        self.assertIn("提案済み", listing)
+        self.assertIn("修正提案: 修正した箇所", listing)
+        code, out = run(["--workdir", str(self.d), "--propose", "c:slam", "--proposal", "再提案"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.st.read().entries["c:slam"]["proposal"], "再提案")
+
+    def test_internal_fix_reopen_and_remove(self):
+        review_sheet.propose_notes(self.d, [self.a], "案")
+        review_sheet.change_status(self.d, [self.a, self.b], review_sheet.FIXED)
         e = self.st.read().entries
         self.assertEqual(e[self.a]["status"], "fixed")
         self.assertIn("fixed_at", e[self.a])
+        self.assertIn("proposal", e[self.a])
+        before = self.st.path.read_bytes()
+        code, out = run(["--workdir", str(self.d), "--propose", self.a])
+        self.assertEqual(code, 2, out)
+        self.assertEqual(self.st.path.read_bytes(), before)
         code, out = run(["--workdir", str(self.d), "--reopen", self.a])
         self.assertEqual(code, 0, out)
         e = self.st.read().entries
         self.assertEqual(e[self.a]["status"], "open")
-        self.assertNotIn("fixed_at", e[self.a])
+        self.assertTrue({"fixed_at", "proposed_at", "proposal"}.isdisjoint(e[self.a]))
         code, out = run(["--workdir", str(self.d), "--remove", self.b])
         self.assertEqual(code, 0, out)
         self.assertEqual(list(self.st.read().entries), [self.a])
 
     def test_unknown_id_exits_2_and_changes_nothing(self):
         before = (self.d / "notes.json").read_bytes()
-        code, out = run(["--workdir", str(self.d), "--fix", self.a, "nffffffffff"])
+        code, out = run(["--workdir", str(self.d), "--propose", self.a, "nffffffffff"])
         self.assertEqual(code, 2, out)
         self.assertIn("nffffffffff", out)
         self.assertEqual((self.d / "notes.json").read_bytes(), before)
