@@ -776,3 +776,117 @@ target = "ubuntu-node.example.test"
     assert "WARNINGS" in cap_tbl.out
     assert "ubuntu-node" in cap_tbl.out
     assert f"[ADVISORY:ubuntu-node] {advisory}" in cap_tbl.err
+
+
+@pytest.mark.parametrize(
+    ("host", "expected"),
+    [
+        ("prod-xxxx.t3coderelay.com", True),
+        ("preview-abcd.t3coderelay.com", True),
+        ("t3coderelay.com", True),
+        ("PROD-XXXX.T3CODERELAY.COM.", True),
+        ("abc123.t3.codes", True),
+        ("fake-t3coderelay.com", False),
+        ("t3coderelay.com.example.test", False),
+        ("linux-box.example.test", False),
+    ],
+)
+def test_is_relay_host_recognizes_t3coderelay_and_rejects_lookalikes(host, expected):
+    assert fleet_update._is_relay_host(host) is expected
+
+
+def test_t3coderelay_classified_as_unresolved_and_skipped_or_overridden(tmp_path, monkeypatch, capsys):
+    """*.t3coderelay.com リンクが SSH 誤接続せず unresolved スキップ＋hosts.toml 案内になることを検証する。"""
+    cli_records = [
+        {
+            "source": "t3-cli",
+            "environment_id": "env-t3connect-only",
+            "label": "relay-only-box",
+            "urls": ["https://prod-xxxx.t3coderelay.com"],
+            "access": "full-access",
+            "expires_at": None,
+            "fenced": False,
+        },
+        {
+            "source": "t3-cli",
+            "environment_id": "env-t3connect-dual",
+            "label": "relay-and-direct-box",
+            "urls": [
+                "https://prod-yyyy.t3coderelay.com",
+                "https://direct-box.example.test:8443",
+            ],
+            "access": "full-access",
+            "expires_at": None,
+            "fenced": False,
+        },
+    ]
+
+    # 1. WSL / Linux 実行（is_windows=False）と Windows 実行（is_windows=True）の両方で分類を検証
+    for is_win in (False, True):
+        _defaults, hosts = fleet_update.discover_hosts(
+            config_path=tmp_path / "missing.toml",
+            include_local=False,
+            is_windows=is_win,
+            wsl_distros=["Ubuntu-24.04"] if is_win else [],
+            t3_cli_records=cli_records,
+        )
+        by_name = {h.name: h for h in hosts}
+        relay_only = by_name["relay-only-box"]
+        assert relay_only.kind == "unresolved"
+        assert relay_only.target is None
+        assert "リレー URL" in (relay_only.skip_reason or "")
+        assert "hosts.toml" in (relay_only.skip_reason or "")
+
+        # リレー URL と直接 URL が併記されていれば直接 URL 側で ssh 解決する
+        dual = by_name["relay-and-direct-box"]
+        assert dual.kind == "ssh"
+        assert dual.target == "direct-box.example.test"
+
+    # 2. update 実行時に relay-only-box へ ssh を一切発行せず skipped_unresolved + hosts.toml 案内になること
+    monkeypatch.setattr(fleet_update, "_discover_from_t3_cli", lambda: [cli_records[0]])
+
+    def fail_if_ssh_called(cmd, **_kwargs):
+        raise AssertionError(f"unresolved リレーホストに対して外部コマンドが呼ばれました: {cmd}")
+
+    monkeypatch.setattr(fleet_update, "_run", fail_if_ssh_called)
+
+    missing_cfg = tmp_path / "missing.toml"
+    rc_up = fleet_update.main(["update", "--config", str(missing_cfg), "--no-local"])
+    assert rc_up == 0
+    out_up = capsys.readouterr().out
+    assert "skipped_unresolved" in out_up
+    assert "relay-only-box" in out_up
+    assert "[[overrides]]" in out_up
+    assert "ssh_target" in out_up
+
+    # 3. hosts.toml の [[overrides]] で ssh_target 指定時は ssh 解決、enabled = false 指定時は無効化されること
+    cfg_ssh = tmp_path / "override_ssh.toml"
+    cfg_ssh.write_text(
+        '[[overrides]]\nlabel = "relay-only-box"\nssh_target = "dev@relay-resolved.example.test"\n',
+        encoding="utf-8",
+    )
+    _d1, hosts_ssh = fleet_update.discover_hosts(
+        config_path=cfg_ssh,
+        include_local=False,
+        is_windows=False,
+        t3_cli_records=[cli_records[0]],
+    )
+    assert hosts_ssh[0].kind == "ssh"
+    assert hosts_ssh[0].target == "dev@relay-resolved.example.test"
+    assert hosts_ssh[0].skip_reason is None
+
+    cfg_off = tmp_path / "override_off.toml"
+    cfg_off.write_text(
+        '[[overrides]]\nlabel = "relay-only-box"\nenabled = false\n',
+        encoding="utf-8",
+    )
+    _d2, hosts_off = fleet_update.discover_hosts(
+        config_path=cfg_off,
+        include_local=False,
+        is_windows=False,
+        t3_cli_records=[cli_records[0]],
+    )
+    assert hosts_off[0].enabled is False
+    res_off = fleet_update.run_fleet_update(hosts_off, max_workers=1, timeout=30)
+    assert res_off[0].status == "skipped_disabled"
+    assert res_off[0].ok is True

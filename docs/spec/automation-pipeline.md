@@ -123,7 +123,7 @@ uv run --no-project python scripts/fleet_update.py update --host <name> --branch
 2. **T3 Code 自動発見（秘密ファイル非接触）**:
    - 第一候補: `t3 environment list --json`
    - フォールバック: `T3CODE_HOME/userdata/statev2.sqlite`（既定 `~/.t3/userdata/statev2.sqlite`）の `peer_environment_links` テーブルを **read-only（`mode=ro`）** で参照する（`secrets/` 配下には触れない）。
-   - URL のホスト部とラベルから、Windows 上でラベルに `WSL` を含むリンクは `wsl`（`wsl.exe -l -q` からディストロを自動解決）、通常のホスト名・IP を持つリンクは `ssh` として分類する。リレー URL のみや、ラベルに `WSL` を含まないループバック URL のみ（SSH トンネル等）で接続先を自動導出できないリンクは `skipped_unresolved` とし、`hosts.toml` での補完を案内する。
+   - URL のホスト部とラベルから、Windows 上でラベルに `WSL` を含むリンクは `wsl`（`wsl.exe -l -q` からディストロを自動解決）、通常のホスト名・IP を持つリンクは `ssh` として分類する。リレー URL（`*.t3coderelay.com`・`*.t3.codes`・`*.trycloudflare.com`・`*.ngrok.io`・`*.ngrok-free.app`）のみや、ラベルに `WSL` を含まないループバック URL のみ（SSH トンネル等）で接続先を自動導出できないリンクは `skipped_unresolved` とし、`hosts.toml` での補完を案内する。
 3. **任意設定ファイル（`~/.config/dotfiles-fleet/hosts.toml`、無くても動作）**:
    - `[defaults]` で `default_branch`・`exclude_scripts`・`recycle_idle`・`timeout`・`max_workers`・`repo_path` の既定値を指定できる。
    - `[[overrides]]` で `environment_id` / `label` / `match_name` 一致による接続先補完（`ssh_target` / `distro`）・無効化（`enabled = false`）・ブランチや `recycle_idle` の個別上書きができる。
@@ -141,7 +141,7 @@ uv run --no-project python scripts/fleet_update.py update --host <name> --branch
 
 | 症状 | 原因 | 対応 |
 | --- | --- | --- |
-| リモート環境が `skipped_unresolved` になる、またはトンネル断で T3 リンクが `unreachable` になる | T3 Code のリンク環境を SSH forwarding のループバック URL（`http://127.0.0.1:<port>`）で登録している | Tailscale Serve URL（`https://<host>.<tailnet>.ts.net`）でリンクし直す。`hosts.toml` なしで自動発見・双方向連携できる（[T3 Code のリモートアクセス](t3code-remote-access.md#手動で行うもの)） |
+| リモート環境が `skipped_unresolved` になる、またはトンネル断で T3 リンクが `unreachable` になる | T3 Code のリンク環境を SSH forwarding のループバック URL（`http://127.0.0.1:<port>`）または T3 Connect 等のリレー URL（`*.t3coderelay.com`・`*.t3.codes` 等）のみで登録している | Tailscale Serve URL（`https://<host>.<tailnet>.ts.net`）でリンクし直すと `hosts.toml` なしで自動発見・双方向連携できる（[T3 Code のリモートアクセス](t3code-remote-access.md#手動で行うもの)）。リレー維持のまま対象に含める場合や除外する場合は `~/.config/dotfiles-fleet/hosts.toml` の `[[overrides]]` で `ssh_target` または `enabled = false` を指定する |
 | `fleet-update` で `Permission denied` が出る（短縮名での手動 `ssh <host>` は通る） | `fleet-update` は T3 リンク URL 由来の FQDN（`<short-name>.<tailnet>.ts.net`）を宛先に使うため、`~/.ssh/config` の `Host` 行に短縮名しか書いていないと専用 `IdentityFile` や `IdentitiesOnly yes` が効かない | 下の例のように `~/.ssh/config` の `Host` 行へ短縮名と Tailscale FQDN をスペース区切りで併記する |
 | 初回の `fleet-update` で `Host key verification failed` が出る | `fleet-update` は非対話（`BatchMode=yes`）で SSH 接続するため、未登録の FQDN に対するホスト鍵確認で失敗する | 初回のみ `ssh <short-name>.<tailnet>.ts.net true` を対話実行して `known_hosts` に登録する |
 | `FAILED: script not found: ~/.local/share/chezmoi/scripts/chezmoi_safe_update.py` | リモート端末側の `~/.local/share/chezmoi` が `chezmoi_safe_update.py` 導入前の旧コミットで止まっている | 初回のみ `ssh <host> "git -C ~/.local/share/chezmoi pull --ff-only"` を実行してから `mise run fleet-update` を再実行する |

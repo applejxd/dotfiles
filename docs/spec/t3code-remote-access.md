@@ -204,7 +204,7 @@ systemctl is-active tailscaled             # inactive（WSL には Tailscale を
 | WSL backend が `Connecting to WSL` のまま | 上流で報告された原因候補 #13738（[会社 PC](#会社-pctailscale-なし)。この repo の実機では未確認） | WSL backend を切り、`http://127.0.0.1:3776/` を `Add environment` に登録する |
 | Windows の認証が通らない | Windows と WSL が同じポートを使い、WSL の localhost 転送と競合した（上流 #16826 の報告） | ポートを分ける（この構成の理由）。WSL backend も切る |
 | Ubuntu 23.10+ の非 WSL Linux で `html_preview` やブラウザプレビュー（`chrome-headless-shell`）が失敗する | `kernel.apparmor_restrict_unprivileged_userns = 1` により非特権 userns がブロックされ、`/etc/apparmor.d/t3-chrome-headless-shell` が未配置 | `sudo t3 browser setup --base-dir ~/.t3`（`sudo` で見つからない場合は `sudo "$(command -v t3)" browser setup --base-dir ~/.t3`）を実行する（[AppArmor 設定](#linux非-wslubuntu-2310の-apparmor-設定)） |
-| T3 リンク環境がトンネル断で `unreachable` になる／`fleet-update` で `skipped_unresolved` になる | リンク環境を SSH forwarding（ループバック URL）で登録している | Tailscale Serve URL（`https://<host>.<tailnet>.ts.net`）でリンクし直す（[運用 FAQ](automation-pipeline.md#運用-faqトラブルシューティングfleet-update)） |
+| T3 リンク環境がトンネル断で `unreachable` になる／`fleet-update` で `skipped_unresolved` になる | リンク環境を SSH forwarding（ループバック URL）または T3 Connect リレー（`*.t3coderelay.com` 等）のみで登録している | Tailscale Serve URL（`https://<host>.<tailnet>.ts.net`）でリンクし直すか、`hosts.toml` の `[[overrides]]` で補完・無効化する（[運用 FAQ](automation-pipeline.md#運用-faqトラブルシューティングfleet-update)） |
 
 ## 限界
 

@@ -53,6 +53,7 @@ _REPO_PATH_RE = re.compile(r"^(?:~(?:/[A-Za-z0-9._/+-]+)?|/[A-Za-z0-9._/+-]+|[A-
 # 既知の T3 Connect / リレー用ドメイン（SSH ターゲットにできない）
 _RELAY_HOST_SUFFIXES = (
     ".t3.codes",
+    ".t3coderelay.com",
     ".trycloudflare.com",
     ".ngrok.io",
     ".ngrok-free.app",
