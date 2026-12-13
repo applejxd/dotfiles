@@ -48,7 +48,7 @@ pi 本体が組み込みで読み込む拡張（`dist/extensions/`）が登録�
 ## package のコマンド
 
 どれも `home/.chezmoitemplates/pi-stock-packages` の package が登録する。設定とツールの扱いは
-[agent-config-generation.md](agent-config-generation.md#追加の-4-つの-packagebackgroundplan-modegoalrewind)・
+[agent-config-generation.md](agent-config-generation.md#追加の-package)・
 [permission-system の設定](agent-config-generation.md#permission-system-の設定)。
 
 | package | コマンド | 内容 |
@@ -62,8 +62,6 @@ pi 本体が組み込みで読み込む拡張（`dist/extensions/`）が登録�
 | | `/subagents-refine`・`/subagents-watchdog`・`/subagent-cost` | 子の改善案の生成・watchdog の表示と切り替え・親と子の費用 |
 | | `/prompt-workflow` | prompt template を、pi-subagents の workflow として実行する |
 | `pi-background` | `/bg` | 背景ジョブの直近の出力を見る |
-| `@narumitw/pi-plan-mode` | `/plan` | 計画モード（読み取り専用で計画を作り、承認してから実装する） |
-| `@narumitw/pi-goal` | `/goal` | 目的を、完了まで自走で続ける（`/goal [--tokens 100k] <目的>`） |
 | `@narumitw/pi-btw` | `/btw` | 本体の会話に足さず、別のスレッドで質問する |
 | `pi-show-token-rate` | `/token-rate` | ステータス行の TPS・TTFT を出す・隠す |
 | `pi-workspace-history` | `/undo`・`/redo`・`/diff`・`/checkpoint`・`/history-status` | 直前の操作のファイルと会話を戻す・やり直す・変更差分を見る・手動スナップショットを保存する・履歴の状態を見る（組み込み `/tree` にもファイル復元を連動させる） |
@@ -102,9 +100,10 @@ pi 本体が組み込みで読み込む拡張（`dist/extensions/`）が登録�
 ## このリポジトリが配る prompt template
 
 `home/dot_pi/agent/prompts/`（静的なファイル。仕組みは
-[プロンプトテンプレート](agent-config-generation.md#プロンプトテンプレートfleetstepback)）。Windows には配らない。
+[プロンプトテンプレート](agent-config-generation.md#プロンプトテンプレート)）。Windows を含む全 OS に配る。
 
 | コマンド | 内容 |
 | --- | --- |
 | `/fleet <依頼>` | 独立した実装を別 worktree で並列に進める。条件に合う単独の実装も委譲できる |
 | `/stepback [質問]` | 質問（省略時は直前の質問と回答）を一段抽象化した問いに先に答えてから、答え直す |
+| `/plan [依頼]` | 読み取り専用の `planner` にコード調査と実装計画を任せ、編集せず計画提示で止まる（省略時は直前の依頼） |

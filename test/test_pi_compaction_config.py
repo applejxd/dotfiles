@@ -24,26 +24,54 @@ COMPACTION_CONFIG = ".pi/agent/compaction.json"
 COMPACTION_MODIFY = "dot_pi/agent/modify_compaction.json.py.tmpl"
 SETTINGS_MODIFY = "dot_pi/agent/modify_settings.json.py.tmpl"
 SONNET = "github-copilot/claude-sonnet-5.5"
-# 発動点 = 窓 - reserveTokens。窓 100 万のモデルは 65 万 (35 万で発動)
 RESERVE = 650000
-WINDOW_1M_MODELS = (
-    SONNET,
-    "github-copilot/claude-opus-5.5",
-    "github-copilot/claude-sonnet-5",
-    "github-copilot/claude-haiku-5.5",
-    "github-copilot/gpt-6-sol",
-    "github-copilot/gpt-6.1-sol",
-    "github-copilot/gpt-6.1-terra",
-    "github-copilot/gpt-6.2-sol",
-    "github-copilot/gemini-4-argon",
-    "github-copilot/gemini-4-carbon",
-    "github-copilot/gemini-4-hydrogen",
-    "github-copilot/gemini-4-neon",
-    "github-copilot/gpt-5.3-codex",
-    "github-copilot/gemini-3.8-flash",
-    "amazon-bedrock/us.anthropic.claude-sonnet-5-5",
-    "amazon-bedrock/us.openai.gpt-6.2-sol",
-)
+BEDROCK_SOL = "amazon-bedrock/us.openai.gpt-6.2-sol"
+COPILOT_HAIKU = "github-copilot/claude-haiku-5.5"
+RETIRED_MODELS = ("github-copilot/gemini-4-argon", "github-copilot/gemini-3.8-flash")
+EXPECTED_MODEL_RESERVES = {
+    RESERVE: (
+        SONNET,
+        "github-copilot/claude-opus-5.5",
+        "github-copilot/claude-sonnet-5",
+        "github-copilot/claude-opus-4.8",
+        "github-copilot/claude-sonnet-4.6",
+        "github-copilot/claude-fable-5.1",
+        "github-copilot/claude-fable-5.2",
+        "github-copilot/gemini-4-carbon",
+        "github-copilot/gemini-4-hydrogen",
+        "github-copilot/gemini-4-neon",
+        "github-copilot/gpt-5.3-codex",
+        "github-copilot/gpt-5.6-luna",
+        "github-copilot/gpt-5.6-sol",
+        "github-copilot/gpt-6-luna",
+        "github-copilot/gpt-6-sol",
+        "github-copilot/gpt-6.1-sol",
+        "github-copilot/gpt-6.1-terra",
+        "github-copilot/gpt-6.2-sol",
+        "github-copilot/gpt-6-astra",
+        "github-copilot/gpt-6.2-astra",
+        "github-copilot/mai-code-2",
+        "github-copilot/mai-code-2-flash",
+        "amazon-bedrock/us.anthropic.claude-sonnet-5-5",
+        "amazon-bedrock/us.anthropic.claude-opus-5-5",
+        "amazon-bedrock/us.anthropic.claude-sonnet-5",
+        "amazon-bedrock/us.anthropic.claude-opus-5",
+    ),
+    790000: (
+        BEDROCK_SOL,
+        "amazon-bedrock/us.openai.gpt-6.1-sol",
+        "amazon-bedrock/us.openai.gpt-6.1-terra",
+        "amazon-bedrock/us.openai.gpt-6-sol",
+        "amazon-bedrock/us.openai.gpt-5.6-sol",
+        "amazon-bedrock/us.openai.gpt-5.6-terra",
+        "amazon-bedrock/us.openai.gpt-5.6-luna",
+        "amazon-bedrock/us.openai.gpt-6-luna",
+    ),
+    905000: (COPILOT_HAIKU, "amazon-bedrock/us.anthropic.claude-haiku-5-5"),
+    305000: ("github-copilot/grok-4.5", "github-copilot/grok-4.7"),
+    329288: ("amazon-bedrock/us.xai.grok-4.7",),
+    220000: ("github-copilot/gpt-5.4-nano",),
+}
 BRIEF_MARKERS = (
     "続きの作業のための brief",
     "1. 利用者の依頼・目的（ほぼ逐語で）",
@@ -51,6 +79,7 @@ BRIEF_MARKERS = (
     "8. 行き止まり",
     "10. 参照すべきファイル",
     "観察を作らない。",
+    "先頭 2,000 字",
     "利用者の指示と好みは、削らない。",
 )
 
@@ -204,16 +233,6 @@ def test_compaction_leaves_broken_input_alone(compaction_script, broken):
 # --- settings.json の compaction.modelOverrides -------------------------------
 
 
-def test_settings_adds_reserve_tokens_for_one_million_window_models(settings_script):
-    out = run_settings(settings_script, "")
-    overrides = out["compaction"]["modelOverrides"]
-    assert set(overrides) == set(WINDOW_1M_MODELS)
-    for model in WINDOW_1M_MODELS:
-        assert overrides[model] == {"reserveTokens": RESERVE}, model
-    # 発動点 = 窓 (100 万) - reserveTokens = 35 万
-    assert 1_000_000 - overrides[SONNET]["reserveTokens"] == 350_000
-
-
 def test_settings_migrates_legacy_300k_reserve_tokens_while_keeping_custom(settings_script):
     """旧既定 300000 は新既定 650000 へ自動移行し、利用者の独自設定 (例: 500000) は維持する。"""
     current = {
@@ -229,6 +248,49 @@ def test_settings_migrates_legacy_300k_reserve_tokens_while_keeping_custom(setti
     assert ov["github-copilot/gemini-4-carbon"] == {"reserveTokens": 500000}
 
 
+@pytest.mark.parametrize(("model", "expected"), [(BEDROCK_SOL, 790000), (COPILOT_HAIKU, 905000)])
+@pytest.mark.parametrize("previous", [300000, 650000, 450000, True, 650000.0, "650000"])
+def test_settings_migrates_only_integer_legacy_reserves_for_tiered_models(settings_script, model, expected, previous):
+    current = {"compaction": {"modelOverrides": {model: {"reserveTokens": previous, "keepRecentTokens": 1234}}}}
+    first = run_script(settings_script, json.dumps(current))
+    override = json.loads(first)["compaction"]["modelOverrides"][model]
+    if type(previous) is int and previous in (300000, 650000):
+        assert override["reserveTokens"] == expected
+    else:
+        assert override["reserveTokens"] == previous
+        assert type(override["reserveTokens"]) is type(previous)
+    assert override["keepRecentTokens"] == 1234
+    assert run_script(settings_script, first) == first
+
+
+def test_settings_keeps_explicit_650k_on_newly_added_tiered_models(settings_script):
+    """旧既定に無かったモデル (Bedrock gpt-6.1-sol 等) で利用者が手動設定した 650000 は上書きしない。"""
+    model = "amazon-bedrock/us.openai.gpt-6.1-sol"
+    current = {"compaction": {"modelOverrides": {model: {"reserveTokens": 650000}}}}
+    ov = run_settings(settings_script, current)["compaction"]["modelOverrides"]
+    assert ov[model] == {"reserveTokens": 650000}
+
+
+@pytest.mark.parametrize("model", RETIRED_MODELS)
+@pytest.mark.parametrize(("entry", "expected"), [
+    ({"reserveTokens": 300000}, None),
+    ({"reserveTokens": 650000}, None),
+    ({"reserveTokens": 300000, "keepRecentTokens": 1234}, {"keepRecentTokens": 1234}),
+    ({"reserveTokens": 450000}, {"reserveTokens": 450000}),
+    ({"reserveTokens": True, "keepRecentTokens": 1234}, {"reserveTokens": True, "keepRecentTokens": 1234}),
+    ({"keepRecentTokens": 1234}, {"keepRecentTokens": 1234}),
+])
+def test_settings_cleans_only_managed_reserves_for_retired_models(settings_script, model, entry, expected):
+    current = {"compaction": {"modelOverrides": {model: entry}}}
+    first = run_script(settings_script, json.dumps(current))
+    overrides = json.loads(first)["compaction"]["modelOverrides"]
+    if expected is None:
+        assert model not in overrides
+    else:
+        assert overrides[model] == expected
+    assert run_script(settings_script, first) == first
+
+
 @pytest.mark.parametrize(
     ("username", "data"),
     [
@@ -237,14 +299,14 @@ def test_settings_migrates_legacy_300k_reserve_tokens_while_keeping_custom(setti
         ("tester", {"work_pi_profile": "bedrock"}),
     ],
 )
-def test_settings_adds_neon_and_bedrock_compaction_overrides_on_all_profiles(tmp_path, username, data):
-    """家・会社 Copilot・会社 Bedrock の全プロファイルで Neon と Bedrock 1M モデルにも reserveTokens を補う。"""
+def test_settings_adds_window_and_tier_reserves_for_all_models_on_all_profiles(tmp_path, username, data):
     script = make_script(tmp_path, SETTINGS_MODIFY, username=username, data=data)
     overrides = run_settings(script, "")["compaction"]["modelOverrides"]
-    assert set(overrides) == set(WINDOW_1M_MODELS)
-    assert overrides["github-copilot/gemini-4-neon"] == {"reserveTokens": RESERVE}
-    assert overrides["amazon-bedrock/us.anthropic.claude-sonnet-5-5"] == {"reserveTokens": RESERVE}
-    assert overrides["amazon-bedrock/us.openai.gpt-6.2-sol"] == {"reserveTokens": RESERVE}
+    assert overrides == {
+        model: {"reserveTokens": reserve}
+        for reserve, models in EXPECTED_MODEL_RESERVES.items()
+        for model in models
+    }
 
 
 def test_settings_does_not_touch_other_window_models(settings_script):

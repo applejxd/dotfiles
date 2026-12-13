@@ -719,12 +719,12 @@ def test_personal_only_skills_follow_is_work(
     assert (".agents/skills/imozuru/" in rendered) is ignored
 
 
-def test_pi_prompts_are_not_deployed_on_windows_and_the_removed_harness_is_not_unignored(tmp_path):
-    """/fleet・/stepback は Windows では配らない。撤去した自作ハーネスの除外は、どの OS にも出ない。"""
+def test_pi_prompts_are_deployed_on_windows_and_linux_without_unignoring_the_removed_harness(tmp_path):
+    """/fleet・/stepback・/plan は Windows と Linux に配る。撤去した自作ハーネスは戻さない。"""
     windows = render(home=str(tmp_path), os_name="windows")
     linux = render(home=str(tmp_path), os_name="linux")
-    assert ".pi/agent/prompts/" in windows
-    assert ".pi/agent/prompts/" not in linux
+    for rendered in (windows, linux):
+        assert not {".pi/agent/prompts/", ".pi/agent/prompts/**"} & rendered
     # settings / keybindings / AGENTS.md の .pi/ は Windows にも配る (丸ごとの除外は無い)
     assert ".pi/" not in windows and ".pi/**" not in windows
     assert ".config/*" in windows

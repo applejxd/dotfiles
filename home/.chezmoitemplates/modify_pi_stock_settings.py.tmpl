@@ -31,12 +31,14 @@ WORK_PARENT_MODELS = {
 # 手動での /model 選択や、候補が解決できないときの Pi 本体のフォールバックは制限しない。
 HOME_ENABLED_MODELS = ["github-copilot/*"]
 HOME_PARENT_MIGRATION = "dotfilesHomeCopilotParentMigrated"
+HOME_PARENT_MIGRATION_VERSION = 2
 HOME_PARENT_DEFAULT = {
     "defaultProvider": "github-copilot",
     "defaultModel": "gemini-4-neon",
-    "defaultThinkingLevel": "medium",
+    "defaultThinkingLevel": "high",
 }
-LEGACY_HOME_PARENT_MODELS = {"claude-sonnet-5.5": "xhigh", "gpt-6.2-sol": "high"}
+LEGACY_V0_HOME_PARENT_MODELS = {"claude-sonnet-5.5": "xhigh", "gpt-6.2-sol": "high"}
+LEGACY_V1_HOME_PARENT_MODELS = {"gemini-4-neon": "medium"}
 
 # pi のシェル。Linux (Ubuntu / WSL) だけが、コマンド実行の囲い (pib-shell) を指す。空文字なら触らない。
 # pib-shell は、環境変数 PIB_SANDBOX が立っているとき (= pib で起動したとき) だけ囲う。普段の pi は素の bash と同じ
@@ -52,7 +54,7 @@ HARNESS_SKILL_MARKS = ("~/.claude/skills", "-~/.agents/skills/", "-~/.claude/ski
 # see docs/spec/agent-config-generation.md#pi-の設定
 EXCLUDED_SKILLS = ("!computer-use", "!orca-cli", "!orchestration")
 
-# pi の既定 (read・bash・edit・write) に、読み取り専用の探索ツールを足す (増分指定)。plan mode の探索と通常の探索で使う
+# pi の既定 (read・bash・edit・write) に、通常の読み取り探索に使うツールを足す (増分指定)
 # 利用者が +/- だけの増分指定に変えていたら保つ。自作ハーネスの全置換の値 (["read"] など) は初期値に置き換える
 DEFAULT_TOOLS = ["+grep", "+find", "+ls"]
 
@@ -61,29 +63,80 @@ DEFAULT_TOOLS = ["+grep", "+find", "+ls"]
 # 無通信になると UND_ERR_BODY_TIMEOUT で切断されるため、未設定時のみ 900000 (15 分) を補う ("disabled" は半死接続ハング防止のため採らない)。
 DEFAULT_HTTP_IDLE_TIMEOUT_MS = 900000
 
-# 圧縮 (compaction): 窓が 100 万〜110 万のモデルは reserveTokens = 650000 (窓 100 万なら 35 万、1.1M なら約 45 万で圧縮)。
-# 旧既定 300000 (70 万発動) では 50 万トークン超で推論鈍化・無通信切断・4 MiB 圧迫が起きたため引き上げる。
-# 窓の大きさが違うモデル (200K の claude-haiku-4.5 等) は補わない。利用者が別の値を書いていれば保つ (未設定または旧既定のみ更新)
+# 圧縮の発動点 = コンテキスト窓 - reserveTokens。see docs/spec/agent-config-generation.md#圧縮の設定
 COMPACTION_RESERVE_TOKENS = 650000
-LEGACY_COMPACTION_RESERVE_TOKENS = (300000,)
-COMPACTION_MODELS = (
-    "github-copilot/claude-sonnet-5.5",
-    "github-copilot/claude-opus-5.5",
-    "github-copilot/claude-sonnet-5",
-    "github-copilot/claude-haiku-5.5",
-    "github-copilot/gpt-6-sol",
-    "github-copilot/gpt-6.1-sol",
-    "github-copilot/gpt-6.1-terra",
-    "github-copilot/gpt-6.2-sol",
-    "github-copilot/gemini-4-argon",
-    "github-copilot/gemini-4-carbon",
-    "github-copilot/gemini-4-hydrogen",
-    "github-copilot/gemini-4-neon",
-    "github-copilot/gpt-5.3-codex",
-    "github-copilot/gemini-3.8-flash",
-    "amazon-bedrock/us.anthropic.claude-sonnet-5-5",
-    "amazon-bedrock/us.openai.gpt-6.2-sol",
+COMPACTION_RESERVE_BEDROCK_272K_TIER = 790000
+COMPACTION_RESERVE_HAIKU_100K_TIER = 905000
+COMPACTION_RESERVE_GROK_500K = 305000
+COMPACTION_RESERVE_BEDROCK_GROK_524K = 329288
+COMPACTION_RESERVE_NANO_400K = 220000
+LEGACY_COMPACTION_RESERVE_TOKENS = (300000, 650000)
+# 旧 COMPACTION_MODELS に含まれ、既定 650000 が自動設定されていた 2 モデルのみ旧 650000 を移行対象にする
+LEGACY_650K_COMPACTION_MODELS = frozenset(
+    {
+        "github-copilot/claude-haiku-5.5",
+        "amazon-bedrock/us.openai.gpt-6.2-sol",
+    }
 )
+RETIRED_COMPACTION_MODELS = (
+    "github-copilot/gemini-4-argon",
+    "github-copilot/gemini-3.8-flash",
+)
+COMPACTION_MODEL_RESERVES = {
+    # GitHub Copilot: 1M〜1.05M 窓 (定額枠: 350k〜400k で発動)
+    "github-copilot/claude-sonnet-5.5": COMPACTION_RESERVE_TOKENS,
+    "github-copilot/claude-opus-5.5": COMPACTION_RESERVE_TOKENS,
+    "github-copilot/claude-sonnet-5": COMPACTION_RESERVE_TOKENS,
+    "github-copilot/claude-opus-4.8": COMPACTION_RESERVE_TOKENS,
+    "github-copilot/claude-sonnet-4.6": COMPACTION_RESERVE_TOKENS,
+    "github-copilot/claude-fable-5.1": COMPACTION_RESERVE_TOKENS,
+    "github-copilot/claude-fable-5.2": COMPACTION_RESERVE_TOKENS,
+    "github-copilot/gemini-4-carbon": COMPACTION_RESERVE_TOKENS,
+    "github-copilot/gemini-4-hydrogen": COMPACTION_RESERVE_TOKENS,
+    "github-copilot/gemini-4-neon": COMPACTION_RESERVE_TOKENS,
+    "github-copilot/gpt-5.3-codex": COMPACTION_RESERVE_TOKENS,
+    "github-copilot/gpt-5.6-luna": COMPACTION_RESERVE_TOKENS,
+    "github-copilot/gpt-5.6-sol": COMPACTION_RESERVE_TOKENS,
+    "github-copilot/gpt-6-luna": COMPACTION_RESERVE_TOKENS,
+    "github-copilot/gpt-6-sol": COMPACTION_RESERVE_TOKENS,
+    "github-copilot/gpt-6.1-sol": COMPACTION_RESERVE_TOKENS,
+    "github-copilot/gpt-6.1-terra": COMPACTION_RESERVE_TOKENS,
+    "github-copilot/gpt-6.2-sol": COMPACTION_RESERVE_TOKENS,
+    "github-copilot/gpt-6-astra": COMPACTION_RESERVE_TOKENS,
+    "github-copilot/gpt-6.2-astra": COMPACTION_RESERVE_TOKENS,
+    "github-copilot/mai-code-2": COMPACTION_RESERVE_TOKENS,
+    "github-copilot/mai-code-2-flash": COMPACTION_RESERVE_TOKENS,
+    # GitHub Copilot: 100k 5倍ティア手前 (95k 発動)・500k 窓 (195k 発動)・400k 窓 (180k 発動)
+    "github-copilot/claude-haiku-5.5": COMPACTION_RESERVE_HAIKU_100K_TIER,
+    "github-copilot/grok-4.5": COMPACTION_RESERVE_GROK_500K,
+    "github-copilot/grok-4.7": COMPACTION_RESERVE_GROK_500K,
+    "github-copilot/gpt-5.4-nano": COMPACTION_RESERVE_NANO_400K,
+    # Amazon Bedrock: ティアなし 1M 窓 (350k 発動)
+    "amazon-bedrock/us.anthropic.claude-sonnet-5-5": COMPACTION_RESERVE_TOKENS,
+    "amazon-bedrock/us.anthropic.claude-opus-5-5": COMPACTION_RESERVE_TOKENS,
+    "amazon-bedrock/us.anthropic.claude-sonnet-5": COMPACTION_RESERVE_TOKENS,
+    "amazon-bedrock/us.anthropic.claude-opus-5": COMPACTION_RESERVE_TOKENS,
+    # Amazon Bedrock: 従量課金 272k 倍増ティア手前 (1.05M - 790k = 260k 発動)
+    "amazon-bedrock/us.openai.gpt-6.2-sol": COMPACTION_RESERVE_BEDROCK_272K_TIER,
+    "amazon-bedrock/us.openai.gpt-6.1-sol": COMPACTION_RESERVE_BEDROCK_272K_TIER,
+    "amazon-bedrock/us.openai.gpt-6.1-terra": COMPACTION_RESERVE_BEDROCK_272K_TIER,
+    "amazon-bedrock/us.openai.gpt-6-sol": COMPACTION_RESERVE_BEDROCK_272K_TIER,
+    "amazon-bedrock/us.openai.gpt-5.6-sol": COMPACTION_RESERVE_BEDROCK_272K_TIER,
+    "amazon-bedrock/us.openai.gpt-5.6-terra": COMPACTION_RESERVE_BEDROCK_272K_TIER,
+    "amazon-bedrock/us.openai.gpt-5.6-luna": COMPACTION_RESERVE_BEDROCK_272K_TIER,
+    "amazon-bedrock/us.openai.gpt-6-luna": COMPACTION_RESERVE_BEDROCK_272K_TIER,
+    # Amazon Bedrock: 従量課金 100k 5倍ティア手前 (95k 発動)・524k 窓 (195k 発動)
+    "amazon-bedrock/us.anthropic.claude-haiku-5-5": COMPACTION_RESERVE_HAIKU_100K_TIER,
+    "amazon-bedrock/us.xai.grok-4.7": COMPACTION_RESERVE_BEDROCK_GROK_524K,
+}
+
+
+def is_exact_int(value: object, target: int) -> bool:
+    return not isinstance(value, bool) and isinstance(value, int) and value == target
+
+
+def is_in_ints(value: object, targets: tuple[int, ...]) -> bool:
+    return not isinstance(value, bool) and isinstance(value, int) and value in targets
 
 
 def add_compaction_overrides(data: dict) -> None:
@@ -97,15 +150,24 @@ def add_compaction_overrides(data: dict) -> None:
         overrides = {}
     if not isinstance(overrides, dict):
         return
-    for model in COMPACTION_MODELS:
+    for retired in RETIRED_COMPACTION_MODELS:
+        entry = overrides.get(retired)
+        if isinstance(entry, dict) and is_in_ints(entry.get("reserveTokens"), LEGACY_COMPACTION_RESERVE_TOKENS):
+            del entry["reserveTokens"]
+            if not entry:
+                del overrides[retired]
+    for model, reserve in COMPACTION_MODEL_RESERVES.items():
         entry = overrides.get(model)
         if entry is None:
             entry = {}
         if not isinstance(entry, dict):
             continue
-        if entry.get("reserveTokens") in LEGACY_COMPACTION_RESERVE_TOKENS:
-            entry["reserveTokens"] = COMPACTION_RESERVE_TOKENS
-        entry.setdefault("reserveTokens", COMPACTION_RESERVE_TOKENS)
+        legacy_for_model = (
+            LEGACY_COMPACTION_RESERVE_TOKENS if model in LEGACY_650K_COMPACTION_MODELS else (300000,)
+        )
+        if is_in_ints(entry.get("reserveTokens"), legacy_for_model):
+            entry["reserveTokens"] = reserve
+        entry.setdefault("reserveTokens", reserve)
         overrides[model] = entry
     compaction["modelOverrides"] = overrides
     data["compaction"] = compaction
@@ -144,6 +206,7 @@ PROVIDER_AGENT_MODELS = {
         "reviewer": "github-copilot/gpt-6.2-sol:high",
         "evidence-auditor": "github-copilot/gemini-4-carbon:medium",
         "oracle": "github-copilot/gemini-4-carbon:high",
+        "planner": "github-copilot/gemini-4-carbon:high",
     },
     "amazon-bedrock": {
         "scout": "amazon-bedrock/us.anthropic.claude-sonnet-5-5:low",
@@ -152,6 +215,7 @@ PROVIDER_AGENT_MODELS = {
         "reviewer": "amazon-bedrock/us.openai.gpt-6.2-sol:high",
         "evidence-auditor": "amazon-bedrock/us.openai.gpt-6.2-sol:high",
         "oracle": "amazon-bedrock/us.openai.gpt-6.2-sol:high",
+        "planner": "amazon-bedrock/us.openai.gpt-6.2-sol:high",
     },
 }
 
@@ -203,11 +267,19 @@ LEGACY_HOME_COPILOT_MODELS = {
 
 def set_home_parent(data: dict) -> None:
     data.setdefault("enabledModels", list(HOME_ENABLED_MODELS))
+    mig = data.get(HOME_PARENT_MIGRATION)
     if not (HOME_PARENT_DEFAULT.keys() & data.keys()):
         data.update(HOME_PARENT_DEFAULT)
-    elif data.get(HOME_PARENT_MIGRATION) is not True:
+    elif not is_exact_int(mig, HOME_PARENT_MIGRATION_VERSION):
+        if mig is None:
+            legacy_map = LEGACY_V0_HOME_PARENT_MODELS | LEGACY_V1_HOME_PARENT_MODELS
+        elif mig is True:
+            # v1 反映後に利用者が選び直した旧モデルは保つ。
+            legacy_map = LEGACY_V1_HOME_PARENT_MODELS
+        else:
+            legacy_map = {}
         model = data.get("defaultModel")
-        old_effort = LEGACY_HOME_PARENT_MODELS.get(model) if isinstance(model, str) else None
+        old_effort = legacy_map.get(model) if isinstance(model, str) else None
         model_efforts = data.get("modelThinkingLevels")
         affected_models = {f"github-copilot/{model}", f"github-copilot/{HOME_PARENT_DEFAULT['defaultModel']}"}
         has_override = isinstance(model_efforts, dict) and bool(model_efforts.keys() & affected_models)
@@ -217,7 +289,7 @@ def set_home_parent(data: dict) -> None:
             and data["enabledModels"] == HOME_ENABLED_MODELS and not has_override
         ):
             data.update(HOME_PARENT_DEFAULT)
-    data[HOME_PARENT_MIGRATION] = True
+    data[HOME_PARENT_MIGRATION] = HOME_PARENT_MIGRATION_VERSION
 
 
 def preferred_model_pattern(scoped: list[str], preferred: str) -> str:

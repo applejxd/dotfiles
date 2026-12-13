@@ -5,7 +5,7 @@
 - package のコマンド: ``pi-stock-packages`` の各 package が ``registerCommand`` で登録する名前 (変数で渡す形も解く)。
   package が 1 つでも欠けていれば、全体を skip する (一部だけ入った環境で誤って落とさない)。
 - package の prompt template: pi-subagents の ``prompts/*.md``。
-- このリポジトリが配る prompt template: ``home/dot_pi/agent/prompts/*.tmpl``。
+- このリポジトリが配る prompt template: ``home/dot_pi/agent/prompts/*.md``。
 - このリポジトリが配るローカル package のコマンド: ``home/dot_pi/agent/local-packages/*`` の ``registerCommand``。
 
 pi か package が入っていない環境 (CI など) では、その部分を skip する。skip は通過ではない。

@@ -199,3 +199,6 @@
 .agents/skills/cuda-version-migration
 .agents/skills/experiment-loop
 .agents/skills/away-shift
+
+# 2026-12: 撤去した pi-plan-mode の設定ファイルを片付ける。
+.pi/agent/pi-plan-mode.json
