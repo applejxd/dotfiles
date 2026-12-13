@@ -73,6 +73,7 @@ pi --version
 | --- | --- | --- |
 | Git の `user.name` / `email` | 全 OS | `~/.config/git/user` |
 | 専用 GitHub App の鍵・設定 | 全 OS | `~/.config/dotfiles-ai/{app.json,app.pem}` |
+| 自宅 Gitea 用 `tachy` 認証 | 全 OS | `~/.config/ai-pr/{profiles.json,gitea-bot.token}` |
 | sops の age 秘密鍵 | Ubuntu / WSL / macOS | `~/.config/sops/age/keys.txt` |
 
 ```bash
