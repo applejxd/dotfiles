@@ -34,7 +34,7 @@ pi 本体・LLM 認証・拡張・MCP（外側）
 | 起動 | 層 | 守り・手軽さ |
 | --- | --- | --- |
 | `pi` | 判断だけ | 隔離なし。ホストの認証が見える。docker・Windows 側の実行ファイルも使える |
-| `pi-t3`（T3 Code / Linux） | 判断だけ（既定 OFF・opt-in で b） | `PIB_SANDBOX` 未指定・空・`0`・`off` のときは既定で `PIB_SANDBOX=off`（隔離なし・`.pi` 起動検査なし）で起動し、既存スレッドや定期ジョブを妨げない。準備ができたスレッドで `/sandbox on` / `offline` を実行するか `PIB_SANDBOX=1` / `on` / `offline` を指定したときのみ層 b（物理隔離 + P0 + `pi-sandbox` authorizer による境界内 `ask` 0 回）を有効化する。未知の値は終了コード 2 で拒否 |
+| `pi-t3`（T3 Code / Linux） | 判断だけ（既定 OFF・台帳 / 明示 opt-in で b） | `PIB_SANDBOX=0` / `off` / `false` は常に `off`（緊急退避口）、`1` / `on` / `true` は常に `1`、`offline` は `offline`。未指定（空）のときはホスト非 Git 台帳 `~/.config/pi-sandbox/opt-in-repos.txt` に現在ディレクトリまたは Git 本体ルート（linked worktree は `git rev-parse --git-common-dir` 解決）が `realpath` 一致したときだけ `PIB_SANDBOX=1` で起動し、未一致・不在・エラー時は既定 `off`（既存スレッドや定期ジョブを妨げない）。有効化時は層 b（物理隔離 + P0 + `pi-sandbox` authorizer による境界内 `ask` 0 回）が効く。未知の値は終了コード 2 で拒否 |
 | `pib` | b | 作業ツリーだけ書き込み可。ホーム・`/mnt`・`/tmp` は空で覆い、設定に書いた所だけ見せる。秘密を隠す・docker 遮断・環境変数のトークンを消す。GPU 可。通信は開いている |
 | `pib --offline` | b | `pib` に加えて、通信を丸ごと遮断する（強い設定）。ネットワークが要る作業は、`pib` か `pi` で行う |
 | `pi -e <ssh.ts> --ssh root@host:/work` | c | read・write・edit・bash が環境の中で動く。GPU・compose は環境が持つ。環境の準備が要る（[調査記録](../../research/agents/pi-gpu-sandbox-2026-11.md#sshts-によるツール委譲の試験)） |

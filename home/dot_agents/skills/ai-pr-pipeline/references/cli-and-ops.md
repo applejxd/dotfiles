@@ -89,9 +89,15 @@ tachy finish --cwd .tmp/worktrees/<slug> --title "feat: ..." --summary "..." --d
 #    --issue 紐付け時は default_branch 宛てなら Closes #<N>、中間ブランチ宛てなら Refs #<N> を自動付与
 tachy finish --cwd .tmp/worktrees/<slug> --title "feat: ..." --summary "..." --strict-issue
 
-# 4b. 高速開発ゲート（無菌 pib worktree 確定ツリー再構成 + Reasoning-blind 驚きカード自動トリガー）
-#     - ゴールポスト 4 種 CODEOWNERS 生成: tachy init --goalposts
-#     - 常時有効化: git config --local tachy.surpriseMode enforce  (設定済みモードから off/observe への格下げは fail-closed 拒否。一時的に緩めるにはホスト端末で `git config --local --unset tachy.surpriseMode` 等を実行)
+# 4b. 高速開発ゲート（リポジトリ単位の標準プロファイル + 5 点実機プローブ + 影運用集計）
+#     - 標準プロファイル初期化（ゴールポスト 4 種 + tachy.sandboxProfile + tachy.surpriseMode 単調非弱体化）:
+#       tachy init --profile <sterile|raw-data|daemon|scheduled> [--surprise observe|enforce] [--emit-templates]
+#       ※ raw-data は tachy ship-tree / tachy finish --reconstruct-tree を無条件で fail-closed ロック（解除・弱体化はホスト端末で `git config --local --unset tachy.sandboxProfile` / `tachy.surpriseMode` を実行）
+#       ※ ホスト Opt-In 台帳 (~/.config/pi-sandbox/opt-in-repos.txt) 登録は人間端末 TTY 専用: tachy init --profile <...> --opt-in-sandbox
+#     - Opt-In 前の 5 点実機プローブ（定型秘密・pib 実機隔離・任意テスト dry-run・CODEOWNERS 4種・台帳整合）:
+#       tachy doctor --sandbox [--test-cmd "<cmd>"] [--json]
+#     - 影運用 observe -> enforce 昇格判定集計:
+#       tachy status --metrics [--json]
 #     - ホスト側 ref 監視 (systemd.path 等) からの無人公開（信頼境界: ホスト側から --surprise-mode とホスト原本 --intent-file を明示渡し）:
 tachy ship-tree --cwd .tmp/worktrees/<slug> --if-changed --surprise-mode enforce --intent-file /abs/path/to/repo/.tmp/keep/issue-N.md
 

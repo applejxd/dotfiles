@@ -907,3 +907,451 @@ def test_missing_gitleaks_fails_closed_when_required_and_binary_diff_holds(tmp_p
     )
     assert ev.verdict == "hold_for_human"
     assert ev.error == "binary_diff"
+
+
+def _patch_home(monkeypatch, fake_home: Path) -> None:
+    """Linux / macOS (HOME) と Windows (USERPROFILE) の両方で Path.home() を一時ディレクトリへ隔離する。"""
+    fake_home.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))
+
+
+def test_init_profile_sets_goalposts_git_config_checklist_templates_and_monotonic_guard(
+    tmp_path, capsys, monkeypatch
+):
+    """機能1: tachy init --profile のゴールポスト・git config・チェックリスト・雛形・単調非弱体化を検証する。"""
+    _patch_home(monkeypatch, tmp_path / "fakehome")
+    repo, _ = _init_repo(tmp_path)
+
+    # 1. --dry-run は CODEOWNERS も git config も書かずプレビューとチェックリスト・台帳案内を返す
+    assert cli.main(["init", "--cwd", str(repo), "--profile", "sterile", "--emit-templates", "--dry-run"]) == 0
+    dry = json.loads(capsys.readouterr().out)
+    assert dry["codeowners_status"] == "would_write"
+    assert "contracts/" in dry["codeowners_preview"]
+    assert dry["profile"]["name"] == "sterile"
+    assert dry["profile"]["git_config_status"] == "would_write"
+    assert dry["profile"]["surprise_mode"] == "observe"
+    assert dry["profile"]["ship_tree_locked"] is False
+    assert len(dry["profile"]["checklist"]) >= 3
+    assert dry["profile"]["templates"]["status"] == "would_write"
+    assert dry["profile"]["opt_in_ledger"]["status"] == "not_modified"
+    assert "--opt-in-sandbox" in dry["profile"]["opt_in_ledger"]["human_command"]
+    assert not (repo / "CODEOWNERS").exists() and not (repo / ".github" / "CODEOWNERS").exists()
+    assert (
+        subprocess.run(
+            ["git", "config", "--local", "--get", "tachy.sandboxProfile"],
+            cwd=repo,
+            capture_output=True,
+            check=False,
+        ).returncode
+        != 0
+    )
+
+    # 2. 実実行で CODEOWNERS 4種・git config・最小雛形を書き込み、台帳は変更しない
+    assert cli.main(["init", "--cwd", str(repo), "--profile", "sterile", "--emit-templates"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["codeowners_status"] == "written"
+    assert out["profile"]["surprise_mode"] == "observe"
+    assert _git(repo, "config", "--local", "--get", "tachy.sandboxProfile").strip() == "sterile"
+    assert _git(repo, "config", "--local", "--get", "tachy.surpriseMode").strip() == "observe"
+    tmpl_dir = Path(out["profile"]["templates"]["dir"])
+    assert (tmpl_dir / "README.md").is_file()
+    assert (tmpl_dir / "ship-tree-watch.example.txt").is_file()
+    # .tmp/.gitignore により .tmp 配下は未追跡扱いにならない
+    assert ".tmp/" not in _git(repo, "-c", "core.excludesFile=", "status", "--porcelain")
+    assert not (tmp_path / "fakehome" / ".config" / "pi-sandbox" / "opt-in-repos.txt").exists()
+
+    # 3. 既存 CODEOWNERS は保護されつつ enforce へ昇格できる
+    assert cli.main(["init", "--cwd", str(repo), "--profile", "sterile", "--surprise", "enforce"]) == 0
+    out_enf = json.loads(capsys.readouterr().out)
+    assert out_enf["codeowners_status"] == "skipped_existing"
+    assert out_enf["profile"]["surprise_mode"] == "enforce"
+    assert _git(repo, "config", "--local", "--get", "tachy.surpriseMode").strip() == "enforce"
+
+    # 4. 単調非弱体化: 既に enforce のリポに暗黙 observe / 明示 observe / off を渡すと fail-closed 拒否
+    for bad_argv in (
+        ["init", "--cwd", str(repo), "--profile", "sterile"],
+        ["init", "--cwd", str(repo), "--profile", "sterile", "--dry-run"],
+        ["init", "--cwd", str(repo), "--profile", "sterile", "--surprise", "observe"],
+        ["init", "--cwd", str(repo), "--profile", "sterile", "--surprise", "off"],
+    ):
+        assert cli.main(bad_argv) == 1, bad_argv
+        assert "弱体化" in capsys.readouterr().err
+    assert _git(repo, "config", "--local", "--get", "tachy.surpriseMode").strip() == "enforce"
+
+    # 5. --surprise enforce 明示ならプロファイル切替 (daemon) も成功
+    assert cli.main(["init", "--cwd", str(repo), "--profile", "daemon", "--surprise", "enforce"]) == 0
+    out_d = json.loads(capsys.readouterr().out)
+    assert out_d["profile"]["name"] == "daemon"
+    assert out_d["profile"]["surprise_mode"] == "enforce"
+
+    # 6. --profile なしの --emit-templates はエラー
+    assert cli.main(["init", "--cwd", str(repo), "--emit-templates"]) == 1
+    assert "--profile" in capsys.readouterr().err
+
+
+def test_init_opt_in_sandbox_requires_human_tty_and_registers_idempotently(
+    tmp_path, capsys, monkeypatch
+):
+    """機能1: --opt-in-sandbox は人間 TTY 専用で、承認時のみ台帳へ realpath を冪等登録する。"""
+    fake_home = tmp_path / "fakehome"
+    _patch_home(monkeypatch, fake_home)
+    repo, _ = _init_repo(tmp_path)
+    ledger = fake_home / ".config" / "pi-sandbox" / "opt-in-repos.txt"
+
+    # --dry-run と併用不可
+    assert cli.main(["init", "--cwd", str(repo), "--profile", "sterile", "--dry-run", "--opt-in-sandbox"]) == 1
+    assert "同時" in capsys.readouterr().err
+
+    # 非 TTY は即座に fail-closed 拒否し、ローカル変更も一切残さない
+    class _NonTty:
+        def isatty(self):
+            return False
+
+    monkeypatch.setattr(cli.sys, "stdin", _NonTty())
+    monkeypatch.setattr(cli.sys, "stdout", _NonTty())
+    assert cli.main(["init", "--cwd", str(repo), "--profile", "sterile", "--opt-in-sandbox"]) == 1
+    assert "TTY" in capsys.readouterr().err
+    assert not ledger.exists()
+    assert not (repo / ".github" / "CODEOWNERS").exists()
+
+    # TTY で確認不一致ならキャンセル
+    import io
+
+    class _FakeTty(io.StringIO):
+        def isatty(self):
+            return True
+
+    monkeypatch.setattr(cli.sys, "stdin", _FakeTty())
+    fake_out = _FakeTty()
+    monkeypatch.setattr(cli.sys, "stdout", fake_out)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "wrong/repo")
+    assert cli.main(["init", "--cwd", str(repo), "--profile", "sterile", "--opt-in-sandbox"]) == 1
+    assert "キャンセル" in capsys.readouterr().err
+    assert not ledger.exists()
+
+    # TTY で正規確認すると realpath 登録され、2 回目は重複追記しない
+    monkeypatch.setattr("builtins.input", lambda _prompt: "owner/demo")
+    fake_out1 = _FakeTty()
+    monkeypatch.setattr(cli.sys, "stdout", fake_out1)
+    assert cli.main(["init", "--cwd", str(repo), "--profile", "sterile", "--opt-in-sandbox"]) == 0
+    raw1 = fake_out1.getvalue()
+    out1 = json.loads(raw1[raw1.index("{") :])
+    assert out1["profile"]["opt_in_ledger"]["status"] == "registered"
+    assert ledger.is_file()
+    entries = cli.parse_opt_in_ledger_lines(ledger.read_text(encoding="utf-8").splitlines(), home_dir=str(fake_home))
+    expected_root = cli._norm_ledger_path(str(repo))
+    assert entries == (expected_root,)
+
+    fake_out2 = _FakeTty()
+    monkeypatch.setattr(cli.sys, "stdout", fake_out2)
+    assert cli.main(["init", "--cwd", str(repo), "--profile", "sterile", "--opt-in-sandbox"]) == 0
+    raw2 = fake_out2.getvalue()
+    out2 = json.loads(raw2[raw2.index("{") :])
+    assert out2["profile"]["opt_in_ledger"]["status"] == "already_registered"
+    assert ledger.read_text(encoding="utf-8").count(expected_root) == 1
+
+
+def test_raw_data_profile_locks_ship_tree_and_reconstruct_tree_unconditionally(tmp_path, capsys):
+    """機能1: raw-data プロファイルのリポでは ship-tree と finish --reconstruct-tree が無条件で fail-closed 拒否される。"""
+    repo, _ = _init_repo(tmp_path)
+    _git(repo, "checkout", "-q", "-b", "ai/raw-test")
+    (repo / "src" / "calc.py").write_text("def add(a, b):\n    return a + b + 1\n", encoding="utf-8")
+    _git(repo, "add", "src/calc.py")
+    _git(repo, "commit", "-q", "-m", "feat: tweak")
+
+    # raw-data プロファイルを記録し、生成された CODEOWNERS をコミットして clean 状態にする
+    assert cli.main(["init", "--cwd", str(repo), "--profile", "raw-data"]) == 0
+    init_out = json.loads(capsys.readouterr().out)
+    assert init_out["profile"]["ship_tree_locked"] is True
+    _git(repo, "add", init_out["codeowners_path"])
+    _git(repo, "commit", "-q", "-m", "chore: add codeowners")
+
+    # ship-tree (--dry-run / --if-changed / --profile sterile 上書き試行含む) と finish --reconstruct-tree が全て拒否される
+    for argv in (
+        ["ship-tree", "--cwd", str(repo), "--dry-run"],
+        ["ship-tree", "--cwd", str(repo), "--if-changed"],
+        ["ship-tree", "--cwd", str(repo), "--profile", "sterile", "--dry-run"],
+        ["finish", "--cwd", str(repo), "--title", "feat: x", "--summary", "s", "--reconstruct-tree", "--dry-run"],
+    ):
+        assert cli.main(argv) == 1, argv
+        assert "raw-data" in capsys.readouterr().err
+
+    # raw-data リポを AI が `tachy init --profile sterile` で書き換えてロック解除する試みも fail-closed 拒否（MAJOR-1）
+    assert cli.main(["init", "--cwd", str(repo), "--profile", "sterile"]) == 1
+    assert "raw-data" in capsys.readouterr().err
+    assert _git(repo, "config", "--local", "--get", "tachy.sandboxProfile").strip() == "raw-data"
+    # raw-data -> raw-data の冪等再実行は許可される
+    assert cli.main(["init", "--cwd", str(repo), "--profile", "raw-data", "--dry-run"]) == 0
+    capsys.readouterr()
+
+    # finish --profile (--reconstruct-tree なし) は無言無視せずエラー
+    assert (
+        cli.main(
+            [
+                "finish",
+                "--cwd",
+                str(repo),
+                "--title",
+                "feat: tweak calc",
+                "--summary",
+                "s",
+                "--profile",
+                "sterile",
+                "--dry-run",
+            ]
+        )
+        == 1
+    )
+    assert "--reconstruct-tree" in capsys.readouterr().err
+
+    # 通常の finish --dry-run (--reconstruct-tree なし) は既存互換で通る
+    assert cli.main(["finish", "--cwd", str(repo), "--title", "feat: tweak calc", "--summary", "s", "--dry-run"]) == 0
+    assert json.loads(capsys.readouterr().out)["dry_run"] is True
+
+    # 人間端末で git config を書き換えて sterile にした後でも、--profile raw-data 明示時は ship-tree を拒否
+    _git(repo, "config", "--local", "tachy.sandboxProfile", "sterile")
+    assert cli.main(["ship-tree", "--cwd", str(repo), "--profile", "raw-data", "--dry-run"]) == 1
+    assert "raw-data" in capsys.readouterr().err
+
+
+def test_doctor_sandbox_five_point_probes(tmp_path, capsys, monkeypatch):
+    """機能3: tachy doctor --sandbox の 5 点実機プローブ (PASS / WARN / FAIL / SKIP) と既存 doctor 互換を検証する。"""
+    fake_home = tmp_path / "fakehome"
+    _patch_home(monkeypatch, fake_home)
+    repo, _ = _init_repo(tmp_path)
+
+    # --sandbox なしの --test-cmd / --json は拒否
+    assert cli.main(["doctor", "--cwd", str(repo), "--test-cmd", "true"]) == 1
+    assert "--sandbox" in capsys.readouterr().err
+    assert cli.main(["doctor", "--cwd", str(repo), "--json"]) == 1
+    assert "--sandbox" in capsys.readouterr().err
+
+    # ゴールポスト CODEOWNERS + profile + 台帳登録を整える
+    assert cli.main(["init", "--cwd", str(repo), "--profile", "sterile"]) == 0
+    capsys.readouterr()
+    cli._register_opt_in_repo(repo)
+    monkeypatch.setattr(cli, "_try_auth", lambda t, _p: (t, None, "offline"))
+
+    # _run_pib_shell を全 OS 共通で安全に差し替えて全 5 項目 PASS を検証
+    monkeypatch.setattr(cli, "_find_pib_binaries", lambda: ("/mock/pib", "/mock/pib-shell"))
+
+    def fake_run_pib_shell(_pib_shell: str, shell_cmd: str, *, cwd: Path, timeout: int):
+        if "mountinfo" in shell_cmd:
+            payload = json.dumps(
+                {
+                    "mountinfo_isolated": True,
+                    "mise_state_dir": "/tmp/pib-mise-state",
+                    "tmpfs_count": 20,
+                    "exposed_host_keys": [],
+                    "dbus_env_present": False,
+                    "dbus_socket_present": False,
+                }
+            )
+            return subprocess.CompletedProcess([_pib_shell], 0, stdout=payload + "\n", stderr="")
+        if "fail-dbus" in shell_cmd:
+            return subprocess.CompletedProcess(
+                [_pib_shell], 1, stdout="", stderr="Failed to connect to bus: org.freedesktop.DBus\n"
+            )
+        if "fail-net" in shell_cmd:
+            return subprocess.CompletedProcess(
+                [_pib_shell], 1, stdout="", stderr="Temporary failure in name resolution\n"
+            )
+        return subprocess.CompletedProcess([_pib_shell], 0, stdout="test-ok\n", stderr="")
+
+    monkeypatch.setattr(cli, "_run_pib_shell", fake_run_pib_shell)
+
+    assert cli.main(["doctor", "--cwd", str(repo), "--sandbox", "--test-cmd", "pytest", "--json"]) == 0
+    res_pass = json.loads(capsys.readouterr().out)
+    assert res_pass["overall"] == "PASS"
+    assert res_pass["ready_for_opt_in"] is True
+    assert [c["status"] for c in res_pass["checks"]] == ["PASS", "PASS", "PASS", "PASS", "PASS"]
+
+    # 未追跡秘密ファイル (.env / .cloudflare / 非テスト *.pem) は WARN（.env.example と tests/a.pem は除外）
+    (repo / ".env.example").write_text("KEY=\n", encoding="utf-8")
+    (repo / "tests").mkdir(exist_ok=True)
+    (repo / "tests" / "fixture.pem").write_text("test-only\n", encoding="utf-8")
+    (repo / ".env.local").write_text("SECRET=placeholder\n", encoding="utf-8")
+    (repo / ".cloudflare").mkdir()
+    (repo / ".cloudflare" / "tok").write_text("x\n", encoding="utf-8")
+    (repo / "prod.key").write_text("k\n", encoding="utf-8")
+
+    assert cli.main(["doctor", "--cwd", str(repo), "--sandbox", "--json"]) == 0
+    res_warn = json.loads(capsys.readouterr().out)
+    sec_chk = res_warn["checks"][0]
+    assert sec_chk["status"] == "WARN"
+    found_paths = {f["path"] for f in sec_chk["data"]["findings"]}
+    assert found_paths == {".env.local", ".cloudflare/", "prod.key"}
+    assert res_warn["checks"][2]["status"] == "SKIP"  # --test-cmd 未指定
+
+    # Git 追跡された秘密ファイルがあると FAIL (exit 1)
+    _git(repo, "add", ".env.local")
+    assert cli.main(["doctor", "--cwd", str(repo), "--sandbox", "--json"]) == 1
+    res_fail = json.loads(capsys.readouterr().out)
+    assert res_fail["checks"][0]["status"] == "FAIL"
+    assert res_fail["overall"] == "FAIL"
+    assert res_fail["ready_for_opt_in"] is False
+    _git(repo, "rm", "--cached", "-q", ".env.local")
+    (repo / ".env.local").unlink()
+
+    # --test-cmd の D-Bus / ネットワーク依存兆候を検出
+    assert cli.main(["doctor", "--cwd", str(repo), "--sandbox", "--test-cmd", "fail-dbus", "--json"]) == 1
+    res_dbus = json.loads(capsys.readouterr().out)
+    assert res_dbus["checks"][2]["status"] == "FAIL"
+    assert res_dbus["checks"][2]["data"]["dbus_suspected"] is True
+
+    assert cli.main(["doctor", "--cwd", str(repo), "--sandbox", "--test-cmd", "fail-net", "--json"]) == 1
+    res_net = json.loads(capsys.readouterr().out)
+    assert res_net["checks"][2]["status"] == "FAIL"
+    assert res_net["checks"][2]["data"]["network_suspected"] is True
+
+    # pib 不在環境では項目 2 と 3 が SKIP になり、楽観 PASS せず WARN + ready_for_opt_in=False になる (MINOR-4)
+    monkeypatch.setattr(cli, "_find_pib_binaries", lambda: (None, None))
+    assert cli.main(["doctor", "--cwd", str(repo), "--sandbox", "--test-cmd", "pytest", "--json"]) == 0
+    res_skip = json.loads(capsys.readouterr().out)
+    assert res_skip["overall"] == "WARN"
+    assert res_skip["ready_for_opt_in"] is False
+    assert res_skip["checks"][1]["status"] == "SKIP"
+    assert res_skip["checks"][2]["status"] == "SKIP"
+
+
+def test_workspace_secret_rules_match_pi_sandbox_runner_spec_lock():
+    """MINOR-3 Spec-Lock: ai_pr_cli の定型秘密分類・スキップ一覧が pi-sandbox-runner と完全一致すること。"""
+    import importlib.machinery
+
+    runner_path = ROOT / "home" / "dot_local" / "bin" / "executable_pi-sandbox-runner"
+    loader = importlib.machinery.SourceFileLoader("pi_sandbox_runner_speclock", str(runner_path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None and spec.loader is not None
+    runner_mod = importlib.util.module_from_spec(spec)
+    sys.modules[loader.name] = runner_mod
+    spec.loader.exec_module(runner_mod)
+
+    assert runner_mod.WORKSPACE_SCAN_SKIP_DIRS <= cli._WORKSPACE_SCAN_SKIP_DIRS
+    assert cli._WORKSPACE_SCAN_MAX_DEPTH == runner_mod.WORKSPACE_SCAN_MAX_DEPTH
+    samples = [
+        (".env",),
+        (".env.local",),
+        (".env.example",),
+        (".dev.vars",),
+        (".dev.vars.template",),
+        (".cloudflare", "token"),
+        (".aws", "credentials"),
+        ("certs", "prod.pem"),
+        ("tests", "fixture.pem"),
+        ("testdata", "dummy.key"),
+        ("src", "credentials.json"),
+        ("src", "client_secret_123.json"),
+        ("src", "gcp-service-account.json"),
+        ("src", "vault.kdbx"),
+        ("src", "normal.py"),
+    ]
+    for rel in samples:
+        is_sec, masked, _ = cli._classify_workspace_secret_rel_parts(rel)
+        runner_hit = runner_mod.is_workspace_secret_rel_parts(rel)
+        assert is_sec is runner_hit, rel
+        assert masked is runner_hit, rel
+
+
+def test_status_metrics_aggregation_and_enforce_promotion(tmp_path, capsys):
+    """機能4: tachy status --metrics の集計・破損行耐性・enforce 昇格判定・detached HEAD 対応を検証する。"""
+    repo, _ = _init_repo(tmp_path)
+    metrics_path = repo / ".tmp" / "keep" / "surprise-metrics.jsonl"
+
+    # --metrics と --branch の同時指定はエラー (MINOR-6)
+    assert cli.main(["status", "--cwd", str(repo), "--metrics", "--branch", "develop"]) == 1
+    assert "--branch" in capsys.readouterr().err
+
+    # 1. ファイル不在でも 0 件で安全に動作
+    assert cli.main(["status", "--cwd", str(repo), "--metrics", "--json"]) == 0
+    empty = json.loads(capsys.readouterr().out)
+    assert empty["file_exists"] is False
+    assert empty["total"] == 0
+    assert empty["promotion"]["recommended"] is False
+    assert empty["promotion"]["decision"] == "stay_in_observe"
+
+    # 2. 有効サンプル 10 件（silent_pass 7 / hold 3 = 30.0%, error 0%）で enforce 昇格推奨
+    _git(repo, "config", "--local", "tachy.surpriseMode", "observe")
+    metrics_path.parent.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for i in range(7):
+        rows.append(
+            {
+                "timestamp": f"2026-12-14T00:0{i}:00+00:00",
+                "pr_number": 100 + i,
+                "mode": "observe",
+                "verdict": "silent_pass",
+                "surprises": [],
+                "duration_ms": 1000,
+                "error": None,
+            }
+        )
+    for i in range(3):
+        rows.append(
+            {
+                "timestamp": f"2026-12-14T01:0{i}:00+00:00",
+                "pr_number": 200 + i,
+                "mode": "observe",
+                "verdict": "hold_for_human",
+                "surprises": ["依頼外のデフォルト変更" if i < 2 else "未依頼のフォーマット変更"],
+                "duration_ms": 2000,
+                "error": None,
+            }
+        )
+    metrics_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+
+    assert cli.main(["status", "--cwd", str(repo), "--metrics", "--json"]) == 0
+    ok_res = json.loads(capsys.readouterr().out)
+    assert ok_res["total"] == 10
+    assert ok_res["silent_pass"] == {"count": 7, "ratio": 0.7}
+    assert ok_res["hold_for_human"] == {"count": 3, "ratio": 0.3}
+    assert ok_res["errors"] == {"count": 0, "ratio": 0.0}
+    assert ok_res["avg_duration_ms"] == 1300.0
+    assert ok_res["top_surprises"][0]["surprise"] == "依頼外のデフォルト変更"
+    assert ok_res["top_surprises"][0]["count"] == 2
+    assert ok_res["promotion"]["recommended"] is True
+    assert ok_res["promotion"]["decision"] == "promote_to_enforce"
+
+    # 人間向け表示も正常
+    assert cli.main(["status", "--cwd", str(repo), "--metrics"]) == 0
+    human = capsys.readouterr().out
+    assert "昇格推奨 (observe -> enforce 可)" in human
+    assert "依頼外のデフォルト変更" in human
+
+    # 3. 既に enforce なら already_enforced
+    _git(repo, "config", "--local", "tachy.surpriseMode", "enforce")
+    assert cli.main(["status", "--cwd", str(repo), "--metrics", "--json"]) == 0
+    enf_res = json.loads(capsys.readouterr().out)
+    assert enf_res["promotion"]["ready"] is True
+    assert enf_res["promotion"]["recommended"] is False
+    assert enf_res["promotion"]["decision"] == "already_enforced"
+
+    # 4. 破損行やタイムアウトエラーが混入すると fail-closed で昇格保留
+    _git(repo, "config", "--local", "tachy.surpriseMode", "observe")
+    with metrics_path.open("a", encoding="utf-8") as fh:
+        fh.write("{broken json\n")
+        fh.write(
+            json.dumps(
+                {
+                    "timestamp": "2026-12-14T02:00:00+00:00",
+                    "pr_number": 300,
+                    "mode": "observe",
+                    "verdict": "hold_for_human",
+                    "surprises": ["タイムアウト"],
+                    "duration_ms": 90000,
+                    "error": "timeout",
+                },
+                ensure_ascii=False,
+            )
+            + "\n"
+        )
+    # detached HEAD でも --metrics は正常実行できる
+    head_sha = _git(repo, "rev-parse", "HEAD").strip()
+    _git(repo, "checkout", "-q", "--detach", head_sha)
+    assert cli.main(["status", "--cwd", str(repo), "--metrics", "--json"]) == 0
+    bad_res = json.loads(capsys.readouterr().out)
+    assert bad_res["malformed_lines"] == 1
+    assert bad_res["errors"]["count"] == 1
+    assert bad_res["timeouts"]["count"] == 1
+    assert bad_res["promotion"]["ready"] is False
+    assert bad_res["promotion"]["recommended"] is False

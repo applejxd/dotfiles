@@ -41,6 +41,10 @@ DEFAULT_SURPRISE_MODEL = "github-copilot/claude-sonnet-5.5"
 DEFAULT_SURPRISE_TIMEOUT_SEC = 90
 DEFAULT_MAX_DIFF_CHARS = 80_000
 
+PROMOTION_MIN_SAMPLES = 10
+PROMOTION_MAX_ERROR_RATIO = 0.0
+PROMOTION_MAX_HOLD_RATIO = 0.30
+
 _JSON_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*\n(.*?)\n```\s*$", re.DOTALL | re.IGNORECASE)
 
 
@@ -113,9 +117,11 @@ def validate_surprise_mode(raw: str | None) -> str:
 
 
 def collapse_one_line(text: str, *, max_len: int = 240) -> str:
-    """ANSI エスケープと改行を除去し、1 行文字列へ安全に整形する。"""
-    no_ansi = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
-    one = " ".join(part for part in no_ansi.replace("\r", "\n").splitlines() if part.strip())
+    """ANSI エスケープ（CSI / OSC）と制御文字・改行を除去し、1 行文字列へ安全に整形する。"""
+    no_osc = re.sub(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "", text)
+    no_ansi = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", no_osc)
+    cleaned = "".join(ch for ch in no_ansi if ch >= " " or ch in ("\n", "\r", "\t"))
+    one = " ".join(part for part in cleaned.replace("\r", "\n").splitlines() if part.strip())
     one = re.sub(r"\s+", " ", one).strip()
     if len(one) > max_len:
         return one[: max_len - 1].rstrip() + "…"
@@ -435,6 +441,31 @@ def _git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProce
 _SURPRISE_MODE_RANK = {"off": 0, "observe": 1, "enforce": 2}
 
 
+def resolve_init_surprise_transition(
+    current_mode: str | None,
+    requested_mode: str | None,
+    *,
+    has_profile: bool,
+) -> str | None:
+    """`tachy init` 時の `tachy.surpriseMode` 遷移を単調非弱体化（fail-closed）で決定する（純粋関数・形式検証対象）。
+
+    - `requested_mode` 未指定かつ `has_profile=False` のときは変更なし（None）。
+    - `requested_mode` 未指定かつ `has_profile=True` のときは `"observe"` を目標とする。
+    - 既に設定済みの `current_mode` より弱いモードへの格下げ（例: `enforce -> observe/off`、`observe -> off`）は
+      暗黙指定・明示指定を問わず SurpriseGateError（fail-closed）で拒否する。
+    """
+    cur = validate_surprise_mode(current_mode)
+    if requested_mode is None and not has_profile:
+        return None
+    target = validate_surprise_mode(requested_mode) if requested_mode is not None else "observe"
+    if _SURPRISE_MODE_RANK[target] < _SURPRISE_MODE_RANK[cur]:
+        raise SurpriseGateError(
+            f"既存の tachy.surpriseMode={cur!r} を {target!r} へ弱体化することはできません（単調非弱体化・fail-closed）。"
+            f" 維持するには `--surprise {cur}` を明示してください。"
+        )
+    return target
+
+
 def resolve_surprise_mode(cwd: Path, explicit: str | None = None) -> str:
     """CLI 指定 → 環境変数 TACHY_SURPRISE_MODE → git config --local tachy.surpriseMode → 既定 'off' の順で解決する。
 
@@ -731,6 +762,288 @@ def append_metrics_jsonl(metrics_path: Path, record: dict[str, object]) -> None:
     payload.setdefault("timestamp", datetime.now(UTC).isoformat(timespec="seconds"))
     with metrics_path.open("a", encoding="utf-8", newline="\n") as fh:
         fh.write(json.dumps(payload, ensure_ascii=False) + "\n")
+
+
+@dataclass(frozen=True)
+class PromotionDecision:
+    ready: bool
+    recommended: bool
+    decision: str  # "promote_to_enforce" | "stay_in_observe" | "already_enforced"
+    reasons: tuple[str, ...]
+
+
+def evaluate_enforce_promotion(
+    *,
+    total: int,
+    hold_count: int,
+    error_count: int,
+    malformed_lines: int = 0,
+    current_mode: str = "off",
+    min_samples: int = PROMOTION_MIN_SAMPLES,
+    max_error_ratio: float = PROMOTION_MAX_ERROR_RATIO,
+    max_hold_ratio: float = PROMOTION_MAX_HOLD_RATIO,
+) -> PromotionDecision:
+    """影運用メトリクスから `enforce` 昇格推奨可否を判定する（純粋関数・形式検証対象）。
+
+    昇格推奨 (`ready=True`) の必要十分条件:
+    1. 不正 JSONL 行が 0 件 (`malformed_lines == 0`)
+    2. 有効サンプル数が下限以上 (`total >= min_samples`、既定 10)
+    3. エラー率が上限以下 (`error_count / total <= max_error_ratio`、既定 0.0 -> `error_count == 0`)
+    4. hold 率が上限以下 (`hold_count / total <= max_hold_ratio`、既定 0.30)
+    5. 負値や不整合 (`hold_count > total` / `error_count > total`) は fail-closed で非推奨
+    """
+    clean_mode = validate_surprise_mode(current_mode)
+    reasons: list[str] = []
+    if total < 0 or hold_count < 0 or error_count < 0 or malformed_lines < 0:
+        reasons.append("メトリクス件数に不正な負値が含まれています（fail-closed）")
+    if hold_count > total or error_count > total:
+        reasons.append("メトリクス件数に不整合（部分件数 > 総件数）があります（fail-closed）")
+    if malformed_lines > 0:
+        reasons.append(f"破損・不正形式の JSONL 行が {malformed_lines} 件あるため昇格を保留します")
+    if total < min_samples:
+        reasons.append(f"有効サンプル数が不足しています ({total} / 必要 {min_samples} 件)")
+
+    if total > 0 and not (hold_count > total or error_count > total or error_count < 0 or hold_count < 0):
+        error_ratio = error_count / total
+        hold_ratio = hold_count / total
+        if error_ratio > max_error_ratio + 1e-12:
+            reasons.append(
+                f"エラー率が基準を超えています ({error_count}/{total} = {error_ratio * 100:.1f}% > 許容 {max_error_ratio * 100:.1f}%)"
+            )
+        if hold_ratio > max_hold_ratio + 1e-12:
+            reasons.append(
+                f"hold_for_human 率が過度です ({hold_count}/{total} = {hold_ratio * 100:.1f}% > 許容 {max_hold_ratio * 100:.1f}%)"
+            )
+
+    ready = len(reasons) == 0
+    if not ready:
+        return PromotionDecision(
+            ready=False,
+            recommended=False,
+            decision="already_enforced" if clean_mode == "enforce" else "stay_in_observe",
+            reasons=tuple(reasons),
+        )
+
+    ok_reason = (
+        f"全基準を達成（サンプル {total} 件 >= {min_samples}、エラー {error_count} 件、"
+        f"hold 率 {hold_count / total * 100:.1f}% <= {max_hold_ratio * 100:.1f}%）"
+    )
+    if clean_mode == "enforce":
+        return PromotionDecision(
+            ready=True,
+            recommended=False,
+            decision="already_enforced",
+            reasons=(f"既に enforce 運用中（{ok_reason}）",),
+        )
+    return PromotionDecision(
+        ready=True,
+        recommended=True,
+        decision="promote_to_enforce",
+        reasons=(ok_reason,),
+    )
+
+
+def summarize_metrics_records(
+    records: Sequence[dict[str, object]],
+    *,
+    malformed_lines: int = 0,
+    current_mode: str = "off",
+    metrics_path: str = "",
+    file_exists: bool = True,
+    top_n: int = 5,
+) -> dict[str, object]:
+    """surprise-metrics.jsonl のレコード列を集計し、統計と昇格判定辞書を返す（純粋関数）。"""
+    total = 0
+    silent_pass_count = 0
+    hold_count = 0
+    error_count = 0
+    timeout_count = 0
+    durations: list[float] = []
+    mode_counts: dict[str, int] = {}
+    surprise_stats: dict[str, dict[str, object]] = {}
+
+    for rec in records:
+        if not isinstance(rec, dict):
+            malformed_lines += 1
+            continue
+        total += 1
+        mode_val = str(rec.get("mode") or "unknown").strip().lower()
+        mode_counts[mode_val] = mode_counts.get(mode_val, 0) + 1
+
+        verdict = str(rec.get("verdict") or "").strip()
+        err_raw = rec.get("error")
+        err_str = str(err_raw).strip() if isinstance(err_raw, str) and err_raw.strip() else None
+
+        is_err = bool(err_str) or verdict not in VALID_VERDICTS
+        if is_err:
+            error_count += 1
+        if err_str == "timeout":
+            timeout_count += 1
+
+        if verdict == "silent_pass" and not is_err:
+            silent_pass_count += 1
+        else:
+            hold_count += 1
+
+        dur = rec.get("duration_ms")
+        if isinstance(dur, (int, float)) and not isinstance(dur, bool) and dur >= 0:
+            durations.append(float(dur))
+
+        ts = str(rec.get("timestamp") or "")
+        pr_num = rec.get("pr_number") if isinstance(rec.get("pr_number"), int) else None
+        raw_surprises = rec.get("surprises")
+        if isinstance(raw_surprises, list):
+            for s_item in raw_surprises:
+                if not isinstance(s_item, str):
+                    continue
+                cleaned = collapse_one_line(s_item, max_len=160)
+                if not cleaned:
+                    continue
+                entry = surprise_stats.get(cleaned)
+                if entry is None:
+                    surprise_stats[cleaned] = {
+                        "surprise": cleaned,
+                        "count": 1,
+                        "latest_timestamp": ts,
+                        "latest_pr": pr_num,
+                    }
+                else:
+                    entry["count"] = int(entry["count"]) + 1  # type: ignore[arg-type]
+                    if ts >= str(entry["latest_timestamp"]):
+                        entry["latest_timestamp"] = ts
+                        entry["latest_pr"] = pr_num
+
+    silent_ratio = (silent_pass_count / total) if total > 0 else 0.0
+    hold_ratio = (hold_count / total) if total > 0 else 0.0
+    error_ratio = (error_count / total) if total > 0 else 0.0
+    timeout_ratio = (timeout_count / total) if total > 0 else 0.0
+    avg_duration_ms = round(sum(durations) / len(durations), 1) if durations else None
+
+    top_surprises = sorted(
+        surprise_stats.values(),
+        key=lambda x: (int(x["count"]), str(x["latest_timestamp"])),  # type: ignore[arg-type]
+        reverse=True,
+    )[:top_n]
+
+    promo = evaluate_enforce_promotion(
+        total=total,
+        hold_count=hold_count,
+        error_count=error_count,
+        malformed_lines=malformed_lines,
+        current_mode=current_mode,
+    )
+
+    return {
+        "metrics_path": metrics_path,
+        "file_exists": file_exists,
+        "current_mode": validate_surprise_mode(current_mode),
+        "total": total,
+        "malformed_lines": malformed_lines,
+        "silent_pass": {"count": silent_pass_count, "ratio": round(silent_ratio, 4)},
+        "hold_for_human": {"count": hold_count, "ratio": round(hold_ratio, 4)},
+        "errors": {"count": error_count, "ratio": round(error_ratio, 4)},
+        "timeouts": {"count": timeout_count, "ratio": round(timeout_ratio, 4)},
+        "avg_duration_ms": avg_duration_ms,
+        "mode_counts": mode_counts,
+        "top_surprises": top_surprises,
+        "promotion": {
+            "ready": promo.ready,
+            "recommended": promo.recommended,
+            "decision": promo.decision,
+            "reasons": list(promo.reasons),
+            "thresholds": {
+                "min_samples": PROMOTION_MIN_SAMPLES,
+                "max_error_ratio": PROMOTION_MAX_ERROR_RATIO,
+                "max_hold_ratio": PROMOTION_MAX_HOLD_RATIO,
+            },
+        },
+    }
+
+
+def load_and_summarize_metrics(metrics_path: Path, *, current_mode: str = "off") -> dict[str, object]:
+    """ローカルの surprise-metrics.jsonl を安全に読み込み集計結果を返す（不在時は 0 件）。"""
+    if not metrics_path.is_file():
+        return summarize_metrics_records(
+            [],
+            malformed_lines=0,
+            current_mode=current_mode,
+            metrics_path=str(metrics_path),
+            file_exists=False,
+        )
+    records: list[dict[str, object]] = []
+    malformed = 0
+    for raw_line in metrics_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            parsed = json.loads(line)
+        except json.JSONDecodeError:
+            malformed += 1
+            continue
+        if isinstance(parsed, dict):
+            records.append(parsed)
+        else:
+            malformed += 1
+    return summarize_metrics_records(
+        records,
+        malformed_lines=malformed,
+        current_mode=current_mode,
+        metrics_path=str(metrics_path),
+        file_exists=True,
+    )
+
+
+def format_metrics_human(data: dict[str, object]) -> str:
+    """`tachy status --metrics` の人間向け出力を整形する。"""
+    lines: list[str] = []
+    exists_str = "" if data.get("file_exists") else " (未作成: 0 件)"
+    lines.append(f"メトリクス: {data.get('metrics_path')}{exists_str}")
+    lines.append(f"現在モード: {data.get('current_mode')}")
+    total = int(data.get("total") or 0)
+    sp = data.get("silent_pass") if isinstance(data.get("silent_pass"), dict) else {"count": 0, "ratio": 0.0}
+    hd = data.get("hold_for_human") if isinstance(data.get("hold_for_human"), dict) else {"count": 0, "ratio": 0.0}
+    er = data.get("errors") if isinstance(data.get("errors"), dict) else {"count": 0, "ratio": 0.0}
+    to = data.get("timeouts") if isinstance(data.get("timeouts"), dict) else {"count": 0, "ratio": 0.0}
+    malformed = int(data.get("malformed_lines") or 0)
+    avg_ms = data.get("avg_duration_ms")
+
+    lines.append(
+        f"総判定数  : {total} 件"
+        + (f"（破損行 {malformed} 件）" if malformed else "")
+    )
+    lines.append(
+        f"判定内訳  : silent_pass={sp['count']} ({float(sp['ratio']) * 100:.1f}%) / "
+        f"hold_for_human={hd['count']} ({float(hd['ratio']) * 100:.1f}%)"
+    )
+    lines.append(
+        f"エラー率  : {er['count']} ({float(er['ratio']) * 100:.1f}%) / "
+        f"タイムアウト={to['count']} ({float(to['ratio']) * 100:.1f}%)"
+    )
+    lines.append(f"平均時間  : {f'{avg_ms} ms' if avg_ms is not None else 'なし'}")
+
+    top = data.get("top_surprises")
+    if isinstance(top, list) and top:
+        lines.append("直近の驚き上位:")
+        for idx, item in enumerate(top, 1):
+            if not isinstance(item, dict):
+                continue
+            pr_tag = f" (PR #{item['latest_pr']})" if item.get("latest_pr") is not None else ""
+            lines.append(f"  {idx}. [{item.get('count')}回{pr_tag}] {item.get('surprise')}")
+    else:
+        lines.append("直近の驚き上位: なし")
+
+    promo = data.get("promotion") if isinstance(data.get("promotion"), dict) else {}
+    decision = str(promo.get("decision") or "stay_in_observe")
+    dec_label = {
+        "promote_to_enforce": "昇格推奨 (observe -> enforce 可)",
+        "already_enforced": "既に enforce 運用中",
+        "stay_in_observe": "継続観察 (昇格保留)",
+    }.get(decision, decision)
+    lines.append(f"昇格判定  : {dec_label}")
+    for reason in promo.get("reasons") or []:
+        lines.append(f"  - {reason}")
+    return "\n".join(lines)
 
 
 def _build_cli_parser() -> argparse.ArgumentParser:
