@@ -2244,3 +2244,216 @@ def test_gitea_issues_git_log_merged_detection_and_closing_keywords(tmp_path, ca
     # _append_issue_reference: Closes 付与と既存 Fixes/Refs の重複付与防止
     assert cli._append_issue_reference("Done.", 41, keyword="Closes") == "Done.\n\nCloses #41"
     assert cli._append_issue_reference("Done. Fixes #41", 41, keyword="Closes") == "Done. Fixes #41"
+
+
+def test_check_auth_github_public_app_uninstalled_warning(tmp_path, capsys, monkeypatch):
+    """GitHub Public リポで allow_squash_merge が None のとき App 未インストール疑いの警告を付与すること。"""
+    repo = _init_repo_with_develop(tmp_path)
+    _git(repo, "remote", "set-url", "origin", "https://github.com/applejxd/sample.git")
+
+    monkeypatch.setattr(cli, "load_profiles", lambda _p=None: {"github": {"app_id": 1, "installation_id": 2, "pem_path": "x"}})
+    monkeypatch.setattr(cli, "mint_auth", lambda _t, _p: ("x-access-token", "tok", "Bearer tok"))
+
+    # 1. allow_squash_merge が欠落（None）→ app_installed_suspected=False + warning を付与（既存キー維持）
+    monkeypatch.setattr(cli, "_http_json", lambda *_a, **_kw: {"default_branch": "main"})
+    assert cli.main(["check-auth", "--cwd", str(repo)]) == 0
+    out_none = json.loads(capsys.readouterr().out)
+    assert out_none["ok"] is True
+    assert out_none["platform"] == "github"
+    assert out_none["repo"] == "applejxd/sample"
+    assert out_none["default_branch"] == "main"
+    assert out_none["allow_squash_merge"] is None
+    assert out_none["app_installed_suspected"] is False
+    assert "https://github.com/settings/installations" in out_none["warning"]
+    assert "applejxd/sample" in out_none["warning"]
+
+    # 2. allow_squash_merge が False（設定 OFF だがインストール済み）→ 追加キーなし
+    monkeypatch.setattr(cli, "_http_json", lambda *_a, **_kw: {"default_branch": "main", "allow_squash_merge": False})
+    assert cli.main(["check-auth", "--cwd", str(repo)]) == 0
+    out_false = json.loads(capsys.readouterr().out)
+    assert out_false["allow_squash_merge"] is False
+    assert "app_installed_suspected" not in out_false
+    assert "warning" not in out_false
+
+    # 3. Gitea で allow_squash_merge が欠落しても GitHub 向け警告は付けない
+    _git(repo, "remote", "set-url", "origin", "https://gitea.example.internal/owner/demo.git")
+    monkeypatch.setattr(cli, "load_profiles", lambda _p=None: {"gitea": {"bot_user": "ai-bot", "token": "gt"}})
+    monkeypatch.setattr(cli, "mint_auth", lambda _t, _p: ("ai-bot", "gt", "token gt"))
+    monkeypatch.setattr(cli, "_http_json", lambda *_a, **_kw: {"default_branch": "develop"})
+    assert cli.main(["check-auth", "--cwd", str(repo)]) == 0
+    out_gitea = json.loads(capsys.readouterr().out)
+    assert "app_installed_suspected" not in out_gitea
+    assert "warning" not in out_gitea
+
+
+def test_doctor_github_public_app_uninstalled_detail(tmp_path, capsys, monkeypatch):
+    """GitHub doctor で allow_squash_merge が None のとき detail に App 未インストール案内を明示すること。"""
+    repo = _init_repo_with_develop(tmp_path)
+    _git(repo, "remote", "set-url", "origin", "https://github.com/applejxd/sample.git")
+    (repo / ".github" / "CODEOWNERS").write_text("/.github/CODEOWNERS @applejxd\n", encoding="utf-8")
+
+    monkeypatch.setattr(cli, "load_profiles", lambda _p=None: {"github": {"app_id": 1, "installation_id": 2, "pem_path": "x"}})
+    monkeypatch.setattr(cli, "mint_auth", lambda _t, _p: ("x-access-token", "tok", "Bearer tok"))
+
+    # 1. allow_squash_merge 等が None → detail に未インストール疑いと installations URL を含める
+    def fake_http_uninstalled(method, url, *, auth_header, accept="application/json", body=None):
+        if url.endswith("/repos/applejxd/sample"):
+            return {"default_branch": "develop"}
+        if "/codeowners/errors" in url:
+            return {"errors": []}
+        if url.endswith("/rulesets"):
+            return []
+        if "/rules/branches/" in url:
+            return []
+        raise AssertionError(f"unexpected URL: {method} {url}")
+
+    monkeypatch.setattr(cli, "_http_json", fake_http_uninstalled)
+    assert cli.main(["doctor", "--cwd", str(repo)]) == 1
+    out1 = json.loads(capsys.readouterr().out)
+    for name in ("allow-squash-merge", "allow-auto-merge", "delete-branch-on-merge"):
+        chk = next(c for c in out1["checks"] if c["name"] == name)
+        assert chk["ok"] is False
+        assert "https://github.com/settings/installations" in chk["detail"]
+        assert "未インストール" in chk["detail"]
+
+    # 2. allow_squash_merge が明示 False のときは既存どおり "False" のみ
+    def fake_http_disabled(method, url, *, auth_header, accept="application/json", body=None):
+        if url.endswith("/repos/applejxd/sample"):
+            return {
+                "allow_squash_merge": False,
+                "allow_auto_merge": False,
+                "delete_branch_on_merge": False,
+            }
+        if "/codeowners/errors" in url:
+            return {"errors": []}
+        if url.endswith("/rulesets"):
+            return []
+        if "/rules/branches/" in url:
+            return []
+        raise AssertionError(f"unexpected URL: {method} {url}")
+
+    monkeypatch.setattr(cli, "_http_json", fake_http_disabled)
+    assert cli.main(["doctor", "--cwd", str(repo)]) == 1
+    out2 = json.loads(capsys.readouterr().out)
+    for name in ("allow-squash-merge", "allow-auto-merge", "delete-branch-on-merge"):
+        chk = next(c for c in out2["checks"] if c["name"] == name)
+        assert chk["ok"] is False
+        assert chk["detail"] == "False"
+
+
+def test_init_github_checklist_and_apply_403_browser_fallback(tmp_path, capsys, monkeypatch):
+    """GitHub の init 案内 3 段階と --apply HTTP 403 時のブラウザ手動設定フォールバック案内を検証する。"""
+    repo = _init_repo_with_develop(tmp_path)
+    _git(repo, "remote", "set-url", "origin", "https://github.com/applejxd/sample.git")
+
+    # 1. init --dry-run の manual_steps に 3 段階・installations URL・General 3 項目・Ruleset 5 項目が含まれる
+    assert cli.main(["init", "--cwd", str(repo), "--owner", "applejxd", "--check", "verify-ci", "--dry-run"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    steps = out["remote"]["manual_steps"]
+    assert len(steps) == 3
+    assert "https://github.com/settings/installations" in steps[0]
+    assert "applejxd/sample" in steps[0]
+    assert ".github/CODEOWNERS" in steps[1]
+    assert "https://github.com/applejxd/sample/settings" in steps[2]
+    assert "https://github.com/applejxd/sample/settings/rules" in steps[2]
+    assert "Active" in steps[2]
+    assert "Include default branch" in steps[2]
+    assert "Repository admin (Pull request only)" in steps[2]
+    assert "verify-ci" in steps[2]
+
+    # 2. _apply_github_remote で PATCH repos/... が HTTP 403 → ブラウザ手動設定 URL + 5 項目チェックリストを含む
+    target = cli.RepoTarget(
+        platform="github",
+        host="github.com",
+        scheme="https",
+        owner="applejxd",
+        repo="sample",
+        base_branch="develop",
+        remote_url="https://github.com/applejxd/sample.git",
+    )
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "/usr/bin/gh" if name == "gh" else None)
+    monkeypatch.setattr(
+        cli.subprocess,
+        "run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(
+            cmd, 1, stdout="", stderr="gh: Resource not accessible by personal access token (HTTP 403)"
+        ),
+    )
+    with pytest.raises(cli.AiPrCliError) as exc_patch:
+        cli._apply_github_remote(target, "verify-ci")
+    err_patch = str(exc_patch.value)
+    assert "https://github.com/applejxd/sample/settings" in err_patch
+    assert "https://github.com/applejxd/sample/settings/rules" in err_patch
+    assert "Repository admin (Pull request only)" in err_patch
+    assert "verify-ci" in err_patch
+
+    # 3. PATCH 成功後に /rulesets POST が HTTP 403（stdout にメッセージが入るケースも検知）
+    def fake_run_ruleset_403(cmd, **_kw):
+        if "PATCH" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="{}", stderr="")
+        if "POST" in cmd:
+            return subprocess.CompletedProcess(
+                cmd,
+                1,
+                stdout='{"message":"Resource not accessible by personal access token"}',
+                stderr="gh: exit status 1",
+            )
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="HTTP 403")
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run_ruleset_403)
+    with pytest.raises(cli.AiPrCliError) as exc_rs:
+        cli._apply_github_remote(target, "verify-ci")
+    err_rs = str(exc_rs.value)
+    assert "https://github.com/applejxd/sample/settings/rules" in err_rs
+    assert "Include default branch" in err_rs
+
+    # 4. 403 以外（HTTP 500）では 403 向けフォールバック文言を混ぜない
+    monkeypatch.setattr(
+        cli.subprocess,
+        "run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 1, stdout="", stderr="gh: Internal Server Error (HTTP 500)"),
+    )
+    with pytest.raises(cli.AiPrCliError) as exc_500:
+        cli._apply_github_remote(target, "verify-ci")
+    assert "ブラウザ手動設定" not in str(exc_500.value)
+
+
+def test_gitea_private_pre_apply_403_404_guidance(tmp_path, capsys, monkeypatch):
+    """Gitea Private リポの --apply 前 HTTP 403/404 正常案内と導入 3 段階出力を検証する。"""
+    repo = _init_repo_with_develop(tmp_path)
+
+    # 1. init --dry-run に Private リポ 403/404 正常説明と 3 段階が含まれる
+    assert cli.main(["init", "--cwd", str(repo), "--owner", "owner", "--dry-run"]) == 0
+    out_init = json.loads(capsys.readouterr().out)
+    steps_joined = "\n".join(out_init["remote"]["manual_steps"])
+    assert "403/404" in steps_joined
+    assert "CODEOWNERS" in steps_joined
+    assert "ci.yml" in steps_joined
+    assert "GITEA_OWNER_TOKEN=" in steps_joined
+
+    # 2. check-auth で Gitea 404/403 → Private リポ導入 3 段階の案内を添えて終了コード 1
+    monkeypatch.setattr(cli, "load_profiles", lambda _p=None: {"gitea": {"bot_user": "ai-bot", "token": "gt"}})
+    monkeypatch.setattr(cli, "mint_auth", lambda _t, _p: ("ai-bot", "gt", "token gt"))
+
+    def fake_404(method, url, *, auth_header, accept="application/json", body=None):
+        raise cli.AiPrHttpError(404, f"API {method} {url} が失敗しました (HTTP 404): Not Found")
+
+    monkeypatch.setattr(cli, "_http_json", fake_404)
+    assert cli.main(["check-auth", "--cwd", str(repo)]) == 1
+    err_auth = capsys.readouterr().err
+    assert "未 Collaborator" in err_auth
+    assert "GITEA_OWNER_TOKEN=" in err_auth
+
+    # 3. doctor で Gitea 403 → repo-access check に案内を含めた JSON を返して終了コード 1
+    def fake_403(method, url, *, auth_header, accept="application/json", body=None):
+        raise cli.AiPrHttpError(403, f"API {method} {url} が失敗しました (HTTP 403): Forbidden")
+
+    monkeypatch.setattr(cli, "_http_json", fake_403)
+    assert cli.main(["doctor", "--cwd", str(repo)]) == 1
+    out_doc = json.loads(capsys.readouterr().out)
+    assert out_doc["ok"] is False
+    repo_chk = next(c for c in out_doc["checks"] if c["name"] == "repo-access")
+    assert repo_chk["ok"] is False
+    assert "HTTP 403" in repo_chk["detail"]
+    assert "未 Collaborator" in repo_chk["detail"]
+    assert "GITEA_OWNER_TOKEN=" in repo_chk["detail"]

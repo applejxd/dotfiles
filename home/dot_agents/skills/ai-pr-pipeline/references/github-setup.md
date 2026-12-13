@@ -27,8 +27,11 @@ GitHub（個人 Public は Free で可、個人 Private は GitHub Pro 以上が
 
 ### 2.1 App インストールとリポジトリ基本設定
 
-- GitHub の App インストール設定で対象リポジトリを追加する。
-- リポジトリの Settings → General で次を有効にする:
+- `https://github.com/settings/installations` から専用 GitHub App のインストール対象に対象リポジトリ（`<owner>/<repo>`）を追加する。
+- **Public リポで App 未インストールを見分けるコツ**:
+  - Public リポは App 未インストールでも `GET /repos/<owner>/<repo>` が公開メタデータを HTTP 200 で返すため、認証疎通だけ見ると成功に誤認しやすい。
+  - インストール済み（書込以上の権限あり）なら `allow_squash_merge` が `true` / `false` で返るが、未インストール時（または権限不足時）は `null` になる。`tachy check-auth` はこの状態を検知して `"app_installed_suspected": false` と `"warning"` を出力し、`tachy doctor` も `allow-squash-merge` 等の `detail` に App 未インストールの可能性と `https://github.com/settings/installations` を明示する。
+- リポジトリの Settings → General（`https://github.com/<owner>/<repo>/settings`）で次の 3 項目を有効にする:
   - `Allow squash merging`: ON
   - `Allow auto-merge`: ON
   - `Automatically delete head branches`: ON
@@ -87,6 +90,21 @@ EOF
 ```
 
 - 既定は `strict_required_status_checks_policy: false`（Loose: 並列 PR を最新ベース追従のたびに手動 Update branch せず即 Squash Auto-Merge）。厳格運用したい場合は `true`（`tachy init --strict`）にする。
+
+#### Fine-grained PAT（`Administration` 権限なし）で HTTP 403 になる場合のブラウザ手動設定
+
+`gh` にログイン中のトークン（Fine-grained PAT 等）へ `Administration: Read and write` を付けていない場合、`tachy init --apply` や上記 `gh api` は `HTTP 403`（`Resource not accessible by personal access token` 等）で失敗する（`tachy init --apply` はエラー時に以下の URL とチェックリストを自動で案内する）。その場合はトークン権限を広げず、ブラウザで次の 2 画面を 1 回だけ設定する:
+
+1. **General 3 項目**（`https://github.com/<owner>/<repo>/settings` → Pull Requests）:
+   - `Allow squash merging`: ON
+   - `Allow auto-merge`: ON
+   - `Automatically delete head branches`: ON
+2. **Ruleset 5 項目**（`https://github.com/<owner>/<repo>/settings/rules` → New branch ruleset）:
+   - **Name**: `protect-<base_branch>-ai-pr`（例: `protect-develop-ai-pr`）
+   - **Enforcement status**: `Active`
+   - **Target branches**: `Include default branch`（`develop` 等が default でない場合は `Include by pattern` で `refs/heads/<base_branch>`）
+   - **Bypass list**: `Repository admin` を **`Pull request only`** で追加（**App は追加しない**）
+   - **Rules**: `Restrict deletions` / `Block force pushes` / `Require a pull request before merging`（`Required approvals: 0`・`Require review from Code Owners` ON・`Dismiss stale pull request approvals when new commits are pushed` ON・`Allowed merge methods: Squash` のみ）＋ `Require status checks to pass`（必須チェック `<required_check>` を追加）
 
 ### 2.4 CI に `CODEOWNERS` 構文エラー 0 件チェックを組み込む（fail-open 防御）
 
