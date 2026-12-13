@@ -831,3 +831,203 @@ def test_safe_update_emits_japanese_nm_progress_to_stderr_and_respects_quiet(tmp
     assert json.loads(cap_quiet.out)["ok"] is True
     assert "[safe-update" not in cap_quiet.err
     assert "[preflight" not in cap_quiet.err
+
+
+def test_script_uses_sudo_and_preauth_unit_branches(monkeypatch, capsys):
+    """_script_uses_sudo の誤検知防止と _preauth_sudo_if_needed / _sudo_keepalive の分岐を検証する。"""
+    assert safe_update._script_uses_sudo("# sudo は使わない\necho '例: sudo apt-get install -y python3.12'\n") is False
+    assert safe_update._script_uses_sudo("command -v sudo >/dev/null 2>&1 || exit 0\n") is False
+    assert safe_update._script_uses_sudo("echo pseudo\npseudo_cmd\n") is False
+    assert safe_update._script_uses_sudo("start_sudo_keepalive\n") is True
+    assert safe_update._script_uses_sudo("if ! sudo chsh -s /bin/zsh user; then exit 1; fi\n") is True
+    assert safe_update._script_uses_sudo("sudo env DEBIAN_FRONTEND=noninteractive apt-get update\n") is True
+
+    progress = safe_update._ProgressReporter(enabled=True, prefix="safe-update")
+    scripts = [".chezmoiscripts/100_linux/121_ubuntu.sh"]
+
+    # Windows 分岐は対象外（os.name を nt にしなくても sudo_scripts 空で即 return）
+    ok_empty, bin_empty, reason_empty = safe_update._preauth_sudo_if_needed(
+        sudo_scripts=[], progress=progress, total_steps=6
+    )
+    assert (ok_empty, bin_empty, reason_empty) == (True, None, "not_needed")
+
+    if os.name == "nt":
+        return
+
+    # _detect_sudo_scripts の実ロジック（chezmoi cat・パス結合・失敗時の安全側扱い・空リスト）
+    cat_calls: list[list[str]] = []
+
+    def fake_cat_run(cmd, **_kw):
+        cmd_list = list(cmd)
+        cat_calls.append(cmd_list)
+        target = cmd_list[-1]
+        if target.endswith("121_ubuntu.sh"):
+            return subprocess.CompletedProcess(cmd_list, 0, "start_sudo_keepalive\n", "")
+        if target.endswith("005_python.sh"):
+            return subprocess.CompletedProcess(cmd_list, 0, "echo 'sudo apt-get install'\n", "")
+        return subprocess.CompletedProcess(cmd_list, 124, "", "timed out")
+
+    monkeypatch.setattr(safe_update, "_run", fake_cat_run)
+    assert safe_update._detect_sudo_scripts("chezmoi", Path("/repo"), Path("/dest"), None, None, []) == []
+    detected = safe_update._detect_sudo_scripts(
+        "chezmoi",
+        Path("/repo"),
+        Path("/dest"),
+        None,
+        None,
+        [
+            ".chezmoiscripts/000_unix/005_python.sh",
+            ".chezmoiscripts/100_linux/121_ubuntu.sh",
+            ".chezmoiscripts/100_linux/999_unknown.sh",
+        ],
+        progress=progress,
+    )
+    assert detected == [
+        ".chezmoiscripts/100_linux/121_ubuntu.sh",
+        ".chezmoiscripts/100_linux/999_unknown.sh",
+    ]
+    assert cat_calls[0][-2:] == ["cat", "/dest/.chezmoiscripts/000_unix/005_python.sh"]
+    assert "安全側で事前認証対象に含めます" in capsys.readouterr().err
+
+    # 非 TTY では sudo -v を呼ばずにスキップ
+    monkeypatch.setattr(safe_update.shutil, "which", lambda name: "/usr/bin/sudo" if name == "sudo" else None)
+    monkeypatch.setattr(safe_update, "_has_interactive_tty", lambda: False)
+    called_v: list[str] = []
+    monkeypatch.setattr(safe_update, "_run_interactive_sudo_v", lambda sb: (called_v.append(sb), 0)[1])
+    ok_nontty, bin_nontty, reason_nontty = safe_update._preauth_sudo_if_needed(
+        sudo_scripts=scripts, progress=progress, total_steps=6
+    )
+    assert (ok_nontty, bin_nontty, reason_nontty) == (True, None, "non_interactive_or_no_sudo")
+    assert called_v == []
+
+    # 対話 TTY + sudo -n true 成功（認証済み）→ sudo -v は呼ばず keepalive 用パスだけ返す
+    monkeypatch.setattr(safe_update, "_has_interactive_tty", lambda: True)
+    monkeypatch.setattr(
+        safe_update,
+        "_run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(list(cmd), 0, "", ""),
+    )
+    ok_cached, bin_cached, reason_cached = safe_update._preauth_sudo_if_needed(
+        sudo_scripts=scripts, progress=progress, total_steps=6
+    )
+    assert (ok_cached, bin_cached, reason_cached) == (True, "/usr/bin/sudo", "already_authenticated")
+    assert called_v == []
+
+    # 対話 TTY + sudo -n true 失敗 → 日本語案内を出して sudo -v を呼ぶ
+    monkeypatch.setattr(
+        safe_update,
+        "_run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(list(cmd), 1, "", "password required"),
+    )
+    ok_auth, bin_auth, reason_auth = safe_update._preauth_sudo_if_needed(
+        sudo_scripts=scripts, progress=progress, total_steps=6
+    )
+    cap_auth = capsys.readouterr()
+    assert (ok_auth, bin_auth, reason_auth) == (True, "/usr/bin/sudo", "ok")
+    assert called_v == ["/usr/bin/sudo"]
+    assert cap_auth.out == ""
+    assert "121_ubuntu.sh" in cap_auth.err
+    assert "先に sudo パスワードを入力してください" in cap_auth.err
+
+    # KeyboardInterrupt でキャンセル時は False を返す
+    def cancel_sudo(_sb: str) -> int:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(safe_update, "_run_interactive_sudo_v", cancel_sudo)
+    ok_cancel, bin_cancel, reason_cancel = safe_update._preauth_sudo_if_needed(
+        sudo_scripts=scripts, progress=progress, total_steps=6
+    )
+    assert ok_cancel is False
+    assert bin_cancel is None
+    assert "cancelled" in reason_cancel
+
+    # _sudo_keepalive は一定間隔で sudo -n true を呼び、一時タイムアウト (124) では即終了しない
+    import threading
+
+    pings: list[list[str]] = []
+    two_pings = threading.Event()
+
+    def fake_ping(cmd, **_kw):
+        pings.append(list(cmd))
+        if len(pings) == 1:
+            return subprocess.CompletedProcess(list(cmd), 124, "", "transient timeout")
+        two_pings.set()
+        return subprocess.CompletedProcess(list(cmd), 0, "", "")
+
+    monkeypatch.setattr(safe_update, "_run", fake_ping)
+    with safe_update._sudo_keepalive("/usr/bin/sudo", interval_sec=0.02):
+        assert two_pings.wait(timeout=2.0), "keepalive が一時タイムアウト後に継続しませんでした"
+    assert len(pings) >= 2
+    assert pings[0] == ["/usr/bin/sudo", "-n", "true"]
+
+
+@needs_chezmoi
+def test_update_sudo_preauth_failure_leaves_dest_and_repo_untouched(tmp_path, monkeypatch, capsys):
+    """事前 sudo 認証が失敗・キャンセルされた場合、実機 apply を走らせず source HEAD も元へ戻して終了する。"""
+    repo = tmp_path / "repo"
+    sha_v1 = _create_mini_dotfiles_repo(repo, marker="v1")
+    (repo / "home" / "dot_pi" / "agent" / "settings.json").write_text('{"version": "v2"}\n', encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "feat: v2")
+    sha_v2 = _git(repo, "rev-parse", "HEAD").strip()
+    _git(repo, "checkout", "-q", "-B", "main", sha_v1)
+
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    state_dir = tmp_path / "state"
+    cz_cfg = tmp_path / "cz" / "chezmoi.toml"
+    cz_state = tmp_path / "cz" / "state.boltdb"
+    common = [
+        "--source",
+        str(repo),
+        "--dest",
+        str(dest),
+        "--state-dir",
+        str(state_dir),
+        "--chezmoi-config",
+        str(cz_cfg),
+        "--chezmoi-state",
+        str(cz_state),
+        "--min-entries",
+        "5",
+    ]
+
+    # まず v1 を適用しておく
+    assert safe_update.main(["update", *common, "--target", sha_v1, "--no-fetch", "--exclude-scripts"]) == 0
+    capsys.readouterr()
+
+    # v2 更新時に sudo 必要スクリプトがあり、事前 sudo 認証が失敗するケースを注入
+    monkeypatch.setattr(
+        safe_update,
+        "_detect_pending_scripts",
+        lambda *_a, **_kw: ([".chezmoiscripts/100_linux/121_ubuntu.sh"], True),
+    )
+    monkeypatch.setattr(
+        safe_update,
+        "_detect_sudo_scripts",
+        lambda *_a, **_kw: [".chezmoiscripts/100_linux/121_ubuntu.sh"],
+    )
+    monkeypatch.setattr(
+        safe_update,
+        "_preauth_sudo_if_needed",
+        lambda **_kw: (False, None, "sudo authentication failed (exit 1)"),
+    )
+    apply_called = {"n": 0}
+
+    def fail_if_apply_called(**_kw):
+        apply_called["n"] += 1
+        raise AssertionError("sudo 事前認証失敗後に本番 apply が呼ばれました")
+
+    monkeypatch.setattr(safe_update, "_apply_from_real_repo", fail_if_apply_called)
+
+    rc = safe_update.main(["update", *common, "--target", sha_v2, "--no-fetch"])
+    cap = capsys.readouterr()
+    assert rc == 1
+    assert apply_called["n"] == 0
+    out = json.loads(cap.out)
+    assert out["ok"] is False
+    assert out["stage"] == "sudo_auth"
+    assert out["dest_untouched"] is True
+    assert '"version": "v1"' in (dest / ".pi" / "agent" / "settings.json").read_text(encoding="utf-8")
+    assert _git(repo, "rev-parse", "HEAD").strip() == sha_v1
+    assert _git(repo, "branch", "--show-current").strip() == "main"

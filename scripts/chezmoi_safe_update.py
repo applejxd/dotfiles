@@ -28,6 +28,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -52,6 +53,12 @@ DEFAULT_STATE_DIR = Path.home() / ".local" / "state" / "dotfiles-safe-update"
 CHEZMOI_CONFIG_BACKUP_NAME = "last_chezmoi.toml.bak"
 _ERROR_DETAIL_MAX_CHARS = 600
 DEFAULT_HEARTBEAT_SECONDS = 15.0
+DEFAULT_SUDO_KEEPALIVE_SECONDS = 45.0
+
+_SUDO_CMD_RE = re.compile(r"(?:^|[;&|(\s])sudo(?:\s|$)")
+_SUDO_KEEPALIVE_RE = re.compile(r"\bstart_sudo_keepalive\b")
+_SUDO_PROBE_RE = re.compile(r"\b(?:command\s+-v|which|type)\s+sudo\b")
+_ECHO_OR_PRINTF_RE = re.compile(r"^(?:echo|printf)\b")
 
 # Linux の apt / debconf / needrestart / ucf が対話画面（サービス再起動確認 TUI 等）で
 # 停止したり、実行中のサービスを意図せず再起動したりしないための既定環境変数。
@@ -527,6 +534,148 @@ def _detect_pending_scripts(
     return scripts, True
 
 
+def _script_uses_sudo(script_body: str) -> bool:
+    """展開済みスクリプト本文に実コマンドとしての `sudo` / `start_sudo_keepalive` が含まれるか判定する。
+
+    コメント行・先頭 `echo`/`printf` の案内行・`command -v sudo` 等の存在確認行は除外する
+    簡易ヒューリスティック。
+    """
+    for raw_line in script_body.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or _ECHO_OR_PRINTF_RE.match(line):
+            continue
+        if _SUDO_KEEPALIVE_RE.search(line):
+            return True
+        if _SUDO_CMD_RE.search(line) and not _SUDO_PROBE_RE.search(line):
+            return True
+    return False
+
+
+def _detect_sudo_scripts(
+    chezmoi: str,
+    repo_root: Path,
+    dest_dir: Path,
+    config_file: Path | None,
+    state_db: Path | None,
+    pending_scripts: Sequence[str],
+    *,
+    progress: _ProgressReporter | None = None,
+) -> list[str]:
+    """実行予定スクリプトのうち `sudo` を使用するものを展開結果 (`chezmoi cat`) から抽出する。
+
+    `chezmoi cat` が失敗した場合は、対話パスワード待ちへハートビートが割り込む事故を防ぐため
+    安全側で `sudo` 候補へ含め、進捗へ注意を出す。
+    """
+    if os.name == "nt" or not pending_scripts:
+        return []
+    base = _chezmoi_base_cmd(chezmoi, repo_root, dest_dir, config_file, state_db)
+    sudo_scripts: list[str] = []
+    for rel in pending_scripts:
+        proc = _run([*base, "cat", str(dest_dir / rel)], timeout=15)
+        if proc.returncode != 0:
+            if progress is not None:
+                progress.detail(f"warning: {Path(rel).name} の sudo 判定に失敗 (exit {proc.returncode}) — 安全側で事前認証対象に含めます")
+            sudo_scripts.append(rel)
+        elif _script_uses_sudo(proc.stdout):
+            sudo_scripts.append(rel)
+    return sudo_scripts
+
+
+def _has_interactive_tty() -> bool:
+    """現在のプロセスが人間と対話できる端末（TTY）に接続されているか判定する。"""
+    for stream in (sys.stdin, sys.stderr):
+        try:
+            if stream is not None and stream.isatty():
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def _run_interactive_sudo_v(sudo_bin: str) -> int:
+    """対話端末で `sudo -v` を実行する（`stdout` の JSON 汚染を防ぐため `stdout` は `stderr` へ流す）。"""
+    proc = subprocess.run([sudo_bin, "-v"], stdout=sys.stderr, check=False)
+    return int(proc.returncode)
+
+
+def _preauth_sudo_if_needed(
+    *,
+    sudo_scripts: Sequence[str],
+    progress: _ProgressReporter,
+    total_steps: int,
+) -> tuple[bool, str | None, str]:
+    """対話実行かつ `sudo` を使う予定スクリプトがある場合、本番適用＋ハートビート開始前に認証を済ませる。
+
+    戻り値: `(ok, keepalive_sudo_bin, reason)`
+    """
+    if os.name == "nt" or not sudo_scripts:
+        return True, None, "not_needed"
+    sudo_bin = shutil.which("sudo")
+    if not sudo_bin or not _has_interactive_tty():
+        return True, None, "non_interactive_or_no_sudo"
+
+    # すでに認証キャッシュが有効（または NOPASSWD）ならパスワードを尋ねず keepalive のみ有効化する
+    check = _run([sudo_bin, "-n", "true"], timeout=10)
+    if check.returncode == 0:
+        return True, sudo_bin, "already_authenticated"
+
+    names = ", ".join(Path(s).name for s in sudo_scripts)
+    progress.step(
+        4,
+        total_steps,
+        f"sudo 認証が必要なスクリプトがあります ({names})。",
+    )
+    progress.detail("先に sudo パスワードを入力してください（入力完了後に本番適用を開始します）:")
+    try:
+        rc = _run_interactive_sudo_v(sudo_bin)
+    except KeyboardInterrupt:
+        progress.note("sudo 認証がキャンセルされました。実機は未変更のまま終了します。")
+        return False, None, "sudo authentication cancelled by user (KeyboardInterrupt)"
+    except OSError as exc:
+        return False, None, f"sudo -v failed to start: {exc}"
+
+    if rc != 0:
+        progress.note(f"sudo 認証に失敗しました (exit {rc})。実機は未変更のまま終了します。")
+        return False, None, f"sudo authentication failed (exit {rc})"
+
+    progress.detail("sudo 認証が完了しました。")
+    return True, sudo_bin, "ok"
+
+
+@contextlib.contextmanager
+def _sudo_keepalive(
+    sudo_bin: str | None,
+    *,
+    interval_sec: float = DEFAULT_SUDO_KEEPALIVE_SECONDS,
+) -> Iterator[None]:
+    """事前認証済み `sudo` キャッシュを長時間 apply 中に切らさないためのバックグラウンド延長。"""
+    if not sudo_bin:
+        yield
+        return
+    stop_event = threading.Event()
+
+    def _keeper() -> None:
+        consecutive_transient_errors = 0
+        while not stop_event.wait(interval_sec):
+            proc = _run([sudo_bin, "-n", "true"], timeout=10)
+            if proc.returncode == 0:
+                consecutive_transient_errors = 0
+                continue
+            if proc.returncode == 1:
+                return
+            consecutive_transient_errors += 1
+            if consecutive_transient_errors >= 3:
+                return
+
+    thread = threading.Thread(target=_keeper, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop_event.set()
+        thread.join(timeout=2.0)
+
+
 def _apply_from_real_repo(
     *,
     chezmoi: str,
@@ -801,20 +950,69 @@ def _cmd_update(args: argparse.Namespace) -> int:
             for sc in pending_scripts:
                 progress.detail(f"- {sc}")
 
-            # 4. 恒久パス（repo）から本番 init/apply を実行する
+            # 4a. 対話実行かつ sudo を伴う予定スクリプトがある場合は、ハートビート開始前に事前認証を完了させる
+            sudo_scripts = (
+                []
+                if args.exclude_scripts
+                else _detect_sudo_scripts(
+                    chezmoi,
+                    repo,
+                    dest,
+                    cfg_file,
+                    state_db,
+                    pending_scripts,
+                    progress=progress,
+                )
+            )
+            sudo_ok, sudo_keepalive_bin, sudo_reason = _preauth_sudo_if_needed(
+                sudo_scripts=sudo_scripts,
+                progress=progress,
+                total_steps=total_steps,
+            )
+            if not sudo_ok:
+                if from_sha != target_sha:
+                    _checkout_repo_at(repo, from_sha, branch=cur_branch)
+                st["last_attempt"] = {
+                    "at": _now_iso(),
+                    "from_sha": from_sha,
+                    "to_sha": target_sha,
+                    "status": "sudo_auth_failed",
+                    "reason": sudo_reason,
+                    "pending_scripts": pending_scripts,
+                }
+                save_state(state_dir, st)
+                print(
+                    json.dumps(
+                        {
+                            "ok": False,
+                            "stage": "sudo_auth",
+                            "from_sha": from_sha,
+                            "to_sha": target_sha,
+                            "dest_untouched": True,
+                            "reason": sudo_reason,
+                            "pending_scripts": pending_scripts,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
+                return 1
+
+            # 4b. 恒久パス（repo）から本番 init/apply を実行する
             step4_started = time.monotonic()
             progress.step(4, total_steps, "本番適用を実行しています (chezmoi init / apply)...")
-            apply_ok, apply_detail = _apply_from_real_repo(
-                chezmoi=chezmoi,
-                repo=repo,
-                dest_dir=dest,
-                config_file=cfg_file,
-                state_db=state_db,
-                run_init=not args.no_init,
-                exclude_scripts=args.exclude_scripts,
-                apply_timeout=apply_timeout,
-                progress=progress,
-            )
+            with _sudo_keepalive(sudo_keepalive_bin):
+                apply_ok, apply_detail = _apply_from_real_repo(
+                    chezmoi=chezmoi,
+                    repo=repo,
+                    dest_dir=dest,
+                    config_file=cfg_file,
+                    state_db=state_db,
+                    run_init=not args.no_init,
+                    exclude_scripts=args.exclude_scripts,
+                    apply_timeout=apply_timeout,
+                    progress=progress,
+                )
             if apply_ok:
                 progress.step(4, total_steps, f"本番適用完了 ({_fmt_elapsed(time.monotonic() - step4_started)})")
                 step5_started = time.monotonic()
