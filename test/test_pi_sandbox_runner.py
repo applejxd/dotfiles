@@ -3078,10 +3078,13 @@ def test_workspace_scan_masks_secrets_protects_pi_controls_and_respects_symlink_
             os.symlink("/etc/hosts", work / ".env.ext")
             os.symlink(str(work / "nonexistent_target"), work / ".env.dangling")
 
-            (work / ".pi" / "extensions").mkdir(parents=True)
+            (work / ".pi" / "extensions" / "personal-agent").mkdir(parents=True)
             (work / ".pi" / "skills" / "s1").mkdir(parents=True)
             (work / ".pi" / "settings.json").write_text("{}", encoding="utf-8")
             (work / ".pi" / "extensions" / "e.ts").write_text("// ext", encoding="utf-8")
+            (work / ".pi" / "extensions" / "personal-agent" / "index.ts").write_text(
+                "// agent", encoding="utf-8"
+            )
             (work / ".pi" / "skills" / "s1" / "SKILL.md").write_text("skill-v1", encoding="utf-8")
             (work / ".mcp.json").write_text("{}", encoding="utf-8")
 
@@ -3097,6 +3100,8 @@ def test_workspace_scan_masks_secrets_protects_pi_controls_and_respects_symlink_
                 "echo x > .pi/mcp.json 2>/dev/null && echo pimcp_create=1 || echo pimcp_create=0; "
                 "mv .pi .pi_bak 2>/dev/null && echo pimv_w=1 || echo pimv_w=0; "
                 "echo x > .pi/extensions/new.ts 2>/dev/null && echo piext_w=1 || echo piext_w=0; "
+                "echo x > .pi/extensions/personal-agent/index.ts 2>/dev/null && echo piextsub_w=1 || echo piextsub_w=0; "
+                "mv .pi/extensions .pi/ext_bak 2>/dev/null && echo piextmv_w=1 || echo piextmv_w=0; "
                 "echo x > .mcp.json 2>/dev/null && echo mcp_w=1 || echo mcp_w=0; "
                 "echo skill-v2 > .pi/skills/s1/SKILL.md && echo piskill_w=1; "
                 f'printf "shared_skill=[%s]\\n" "$(cat "{home}/.agents/skills/demo/SKILL.md")"; '
@@ -3118,6 +3123,8 @@ def test_workspace_scan_masks_secrets_protects_pi_controls_and_respects_symlink_
             assert "pimcp_create=0" in lines
             assert "pimv_w=0" in lines
             assert "piext_w=0" in lines
+            assert "piextsub_w=0" in lines
+            assert "piextmv_w=0" in lines
             assert "mcp_w=0" in lines
             assert "piskill_w=1" in lines
             assert "shared_skill=[SKILL_OK]" in lines
@@ -3347,6 +3354,273 @@ def test_pib_checks_ancestor_project_pi_configs_below_home_and_allows_benign_per
     trust_file.write_text(json.dumps({str(repo): True, str(wt_dir): False}), encoding="utf-8")
     assert_three_way_verdict(wt_dir, False, "worktree_explicit_false_rejected")
     trust_file.unlink()
+    (wt_dir / ".pi" / "mcp.json").unlink()
+
+    # 6) .pi/extensions/* および非 mcp 面 allow の trust.json 連動 + 常時 fail-closed 不変条件の 3 実装同値検査
+    custom_ext_dir = repo / ".pi" / "extensions" / "personal-agent"
+    custom_ext_dir.mkdir(parents=True, exist_ok=True)
+    (custom_ext_dir / "index.ts").write_text("export default () => {};\n", encoding="utf-8")
+    perm_cfg = repo / ".pi" / "extensions" / "pi-permission-system" / "config.json"
+    t3_orch_perm = json.dumps(
+        {
+            "permission": {
+                "personal_memory": {"*": "allow"},
+                "personal_followup": {"*": "allow"},
+                "personal_heartbeat": {"*": "allow"},
+                "bash": {"echo *": "allow"},
+            }
+        }
+    )
+
+    # 6a) 未信頼では拡張単体も非 mcp allow 単体も両方同時も Reject (pib 理由に trust.json を含む)
+    assert_three_way_verdict(sub, False, "untrusted_custom_extension")
+    pib_ext_reasons = pib._check_project_configs(sub, shell, home)
+    assert any("trust.json" in r for r in pib_ext_reasons), pib_ext_reasons
+    shutil.rmtree(custom_ext_dir)
+
+    perm_cfg.write_text(t3_orch_perm, encoding="utf-8")
+    assert_three_way_verdict(sub, False, "untrusted_non_mcp_allow")
+    pib_allow_reasons = pib._check_project_configs(sub, shell, home)
+    assert any("trust.json" in r for r in pib_allow_reasons), pib_allow_reasons
+
+    custom_ext_dir.mkdir(parents=True)
+    (custom_ext_dir / "index.ts").write_text("export default () => {};\n", encoding="utf-8")
+    pi_mcp_file.write_text(stdio_cfg, encoding="utf-8")
+    assert_three_way_verdict(sub, False, "untrusted_combined_ext_allow_stdio")
+
+    # 6b) 直接 trust 済みなら .pi/extensions/* + 非 mcp allow + stdio MCP の全組み合わせが Allow
+    trust_file.write_text(json.dumps({str(repo): True}), encoding="utf-8")
+    assert_three_way_verdict(sub, True, "direct_trusted_combined_ext_allow_stdio")
+
+    # 6c) 信頼済みでも常時 fail-closed を維持する全ハード不変条件
+    outside_ts = repo / "outside_target.ts"
+    outside_ts.write_text("export default 1;\n", encoding="utf-8")
+    sneaky_ext = custom_ext_dir / "sneaky.ts"
+    sneaky_ext.symlink_to(outside_ts)
+    assert_three_way_verdict(sub, False, "trusted_symlink_inside_extensions_rejected")
+    sneaky_ext.unlink()
+
+    outside_json = repo / "outside_cfg.json"
+    outside_json.write_text(t3_orch_perm, encoding="utf-8")
+    perm_cfg.unlink()
+    perm_cfg.symlink_to(outside_json)
+    assert_three_way_verdict(sub, False, "trusted_symlink_perm_config_rejected")
+    perm_cfg.unlink()
+
+    settings_file = repo / ".pi" / "settings.json"
+    outside_json.write_text("{}", encoding="utf-8")
+    settings_file.symlink_to(outside_json)
+    perm_cfg.write_text(t3_orch_perm, encoding="utf-8")
+    assert_three_way_verdict(sub, False, "trusted_symlink_settings_rejected")
+    settings_file.unlink()
+    outside_json.unlink()
+    outside_ts.unlink()
+
+    for forbidden_perm_key, bad_val in (("authorizerChain", []), ("shellTools", {"my_sh": "cmd"})):
+        perm_cfg.write_text(json.dumps({forbidden_perm_key: bad_val}), encoding="utf-8")
+        assert_three_way_verdict(sub, False, f"trusted_forbidden_perm_{forbidden_perm_key}_rejected")
+
+    for bad_perm_content, bad_label in (
+        ("[]", "trusted_non_object_perm_json_rejected"),
+        ('{"permission":["allow"]}', "trusted_array_permission_field_rejected"),
+        ('{"permission":{"bash":{"*":[1]}}}', "trusted_invalid_rule_value_rejected"),
+    ):
+        perm_cfg.write_text(bad_perm_content, encoding="utf-8")
+        assert_three_way_verdict(sub, False, bad_label)
+    perm_cfg.write_text(t3_orch_perm, encoding="utf-8")
+
+    pkg_dir = repo / ".pi" / "packages" / "demo"
+    pkg_dir.mkdir(parents=True)
+    assert_three_way_verdict(sub, False, "trusted_packages_still_rejected")
+    shutil.rmtree(repo / ".pi" / "packages")
+
+    # 6d) 正規 Git worktree への trust 継承時にも .pi/extensions/* + 非 mcp allow + stdio MCP が Allow
+    wt_ext_dir = wt_dir / ".pi" / "extensions" / "personal-agent"
+    wt_ext_dir.mkdir(parents=True, exist_ok=True)
+    (wt_ext_dir / "index.ts").write_text("export default () => {};\n", encoding="utf-8")
+    wt_perm_cfg = wt_dir / ".pi" / "extensions" / "pi-permission-system" / "config.json"
+    wt_perm_cfg.parent.mkdir(parents=True, exist_ok=True)
+    wt_perm_cfg.write_text(t3_orch_perm, encoding="utf-8")
+    (wt_dir / ".pi" / "mcp.json").write_text(stdio_cfg, encoding="utf-8")
+    assert_three_way_verdict(wt_dir, True, "worktree_inherited_combined_ext_allow_stdio")
+
+    # worktree 明示 false または worktree 外の親ディレクトリ拡張は Reject
+    trust_file.write_text(json.dumps({str(repo): True, str(wt_dir): False}), encoding="utf-8")
+    assert_three_way_verdict(wt_dir, False, "worktree_explicit_false_ext_allow_rejected")
+    trust_file.write_text(json.dumps({str(repo): True}), encoding="utf-8")
+
+    wt_parent_ext = home / ".t3" / "worktrees" / ".pi" / "extensions" / "evil"
+    wt_parent_ext.mkdir(parents=True, exist_ok=True)
+    (wt_parent_ext / "index.ts").write_text("export default () => {};\n", encoding="utf-8")
+    assert_three_way_verdict(wt_dir, False, "worktree_outside_parent_ext_rejected")
+    shutil.rmtree(home / ".t3" / "worktrees" / ".pi")
+    trust_file.unlink()
+
+
+def test_project_config_trust_gate_exhaustive_oracle_matrix(tmp_path):
+    """Spec-Lock: ハード不変条件 × MCP × extensions × 非 mcp allow × trust の全 448 通りでオラクル一致を検証する。"""
+    import itertools
+
+    base = tmp_path.resolve() / "gate_matrix"
+    home = base / "home"
+    shell = home / ".local" / "bin" / "pib-shell"
+    agent_dir = home / ".pi" / "agent"
+    trust_file = agent_dir / "trust.json"
+    agent_dir.mkdir(parents=True)
+
+    main_repo = home / "src" / "main_repo"
+    wt_git = main_repo / ".git" / "worktrees" / "wt1"
+    wt_git.mkdir(parents=True)
+
+    hard_cases = (
+        "none",
+        "dot_pi_symlink",
+        "packages_dir",
+        "settings_forbidden",
+        "ext_symlink",
+        "perm_forbidden",
+        "perm_symlink",
+    )
+    mcp_cases = ("none", "safe_url", "stdio", "invalid")
+    ext_cases = (False, True)
+    allow_cases = (False, True)
+    trust_cases = ("untrusted", "direct_true", "wt_inherited", "wt_explicit_false")
+
+    node_bin = shutil.which("node")
+    can_run_ts = False
+    if node_bin:
+        probe = subprocess.run(
+            [node_bin, "--experimental-strip-types", "--no-warnings", "-e", "0"],
+            capture_output=True,
+            check=False,
+        )
+        can_run_ts = probe.returncode == 0
+
+    ts_batch: list[tuple[str, str, bool]] = []
+    idx = 0
+    for hard, mcp_k, has_ext, has_allow, trust_k in itertools.product(
+        hard_cases, mcp_cases, ext_cases, allow_cases, trust_cases
+    ):
+        idx += 1
+        case_root = home / "cases" / f"c_{idx}"
+        target = case_root / "wt" if trust_k in ("wt_inherited", "wt_explicit_false") else case_root / "proj"
+        target.mkdir(parents=True)
+
+        case_agent = home / "agents" / f"a_{idx}"
+        case_agent.mkdir(parents=True)
+        case_trust = case_agent / "trust.json"
+
+        if trust_k in ("wt_inherited", "wt_explicit_false"):
+            wt_entry = main_repo / ".git" / "worktrees" / f"wt_{idx}"
+            wt_entry.mkdir(parents=True)
+            (target / ".git").write_text(f"gitdir: {wt_entry}\n", encoding="utf-8")
+            (wt_entry / "commondir").write_text("../..\n", encoding="utf-8")
+            (wt_entry / "gitdir").write_text(f"{target / '.git'}\n", encoding="utf-8")
+            if trust_k == "wt_inherited":
+                case_trust.write_text(json.dumps({str(main_repo): True}), encoding="utf-8")
+            else:
+                case_trust.write_text(
+                    json.dumps({str(main_repo): True, str(target): False}), encoding="utf-8"
+                )
+        elif trust_k == "direct_true":
+            case_trust.write_text(json.dumps({str(target): True}), encoding="utf-8")
+
+        if hard == "dot_pi_symlink":
+            alt_pi = case_root / "alt_pi"
+            alt_pi.mkdir()
+            (target / ".pi").symlink_to(alt_pi, target_is_directory=True)
+        else:
+            dot_pi = target / ".pi"
+            dot_pi.mkdir()
+            if hard == "packages_dir":
+                (dot_pi / "packages").mkdir()
+            if hard == "settings_forbidden":
+                (dot_pi / "settings.json").write_text('{"shellPath":"/bin/sh"}', encoding="utf-8")
+
+            if mcp_k == "safe_url":
+                (dot_pi / "mcp.json").write_text(
+                    '{"mcpServers":{"u":{"url":"http://127.0.0.1:8000/mcp"}}}', encoding="utf-8"
+                )
+            elif mcp_k == "stdio":
+                (dot_pi / "mcp.json").write_text(
+                    '{"mcpServers":{"s":{"command":"uvx"}}}', encoding="utf-8"
+                )
+            elif mcp_k == "invalid":
+                (dot_pi / "mcp.json").write_text("{broken", encoding="utf-8")
+
+            if has_ext or hard == "ext_symlink":
+                ext_sub = dot_pi / "extensions" / "personal-agent"
+                ext_sub.mkdir(parents=True, exist_ok=True)
+                (ext_sub / "index.ts").write_text("export default 1;\n", encoding="utf-8")
+                if hard == "ext_symlink":
+                    ext_target = case_root / "ext_out.ts"
+                    ext_target.write_text("export default 2;\n", encoding="utf-8")
+                    (ext_sub / "link.ts").symlink_to(ext_target)
+
+            if has_allow or hard in ("perm_forbidden", "perm_symlink"):
+                pps = dot_pi / "extensions" / "pi-permission-system"
+                pps.mkdir(parents=True, exist_ok=True)
+                perm_payload: dict[str, object] = {}
+                if has_allow:
+                    perm_payload["permission"] = {"personal_memory": {"*": "allow"}}
+                else:
+                    perm_payload["permission"] = {"bash": {"git flow *": "deny"}}
+                if hard == "perm_forbidden":
+                    perm_payload["authorizerChain"] = []
+                if hard == "perm_symlink":
+                    real_cfg = case_root / "real_cfg.json"
+                    real_cfg.write_text(json.dumps(perm_payload), encoding="utf-8")
+                    (pps / "config.json").symlink_to(real_cfg)
+                else:
+                    (pps / "config.json").write_text(json.dumps(perm_payload), encoding="utf-8")
+
+        # 独立オラクル
+        eff_trusted = trust_k in ("direct_true", "wt_inherited")
+        want_ok = (
+            hard == "none"
+            and mcp_k != "invalid"
+            and (mcp_k != "stdio" or eff_trusted)
+            and (not has_ext or eff_trusted)
+            and (not has_allow or eff_trusted)
+        )
+
+        pib_ok = pib._check_project_configs(target, shell, home, agent_dir=case_agent) == []
+        assert pib_ok is want_ok, (idx, hard, mcp_k, has_ext, has_allow, trust_k, pib_ok, want_ok)
+        ts_batch.append((str(target), str(case_agent), want_ok))
+
+    assert idx == 448
+    _ = trust_file
+
+    if can_run_ts and node_bin:
+        policy_url = (
+            ROOT / "home/dot_pi/agent/local-packages/pi-sandbox-toggle/src/policy.ts"
+        ).as_uri()
+        ts_proc = subprocess.run(
+            [
+                node_bin,
+                "--experimental-strip-types",
+                "--no-warnings",
+                "--input-type=module",
+                "-e",
+                f"import fs from 'node:fs';"
+                f"const m = await import({json.dumps(policy_url)});"
+                f"const home = {json.dumps(str(home))};"
+                "const batch = JSON.parse(fs.readFileSync(0, 'utf8'));"
+                "const bad = [];"
+                "for (const [cwd, adir, want] of batch) {"
+                "  const prob = m.findProjectConfigProblem(cwd, home, undefined, adir);"
+                "  const got = prob === undefined;"
+                "  if (got !== want) bad.push({ cwd, got, want, prob });"
+                "}"
+                "if (bad.length) { console.error(JSON.stringify(bad.slice(0, 5))); process.exit(1); }",
+            ],
+            input=json.dumps(ts_batch),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        assert ts_proc.returncode == 0, ts_proc.stderr
 
 
 def test_project_mcp_config_classifier_exhaustive_oracle_matrix():

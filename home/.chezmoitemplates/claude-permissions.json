@@ -141,7 +141,12 @@
     "Edit(//etc/systemd/system/**)",
     "Edit(~/.claude/settings.json)",
     "Edit(~/.claude/CLAUDE.md)",
-    "Edit(~/.claude/commands/**)"
+    "Edit(~/.claude/commands/**)",
+    "Edit(**/.pi/settings.json)",
+    "Edit(**/.pi/mcp.json)",
+    "Edit(**/.pi/extensions/**)",
+    "Edit(**/.pi/packages/**)",
+    "Edit(**/.mcp.json)"
   ],
   "ask": [
     "Bash(rg *--pre*)",

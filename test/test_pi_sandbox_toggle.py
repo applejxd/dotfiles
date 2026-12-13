@@ -1074,7 +1074,9 @@ const zeroCfgChecks = {{
   writeTestPem: evalP0('write', 'tests/fixtures/dummy.pem'),
   writePiSettings: evalP0('write', '.pi/settings.json'),
   writePiMcp: evalP0('write', '.pi/mcp.json'),
+  writePiExtDir: evalP0('write', '.pi/extensions'),
   writePiExt: evalP0('write', '.pi/extensions/evil.ts'),
+  writePiExtNested: evalP0('write', '.pi/extensions/personal-agent/index.ts'),
   writePiPkg: evalP0('write', '.pi/packages/p/index.js'),
   writeRootMcp: evalP0('write', '.mcp.json'),
   writeDotPiItself: evalP0('write', '.pi'),
@@ -1123,13 +1125,22 @@ const trustedCommonGit = path.join(trustedMainRepo, '.git');
 const trustedWtGit = path.join(trustedCommonGit, 'worktrees', 'wt-a');
 const trustedWtDir = path.join(process.env.HOME, '.t3', 'worktrees', 'trusted_mcp_main', 'wt-a');
 fs.mkdirSync(trustedWtGit, {{ recursive: true }});
-fs.mkdirSync(path.join(trustedWtDir, '.pi'), {{ recursive: true }});
+fs.mkdirSync(path.join(trustedWtDir, '.pi', 'extensions', 'personal-agent'), {{ recursive: true }});
+fs.mkdirSync(path.join(trustedWtDir, '.pi', 'extensions', 'pi-permission-system'), {{ recursive: true }});
 fs.writeFileSync(path.join(trustedWtDir, '.git'), `gitdir: ${{trustedWtGit}}\\n`);
 fs.writeFileSync(path.join(trustedWtGit, 'commondir'), '../..\\n');
 fs.writeFileSync(path.join(trustedWtGit, 'gitdir'), `${{path.join(trustedWtDir, '.git')}}\\n`);
 fs.writeFileSync(
   path.join(trustedWtDir, '.pi', 'mcp.json'),
   JSON.stringify({{ mcpServers: {{ local: {{ command: 'uvx', args: ['demo-mcp'] }} }} }}),
+);
+fs.writeFileSync(
+  path.join(trustedWtDir, '.pi', 'extensions', 'personal-agent', 'index.ts'),
+  'export default () => {{}};\\n',
+);
+fs.writeFileSync(
+  path.join(trustedWtDir, '.pi', 'extensions', 'pi-permission-system', 'config.json'),
+  JSON.stringify({{ permission: {{ personal_memory: {{ '*': 'allow' }}, bash: {{ 'echo *': 'allow' }} }} }}),
 );
 fs.mkdirSync(agentDir, {{ recursive: true }});
 fs.writeFileSync(path.join(agentDir, 'trust.json'), JSON.stringify({{ [trustedMainRepo]: true }}));
@@ -1142,6 +1153,14 @@ const trustedWtP1 = await trustedWtSess.authorizers['pi-sandbox'](sampleWrapped,
 const trustedWtWriteMcp = policyMod.evaluateFileToolAccess({{
   toolName: 'write',
   rawPath: '.pi/mcp.json',
+  cwd: trustedWtDir,
+  home: process.env.HOME,
+  agentDir,
+  policy: baseBoundary,
+}}).allowed;
+const trustedWtWriteExt = policyMod.evaluateFileToolAccess({{
+  toolName: 'edit',
+  rawPath: '.pi/extensions/personal-agent/index.ts',
   cwd: trustedWtDir,
   home: process.env.HOME,
   agentDir,
@@ -1182,6 +1201,7 @@ out({{
   trustedWtFooter: trustedWtSess.status.sandbox ?? '',
   trustedWtP1: trustedWtP1.kind,
   trustedWtWriteMcp,
+  trustedWtWriteExt,
   allowPoisonProb,
   zeroCfgChecks,
   reviewLogCount: t.reviewLogs.length,
@@ -1202,13 +1222,14 @@ out({{
     assert "効いていない" in got["badEnvFooter"]
     assert got["badEnvP1"] == "defer" and got["badEnvP0Blocked"] is True
     assert "効いていない" in got["poisonedFooter"] and got["poisonedP1"] == "defer"
-    assert "evil.ts" in got["extPoisonProb"]
-    assert "mcp.json" in got["mcpPoisonProb"]
-    assert "mcp.json" in got["mcpBangProb"]
+    assert "evil.ts" in got["extPoisonProb"] and "trust.json" in got["extPoisonProb"]
+    assert "mcp.json" in got["mcpPoisonProb"] and "trust.json" in got["mcpPoisonProb"]
+    assert "mcp.json" in got["mcpBangProb"] and "trust.json" in got["mcpBangProb"]
     assert got["urlMcpFooter"] == "sandbox: on" and got["urlMcpP1"] == "allow"
     assert got["trustedWtFooter"] == "sandbox: on" and got["trustedWtP1"] == "allow"
     assert got["trustedWtWriteMcp"] is False
-    assert "allow" in got["allowPoisonProb"]
+    assert got["trustedWtWriteExt"] is False
+    assert "allow" in got["allowPoisonProb"] and "trust.json" in got["allowPoisonProb"]
     zc = got["zeroCfgChecks"]
     for blocked_key in (
         "readEnvMissing",
@@ -1224,7 +1245,9 @@ out({{
         "readSneakyTestPemLink",
         "writePiSettings",
         "writePiMcp",
+        "writePiExtDir",
         "writePiExt",
+        "writePiExtNested",
         "writePiPkg",
         "writeRootMcp",
         "writeDotPiItself",

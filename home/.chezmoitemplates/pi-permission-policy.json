@@ -255,6 +255,7 @@
       "*/.git/modules/*/config.worktree": { "action": "deny", "reason": "サブモジュールの config.worktree はホスト側 git 実行時に解釈されるため、ファイルの道具で直接書き換えない" },
       "*/.git/modules/*/hooks": { "action": "deny", "reason": "サブモジュールの hooks はホスト側 git 実行時に起動されるため、ファイルの道具で直接書き換えない" },
       "*/.git/modules/*/hooks/*": { "action": "deny", "reason": "サブモジュールの hooks はホスト側 git 実行時に起動されるため、ファイルの道具で直接書き換えない" },
+      "*/.pi": { "action": "deny", "reason": "プロジェクトの .pi ディレクトリ自体の退避・置き換えは囲いや権限設定を変えうるため、エージェントから直接操作しない" },
       "*/.pi/settings.json": { "action": "deny", "reason": "プロジェクトの .pi/settings.json は shellPath・extensions・packages 等で囲いや実行環境を変えうるため、エージェントから直接作成・書き換えしない" },
       "*/.pi/mcp.json": { "action": "deny", "reason": "プロジェクトの .pi/mcp.json はホスト側 MCP サーバを起動しうるため、エージェントから直接作成・書き換えしない" },
       "*/.pi/extensions": { "action": "deny", "reason": "プロジェクトの .pi/extensions は囲いの外の pi 本体や権限設定に作用するため、エージェントから直接作成・書き換えしない" },

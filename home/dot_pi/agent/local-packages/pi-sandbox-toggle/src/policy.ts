@@ -114,6 +114,7 @@ const MCP_OAUTH_KEYS = new Set([
 ]);
 const MAX_GIT_POINTER_BYTES = 8192;
 const MAX_PARENT_SCAN_DEPTH = 256;
+const MAX_EXT_SCAN_ENTRIES = 4096;
 
 export type ProjectMcpClassification =
   | { kind: "safe_non_exec" }
@@ -448,6 +449,78 @@ function resolveVerifiedWorktree(
   return { worktreeRoot, mainRepo };
 }
 
+function scanProjectExtensions(
+  extDir: string,
+  fsOps: ConfigFsOps,
+): { hardError?: string; firstCustomExt?: string } {
+  let rootStat: StatInfo;
+  try {
+    rootStat = fsOps.lstatSync(extDir);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT" || code === "ENOTDIR") return {};
+    return { hardError: `プロジェクトの .pi/extensions を検査できない (${code ?? "ERR"}): ${extDir}` };
+  }
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    return { hardError: `プロジェクトの .pi/extensions が不正なため囲いを検証できない: ${extDir}` };
+  }
+
+  const queue: Array<[string, string[]]> = [[extDir, []]];
+  let qi = 0;
+  let scanned = 0;
+  let firstCustomExt: string | undefined;
+  while (qi < queue.length) {
+    const [curDir, rel] = queue[qi++]!;
+    let entries: string[];
+    try {
+      entries = [...fsOps.readdirSync(curDir)].sort();
+    } catch {
+      return { hardError: `プロジェクトの .pi/extensions を走査できない: ${curDir}` };
+    }
+    for (const name of entries) {
+      scanned += 1;
+      if (scanned > MAX_EXT_SCAN_ENTRIES) {
+        return {
+          hardError: `プロジェクトの .pi/extensions の要素数が上限 (${MAX_EXT_SCAN_ENTRIES}) を超えている: ${extDir}`,
+        };
+      }
+      const childPath = `${curDir}/${name}`;
+      const childRel = [...rel, name];
+      let cst: StatInfo;
+      try {
+        cst = fsOps.lstatSync(childPath);
+      } catch {
+        return { hardError: `プロジェクトの .pi/extensions 内を検査できない: ${childPath}` };
+      }
+      if (cst.isSymbolicLink()) {
+        return {
+          hardError: `プロジェクトの .pi/extensions 内にシンボリックリンクがあるため囲いを検証できない: ${childPath}`,
+        };
+      }
+      const isDir = cst.isDirectory();
+      const isFile = isRegularFileStat(cst);
+      if (!isDir && !isFile) {
+        return {
+          hardError: `プロジェクトの .pi/extensions 内に通常ファイル以外の要素があるため囲いを検証できない: ${childPath}`,
+        };
+      }
+      const isPermMeta =
+        (childRel.length === 1 && childRel[0] === "pi-permission-system" && isDir) ||
+        (childRel.length === 2 &&
+          childRel[0] === "pi-permission-system" &&
+          (childRel[1] === "config.json" || childRel[1] === "config.local.json") &&
+          isFile);
+      if (!isPermMeta && firstCustomExt === undefined) {
+        firstCustomExt = childPath;
+      }
+      if (isDir) {
+        queue.push([childPath, childRel]);
+      }
+    }
+  }
+  return { firstCustomExt };
+}
+
 /**
  * cwd から親方向 ($HOME 未満) にあるプロジェクト設定 (.pi/settings.json 等) が
  * shellPath・extensions・packages・authorizerChain 等を上書きしていないか検査する。
@@ -559,55 +632,15 @@ export function findProjectConfigProblem(
             return `プロジェクトの .pi/mcp.json が不正 (${mcpClass.reason}): ${mcpPath}`;
           }
           if (mcpClass.kind === "requires_trust" && !isDirTrusted(cur)) {
-            return `未信頼プロジェクトの .pi/mcp.json がコマンド実行を含むため囲いを検証できない: ${mcpPath}`;
+            return `未信頼プロジェクトの .pi/mcp.json がコマンド・環境変数参照を含むため囲いを検証できない (trust.json で信頼済みにすれば許可可能): ${mcpPath}`;
           }
         }
-        const extDir = `${cur}/.pi/extensions`;
-        let extStat: StatInfo | undefined;
-        try {
-          extStat = fsOps.lstatSync(extDir);
-        } catch (err) {
-          const code = (err as NodeJS.ErrnoException)?.code;
-          if (code !== "ENOENT" && code !== "ENOTDIR") {
-            return `プロジェクトの .pi/extensions を検査できない (${code ?? "ERR"}): ${extDir}`;
-          }
+        const extScan = scanProjectExtensions(`${cur}/.pi/extensions`, fsOps);
+        if (extScan.hardError !== undefined) {
+          return extScan.hardError;
         }
-        if (extStat) {
-          if (extStat.isSymbolicLink() || !extStat.isDirectory()) {
-            return `プロジェクトの .pi/extensions が不正なため囲いを検証できない: ${extDir}`;
-          }
-          let extEntries: string[];
-          try {
-            extEntries = [...fsOps.readdirSync(extDir)].sort();
-          } catch {
-            return `プロジェクトの .pi/extensions を走査できない: ${extDir}`;
-          }
-          for (const entry of extEntries) {
-            if (entry !== "pi-permission-system") {
-              return `プロジェクト拡張 (${extDir}/${entry}) が存在するため囲いを検証できない`;
-            }
-            const ppsDir = `${extDir}/${entry}`;
-            let ppsStat: StatInfo;
-            try {
-              ppsStat = fsOps.lstatSync(ppsDir);
-            } catch {
-              return `プロジェクトの権限設定ディレクトリを検査できない: ${ppsDir}`;
-            }
-            if (ppsStat.isSymbolicLink() || !ppsStat.isDirectory()) {
-              return `プロジェクトの権限設定ディレクトリが不正: ${ppsDir}`;
-            }
-            let ppsEntries: string[];
-            try {
-              ppsEntries = [...fsOps.readdirSync(ppsDir)].sort();
-            } catch {
-              return `プロジェクトの権限設定ディレクトリを走査できない: ${ppsDir}`;
-            }
-            for (const subEntry of ppsEntries) {
-              if (subEntry !== "config.json" && subEntry !== "config.local.json") {
-                return `プロジェクト拡張ファイル (${ppsDir}/${subEntry}) が存在するため囲いを検証できない`;
-              }
-            }
-          }
+        if (extScan.firstCustomExt !== undefined && !isDirTrusted(cur)) {
+          return `未信頼プロジェクトの拡張 (${extScan.firstCustomExt}) が存在するため囲いを検証できない (trust.json で信頼済みにすれば許可可能)`;
         }
         const targets: Array<[string, "settings" | "perm"]> = [
           [`${cur}/.pi/settings.json`, "settings"],
@@ -623,8 +656,8 @@ export function findProjectConfigProblem(
             if (code === "ENOENT" || code === "ENOTDIR") continue;
             return `プロジェクトの設定を検査できない (${code ?? "ERR"}): ${targetPath}`;
           }
-          if (st.isDirectory()) {
-            return `プロジェクトの設定がディレクトリになっている: ${targetPath}`;
+          if (!isRegularFileStat(st)) {
+            return `プロジェクトの設定が通常ファイルではないため囲いを検証できない: ${targetPath}`;
           }
           let parsed: unknown;
           try {
@@ -651,23 +684,28 @@ export function findProjectConfigProblem(
                 return `${targetPath} の ${key} が権限・承認設定を上書きしている`;
               }
             }
+            if (obj.permission !== undefined && obj.permission !== null && !isPlainRecord(obj.permission)) {
+              return `${targetPath} の permission が JSON オブジェクトではない`;
+            }
             const permObj = obj.permission;
-            if (permObj && typeof permObj === "object" && !Array.isArray(permObj)) {
-              for (const [surf, rules] of Object.entries(permObj as Record<string, unknown>)) {
-                if (surf === "mcp") continue;
-                const vals =
-                  rules && typeof rules === "object" && !Array.isArray(rules)
-                    ? Object.values(rules as Record<string, unknown>)
-                    : [rules];
+            if (isPlainRecord(permObj)) {
+              for (const [surf, rules] of Object.entries(permObj)) {
+                if (typeof rules !== "string" && !isPlainRecord(rules)) {
+                  return `${targetPath} の permission.${surf} の定義形式が不正`;
+                }
+                const vals = isPlainRecord(rules) ? Object.values(rules) : [rules];
                 for (const v of vals) {
                   const act =
                     typeof v === "string"
                       ? v
-                      : v && typeof v === "object" && !Array.isArray(v)
-                        ? (v as Record<string, unknown>).action
+                      : isPlainRecord(v)
+                        ? v.action
                         : undefined;
-                  if (act === "allow") {
-                    return `${targetPath} の permission.${surf} が allow で境界を緩めている`;
+                  if (act !== "allow" && act !== "ask" && act !== "deny") {
+                    return `${targetPath} の permission.${surf} のルール値が不正`;
+                  }
+                  if (surf !== "mcp" && act === "allow" && !isDirTrusted(cur)) {
+                    return `未信頼プロジェクトの ${targetPath} の permission.${surf} が allow で境界を緩めているため囲いを検証できない (trust.json で信頼済みにすれば許可可能)`;
                   }
                 }
               }

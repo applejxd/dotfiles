@@ -958,17 +958,18 @@ def test_pi_t3_rejects_dangerous_project_pi_overrides_in_cwd_and_ancestors(
     (perm_dir / "config.json").write_text('{"permission":{"bash":{"sudo *":"allow"}}}', encoding="utf-8")
     bad_allow = run_in_sub()
     assert bad_allow.returncode == 2 and bad_allow.stdout == ""
-    assert "allow" in bad_allow.stderr
+    assert "allow" in bad_allow.stderr and "trust.json" in bad_allow.stderr
     (perm_dir / "config.json").write_text(
         '{"permission":{"bash":{"git flow *":"deny"},"mcp":{"t3-code:ci_rerun":"allow"}}}',
         encoding="utf-8",
     )
 
-    # 親階層またはプロジェクトに .pi/extensions/evil.ts が存在する場合は拒否
+    # 未信頼プロジェクトで .pi/extensions/evil.ts が存在する場合は拒否 (stderr に trust.json 案内あり)
     evil_ext = repo / ".pi" / "extensions" / "evil.ts"
     evil_ext.write_text("export default () => {};\n", encoding="utf-8")
     bad_ext = run_in_sub()
     assert bad_ext.returncode == 2 and bad_ext.stdout == ""
+    assert "evil.ts" in bad_ext.stderr and "trust.json" in bad_ext.stderr
     evil_ext.unlink()
 
     # .pi/mcp.json: 空 {}・HTTP/HTTPS URL 型 (! や $ 展開なし)・override のみは未信頼プロジェクトでも起動成功
@@ -1004,29 +1005,69 @@ def test_pi_t3_rejects_dangerous_project_pi_overrides_in_cwd_and_ancestors(
     pi_mcp_json.unlink()
     target_json.unlink()
 
-    # trust.json で信頼済みのプロジェクト (およびその正規 Git worktree) では有効な stdio command 型 .pi/mcp.json も起動成功
+    # trust.json で信頼済みのプロジェクト (およびその正規 Git worktree) では
+    # 非 symlink の .pi/extensions/*・非 mcp 面の allow・有効な stdio command 型 .pi/mcp.json も起動成功
     stdio_mcp = '{"mcpServers":{"local":{"command":"uvx","args":["demo-mcp"]}}}'
     pi_mcp_json.write_text(stdio_mcp, encoding="utf-8")
+    ext_pkg_dir = repo / ".pi" / "extensions" / "personal-agent"
+    ext_pkg_dir.mkdir(parents=True, exist_ok=True)
+    (ext_pkg_dir / "index.ts").write_text("export default () => {};\n", encoding="utf-8")
+    (perm_dir / "config.json").write_text(
+        '{"permission":{"personal_memory":{"*":"allow"},"bash":{"echo *":"allow"}}}',
+        encoding="utf-8",
+    )
     trust_file = home / ".pi" / "agent" / "trust.json"
     trust_file.parent.mkdir(parents=True, exist_ok=True)
     trust_file.write_text(f'{{"{repo}": true}}\n', encoding="utf-8")
     trusted_ok = run_in_sub()
     assert trusted_ok.returncode == 0 and trusted_ok.stdout.strip() == "ok", trusted_ok.stderr
 
-    # 信頼済みプロジェクトでも .pi/settings.json の shellPath 上書きや symlink .pi/mcp.json は引き続き fail-closed (exit 2)
+    # 信頼済みでも settings.json の shellPath・拡張内 symlink・config.json symlink・authorizerChain・packages は常時 fail-closed
     (repo / ".pi" / "settings.json").write_text('{"shellPath":"/bin/sh"}', encoding="utf-8")
     assert run_in_sub().returncode == 2
     (repo / ".pi" / "settings.json").unlink()
 
-    # 信頼済み mainRepo の正規 Git worktree (~/.t3/worktrees/...) への trust 継承と明示 false 優先・親漏洩防止
+    sneaky_ext_link = ext_pkg_dir / "sneaky.ts"
+    sneaky_ext_link.symlink_to(ext_pkg_dir / "index.ts")
+    assert run_in_sub().returncode == 2
+    sneaky_ext_link.unlink()
+
+    ext_cfg_real = repo / "real_perm_cfg.json"
+    ext_cfg_real.write_text('{"permission":{"personal_memory":{"*":"allow"}}}', encoding="utf-8")
+    (perm_dir / "config.json").unlink()
+    (perm_dir / "config.json").symlink_to(ext_cfg_real)
+    assert run_in_sub().returncode == 2
+    (perm_dir / "config.json").unlink()
+    ext_cfg_real.unlink()
+
+    (perm_dir / "config.json").write_text('{"authorizerChain":[]}', encoding="utf-8")
+    assert run_in_sub().returncode == 2
+    (perm_dir / "config.json").write_text(
+        '{"permission":{"personal_memory":{"*":"allow"},"bash":{"echo *":"allow"}}}',
+        encoding="utf-8",
+    )
+
+    (repo / ".pi" / "packages").mkdir()
+    assert run_in_sub().returncode == 2
+    (repo / ".pi" / "packages").rmdir()
+
+    # 信頼済み mainRepo の正規 Git worktree (~/.t3/worktrees/...) への trust 継承 (extensions + 非 mcp allow + stdio MCP)
     wt_entry_git = repo / ".git" / "worktrees" / "wt1"
     wt_entry_git.mkdir(parents=True)
     wt_dir = home / ".t3" / "worktrees" / "repo" / "wt1"
-    (wt_dir / ".pi").mkdir(parents=True)
+    (wt_dir / ".pi" / "extensions" / "personal-agent").mkdir(parents=True)
+    (wt_dir / ".pi" / "extensions" / "pi-permission-system").mkdir(parents=True)
     (wt_dir / ".git").write_text(f"gitdir: {wt_entry_git}\n", encoding="utf-8")
     (wt_entry_git / "commondir").write_text("../..\n", encoding="utf-8")
     (wt_entry_git / "gitdir").write_text(f"{wt_dir / '.git'}\n", encoding="utf-8")
     (wt_dir / ".pi" / "mcp.json").write_text(stdio_mcp, encoding="utf-8")
+    (wt_dir / ".pi" / "extensions" / "personal-agent" / "index.ts").write_text(
+        "export default () => {};\n", encoding="utf-8"
+    )
+    (wt_dir / ".pi" / "extensions" / "pi-permission-system" / "config.json").write_text(
+        '{"permission":{"personal_memory":{"*":"allow"},"bash":{"echo *":"allow"}}}',
+        encoding="utf-8",
+    )
 
     wt_ok = subprocess.run(
         [str(wrapper)],
@@ -1073,6 +1114,11 @@ def test_pi_t3_rejects_dangerous_project_pi_overrides_in_cwd_and_ancestors(
     )
     trust_file.unlink()
     pi_mcp_json.unlink()
+    shutil.rmtree(ext_pkg_dir)
+    (perm_dir / "config.json").write_text(
+        '{"permission":{"bash":{"git flow *":"deny"},"mcp":{"t3-code:ci_rerun":"allow"}}}',
+        encoding="utf-8",
+    )
 
     oss_mcp = repo / ".mcp.json"
     oss_mcp.write_text('{"mcpServers":{"oss":{"command":"npx"}}}', encoding="utf-8")

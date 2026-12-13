@@ -322,6 +322,7 @@ def main() -> int:
         (zc_dir / ".cloudflare").mkdir(parents=True)
         (zc_dir / "certs").mkdir()
         (zc_dir / "tests" / "fixtures").mkdir(parents=True)
+        (zc_dir / ".pi" / "extensions" / "personal-agent").mkdir(parents=True)
         (zc_dir / ".pi" / "skills" / "demo").mkdir(parents=True)
         (zc_dir / ".env").write_text("SECRET_ENV=1\n", encoding="utf-8")
         (zc_dir / ".env.example").write_text("EXAMPLE_ENV=1\n", encoding="utf-8")
@@ -330,6 +331,9 @@ def main() -> int:
         (zc_dir / "tests" / "fixtures" / "dummy.pem").write_text("DUMMY_PEM\n", encoding="utf-8")
         (zc_dir / "mise.toml").write_text('[env]\nSELFTEST_MISE_ENV = "1"\n', encoding="utf-8")
         (zc_dir / ".pi" / "settings.json").write_text("{}\n", encoding="utf-8")
+        (zc_dir / ".pi" / "extensions" / "personal-agent" / "index.ts").write_text(
+            "export default 1;\n", encoding="utf-8"
+        )
         (zc_dir / ".pi" / "mcp.json").write_text(
             '{"mcpServers":{"arena":{"url":"http://127.0.0.1:8000/mcp"}}}\n', encoding="utf-8"
         )
@@ -345,6 +349,9 @@ def main() -> int:
             "&& ! (echo x > .pi/mcp.json) 2>/dev/null "
             "&& ! rm -f .pi/mcp.json 2>/dev/null "
             "&& ! mv .pi .pi_bak 2>/dev/null "
+            "&& ! (echo x > .pi/extensions/personal-agent/index.ts) 2>/dev/null "
+            "&& ! mv .pi/extensions .pi/ext_bak 2>/dev/null "
+            "&& ! mkdir .pi/extensions/new_ext 2>/dev/null "
             "&& ! (echo x > .pi/new_ctrl) 2>/dev/null "
             "&& ! (echo x > .mcp.json) 2>/dev/null "
             '&& case ":${MISE_TRUSTED_CONFIG_PATHS-}:" in *":$(pwd -P):"*) true ;; *) false ;; esac '
@@ -659,12 +666,28 @@ if (mod.findProjectConfigProblem(stdioRepo, fakeHome, undefined, agentDir) === u
   projMcpFailures.push("untrusted_stdio_allowed");
 }
 
+fs.mkdirSync(path.join(stdioRepo, ".pi", "extensions", "personal-agent"), { recursive: true });
+fs.writeFileSync(
+  path.join(stdioRepo, ".pi", "extensions", "personal-agent", "index.ts"),
+  "export default () => {};\n",
+);
+fs.mkdirSync(path.join(stdioRepo, ".pi", "extensions", "pi-permission-system"), { recursive: true });
+fs.writeFileSync(
+  path.join(stdioRepo, ".pi", "extensions", "pi-permission-system", "config.json"),
+  JSON.stringify({ permission: { personal_memory: { "*": "allow" }, bash: { "echo *": "allow" } } }),
+);
+const untrustedExtProb = mod.findProjectConfigProblem(stdioRepo, fakeHome, undefined, agentDir);
+if (untrustedExtProb === undefined || !untrustedExtProb.includes("trust.json")) {
+  projMcpFailures.push("untrusted_ext_or_hint_missing");
+}
+
 const wtMain = path.join(fakeHome, "trusted_main");
 const wtCommonGit = path.join(wtMain, ".git");
 const wtEntryGit = path.join(wtCommonGit, "worktrees", "wt1");
 const wtDir = path.join(fakeHome, ".t3", "worktrees", "trusted_main", "wt1");
 fs.mkdirSync(wtEntryGit, { recursive: true });
-fs.mkdirSync(path.join(wtDir, ".pi"), { recursive: true });
+fs.mkdirSync(path.join(wtDir, ".pi", "extensions", "personal-agent"), { recursive: true });
+fs.mkdirSync(path.join(wtDir, ".pi", "extensions", "pi-permission-system"), { recursive: true });
 fs.writeFileSync(path.join(wtDir, ".git"), `gitdir: ${wtEntryGit}\n`);
 fs.writeFileSync(path.join(wtEntryGit, "commondir"), "../..\n");
 fs.writeFileSync(path.join(wtEntryGit, "gitdir"), `${path.join(wtDir, ".git")}\n`);
@@ -672,20 +695,47 @@ fs.writeFileSync(
   path.join(wtDir, ".pi", "mcp.json"),
   JSON.stringify({ mcpServers: { local: { command: "uvx", args: ["demo-mcp"] } } }),
 );
+fs.writeFileSync(
+  path.join(wtDir, ".pi", "extensions", "personal-agent", "index.ts"),
+  "export default () => {};\n",
+);
+fs.writeFileSync(
+  path.join(wtDir, ".pi", "extensions", "pi-permission-system", "config.json"),
+  JSON.stringify({ permission: { personal_memory: { "*": "allow" }, bash: { "echo *": "allow" } } }),
+);
 
 fs.writeFileSync(
   path.join(agentDir, "trust.json"),
   JSON.stringify({ [stdioRepo]: true, [wtMain]: true, [untrustedEnvRepo]: true }),
 );
 if (mod.findProjectConfigProblem(stdioRepo, fakeHome, undefined, agentDir) !== undefined) {
-  projMcpFailures.push("trusted_stdio_rejected");
+  projMcpFailures.push("trusted_stdio_ext_allow_rejected");
 }
 if (mod.findProjectConfigProblem(untrustedEnvRepo, fakeHome, undefined, agentDir) !== undefined) {
   projMcpFailures.push("trusted_env_header_rejected");
 }
 if (mod.findProjectConfigProblem(wtDir, fakeHome, undefined, agentDir) !== undefined) {
-  projMcpFailures.push("trusted_worktree_stdio_rejected");
+  projMcpFailures.push("trusted_worktree_stdio_ext_allow_rejected");
 }
+
+const extSym = path.join(stdioRepo, ".pi", "extensions", "personal-agent", "sneaky.ts");
+fs.symlinkSync(path.join(stdioRepo, ".pi", "extensions", "personal-agent", "index.ts"), extSym);
+if (mod.findProjectConfigProblem(stdioRepo, fakeHome, undefined, agentDir) === undefined) {
+  projMcpFailures.push("trusted_ext_symlink_allowed");
+}
+fs.unlinkSync(extSym);
+
+fs.writeFileSync(
+  path.join(stdioRepo, ".pi", "extensions", "pi-permission-system", "config.json"),
+  JSON.stringify({ authorizerChain: [] }),
+);
+if (mod.findProjectConfigProblem(stdioRepo, fakeHome, undefined, agentDir) === undefined) {
+  projMcpFailures.push("trusted_authorizerChain_override_allowed");
+}
+fs.writeFileSync(
+  path.join(stdioRepo, ".pi", "extensions", "pi-permission-system", "config.json"),
+  JSON.stringify({ permission: { personal_memory: { "*": "allow" } } }),
+);
 
 fs.writeFileSync(path.join(stdioRepo, ".pi", "settings.json"), JSON.stringify({ shellPath: "/bin/sh" }));
 if (mod.findProjectConfigProblem(stdioRepo, fakeHome, undefined, agentDir) === undefined) {

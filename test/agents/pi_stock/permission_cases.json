@@ -1155,9 +1155,13 @@
   ["path_read", "$HOME/.config/agents/env_check.py", "allow"],
   ["path_write", "$HOME/.config/agents/env_check.py", "deny"],
   ["path_read", "$HOME/proj/.pi/settings.json", "allow"],
+  ["path_write", "$HOME/.pi", "deny"],
+  ["path_write", "$HOME/proj/.pi", "deny"],
   ["path_write", "$HOME/proj/.pi/settings.json", "deny"],
   ["path_write", "$HOME/proj/.pi/mcp.json", "deny"],
+  ["path_write", "$HOME/proj/.pi/extensions", "deny"],
   ["path_write", "$HOME/proj/.pi/extensions/evil.ts", "deny"],
+  ["path_write", "$HOME/proj/.pi/extensions/personal-agent/index.ts", "deny"],
   ["path_write", "$HOME/proj/.pi/packages/pkg/index.js", "deny"],
   ["path_write", "$HOME/proj/.mcp.json", "deny"],
   ["path_write", "$HOME/proj/.pi/skills/demo/SKILL.md", "allow"]
