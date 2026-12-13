@@ -14,19 +14,19 @@ esac
 # shellcheck source=/dev/null
 [ -r "$_f" ] && . "$_f" >&2 </dev/null
 
-# PIB_SANDBOX の正規化: 未指定(空)は既定で 1 (ON)、0/off は off、offline は維持、未知の値は fail-closed。
+# PIB_SANDBOX の正規化: 未指定(空)・0・off は既定で off (opt-in 運用)、1/on は 1、offline は offline、未知の値は fail-closed。
 _raw_pib_sandbox="${_caller_pib_sandbox:-${PIB_SANDBOX-}}"
 case "$_raw_pib_sandbox" in
-  ""|1|[Oo][Nn])
+  ""|0|[Oo][Ff][Ff])
+    PIB_SANDBOX=off
+    export PIB_SANDBOX
+    ;;
+  1|[Oo][Nn])
     PIB_SANDBOX=1
     export PIB_SANDBOX
     ;;
   [Oo][Ff][Ff][Ll][Ii][Nn][Ee])
     PIB_SANDBOX=offline
-    export PIB_SANDBOX
-    ;;
-  0|[Oo][Ff][Ff])
-    PIB_SANDBOX=off
     export PIB_SANDBOX
     ;;
   *)

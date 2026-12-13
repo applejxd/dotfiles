@@ -33,8 +33,8 @@ pi 本体・LLM 認証・拡張・MCP（外側）
 
 | 起動 | 層 | 守り・手軽さ |
 | --- | --- | --- |
-| `pi-t3`（T3 Code / Linux） | b（既定 ON） | `PIB_SANDBOX` 未指定・空のときは既定で `PIB_SANDBOX=1` を立てて `pi` を起動（設定ゼロで物理隔離 + `pi-sandbox` authorizer による境界内 `ask` 0 回）。明示 `PIB_SANDBOX=0` / `off` は隔離なし、`PIB_SANDBOX=offline` は通信遮断、未知の値は終了コード 2 で拒否 |
 | `pi` | 判断だけ | 隔離なし。ホストの認証が見える。docker・Windows 側の実行ファイルも使える |
+| `pi-t3`（T3 Code / Linux） | 判断だけ（既定 OFF・opt-in で b） | `PIB_SANDBOX` 未指定・空・`0`・`off` のときは既定で `PIB_SANDBOX=off`（隔離なし・`.pi` 起動検査なし）で起動し、既存スレッドや定期ジョブを妨げない。準備ができたスレッドで `/sandbox on` / `offline` を実行するか `PIB_SANDBOX=1` / `on` / `offline` を指定したときのみ層 b（物理隔離 + P0 + `pi-sandbox` authorizer による境界内 `ask` 0 回）を有効化する。未知の値は終了コード 2 で拒否 |
 | `pib` | b | 作業ツリーだけ書き込み可。ホーム・`/mnt`・`/tmp` は空で覆い、設定に書いた所だけ見せる。秘密を隠す・docker 遮断・環境変数のトークンを消す。GPU 可。通信は開いている |
 | `pib --offline` | b | `pib` に加えて、通信を丸ごと遮断する（強い設定）。ネットワークが要る作業は、`pib` か `pi` で行う |
 | `pi -e <ssh.ts> --ssh root@host:/work` | c | read・write・edit・bash が環境の中で動く。GPU・compose は環境が持つ。環境の準備が要る（[調査記録](../../research/agents/pi-gpu-sandbox-2026-11.md#sshts-によるツール委譲の試験)） |
@@ -94,7 +94,7 @@ pib-shell -c <コマンド>
   上記以外の値              → 終了コード 2 で拒否（素の bash へ落とさない = fail-closed）
 ```
 
-`pib` および `pi-t3`（既定 ON）が `PIB_SANDBOX` を立てて pi を exec する。`PIB_SANDBOX` の値解釈（`"" | "0" | "off"` = OFF、`"1" | "on"` = ON、`"offline"` = OFFLINE、ASCII 大文字小文字無視・その他はエラー）は `pi-t3`・`pib-shell`・`pi-sandbox-runner`・`pib-handoff`・`pi-sandbox-toggle` で統一している。囲いを通す指定なのに runner が無い場合も、`pib-shell` は素の bash へ落とさず失敗終了する。
+`pib`（常時 ON）および `pi-t3`（既定 OFF・opt-in）が `PIB_SANDBOX` を正規化して pi を exec する。`PIB_SANDBOX` の値解釈（`"" | "0" | "off"` = OFF、`"1" | "on"` = ON、`"offline"` = OFFLINE、ASCII 大文字小文字無視・その他はエラー）は `pi-t3`・`pib-shell`・`pi-sandbox-runner`・`pib-handoff`・`pi-sandbox-toggle` で完全に統一している。囲いを通す指定なのに runner が無い場合も、`pib-shell` は素の bash へ落とさず失敗終了する。
 
 **プロジェクト `.pi/` 経由の脱獄・次回起動汚染封鎖**:
 

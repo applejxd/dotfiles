@@ -3271,7 +3271,7 @@ def test_pib_checks_ancestor_project_pi_configs_below_home_and_allows_benign_per
         t3_res = subprocess.run(
             [str(t3_wrapper)],
             cwd=target_cwd,
-            env={"HOME": str(home), "PATH": f"{t3_bin_dir}:/usr/bin:/bin"},
+            env={"HOME": str(home), "PATH": f"{t3_bin_dir}:/usr/bin:/bin", "PIB_SANDBOX": "1"},
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -3279,6 +3279,18 @@ def test_pib_checks_ancestor_project_pi_configs_below_home_and_allows_benign_per
         )
         t3_ok = t3_res.returncode == 0
         assert t3_ok is want_allow, (label, "pi-t3", t3_res.returncode, t3_res.stderr)
+        if not want_allow:
+            # 既定 (PIB_SANDBOX 未指定 = off) の pi-t3 は囲い検証をスキップして既存スレッド・定期ジョブを止めない
+            t3_default_res = subprocess.run(
+                [str(t3_wrapper)],
+                cwd=target_cwd,
+                env={"HOME": str(home), "PATH": f"{t3_bin_dir}:/usr/bin:/bin"},
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+            )
+            assert t3_default_res.returncode == 0, (label, "pi-t3-default-off", t3_default_res.stderr)
 
         policy_url = (ROOT / "home/dot_pi/agent/local-packages/pi-sandbox-toggle/src/policy.ts").as_uri()
         ts_res = subprocess.run(

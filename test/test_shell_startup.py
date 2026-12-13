@@ -862,8 +862,8 @@ def test_pi_t3_launches_managed_pi_via_real_node_bypassing_broken_mise_shim(
     assert "arg=[--mode]" in lines and "arg=[rpc]" in lines
 
 
-def test_pi_t3_enables_sandbox_by_default_and_handles_explicit_modes(home, tmp_path, monkeypatch):
-    """pi-t3 は PIB_SANDBOX 未指定/空で既定 1 (ON)、0/off で off、offline で offline を渡し、不正値は exit 2 で拒否する。"""
+def test_pi_t3_defaults_sandbox_to_off_and_handles_explicit_modes(home, tmp_path, monkeypatch):
+    """pi-t3 は PIB_SANDBOX 未指定/空/0/off で既定 off、1/on で 1、offline で offline を渡し、不正値は exit 2 で拒否する。"""
     _isolate_host_env(monkeypatch)
     _skip_windows_interop(home)
     bin_dir = _stub(
@@ -873,23 +873,30 @@ def test_pi_t3_enables_sandbox_by_default_and_handles_explicit_modes(home, tmp_p
     wrapper = _pi_t3_copy(tmp_path)
     base_path = f"{bin_dir}:/usr/bin:/bin"
 
-    # 1) 未指定・空文字 -> 既定 ON ("1")
+    # 1) 未指定・空文字・"0"・"off"・"OFF" -> 既定 OFF ("off")
     r_unset = run([str(wrapper)], home, PATH=base_path)
-    assert r_unset.returncode == 0 and r_unset.stdout.strip() == "sb=1"
-    r_empty = run([str(wrapper)], home, PATH=base_path, PIB_SANDBOX="")
-    assert r_empty.returncode == 0 and r_empty.stdout.strip() == "sb=1"
-
-    # 2) 明示 OFF ("0" / "off" / "OFF") -> "off" として維持 (子 pi-t3 でも再 ON 化しない)
-    for off_raw in ("0", "off", "OFF"):
+    assert r_unset.returncode == 0 and r_unset.stdout.strip() == "sb=off"
+    for off_raw in ("", "0", "off", "OFF"):
         r_off = run([str(wrapper)], home, PATH=base_path, PIB_SANDBOX=off_raw)
         assert r_off.returncode == 0 and r_off.stdout.strip() == "sb=off", off_raw
 
-    # 3) userenv.sh で PIB_SANDBOX=off を設定した場合も尊重し、呼び出し元の明示 PIB_SANDBOX=1 は userenv より優先
+    # 2) 明示 ON ("1" / "on" / "ON") -> "1"
+    for on_raw in ("1", "on", "ON"):
+        r_on = run([str(wrapper)], home, PATH=base_path, PIB_SANDBOX=on_raw)
+        assert r_on.returncode == 0 and r_on.stdout.strip() == "sb=1", on_raw
+
+    # 3) userenv.sh の設定 (1 / offline / off) と呼び出し元明示値の優先順位 (呼び出し元 > userenv.sh > 既定 off)
+    _userenv(home, "export PIB_SANDBOX=1\n")
+    r_user_on = run([str(wrapper)], home, PATH=base_path)
+    assert r_user_on.returncode == 0 and r_user_on.stdout.strip() == "sb=1"
+    r_caller_off = run([str(wrapper)], home, PATH=base_path, PIB_SANDBOX="0")
+    assert r_caller_off.returncode == 0 and r_caller_off.stdout.strip() == "sb=off"
     _userenv(home, "export PIB_SANDBOX=off\n")
-    r_user_off = run([str(wrapper)], home, PATH=base_path)
-    assert r_user_off.returncode == 0 and r_user_off.stdout.strip() == "sb=off"
     r_caller_on = run([str(wrapper)], home, PATH=base_path, PIB_SANDBOX="1")
     assert r_caller_on.returncode == 0 and r_caller_on.stdout.strip() == "sb=1"
+    _userenv(home, "export PIB_SANDBOX=offline\n")
+    r_user_offline = run([str(wrapper)], home, PATH=base_path)
+    assert r_user_offline.returncode == 0 and r_user_offline.stdout.strip() == "sb=offline"
     _userenv(home, "")
 
     # 4) offline -> "offline"
@@ -906,7 +913,7 @@ def test_pi_t3_enables_sandbox_by_default_and_handles_explicit_modes(home, tmp_p
 def test_pi_t3_rejects_dangerous_project_pi_overrides_in_cwd_and_ancestors(
     home, tmp_path, monkeypatch
 ):
-    """pi-t3 は囲い有効時、cwd〜親階層 ($HOME 未満) の危険な .pi 設定上書きを拒否し、通常の .pi/skills 等は通す。"""
+    """pi-t3 は囲い有効時 (PIB_SANDBOX=1/offline) に危険な .pi 設定を拒否し、既定 OFF 時は検証せず起動する。"""
     _isolate_host_env(monkeypatch)
     _skip_windows_interop(home)
     bin_dir = _stub(tmp_path / "t3projbin", pi='#!/bin/sh\necho "ok"\n')
@@ -924,27 +931,43 @@ def test_pi_t3_rejects_dangerous_project_pi_overrides_in_cwd_and_ancestors(
     sub.mkdir(parents=True)
 
     def run_in_sub(**extra_env: str) -> subprocess.CompletedProcess[str]:
+        env = {"HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin", "PIB_SANDBOX": "1"}
+        env.update(extra_env)
         return subprocess.run(
             [str(wrapper)],
             cwd=sub,
-            env={"HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin", **extra_env},
+            env=env,
             capture_output=True,
             text=True,
             encoding="utf-8",
             check=False,
         )
 
-    # 通常の .pi/skills と引き締め permission ルールのみなら起動成功
+    def run_default_unboxed() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(wrapper)],
+            cwd=sub,
+            env={"HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin"},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+
+    # 通常の .pi/skills と引き締め permission ルールのみなら囲い有効時も起動成功
     ok = run_in_sub()
     assert ok.returncode == 0 and ok.stdout.strip() == "ok", ok.stderr
 
-    # 親階層の .pi/settings.json が shellPath や extensions を上書きしていれば fail-closed (exit 2)
+    # 親階層の .pi/settings.json が shellPath を上書きしていれば囲い有効時は fail-closed (exit 2)
     (repo / ".pi" / "settings.json").write_text('{"shellPath":"/bin/sh"}', encoding="utf-8")
     bad_shell = run_in_sub()
     assert bad_shell.returncode == 2 and bad_shell.stdout == ""
     assert "shellPath" in bad_shell.stderr
+    assert run_in_sub(PIB_SANDBOX="offline").returncode == 2
 
-    # 明示 PIB_SANDBOX=off のときは囲い検証を行わず起動できる
+    # 既定 (PIB_SANDBOX 未指定 = off) および明示 PIB_SANDBOX=off のときは囲い検証を行わず起動できる
+    default_off_ok = run_default_unboxed()
+    assert default_off_ok.returncode == 0 and default_off_ok.stdout.strip() == "ok"
     off_ok = run_in_sub(PIB_SANDBOX="off")
     assert off_ok.returncode == 0 and off_ok.stdout.strip() == "ok"
 
@@ -1072,7 +1095,7 @@ def test_pi_t3_rejects_dangerous_project_pi_overrides_in_cwd_and_ancestors(
     wt_ok = subprocess.run(
         [str(wrapper)],
         cwd=wt_dir,
-        env={"HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin"},
+        env={"HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin", "PIB_SANDBOX": "1"},
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -1088,7 +1111,7 @@ def test_pi_t3_rejects_dangerous_project_pi_overrides_in_cwd_and_ancestors(
         subprocess.run(
             [str(wrapper)],
             cwd=wt_dir,
-            env={"HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin"},
+            env={"HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin", "PIB_SANDBOX": "1"},
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -1098,8 +1121,20 @@ def test_pi_t3_rejects_dangerous_project_pi_overrides_in_cwd_and_ancestors(
     )
     shutil.rmtree(wt_parent_mcp.parent)
 
-    # worktree 自身が trust.json で明示拒否 (false) されている場合は継承せず拒否
+    # worktree 自身が trust.json で明示拒否 (false) されている場合は継承せず拒否 (未指定 = off なら起動可)
     trust_file.write_text(f'{{"{repo}": true, "{wt_dir}": false}}\n', encoding="utf-8")
+    assert (
+        subprocess.run(
+            [str(wrapper)],
+            cwd=wt_dir,
+            env={"HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin", "PIB_SANDBOX": "1"},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        ).returncode
+        == 2
+    )
     assert (
         subprocess.run(
             [str(wrapper)],
@@ -1110,7 +1145,7 @@ def test_pi_t3_rejects_dangerous_project_pi_overrides_in_cwd_and_ancestors(
             encoding="utf-8",
             check=False,
         ).returncode
-        == 2
+        == 0
     )
     trust_file.unlink()
     pi_mcp_json.unlink()
