@@ -231,6 +231,36 @@ def test_external_directory_read_keeps_denies_and_asks_after_every_allow():
     assert rules["~/AppData/Local/Temp"] == "ask" and rules["~/AppData/Local/mise/installs"] == "ask"
 
 
+def test_tachy_surprise_gate_bypass_rules_are_denied_statically():
+    """実エンジン不在の CI 環境でも、tachy 驚きゲート迂回防止の bash deny 規則が定義されていることを静的に保証する。"""
+    bash_rules = json.loads(POLICY.read_text(encoding="utf-8"))["permission"]["bash"]
+    required_denies = [
+        "tachy *--surprise-cmd*",
+        "tachy.cmd *--surprise-cmd*",
+        "*/tachy *--surprise-cmd*",
+        "*/tachy.cmd *--surprise-cmd*",
+        "*ai_pr_cli.py *--surprise-cmd*",
+        "*surprise_gate.py *--cmd*",
+        "tachy *--surprise-mode off*",
+        "tachy *--surprise-mode=off*",
+        "tachy.cmd *--surprise-mode off*",
+        "tachy.cmd *--surprise-mode=off*",
+        "*/tachy *--surprise-mode off*",
+        "*/tachy *--surprise-mode=off*",
+        "*/tachy.cmd *--surprise-mode off*",
+        "*/tachy.cmd *--surprise-mode=off*",
+        "*ai_pr_cli.py *--surprise-mode off*",
+        "*ai_pr_cli.py *--surprise-mode=off*",
+        "TACHY_SURPRISE_MODE=off*",
+        "export *TACHY_SURPRISE_MODE=off*",
+        "env *TACHY_SURPRISE_MODE=off*",
+    ]
+    for pat in required_denies:
+        rule = bash_rules.get(pat)
+        assert isinstance(rule, dict) and rule.get("action") == "deny", f"missing deny rule: {pat}"
+        assert isinstance(rule.get("reason"), str) and rule["reason"].strip(), pat
+
+
 def test_repo_project_permission_config_denies_git_flow_finish_and_integrate():
     """この dotfiles リポジトリ限定のプロジェクト権限設定は git flow finish/integrate 系の deny を持ち、
     グローバルの bash ルールを上書きするワイルドカード（* など）を含まないことを静的に保証する。

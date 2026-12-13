@@ -31,6 +31,12 @@ sg = _load("surprise_gate_unit", SG_PATH)
 cli = _load("ai_pr_cli_unit", CLI_PATH)
 
 
+@pytest.fixture(autouse=True)
+def _isolate_surprise_mode_env(monkeypatch):
+    """実行シェルの TACHY_SURPRISE_MODE が各テストへ漏れないよう既定で隔離する。"""
+    monkeypatch.delenv("TACHY_SURPRISE_MODE", raising=False)
+
+
 def _git(cwd: Path, *args: str) -> str:
     proc = subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
@@ -63,12 +69,33 @@ def _init_repo(tmp_path: Path, *, remote_url: str = "https://gitea.example.inter
 # --- 部品①: Reasoning-blind 驚きカード ---
 
 
-def test_surprise_mode_resolution_and_validation(tmp_path):
+def test_surprise_mode_resolution_and_validation(tmp_path, monkeypatch):
     repo, _ = _init_repo(tmp_path)
+    monkeypatch.delenv("TACHY_SURPRISE_MODE", raising=False)
     assert sg.resolve_surprise_mode(repo) == "off"
     _git(repo, "config", "--local", "tachy.surpriseMode", "observe")
     assert sg.resolve_surprise_mode(repo) == "observe"
     assert sg.resolve_surprise_mode(repo, explicit="enforce") == "enforce"
+
+    # 単調非弱体化: observe / enforce が設定済みのリポでは CLI / 環境変数で off・observe へ格下げできない
+    with pytest.raises(sg.SurpriseGateError, match="弱体化"):
+        sg.resolve_surprise_mode(repo, explicit="off")
+    monkeypatch.setenv("TACHY_SURPRISE_MODE", "off")
+    with pytest.raises(sg.SurpriseGateError, match="弱体化"):
+        sg.resolve_surprise_mode(repo)
+
+    _git(repo, "config", "--local", "tachy.surpriseMode", "enforce")
+    monkeypatch.delenv("TACHY_SURPRISE_MODE", raising=False)
+    with pytest.raises(sg.SurpriseGateError, match="弱体化"):
+        sg.resolve_surprise_mode(repo, explicit="observe")
+
+    # 環境変数 TACHY_SURPRISE_MODE=enforce も --surprise-mode off/observe で弱体化できない
+    _git(repo, "config", "--local", "--unset", "tachy.surpriseMode")
+    monkeypatch.setenv("TACHY_SURPRISE_MODE", "enforce")
+    assert sg.resolve_surprise_mode(repo) == "enforce"
+    with pytest.raises(sg.SurpriseGateError, match="弱体化"):
+        sg.resolve_surprise_mode(repo, explicit="off")
+    monkeypatch.delenv("TACHY_SURPRISE_MODE", raising=False)
 
     _git(repo, "config", "--local", "tachy.surpriseMode", "invalid-mode")
     with pytest.raises(sg.SurpriseGateError):

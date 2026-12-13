@@ -91,7 +91,7 @@ tachy finish --cwd .tmp/worktrees/<slug> --title "feat: ..." --summary "..." --s
 
 # 4b. 高速開発ゲート（無菌 pib worktree 確定ツリー再構成 + Reasoning-blind 驚きカード自動トリガー）
 #     - ゴールポスト 4 種 CODEOWNERS 生成: tachy init --goalposts
-#     - 常時有効化: git config --local tachy.surpriseMode enforce  (ホスト側無人実行では --surprise-mode / TACHY_SURPRISE_MODE を明示推奨)
+#     - 常時有効化: git config --local tachy.surpriseMode enforce  (設定済みモードから off/observe への格下げは fail-closed 拒否。一時的に緩めるにはホスト端末で `git config --local --unset tachy.surpriseMode` 等を実行)
 #     - ホスト側 ref 監視 (systemd.path 等) からの無人公開（信頼境界: ホスト側から --surprise-mode とホスト原本 --intent-file を明示渡し）:
 tachy ship-tree --cwd .tmp/worktrees/<slug> --if-changed --surprise-mode enforce --intent-file /abs/path/to/repo/.tmp/keep/issue-N.md
 

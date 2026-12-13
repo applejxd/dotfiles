@@ -432,17 +432,35 @@ def _git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProce
     return proc
 
 
+_SURPRISE_MODE_RANK = {"off": 0, "observe": 1, "enforce": 2}
+
+
 def resolve_surprise_mode(cwd: Path, explicit: str | None = None) -> str:
-    """CLI 指定 → 環境変数 TACHY_SURPRISE_MODE → git config --local tachy.surpriseMode → 既定 'off' の順で解決する。"""
-    if explicit is not None:
-        return validate_surprise_mode(explicit)
-    env_mode = os.environ.get("TACHY_SURPRISE_MODE", "").strip()
-    if env_mode:
-        return validate_surprise_mode(env_mode)
+    """CLI 指定 → 環境変数 TACHY_SURPRISE_MODE → git config --local tachy.surpriseMode → 既定 'off' の順で解決する。
+
+    リポジトリ設定 `tachy.surpriseMode` または環境変数 `TACHY_SURPRISE_MODE` が有効（observe / enforce）なとき、
+    より弱いモード（例: enforce -> observe / off）への格下げは fail-closed で拒否する。
+    """
     cfg = _git(cwd, "config", "--local", "--get", "tachy.surpriseMode", check=False)
-    if cfg.returncode == 0 and cfg.stdout.strip():
-        return validate_surprise_mode(cfg.stdout.strip())
-    return "off"
+    repo_mode = (
+        validate_surprise_mode(cfg.stdout.strip())
+        if (cfg.returncode == 0 and cfg.stdout.strip())
+        else "off"
+    )
+    env_raw = os.environ.get("TACHY_SURPRISE_MODE", "").strip()
+    env_mode = validate_surprise_mode(env_raw) if env_raw else None
+    cli_mode = validate_surprise_mode(explicit) if explicit is not None else None
+
+    chosen = cli_mode if cli_mode is not None else (env_mode if env_mode is not None else repo_mode)
+    if _SURPRISE_MODE_RANK[chosen] < _SURPRISE_MODE_RANK[repo_mode]:
+        raise SurpriseGateError(
+            f"リポジトリ設定 tachy.surpriseMode={repo_mode!r} を {chosen!r} へ弱体化することはできません（fail-closed）"
+        )
+    if env_mode is not None and cli_mode is not None and _SURPRISE_MODE_RANK[cli_mode] < _SURPRISE_MODE_RANK[env_mode]:
+        raise SurpriseGateError(
+            f"環境変数 TACHY_SURPRISE_MODE={env_mode!r} を --surprise-mode {cli_mode!r} で弱体化することはできません（fail-closed）"
+        )
+    return chosen
 
 
 def resolve_surprise_model(cwd: Path, explicit: str | None = None) -> str:
