@@ -3,6 +3,7 @@
 set -euo pipefail
 
 {{ template "sudo-keepalive.sh.tmpl" . }}
+{{ template "apt-noninteractive.sh.tmpl" . }}
 start_sudo_keepalive
 
 {{- $raspi := eq (includeTemplate "is-raspi" .) "true" }}
@@ -30,7 +31,7 @@ fi
 # 意図しない OS 全体・ドライバ・固定パッケージの一括アップグレードを避けるため upgrade は行わず、
 # 後続の個別 apt-get install 用のパッケージ一覧だけ更新する。
 echo "Ubuntu パッケージ一覧を更新します..."
-sudo apt-get update
+apt_get_noninteractive update
 echo "✅ 完了：Ubuntu パッケージ一覧を更新しました"
 
 #--------#
@@ -57,20 +58,20 @@ fi
 
 # Basics
 echo "基本的なツールをインストール/更新します..."
-sudo apt-get install -y \
+apt_get_noninteractive install -y \
     wget curl git unzip tree tig jq \
     python3-tomlkit manpages-ja xdg-utils
 
 {{- if not $headless }}
 
 # GUI (デスクトップ環境。ヘッドレスでは入れない)
-sudo apt-get install -y \
+apt_get_noninteractive install -y \
     xsel i3 rofi polybar lxappearance
 {{- end }}
 
 # Build tools
 # libyaml-dev は ruby の psych 拡張に要る (docs/spec/platform-raspberry-pi.md#ruby-はプレビルドで入れる)
-sudo apt install -y \
+apt_get_noninteractive install -y \
     make cmake gcc g++ clang clang-tidy libclang-dev pkg-config build-essential \
     libyaml-dev
 
@@ -84,7 +85,7 @@ if [[ ! "$gcc_version" =~ ^([0-9]+)(\.[0-9]+)*$ ]]; then
     printf 'clang が選んだ gcc の版を判定できません: %s\n%s\n' "$gcc_version" "$clang_info" >&2
     exit 1
 fi
-sudo apt-get install -y "libstdc++-${BASH_REMATCH[1]}-dev"
+apt_get_noninteractive install -y "libstdc++-${BASH_REMATCH[1]}-dev"
 if ! printf '#include <cstdio>\n' | LC_ALL=C /usr/bin/clang -x c++ -fsyntax-only -; then
     echo "clang が C++ の標準ヘッダを見つけられません" >&2
     exit 1
@@ -92,7 +93,7 @@ fi
 
 # sandbox tools
 # 1 つでも欠けると AI CLI の sandbox が起動を拒否する
-sudo apt-get -y install bubblewrap slirp4netns util-linux iptables socat
+apt_get_noninteractive -y install bubblewrap slirp4netns util-linux iptables socat
 
 # T3 Code headless browser (chrome-headless-shell) 用 AppArmor プロファイル
 # Ubuntu 23.10+ の非特権 userns 制限で html_preview / preview がブロックされるのを防ぐ。
@@ -155,10 +156,10 @@ echo "✅ 完了：基本的なツールをインストール/更新しました
 # メモリ枯渇で SSH ごと固まるのを防ぐ
 # (docs/spec/platform-raspberry-pi.md#メモリが尽きても-ssh-できるようにする)
 echo "zram と earlyoom をインストール/設定します..."
-sudo apt-get install -y zram-tools earlyoom
+apt_get_noninteractive install -y zram-tools earlyoom
 # Ubuntu for Raspberry Pi は zram モジュールを別パッケージに分けている
 if ! modinfo zram >/dev/null 2>&1; then
-    sudo apt-get install -y linux-modules-extra-raspi
+    apt_get_noninteractive install -y linux-modules-extra-raspi
 fi
 sudo tee /etc/default/zramswap >/dev/null <<'EOF'
 ALGO=zstd
@@ -191,7 +192,7 @@ echo "✅ 完了：zram と earlyoom をインストール/設定しました"
 {{- if eq .chezmoi.os "linux" }}
 {{-   if (.chezmoi.kernel.osrelease | lower | contains "microsoft") }}
 echo "ユーティリティツールをインストール/更新します..."
-sudo apt-get install -y imagemagick ffmpeg
+apt_get_noninteractive install -y imagemagick ffmpeg
 echo "✅ 完了：ユーティリティツールをインストール/更新しました"
 {{-   end }}
 {{- end }}
@@ -202,7 +203,7 @@ echo "✅ 完了：ユーティリティツールをインストール/更新し
 echo "ClamAV をインストール/更新します..."
 
 echo "Installing security tools..." >&2
-sudo apt-get -y install clamav clamav-daemon
+apt_get_noninteractive -y install clamav clamav-daemon
 # systemd の無い環境 (コンテナなど) ではサービスが動かないので、定義の更新ごと飛ばす
 if [ -d /run/systemd/system ]; then
     sudo systemctl stop clamav-freshclam

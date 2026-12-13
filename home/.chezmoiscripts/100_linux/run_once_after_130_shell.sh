@@ -4,9 +4,21 @@ set -euo pipefail
 
 echo "zsh をデフォルトシェルに設定します..."
 
+apt_get_noninteractive() {
+    sudo env \
+        DEBIAN_FRONTEND=noninteractive \
+        NEEDRESTART_SUSPEND=1 \
+        NEEDRESTART_MODE=l \
+        UCF_FORCE_CONFFOLD=1 \
+        apt-get \
+        -o Dpkg::Options::=--force-confdef \
+        -o Dpkg::Options::=--force-confold \
+        "$@"
+}
+
 sudo -v
 
-sudo apt-get update && sudo apt-get install -y zsh
+apt_get_noninteractive update && apt_get_noninteractive install -y zsh
 
 zsh_path=$(command -v zsh)
 user_name=$(id -un)

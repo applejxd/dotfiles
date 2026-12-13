@@ -575,3 +575,50 @@ def test_check_t3_browser_apparmor_all_five_branches_and_advisory_ok(tmp_path, m
     assert payload["ok"] is True
     by_name = {s["name"]: s for s in payload["steps"]}
     assert by_name["t3-browser-apparmor"]["status"] == "warning"
+
+
+def test_isolated_smoke_progress_callback_and_quiet_flag(tmp_path, monkeypatch, capsys):
+    """isolated_smoke は progress_cb へ 1/5..5/5 を通知し、CLI の --quiet で stderr 進捗を抑止できる。"""
+    source_root = tmp_path / "src"
+    source_root.mkdir()
+    monkeypatch.setattr(smoke.shutil, "which", lambda cmd: "chezmoi" if cmd == "chezmoi" else None)
+
+    def fake_run(cmd, *, cwd=None, env=None, timeout=180):
+        cmd_list = list(cmd)
+        dest_dir = Path(cmd_list[cmd_list.index("-D") + 1])
+        cfg_file = Path(cmd_list[cmd_list.index("-c") + 1])
+        subcmd = cmd_list[cmd_list.index("--persistent-state") + 2]
+        if subcmd == "init":
+            cfg_file.write_text("[data]\n", encoding="utf-8")
+        elif subcmd == "apply":
+            (dest_dir / "marker.txt").write_text("ok\n", encoding="utf-8")
+        return subprocess.CompletedProcess(cmd_list, 0, "", "")
+
+    monkeypatch.setattr(smoke, "_run", fake_run)
+    monkeypatch.setattr(smoke, "check_destination", lambda _dest, *, min_entries=1: [smoke.StepResult("mock", "passed")])
+
+    seen: list[tuple[int, int]] = []
+    report = smoke.run_isolated_smoke(
+        source_root,
+        work_parent=tmp_path / "w1",
+        min_entries=1,
+        is_windows=False,
+        progress_cb=lambda step, total, _msg: seen.append((step, total)),
+    )
+    assert report.ok
+    assert seen == [(1, 5), (2, 5), (3, 5), (4, 5), (5, 5)]
+
+    rc_loud = smoke.main(["isolate", "--source", str(source_root), "--work-dir", str(tmp_path / "w2"), "--min-entries", "1"])
+    cap_loud = capsys.readouterr()
+    assert rc_loud == 0
+    assert json.loads(cap_loud.out)["ok"] is True
+    assert "[smoke 1/5]" in cap_loud.err
+    assert "[smoke 5/5]" in cap_loud.err
+
+    rc_quiet = smoke.main(
+        ["isolate", "--source", str(source_root), "--work-dir", str(tmp_path / "w3"), "--min-entries", "1", "--quiet"]
+    )
+    cap_quiet = capsys.readouterr()
+    assert rc_quiet == 0
+    assert json.loads(cap_quiet.out)["ok"] is True
+    assert "[smoke" not in cap_quiet.err

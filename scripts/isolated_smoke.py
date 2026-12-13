@@ -16,6 +16,7 @@ see docs/adr/0045-stage3-smoke-promotion-and-safe-update.md
 from __future__ import annotations
 
 import argparse
+import contextlib
 import itertools
 import json
 import os
@@ -24,7 +25,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -483,11 +484,13 @@ def run_isolated_smoke(
     keep_temp: bool = False,
     min_entries: int = 50,
     is_windows: bool | None = None,
+    progress_cb: Callable[[int, int, str], None] | None = None,
 ) -> SmokeReport:
     """source_root を隔離環境へ init + 2 回 apply + 残差分 0 検査 + 起動スモークする。
 
     `is_windows` は単体テスト用のプラットフォーム上書きで、`dest/AppData/Local` の事前作成と
     Unix 用 Python shim 作成の分岐を制御する（省略時は `os.name == "nt"`）。
+    `progress_cb` は `(step_index, total_steps, message)` を受け取る任意コールバック。
     """
     source_root = source_root.resolve()
     chezmoi = _resolve_chezmoi_binary()
@@ -496,6 +499,10 @@ def run_isolated_smoke(
 
     if is_windows is None:
         is_windows = os.name == "nt"
+
+    def _emit(step: int, message: str) -> None:
+        if progress_cb is not None:
+            progress_cb(step, 5, message)
 
     steps: list[StepResult] = []
     parent_dir = str(work_parent.resolve()) if work_parent else None
@@ -534,6 +541,7 @@ def run_isolated_smoke(
 
     try:
         # 1. init --force（.chezmoi.toml.tmpl 描画検証を含む）
+        _emit(1, "chezmoi init（設定テンプレート描画）を実行しています...")
         r_init = _run([*base_cmd, "init", "--force", "--no-tty", "--promptDefaults"], env=env, timeout=60)
         if r_init.returncode != 0 or not cfg.is_file() or not cfg.read_text(encoding="utf-8").strip():
             steps.append(
@@ -547,6 +555,7 @@ def run_isolated_smoke(
         steps.append(StepResult("chezmoi-init", "passed", "config rendered"))
 
         # 2. 1 回目 apply（scripts と externals を除外して純粋なテンプレート・modify 展開を検査）
+        _emit(2, "chezmoi apply 1回目（テンプレート・modify 展開）を実行しています...")
         # Unix では chezmoi.toml が ~/.local/bin/chezmoi-python3 を指す場合があるため、
         # apply 後に掃除可能な形で Python 3.11+ shim を用意する。
         created_shim: Path | None = None
@@ -580,6 +589,7 @@ def run_isolated_smoke(
         steps.append(StepResult("chezmoi-apply-1", "passed", f"{applied_entries} entries"))
 
         # 3. 1 回目直後の残差分検査（modify_ の初回冪等性違反もここで検出する）
+        _emit(3, "残差分 0 件チェック（冪等性検証）を実行しています...")
         r_diff1 = _run([*base_cmd, "diff", "--exclude", "scripts,externals", "--no-tty"], env=env, timeout=120)
         diff_files = [
             ln.split(" b/", 1)[0].removeprefix("diff --git a/")
@@ -602,6 +612,7 @@ def run_isolated_smoke(
         steps.append(StepResult("residual-diff", "passed", "0 residual diffs"))
 
         # 4. 2 回目 apply（再実行時のエラー無し・冪等性の確認）
+        _emit(4, "chezmoi apply 2回目（再適用検証）を実行しています...")
         r_apply2 = _run(
             [*base_cmd, "apply", "--exclude", "scripts,externals", "--no-tty", "--force"],
             env=env,
@@ -616,6 +627,7 @@ def run_isolated_smoke(
         #    一方、Windows の dest/AppData/Local は check_destination 内の krun.cmd -> py -3 実行時にも
         #    必要なため実行中は残し、entry-count だけは check_destination 後に空ディレクトリを掃除してから
         #    判定することで、py -3 の安定性と min_entries の正確さを両立する）
+        _emit(5, "起動スモーク検査（Pi JSON / git / vim / shell / krun）を実行しています...")
         if created_shim is not None and created_shim.exists():
             created_shim.unlink(missing_ok=True)
         dest_steps = check_destination(dest, min_entries=0)
@@ -647,24 +659,49 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_iso.add_argument("--work-dir", type=Path, default=None, help="一時ディレクトリの親パス")
     p_iso.add_argument("--min-entries", type=int, default=50, help="最低展開エントリ数")
     p_iso.add_argument("--keep-temp", action="store_true", help="デバッグ用に一時ディレクトリを残す")
+    p_iso.add_argument("-q", "--quiet", action="store_true", help="標準エラーへの日本語進捗出力を抑止する")
 
     p_dest = sub.add_parser("check-dest", help="既存の展開先に対して非破壊の起動スモークだけを実行する")
     p_dest.add_argument("dest", type=Path, help="検査対象のホームディレクトリ")
     p_dest.add_argument("--min-entries", type=int, default=1, help="最低エントリ数")
+    p_dest.add_argument("-q", "--quiet", action="store_true", help="標準エラーへの日本語進捗出力を抑止する")
 
     parsed = parser.parse_args(argv)
+    quiet = bool(getattr(parsed, "quiet", False))
+
+    def _emit_stderr(line: str) -> None:
+        if quiet:
+            return
+        with contextlib.suppress(OSError, ValueError):
+            print(line, file=sys.stderr, flush=True)
+
     try:
         if parsed.cmd == "check-dest":
             dest = parsed.dest.resolve()
+            _emit_stderr(f"[smoke 1/1] 展開先ヘルスチェックを実行しています ({dest})...")
             steps = check_destination(dest, min_entries=parsed.min_entries)
             ok = all(s.status != "failed" for s in steps)
             report = SmokeReport(ok, "check-dest", sys.platform, "", str(dest), 0, steps)
+            status_text = "合格" if ok else "不合格"
+            _emit_stderr(f"[smoke 1/1] 展開先ヘルスチェック{status_text}")
         else:
             src = getattr(parsed, "source", ROOT)
             work_dir = getattr(parsed, "work_dir", None)
             min_entries = getattr(parsed, "min_entries", 50)
             keep_temp = getattr(parsed, "keep_temp", False)
-            report = run_isolated_smoke(src, work_parent=work_dir, keep_temp=keep_temp, min_entries=min_entries)
+
+            def _smoke_progress(step: int, total: int, message: str) -> None:
+                _emit_stderr(f"[smoke {step}/{total}] {message}")
+
+            report = run_isolated_smoke(
+                src,
+                work_parent=work_dir,
+                keep_temp=keep_temp,
+                min_entries=min_entries,
+                progress_cb=_smoke_progress,
+            )
+            status_text = "合格" if report.ok else "不合格"
+            _emit_stderr(f"[smoke 完了] 隔離スモーク{status_text} ({report.applied_entries} entries)")
     except SmokeError as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 1

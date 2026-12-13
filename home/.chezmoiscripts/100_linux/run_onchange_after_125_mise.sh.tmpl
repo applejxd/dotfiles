@@ -8,6 +8,7 @@ set -euo pipefail
 {{- if not $nosudo }}
 
 {{ template "sudo-keepalive.sh.tmpl" . }}
+{{ template "apt-noninteractive.sh.tmpl" . }}
 start_sudo_keepalive
 {{- end }}
 
@@ -33,7 +34,7 @@ if ! type python >/dev/null 2>&1; then
 
     # for building Python and Ruby
     # see https://github.com/pyenv/pyenv/wiki#suggested-build-environment
-    sudo apt-get install -y \
+    apt_get_noninteractive install -y \
         build-essential libssl-dev zlib1g-dev \
         libbz2-dev libreadline-dev libsqlite3-dev curl git \
         libncursesw5-dev xz-utils tk-dev libxml2-dev libxmlsec1-dev libffi-dev liblzma-dev \

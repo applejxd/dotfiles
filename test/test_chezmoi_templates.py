@@ -1015,9 +1015,58 @@ def test_ubuntu_121_does_not_run_apt_upgrade():
             "no_sudo": False,
         }
         rendered = execute_with_context(UBUNTU_121_TEMPLATE, ctx, dict(os.environ))
-        assert "sudo apt-get update" in rendered
+        assert "apt_get_noninteractive update" in rendered
         assert "apt-get upgrade" not in rendered
         assert "apt upgrade" not in rendered
+
+
+def test_linux_apt_scripts_use_sudo_env_noninteractive_and_suspend_needrestart():
+    """Linux の apt 実行スクリプト全 5 本が sudo env で DEBIAN_FRONTEND と needrestart 抑止を渡す。"""
+    template_scripts = (
+        ROOT / "home" / ".chezmoiscripts" / "100_linux" / "run_once_after_121_ubuntu.sh.tmpl",
+        ROOT / "home" / ".chezmoiscripts" / "100_linux" / "run_once_after_123_tailscale.sh.tmpl",
+        ROOT / "home" / ".chezmoiscripts" / "100_linux" / "110_native" / "run_once_after_111_microsoft.sh.tmpl",
+        ROOT / "home" / ".chezmoiscripts" / "100_linux" / "run_onchange_after_125_mise.sh.tmpl",
+    )
+    plain_scripts = (
+        ROOT / "home" / ".chezmoiscripts" / "100_linux" / "run_once_after_130_shell.sh",
+    )
+    ctx = {
+        "chezmoi": {
+            "os": "linux",
+            "username": "applejxd",
+            "homeDir": "/home/tester",
+            "kernel": {"osrelease": "6.8.0-generic"},
+        },
+        "is_raspi": False,
+        "headless": False,
+        "no_sudo": False,
+    }
+
+    rendered_map: dict[str, str] = {}
+    for tmpl in template_scripts:
+        rendered_map[tmpl.name] = execute_with_context(tmpl, ctx, dict(os.environ))
+    for script in plain_scripts:
+        rendered_map[script.name] = script.read_text(encoding="utf-8")
+
+    for name, body in rendered_map.items():
+        assert "sudo env" in body, f"{name}: sudo env 経由で非対話変数を渡していません"
+        assert "DEBIAN_FRONTEND=noninteractive" in body, f"{name}: DEBIAN_FRONTEND=noninteractive がありません"
+        assert "NEEDRESTART_SUSPEND=1" in body, f"{name}: NEEDRESTART_SUSPEND=1 がありません"
+        assert "NEEDRESTART_MODE=l" in body, f"{name}: NEEDRESTART_MODE=l がありません"
+        assert "UCF_FORCE_CONFFOLD=1" in body, f"{name}: UCF_FORCE_CONFFOLD=1 がありません"
+        assert "--force-confdef" in body and "--force-confold" in body, f"{name}: dpkg conffile 非対話オプションがありません"
+        assert "sudo apt-get " not in body, f"{name}: 生の sudo apt-get が残っています"
+        assert "sudo apt " not in body, f"{name}: 生の sudo apt が残っています"
+
+    # no_sudo=True の 125_mise.sh.tmpl では apt_get_noninteractive が定義も呼び出しもされないこと
+    mise_nosudo = execute_with_context(
+        ROOT / "home" / ".chezmoiscripts" / "100_linux" / "run_onchange_after_125_mise.sh.tmpl",
+        {**ctx, "no_sudo": True},
+        dict(os.environ),
+    )
+    assert "apt_get_noninteractive" not in mise_nosudo
+    assert "sudo env" not in mise_nosudo
 
 
 def test_config_work_init_prompt_supports_no_sudo_and_work_pi_profile(tmp_path, monkeypatch):

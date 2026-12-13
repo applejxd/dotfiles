@@ -61,6 +61,7 @@ uv run --no-project python scripts/isolated_smoke.py check-dest "$HOME"
 
 ```bash
 # 隔離プレフライト → 本番 init/apply → 実機スモーク（失敗時は直前 SHA へ自動切り戻し）
+# 標準エラー（stderr）へ日本語の N/M 進捗と apply のリアルタイム出力・無音時ハートビートを出す（--quiet で抑止）
 mise run safe-update
 
 # 事前確認のみ（実機 $HOME を変えずに隔離プレフライトと実行予定 scripts 一覧を表示）
@@ -76,6 +77,11 @@ uv run --no-project python scripts/chezmoi_safe_update.py status
 uv run --no-project python scripts/chezmoi_safe_update.py rollback
 uv run --no-project python scripts/chezmoi_safe_update.py rollback --to <commit-sha>
 ```
+
+### 非対話実行と逐次進捗表示
+
+- **Linux `apt` / `needrestart` の完全非対話化**: `home/.chezmoitemplates/apt-noninteractive.sh.tmpl` の `apt_get_noninteractive`（テンプレート系 Linux `apt` スクリプト共通、`run_once_after_130_shell.sh` は非テンプレート `.sh` のため同等ヘルパを直接定義）は、`sudo` の既定 `env_reset` に消されないよう **`sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l UCF_FORCE_CONFFOLD=1 apt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold ...`** で実行する（注: `sudoers` で特定バイナリのみ許可する環境では `sudo env` が拒否され得る）。これにより、Ubuntu の `needrestart` 対話画面（サービス再起動確認 TUI）や `dpkg` / `ucf` の設定ファイル変更確認で停止するのを防ぎつつ、実行中サービス（`t3code` / `sshd` 等）の意図しない強制再起動も抑止する。`chezmoi_safe_update.py` 側でも `chezmoi init` / `apply` の子プロセス環境へ同じ既定変数を二重注入する。
+- **日本語 N/M 逐次進捗出力（`stderr`）**: `chezmoi_safe_update.py`・`isolated_smoke.py`・`fleet_update.py` は、`stdout` の JSON / 表出力契約を維持したまま、`stderr` へ `[safe-update 1/6]`〜`[safe-update 6/6]`（`--dry-run` は `1/3`〜`3/3`、`rollback` は `1/4`〜`4/4`、`smoke` は `1/5`〜`5/5`、`fleet-update` は完了ごとの `1/N`〜`N/N`）の日本語進捗を即時出力する。`chezmoi init` / `apply` の標準出力・標準エラーもリアルタイムに `stderr` へ転送し、15 秒以上出力が途切れた場合は経過時間付きのハートビートを出して無言待機を防ぐ（機械処理で抑止したい場合は `--quiet` / `-q` を指定する）。
 
 ### 状態遷移と 2 段防御の不変条件
 

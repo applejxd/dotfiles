@@ -32,10 +32,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import tomllib
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -48,6 +51,60 @@ ROOT = SCRIPT_DIR.parent
 DEFAULT_STATE_DIR = Path.home() / ".local" / "state" / "dotfiles-safe-update"
 CHEZMOI_CONFIG_BACKUP_NAME = "last_chezmoi.toml.bak"
 _ERROR_DETAIL_MAX_CHARS = 600
+DEFAULT_HEARTBEAT_SECONDS = 15.0
+
+# Linux の apt / debconf / needrestart / ucf が対話画面（サービス再起動確認 TUI 等）で
+# 停止したり、実行中のサービスを意図せず再起動したりしないための既定環境変数。
+NONINTERACTIVE_ENV_DEFAULTS: dict[str, str] = {
+    "DEBIAN_FRONTEND": "noninteractive",
+    "NEEDRESTART_SUSPEND": "1",
+    "NEEDRESTART_MODE": "l",
+    "UCF_FORCE_CONFFOLD": "1",
+}
+
+
+class _ProgressReporter:
+    """`stdout` の JSON 出力契約を壊さずに `stderr` へ日本語の N/M 進捗を逐次出力する。"""
+
+    def __init__(self, *, enabled: bool = True, prefix: str = "safe-update") -> None:
+        self.enabled = enabled
+        self.prefix = prefix
+        self._lock = threading.Lock()
+
+    def _write(self, line: str) -> None:
+        if not self.enabled:
+            return
+        with self._lock, contextlib.suppress(OSError, ValueError):
+            print(line, file=sys.stderr, flush=True)
+
+    def step(self, current: int, total: int, message: str, *, prefix: str | None = None) -> None:
+        tag = self.prefix if prefix is None else prefix
+        self._write(f"[{tag} {current}/{total}] {message}")
+
+    def note(self, message: str, *, prefix: str | None = None) -> None:
+        tag = self.prefix if prefix is None else prefix
+        self._write(f"[{tag}] {message}")
+
+    def detail(self, message: str) -> None:
+        self._write(f"  {message}")
+
+    def sub_callback(self, sub_prefix: str) -> Callable[[int, int, str], None]:
+        def _cb(step: int, total: int, message: str) -> None:
+            self._write(f"  [{sub_prefix} {step}/{total}] {message}")
+
+        return _cb
+
+
+def _noninteractive_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
+    """子プロセスへ非対話 apt / needrestart 抑止の既定環境変数を注入する（既存指定は尊重）。"""
+    env = dict(os.environ if base_env is None else base_env)
+    for key, val in NONINTERACTIVE_ENV_DEFAULTS.items():
+        env.setdefault(key, val)
+    return env
+
+
+def _fmt_elapsed(seconds: float) -> str:
+    return f"{seconds:.1f}s"
 
 
 def _strip_ansi(text: str) -> str:
@@ -94,6 +151,133 @@ def _run(
         return subprocess.CompletedProcess(list(cmd), 124, stdout, f"timed out after {timeout}s: {stderr}")
     except OSError as exc:
         return subprocess.CompletedProcess(list(cmd), 127, "", f"os error: {exc}")
+
+
+_ORIG_RUN = _run
+
+
+def _run_streaming(
+    cmd: Sequence[str],
+    *,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    timeout: int | None = 900,
+    progress: _ProgressReporter | None = None,
+    stream_prefix: str = "apply",
+    heartbeat_sec: float | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """外部コマンドの出力をリアルタイムに `stderr` へ流しつつ実行する。
+
+    - `progress` が無効、または単体テストで `_run` が差し替えられている場合は `_run` へ委譲し、
+      既存のモック試験との互換性を完全に保つ。
+    - 出力が一定時間途切れた場合は経過時間付きハートビートを出して無言待機を防ぐ。
+    """
+    if _run is not _ORIG_RUN or progress is None or not progress.enabled:
+        return _run(cmd, cwd=cwd, env=env, timeout=timeout)
+
+    hb = DEFAULT_HEARTBEAT_SECONDS if heartbeat_sec is None else heartbeat_sec
+    cmd_list = list(cmd)
+    try:
+        proc = subprocess.Popen(
+            cmd_list,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+    except OSError as exc:
+        return subprocess.CompletedProcess(cmd_list, 127, "", f"os error: {exc}")
+
+    stdout_chunks: list[str] = []
+    stderr_chunks: list[str] = []
+    activity_lock = threading.Lock()
+    started = time.monotonic()
+    last_activity = [started]
+
+    def _pump(pipe: Any, sink: list[str]) -> None:
+        if pipe is None:
+            return
+        try:
+            for line in pipe:
+                sink.append(line)
+                cleaned = line.rstrip("\r\n")
+                if cleaned:
+                    with activity_lock:
+                        last_activity[0] = time.monotonic()
+                    progress.detail(f"[{stream_prefix}] {cleaned}")
+        except OSError:
+            pass
+
+    t_out = threading.Thread(target=_pump, args=(proc.stdout, stdout_chunks), daemon=True)
+    t_err = threading.Thread(target=_pump, args=(proc.stderr, stderr_chunks), daemon=True)
+    t_out.start()
+    t_err.start()
+
+    timed_out = False
+    poll_slice = min(0.5, hb / 2) if hb > 0 else 0.5
+    poll_slice = max(0.05, poll_slice)
+    try:
+        while True:
+            try:
+                proc.wait(timeout=poll_slice)
+                break
+            except subprocess.TimeoutExpired:
+                now = time.monotonic()
+                elapsed = now - started
+                if timeout is not None and elapsed >= timeout:
+                    timed_out = True
+                    with contextlib.suppress(OSError):
+                        proc.terminate()
+                    try:
+                        proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        with contextlib.suppress(OSError):
+                            proc.kill()
+                        with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                            proc.wait(timeout=5)
+                    break
+                if hb > 0:
+                    emit_hb = False
+                    with activity_lock:
+                        if now - last_activity[0] >= hb:
+                            last_activity[0] = now
+                            emit_hb = True
+                    if emit_hb:
+                        progress.detail(f"[{stream_prefix}] 実行中... (経過 {int(elapsed)}s)")
+    finally:
+        if proc.poll() is None:
+            with contextlib.suppress(OSError):
+                proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(OSError):
+                    proc.kill()
+                with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                    proc.wait(timeout=5)
+        join_deadline = time.monotonic() + 2.0
+        for thread in (t_out, t_err):
+            remaining = max(0.0, join_deadline - time.monotonic())
+            thread.join(timeout=remaining)
+        # 孫プロセスがパイプを開いたまま残ってリーダースレッドが read でブロック中のとき、
+        # CPython の BufferedReader.close() は内部ロック待ちで永久ハングするため、
+        # 終了済みのスレッドのパイプだけを閉じる（生存中スレッドは daemon に委ねる）。
+        for thread, pipe in ((t_out, proc.stdout), (t_err, proc.stderr)):
+            if pipe is not None and not thread.is_alive():
+                with contextlib.suppress(OSError):
+                    pipe.close()
+
+    out_text = "".join(stdout_chunks)
+    err_text = "".join(stderr_chunks)
+    if timed_out:
+        return subprocess.CompletedProcess(cmd_list, 124, out_text, f"timed out after {timeout}s: {err_text}")
+    rc = proc.returncode if proc.returncode is not None else 1
+    return subprocess.CompletedProcess(cmd_list, rc, out_text, err_text)
 
 
 def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -353,28 +537,59 @@ def _apply_from_real_repo(
     run_init: bool,
     exclude_scripts: bool,
     apply_timeout: int | None,
+    progress: _ProgressReporter | None = None,
 ) -> tuple[bool, str]:
     """恒久の本体 `repo` から `dest_dir` へ chezmoi init / apply を実行する（一時パスを焼き込まない）。"""
     _clean_stale_source_best_effort(repo)
     base = _chezmoi_base_cmd(chezmoi, repo, dest_dir, config_file, state_db)
+    run_env = _noninteractive_env()
     if run_init:
-        r_init = _run([*base, "init", "--force", "--no-tty", "--promptDefaults"], timeout=120)
+        if progress is not None:
+            progress.detail("chezmoi init --force を実行しています...")
+        r_init = _run_streaming(
+            [*base, "init", "--force", "--no-tty", "--promptDefaults"],
+            env=run_env,
+            timeout=120,
+            progress=progress,
+            stream_prefix="init",
+        )
         if r_init.returncode != 0:
             detail = _format_error_detail(r_init.stderr or r_init.stdout)
             return False, f"chezmoi init failed (exit {r_init.returncode}): {detail}"
     apply_cmd = [*base, "apply", "--no-tty", "--force"]
     if exclude_scripts:
         apply_cmd.extend(["--exclude", "scripts,externals"])
-    r_apply = _run(apply_cmd, timeout=apply_timeout)
+    if progress is not None:
+        mode_note = "（scripts 除外）" if exclude_scripts else ""
+        progress.detail(f"chezmoi apply を実行しています{mode_note}...")
+    r_apply = _run_streaming(
+        apply_cmd,
+        env=run_env,
+        timeout=apply_timeout,
+        progress=progress,
+        stream_prefix="apply",
+    )
     if r_apply.returncode != 0:
         detail = _format_error_detail(r_apply.stderr or r_apply.stdout)
         return False, f"chezmoi apply failed (exit {r_apply.returncode}): {detail}"
     return True, "ok"
 
 
-def _preflight_commit(repo: Path, sha: str, work_parent: Path, *, min_entries: int) -> isolated_smoke.SmokeReport:
+def _preflight_commit(
+    repo: Path,
+    sha: str,
+    work_parent: Path,
+    *,
+    min_entries: int,
+    progress_cb: Callable[[int, int, str], None] | None = None,
+) -> isolated_smoke.SmokeReport:
     with _detached_worktree(repo, sha, work_parent) as wt:
-        return isolated_smoke.run_isolated_smoke(wt, work_parent=work_parent, min_entries=min_entries)
+        return isolated_smoke.run_isolated_smoke(
+            wt,
+            work_parent=work_parent,
+            min_entries=min_entries,
+            progress_cb=progress_cb,
+        )
 
 
 def _cmd_status(args: argparse.Namespace) -> int:
@@ -412,6 +627,9 @@ def _cmd_update(args: argparse.Namespace) -> int:
     # 一時 worktree 置き場は source 外の state_dir 配下にまとめる
     work_parent = state_dir / "work"
     apply_timeout = None if args.apply_timeout <= 0 else args.apply_timeout
+    progress = _ProgressReporter(enabled=not getattr(args, "quiet", False), prefix="safe-update")
+    total_steps = 3 if args.dry_run else 6
+    started_all = time.monotonic()
 
     with _exclusive_lock(state_dir):
         if _git(repo, "status", "--porcelain").stdout.strip():
@@ -425,13 +643,17 @@ def _cmd_update(args: argparse.Namespace) -> int:
         fallback_good_sha = str(recorded_good) if has_recorded_good else from_sha
 
         # 1. 更新先 SHA の解決（--target 未指定時は origin/<branch> を fetch して解決）
+        step1_started = time.monotonic()
         if args.target:
+            progress.step(1, total_steps, f"更新先コミットを確認しています... (target={args.target})")
             if not args.no_fetch:
                 _git(repo, "fetch", "origin", check=False)
             target_sha = _git(repo, "rev-parse", "--verify", f"{args.target}^{{commit}}").stdout.strip()
             can_ff_branch = False
         else:
             ref_branch = args.branch or cur_branch or "main"
+            fetch_note = "fetch なし" if args.no_fetch else "origin を fetch"
+            progress.step(1, total_steps, f"更新先コミットを確認しています... (branch={ref_branch}, {fetch_note})")
             if not args.no_fetch:
                 _git(repo, "fetch", "origin", ref_branch)
             remote_ref = f"origin/{ref_branch}"
@@ -445,11 +667,26 @@ def _cmd_update(args: argparse.Namespace) -> int:
             raise SafeUpdateError(
                 f"現在の HEAD ({from_sha[:8]}) から更新先 ({target_sha[:8]}) へ fast-forward できません。"
             )
+        sha_summary = f"{target_sha[:8]} (最新)" if from_sha == target_sha else f"{from_sha[:8]} -> {target_sha[:8]}"
+        progress.step(1, total_steps, f"完了: {sha_summary} ({_fmt_elapsed(time.monotonic() - step1_started)})")
 
         # 2. 実機を触る前の隔離プレフライト（失敗時は実機・ブランチとも無傷で即停止）
-        preflight = _preflight_commit(repo, target_sha, work_parent, min_entries=args.min_entries)
+        step2_started = time.monotonic()
+        progress.step(2, total_steps, f"隔離プレフライトを実行しています ({target_sha[:8]})...")
+        preflight = _preflight_commit(
+            repo,
+            target_sha,
+            work_parent,
+            min_entries=args.min_entries,
+            progress_cb=progress.sub_callback("preflight"),
+        )
         if not preflight.ok:
             failed = [f"{s.name}: {s.detail}" for s in preflight.steps if s.status == "failed"]
+            progress.step(
+                2,
+                total_steps,
+                f"隔離プレフライト不合格 ({_fmt_elapsed(time.monotonic() - step2_started)}) — 実機は未変更のまま終了します",
+            )
             st["last_attempt"] = {
                 "at": _now_iso(),
                 "from_sha": from_sha,
@@ -478,16 +715,37 @@ def _cmd_update(args: argparse.Namespace) -> int:
         # 初回実行（last_good_sha 未記録）かつ from_sha != target_sha の場合、切り戻し先になる from_sha も先に検証しておく
         fallback_preflight_ok = True
         if not has_recorded_good and fallback_good_sha != target_sha:
-            fb_report = _preflight_commit(repo, fallback_good_sha, work_parent, min_entries=args.min_entries)
+            progress.detail(f"初回実行のため切り戻し候補 ({fallback_good_sha[:8]}) の隔離プレフライトも確認しています...")
+            fb_report = _preflight_commit(
+                repo,
+                fallback_good_sha,
+                work_parent,
+                min_entries=args.min_entries,
+                progress_cb=progress.sub_callback("fallback"),
+            )
             fallback_preflight_ok = fb_report.ok
+        progress.step(2, total_steps, f"隔離プレフライト合格 ({_fmt_elapsed(time.monotonic() - step2_started)})")
 
         if args.dry_run:
+            step3_started = time.monotonic()
+            progress.step(3, total_steps, "実行予定スクリプトを確認しています (--dry-run)...")
             with _detached_worktree(repo, target_sha, work_parent) as target_wt:
                 pending_scripts, status_ok = (
                     ([], True)
                     if args.exclude_scripts
                     else _detect_pending_scripts(chezmoi, target_wt, dest, cfg_file, state_db)
                 )
+            if pending_scripts:
+                progress.detail(f"実行予定スクリプト: {len(pending_scripts)} 件")
+                for sc in pending_scripts:
+                    progress.detail(f"  - {sc}")
+            else:
+                progress.detail("実行予定スクリプト: 0 件")
+            progress.step(
+                3,
+                total_steps,
+                f"dry-run 完了 ({_fmt_elapsed(time.monotonic() - step3_started)} / 合計 {_fmt_elapsed(time.monotonic() - started_all)})",
+            )
             print(
                 json.dumps(
                     {
@@ -506,11 +764,12 @@ def _cmd_update(args: argparse.Namespace) -> int:
             )
             return 0
 
-        # 3. 本番 init 前に既存の chezmoi.toml を state_dir へ原子的に退避する
+        # 3. 本番 init 前に既存の chezmoi.toml を state_dir へ原子的に退避し、source を更新先へ向ける
+        step3_started = time.monotonic()
+        progress.step(3, total_steps, "既存 chezmoi.toml の退避と実行予定スクリプトの確認を行っています...")
         effective_cfg_path = _resolve_chezmoi_config_path(chezmoi, repo, dest, cfg_file)
         cfg_backup_path = backup_chezmoi_config(effective_cfg_path, state_dir)
 
-        # 4. 本体 source を target_sha へ向け、恒久パス（repo）から本番 init/apply を実行する
         target_branch_for_apply = cur_branch if can_ff_branch else ""
         if can_ff_branch and from_sha != target_sha:
             _git(repo, "merge", "--ff-only", target_sha)
@@ -527,6 +786,24 @@ def _cmd_update(args: argparse.Namespace) -> int:
         try:
             if not args.exclude_scripts:
                 pending_scripts, status_ok = _detect_pending_scripts(chezmoi, repo, dest, cfg_file, state_db)
+            backup_note = "退避あり" if cfg_backup_path is not None else "退避なし"
+            if args.exclude_scripts:
+                scripts_note = "scripts 除外"
+            elif status_ok:
+                scripts_note = f"予定スクリプト {len(pending_scripts)} 件"
+            else:
+                scripts_note = "予定スクリプト取得失敗"
+            progress.step(
+                3,
+                total_steps,
+                f"完了 ({backup_note}, {scripts_note}, {_fmt_elapsed(time.monotonic() - step3_started)})",
+            )
+            for sc in pending_scripts:
+                progress.detail(f"- {sc}")
+
+            # 4. 恒久パス（repo）から本番 init/apply を実行する
+            step4_started = time.monotonic()
+            progress.step(4, total_steps, "本番適用を実行しています (chezmoi init / apply)...")
             apply_ok, apply_detail = _apply_from_real_repo(
                 chezmoi=chezmoi,
                 repo=repo,
@@ -536,17 +813,38 @@ def _cmd_update(args: argparse.Namespace) -> int:
                 run_init=not args.no_init,
                 exclude_scripts=args.exclude_scripts,
                 apply_timeout=apply_timeout,
+                progress=progress,
             )
             if apply_ok:
+                progress.step(4, total_steps, f"本番適用完了 ({_fmt_elapsed(time.monotonic() - step4_started)})")
+                step5_started = time.monotonic()
+                progress.step(5, total_steps, "実機ヘルスチェック（起動スモーク）を実行しています...")
                 post_steps = isolated_smoke.check_destination(dest, min_entries=args.min_entries)
                 post_failed = [f"{s.name}: {s.detail}" for s in post_steps if s.status == "failed"]
                 post_warnings = [f"{s.name}: {s.detail}" for s in post_steps if s.status == "warning"]
+                if post_failed:
+                    progress.step(
+                        5,
+                        total_steps,
+                        f"実機ヘルスチェック不合格 ({len(post_failed)} 件, {_fmt_elapsed(time.monotonic() - step5_started)})",
+                    )
+                else:
+                    warn_note = f" / 警告 {len(post_warnings)} 件" if post_warnings else ""
+                    progress.step(
+                        5,
+                        total_steps,
+                        f"実機ヘルスチェック合格{warn_note} ({_fmt_elapsed(time.monotonic() - step5_started)})",
+                    )
+            else:
+                progress.step(4, total_steps, f"本番適用失敗 ({_fmt_elapsed(time.monotonic() - step4_started)})")
         except KeyboardInterrupt:
             apply_ok = False
             apply_detail = "interrupted by user (KeyboardInterrupt)"
+            progress.note("中断 (KeyboardInterrupt) を検知しました。自動ロールバックへ移行します...")
 
         # 5a. 成功: target_branch で無かった場合（--target 指定）は元のブランチ位置へ戻すか detached を整理し、last_good_sha を記録
         if apply_ok and not post_failed:
+            progress.step(6, total_steps, "更新状態 (state.json) を記録しています...")
             if not target_branch_for_apply and cur_branch:
                 _checkout_repo_at(repo, from_sha, branch=cur_branch)
             now = _now_iso()
@@ -564,6 +862,11 @@ def _cmd_update(args: argparse.Namespace) -> int:
             }
             st["last_attempt"] = attempt_record
             save_state(state_dir, st)
+            progress.step(
+                6,
+                total_steps,
+                f"更新完了: {sha_summary} (合計 {_fmt_elapsed(time.monotonic() - started_all)})",
+            )
             print(
                 json.dumps(
                     {
@@ -584,6 +887,8 @@ def _cmd_update(args: argparse.Namespace) -> int:
         # 5b. 失敗: 本体 source を切り戻し先へ戻し、退避済み chezmoi.toml と管理ファイルを自動復元する
         failure_reason = apply_detail if not apply_ok else f"post-smoke failed: {'; '.join(post_failed)}"
         rb_sha = fallback_good_sha
+        progress.note(f"失敗を検知したため直前世代 ({rb_sha[:8]}) へ自動ロールバックします...")
+        progress.step(1, 3, "退避済み chezmoi.toml を復元しています...", prefix="rollback")
         config_restored = restore_chezmoi_config(cfg_backup_path, effective_cfg_path)
 
         if not fallback_preflight_ok:
@@ -592,9 +897,11 @@ def _cmd_update(args: argparse.Namespace) -> int:
             rb_ok = False
             rb_detail = f"切り戻し候補 {rb_sha[:8]} が未検証かつ隔離スモーク不合格のため再適用を中止しました"
             rb_smoke_failed: list[str] = []
+            progress.step(2, 3, "切り戻し候補が隔離スモーク不合格のため再適用を中止しました", prefix="rollback")
         else:
             rb_branch = cur_branch if (cur_branch and rb_sha == from_sha) else ""
             _checkout_repo_at(repo, rb_sha, branch=rb_branch)
+            progress.step(2, 3, f"管理ファイルを直前世代 ({rb_sha[:8]}) へ復元しています...", prefix="rollback")
             # 退避済み chezmoi.toml を復元できた場合、旧世代で init を再実行すると
             # 旧テンプレートが手動 [data] を上書きする恐れがあるため init をスキップしてそのまま適用する。
             rb_ok, rb_detail = _apply_from_real_repo(
@@ -606,15 +913,23 @@ def _cmd_update(args: argparse.Namespace) -> int:
                 run_init=(not args.no_init) and (not config_restored),
                 exclude_scripts=True,
                 apply_timeout=300,
+                progress=progress,
             )
             if not rb_branch and cur_branch:
                 _checkout_repo_at(repo, from_sha, branch=cur_branch)
             rb_smoke_failed = []
             if rb_ok:
+                progress.step(3, 3, "ロールバック後の実機ヘルスチェックを実行しています...", prefix="rollback")
                 rb_steps = isolated_smoke.check_destination(dest, min_entries=args.min_entries)
                 rb_smoke_failed = [f"{s.name}: {s.detail}" for s in rb_steps if s.status == "failed"]
 
         rollback_clean = rb_ok and not rb_smoke_failed
+        progress.step(
+            3,
+            3,
+            f"自動ロールバック{'完了' if rollback_clean else '失敗'} (合計 {_fmt_elapsed(time.monotonic() - started_all)})",
+            prefix="rollback",
+        )
         scripts_may_have_run = (not args.exclude_scripts) and (bool(pending_scripts) or not status_ok)
         side_effect_warning = None
         if scripts_may_have_run:
@@ -672,11 +987,15 @@ def _cmd_rollback(args: argparse.Namespace) -> int:
     cfg_file = args.chezmoi_config.resolve() if args.chezmoi_config else None
     state_db = args.chezmoi_state.resolve() if args.chezmoi_state else None
     work_parent = state_dir / "work"
+    progress = _ProgressReporter(enabled=not getattr(args, "quiet", False), prefix="rollback")
+    total_steps = 2 if args.dry_run else 4
+    started_all = time.monotonic()
 
     with _exclusive_lock(state_dir):
         if _git(repo, "status", "--porcelain").stdout.strip():
             raise SafeUpdateError("source リポジトリに未コミットの変更があります。先に片付けてください。")
 
+        progress.step(1, total_steps, "切り戻し先コミットを確認しています...")
         orig_head = _git(repo, "rev-parse", "HEAD").stdout.strip()
         orig_branch = _git(repo, "branch", "--show-current").stdout.strip()
         st = load_state(state_dir)
@@ -684,11 +1003,21 @@ def _cmd_rollback(args: argparse.Namespace) -> int:
         if not raw_target or not isinstance(raw_target, str):
             raise SafeUpdateError("ロールバック先 SHA が指定されておらず、state.json に last_good_sha もありません。")
         target_sha = _git(repo, "rev-parse", "--verify", f"{raw_target}^{{commit}}").stdout.strip()
+        progress.step(1, total_steps, f"完了: {orig_head[:8]} -> {target_sha[:8]}")
 
-        pre = _preflight_commit(repo, target_sha, work_parent, min_entries=args.min_entries)
+        step2_started = time.monotonic()
+        progress.step(2, total_steps, f"切り戻し先 ({target_sha[:8]}) の隔離プレフライトを実行しています...")
+        pre = _preflight_commit(
+            repo,
+            target_sha,
+            work_parent,
+            min_entries=args.min_entries,
+            progress_cb=progress.sub_callback("preflight"),
+        )
         if not pre.ok:
             failed = [f"{s.name}: {s.detail}" for s in pre.steps if s.status == "failed"]
             raise SafeUpdateError(f"ロールバック先 {target_sha[:8]} が隔離スモークに不合格です: {'; '.join(failed)}")
+        progress.step(2, total_steps, f"隔離プレフライト合格 ({_fmt_elapsed(time.monotonic() - step2_started)})")
 
         if args.dry_run:
             print(
@@ -701,6 +1030,8 @@ def _cmd_rollback(args: argparse.Namespace) -> int:
             return 0
 
         # 既存の chezmoi.toml を state_dir へ退避しておく（失敗時に手動設定を失わないため）
+        step3_started = time.monotonic()
+        progress.step(3, total_steps, f"既存 chezmoi.toml の退避と管理ファイル復元 ({target_sha[:8]}) を実行しています...")
         effective_cfg_path = _resolve_chezmoi_config_path(chezmoi, repo, dest, cfg_file)
         cfg_backup_path = backup_chezmoi_config(effective_cfg_path, state_dir)
         # 有効な既存 chezmoi.toml がある場合は旧世代テンプレートの `init` で手動 `[data]` を
@@ -723,6 +1054,7 @@ def _cmd_rollback(args: argparse.Namespace) -> int:
                 run_init=(not args.no_init) and (not has_valid_existing_cfg),
                 exclude_scripts=True,
                 apply_timeout=300,
+                progress=progress,
             )
         finally:
             if not args.keep_checkout and orig_branch:
@@ -731,7 +1063,10 @@ def _cmd_rollback(args: argparse.Namespace) -> int:
         if not ok:
             restore_chezmoi_config(cfg_backup_path, effective_cfg_path)
             raise SafeUpdateError(f"ロールバック適用に失敗しました: {detail}")
+        progress.step(3, total_steps, f"管理ファイル復元完了 ({_fmt_elapsed(time.monotonic() - step3_started)})")
 
+        step4_started = time.monotonic()
+        progress.step(4, total_steps, "ロールバック後の実機ヘルスチェックと状態記録を行っています...")
         steps = isolated_smoke.check_destination(dest, min_entries=args.min_entries)
         failed = [f"{s.name}: {s.detail}" for s in steps if s.status == "failed"]
         if failed:
@@ -751,6 +1086,13 @@ def _cmd_rollback(args: argparse.Namespace) -> int:
             "note": "scripts/externals は再実行していません（管理ファイルのみ復元）",
         }
         save_state(state_dir, st)
+        step4_elapsed = _fmt_elapsed(time.monotonic() - step4_started)
+        total_elapsed = _fmt_elapsed(time.monotonic() - started_all)
+        progress.step(
+            4,
+            total_steps,
+            f"ロールバック完了: {target_sha[:8]} ({step4_elapsed} / 合計 {total_elapsed})",
+        )
         print(
             json.dumps(
                 {
@@ -792,6 +1134,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_up.add_argument("--exclude-scripts", action="store_true", help="scripts と externals を除外してファイルのみ適用する")
     p_up.add_argument("--apply-timeout", type=int, default=3600, help="本番 apply のタイムアウト秒数（0 以下で無制限、既定 3600）")
     p_up.add_argument("--dry-run", action="store_true", help="隔離プレフライトと実行予定スクリプト確認だけ行う")
+    p_up.add_argument("-q", "--quiet", action="store_true", help="標準エラーへの日本語進捗出力を抑止する")
     p_up.set_defaults(func=_cmd_update)
 
     p_rb = sub.add_parser("rollback", help="指定 SHA または last_good_sha の管理ファイルへ切り戻す")
@@ -800,6 +1143,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_rb.add_argument("--no-init", action="store_true", help="chezmoi init --force を省略する")
     p_rb.add_argument("--keep-checkout", action="store_true", help="ロールバック後も source を detached のまま切り戻し先 SHA に留める")
     p_rb.add_argument("--dry-run", action="store_true", help="ロールバック先の隔離スモーク確認だけ行う")
+    p_rb.add_argument("-q", "--quiet", action="store_true", help="標準エラーへの日本語進捗出力を抑止する")
     p_rb.set_defaults(func=_cmd_rollback)
 
     parsed = parser.parse_args(argv)
