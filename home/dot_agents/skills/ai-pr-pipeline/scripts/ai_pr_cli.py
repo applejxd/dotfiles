@@ -20,6 +20,7 @@ import argparse
 import base64
 import hashlib
 import http.client
+import importlib.util
 import json
 import os
 import re
@@ -36,6 +37,24 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+
+def _load_surprise_gate_module():
+    mod_name = "surprise_gate"
+    existing = sys.modules.get(mod_name)
+    if existing is not None:
+        return existing
+    sg_path = Path(__file__).resolve().parent / "surprise_gate.py"
+    spec = importlib.util.spec_from_file_location(mod_name, sg_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"surprise_gate.py を読み込めません: {sg_path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_surprise_gate = _load_surprise_gate_module()
+
 AI_BRANCH_RE = re.compile(r"^ai/[a-z0-9][a-z0-9._-]{0,63}$")
 CONVENTIONAL_TITLE_RE = re.compile(
     r"^(feat|fix|docs|chore|refactor|test|ci|build|perf|style|revert)(\([a-z0-9._/-]+\))?!?:\s+\S.+$"
@@ -47,6 +66,31 @@ SAFE_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
 SAFE_WORKFLOW_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.ya?ml$")
 DEFAULT_PROFILE_PATH = Path.home() / ".config" / "ai-pr" / "profiles.json"
 LEGACY_DOTFILES_APP_DIR = Path.home() / ".config" / "dotfiles-ai"
+
+_INBOX_MARKER_RELPATHS = (
+    ".tmp/inbox",
+    ".tmp/raw",
+    ".tmp/handoff",
+)
+_STERILE_PRUNE_DIRS = frozenset(
+    {
+        ".git",
+        ".venv",
+        ".venv-windows",
+        "node_modules",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        "target",
+    }
+)
+_STERILE_SAFE_TMP_SUBDIRS = frozenset({"keep", "uv-tools", "worktrees"})
+_SENSITIVE_SAFE_ENV_RE = re.compile(r"^\.env\.(example|sample|template|dist)$", re.IGNORECASE)
+_SENSITIVE_FILE_RE = re.compile(
+    r"^(\.env(\..+)?|.*\.(pem|key|p12|pfx|jks|token)|id_(rsa|ed25519|ecdsa|dsa)|credentials\.json|secrets\.json)$",
+    re.IGNORECASE,
+)
 
 
 class AiPrCliError(RuntimeError):
@@ -534,6 +578,19 @@ def _changed_files_between(root: Path, base_ref: str, head_ref: str) -> list[str
     if proc.returncode != 0:
         err = proc.stderr.decode("utf-8", errors="replace").strip()
         raise AiPrCliError(f"git diff --name-only が失敗しました:\n{err}")
+    return [chunk.decode("utf-8", errors="surrogateescape") for chunk in proc.stdout.split(b"\0") if chunk]
+
+
+def _changed_files_between_trees(root: Path, base_obj: str, tree_obj: str) -> list[str]:
+    proc = subprocess.run(
+        ["git", "-c", "core.quotePath=false", "diff", "--no-renames", "-z", "--name-only", base_obj, tree_obj, "--"],
+        cwd=root,
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise AiPrCliError(f"git diff --name-only (tree) が失敗しました:\n{err}")
     return [chunk.decode("utf-8", errors="surrogateescape") for chunk in proc.stdout.split(b"\0") if chunk]
 
 
@@ -1684,20 +1741,33 @@ def _build_mise_ignored_env(root: Path, error_output: str) -> dict[str, str]:
     return env
 
 
-def _run_gitleaks(root: Path, base_branch: str, *, remote_name: str = "origin") -> None:
+def _run_gitleaks(
+    root: Path,
+    base_branch: str,
+    *,
+    remote_name: str = "origin",
+    log_opts: str | None = None,
+    require_binary: bool = False,
+) -> None:
     gitleaks = shutil.which("gitleaks")
     if not gitleaks:
+        if require_binary:
+            raise AiPrCliError(
+                "gitleaks が PATH 上に見つからないため秘密スキャンを実行できません（fail-closed で公開中止。"
+                "`mise use -g gitleaks@<version>` 等で導入してください）"
+            )
         print(
             "WARNING: gitleaks が PATH 上に見つからないためローカル秘密スキャンをスキップします"
             "（導入推奨: `mise use -g gitleaks@<version>` 等）",
             file=sys.stderr,
         )
         return
+    effective_log_opts = log_opts if log_opts is not None else f"{remote_name}/{base_branch}..HEAD"
     cmd = [
         gitleaks,
         "git",
         "--log-opts",
-        f"{remote_name}/{base_branch}..HEAD",
+        effective_log_opts,
         "--redact",
         "--exit-code",
         str(_GITLEAKS_LEAK_EXIT_CODE),
@@ -1807,13 +1877,26 @@ def _git_askpass_env(git_user: str, token: str) -> Iterator[dict[str, str]]:
         yield env
 
 
-def _push_with_askpass(root: Path, target: RepoTarget, branch: str, git_user: str, token: str) -> None:
+def _push_with_askpass(
+    root: Path,
+    target: RepoTarget,
+    branch: str,
+    git_user: str,
+    token: str,
+    *,
+    hooks_path: Path | None = None,
+) -> None:
     """認証トークンをプロセス引数・URL に露出させず一時 GIT_ASKPASS で非強制 push する。"""
     push_url = f"{target.web_base}/{target.owner}/{target.repo}.git"
     refspec = f"refs/heads/{branch}:refs/heads/{branch}"
     with _git_askpass_env(git_user, token) as env:
+        git_cmd = ["git", "-c", "credential.helper="]
+        if hooks_path is not None:
+            git_cmd.extend(["-c", f"core.hooksPath={hooks_path}"])
+            env = dict(env, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        git_cmd.extend(["push", push_url, refspec])
         proc = subprocess.run(
-            ["git", "-c", "credential.helper=", "push", push_url, refspec],
+            git_cmd,
             cwd=root,
             env=env,
             capture_output=True,
@@ -1864,6 +1947,168 @@ def _fetch_with_optional_auth(
         safe_err = proc.stderr.replace(token, "***") if token else proc.stderr
         raise AiPrCliError(f"git fetch {remote_name} {' '.join(extra_args)} が失敗しました:\n{safe_err.strip()[:500]}")
     return proc
+
+
+def _post_pr_comment(target: RepoTarget, pr_number: int, body: str, auth_header: str) -> tuple[bool, str]:
+    """PR へコメントを投稿する（GitHub / Gitea 共通の issues/<N>/comments API）。"""
+    accept = "application/vnd.github+json" if target.platform == "github" else "application/json"
+    try:
+        res = _http_json(
+            "POST",
+            f"{target.api_base}/repos/{target.full_name}/issues/{pr_number}/comments",
+            auth_header=auth_header,
+            accept=accept,
+            body={"body": body},
+        )
+        cid = res.get("id") if isinstance(res, dict) else None
+        return True, f"comment_id={cid}" if cid is not None else "posted"
+    except AiPrCliError as exc:
+        return False, str(exc)
+
+
+def _add_pr_label(target: RepoTarget, pr_number: int, label_name: str, auth_header: str) -> tuple[bool, str]:
+    """PR へラベル（例: needs-human）を付与する（Gitea はラベル ID 解決・未存在時は自動作成）。"""
+    accept = "application/vnd.github+json" if target.platform == "github" else "application/json"
+    try:
+        if target.platform == "github":
+            _http_json(
+                "POST",
+                f"{target.api_base}/repos/{target.full_name}/issues/{pr_number}/labels",
+                auth_header=auth_header,
+                accept=accept,
+                body={"labels": [label_name]},
+            )
+            return True, label_name
+
+        # Gitea: ラベル名 -> ID 解決（存在しなければ作成）
+        labels_raw = _http_json(
+            "GET",
+            f"{target.api_base}/repos/{target.full_name}/labels?limit=100",
+            auth_header=auth_header,
+        )
+        label_id: int | None = None
+        if isinstance(labels_raw, list):
+            for item in labels_raw:
+                if isinstance(item, dict) and str(item.get("name") or "").lower() == label_name.lower():
+                    raw_id = item.get("id")
+                    if isinstance(raw_id, int):
+                        label_id = raw_id
+                        break
+        if label_id is None:
+            created = _http_json(
+                "POST",
+                f"{target.api_base}/repos/{target.full_name}/labels",
+                auth_header=auth_header,
+                body={
+                    "name": label_name,
+                    "color": "#d93f0b",
+                    "description": "Human review required by surprise gate",
+                },
+            )
+            if isinstance(created, dict) and isinstance(created.get("id"), int):
+                label_id = int(created["id"])
+        if label_id is None:
+            return False, f"Gitea ラベル {label_name!r} の ID を取得できませんでした"
+        _http_json(
+            "POST",
+            f"{target.api_base}/repos/{target.full_name}/issues/{pr_number}/labels",
+            auth_header=auth_header,
+            body={"labels": [label_id]},
+        )
+        return True, f"{label_name} (id={label_id})"
+    except AiPrCliError as exc:
+        return False, str(exc)
+
+
+def _remove_pr_label(target: RepoTarget, pr_number: int, label_name: str, auth_header: str) -> tuple[bool, str]:
+    """PR から指定ラベルを外す（未付与 404 は正常 no-op 扱い）。"""
+    accept = "application/vnd.github+json" if target.platform == "github" else "application/json"
+    try:
+        if target.platform == "github":
+            enc = urllib.parse.quote(label_name, safe="")
+            try:
+                _http_json(
+                    "DELETE",
+                    f"{target.api_base}/repos/{target.full_name}/issues/{pr_number}/labels/{enc}",
+                    auth_header=auth_header,
+                    accept=accept,
+                )
+            except AiPrHttpError as exc:
+                if exc.status_code == 404:
+                    return True, "not_present"
+                raise
+            return True, f"removed:{label_name}"
+
+        labels_raw = _http_json(
+            "GET",
+            f"{target.api_base}/repos/{target.full_name}/labels?limit=100",
+            auth_header=auth_header,
+        )
+        label_id: int | None = None
+        if isinstance(labels_raw, list):
+            for item in labels_raw:
+                if isinstance(item, dict) and str(item.get("name") or "").lower() == label_name.lower():
+                    raw_id = item.get("id")
+                    if isinstance(raw_id, int):
+                        label_id = raw_id
+                        break
+        if label_id is None:
+            return True, "not_present"
+        try:
+            _http_json(
+                "DELETE",
+                f"{target.api_base}/repos/{target.full_name}/issues/{pr_number}/labels/{label_id}",
+                auth_header=auth_header,
+            )
+        except AiPrHttpError as exc:
+            if exc.status_code == 404:
+                return True, "not_present"
+            raise
+        return True, f"removed:{label_name}(id={label_id})"
+    except AiPrCliError as exc:
+        return False, str(exc)
+
+
+def _github_disable_auto_merge(target: RepoTarget, node_id: str, auth_header: str) -> tuple[bool, str]:
+    """GitHub PR に予約済みの Auto-Merge を解除する（2 回目 push の保留時フェイルセーフ）。"""
+    query = """
+    mutation($prId: ID!) {
+      disablePullRequestAutoMerge(input: { pullRequestId: $prId }) {
+        pullRequest { number }
+      }
+    }
+    """
+    try:
+        resp = _http_json(
+            "POST",
+            _github_graphql_url(target),
+            auth_header=auth_header,
+            accept="application/vnd.github+json",
+            body={"query": query, "variables": {"prId": node_id}},
+        )
+        if isinstance(resp, dict) and resp.get("errors"):
+            msg = "; ".join(str(e.get("message", e)) for e in resp["errors"])
+            return False, msg
+        return True, "disabled"
+    except AiPrCliError as exc:
+        return False, str(exc)
+
+
+def _gitea_disable_auto_merge(target: RepoTarget, pr_number: int, auth_header: str) -> tuple[bool, str]:
+    """Gitea PR に予約済みの Auto-Merge を解除する（未予約の 404 は正常 no-op 扱い）。"""
+    try:
+        _http_json(
+            "DELETE",
+            f"{target.api_base}/repos/{target.full_name}/pulls/{pr_number}/merge",
+            auth_header=auth_header,
+        )
+        return True, "disabled"
+    except AiPrHttpError as exc:
+        if exc.status_code == 404:
+            return True, "not_scheduled"
+        return False, str(exc)
+    except AiPrCliError as exc:
+        return False, str(exc)
 
 
 # --- Platform-specific PR API helpers ---
@@ -2149,6 +2394,7 @@ def _render_codeowners_content(
     protect_paths: Sequence[str] = (),
     include_agent_docs: bool = True,
     gitea_path: str = "CODEOWNERS",
+    goalposts: bool = False,
 ) -> tuple[str, str]:
     """(配置相対パス, CODEOWNERS 本文) を返す。"""
     clean_owner = owner.lstrip("@").strip()
@@ -2170,6 +2416,141 @@ def _render_codeowners_content(
             seen.add(entry)
             result.append(entry)
         return result
+
+    if goalposts:
+        if platform == "github":
+            sections: list[tuple[str, list[str]]] = [
+                (
+                    "# 1. CI・統治境界",
+                    [
+                        "/.github/",
+                        "/.gitea/",
+                        "/.github/CODEOWNERS",
+                        "/CODEOWNERS",
+                        "/docs/CODEOWNERS",
+                        "/.gitea/CODEOWNERS",
+                        *(["/AGENTS.md", "/CLAUDE.md"] if include_agent_docs else []),
+                    ],
+                ),
+                (
+                    "# 2. 隔離・不可逆インフラ",
+                    [
+                        "pib",
+                        "pib-*",
+                        "/pib/",
+                        "/infra/",
+                        "/migrations/",
+                    ],
+                ),
+                (
+                    "# 3. 外部依存・供給網",
+                    [
+                        "*.lock",
+                        "*.lockb",
+                        "package-lock.json",
+                        "npm-shrinkwrap.json",
+                        "pnpm-lock.yaml",
+                        "go.sum",
+                        "pyproject.toml",
+                        "package.json",
+                        "Cargo.toml",
+                    ],
+                ),
+                (
+                    "# 4. 仕様・不変条件契約",
+                    [
+                        "/contracts/",
+                        "/tests/invariants/",
+                    ],
+                ),
+            ]
+            lines = [
+                "# GitHub 用 CODEOWNERS（全リポ共通ゴールポスト 4 種・最優先パス .github/CODEOWNERS に配置。末尾に * は書かない）",
+            ]
+            seen_gh: set[str] = set()
+            for heading, pats in sections:
+                lines.append("")
+                lines.append(heading)
+                for pat in pats:
+                    if pat not in seen_gh:
+                        seen_gh.add(pat)
+                        lines.append(f"{pat} @{clean_owner}")
+            extra_gh: list[str] = []
+            for raw in protect_paths:
+                norm = raw.strip().lstrip("/")
+                if not norm:
+                    continue
+                entry = f"/{norm}"
+                if entry not in seen_gh:
+                    seen_gh.add(entry)
+                    extra_gh.append(entry)
+            if extra_gh:
+                lines.append("")
+                lines.append("# 追加保護パス")
+                lines.extend(f"{pat} @{clean_owner}" for pat in extra_gh)
+            return ".github/CODEOWNERS", "\n".join(lines) + "\n"
+
+        # Gitea ゴールポスト 4 種（Go 正規表現）
+        loc_note = (
+            "ルート CODEOWNERS（最優先パス）"
+            if gitea_path == "CODEOWNERS"
+            else ".gitea/CODEOWNERS（GitHub 併用リポ向け分離配置: ルート CODEOWNERS と docs/CODEOWNERS は置かないこと）"
+        )
+        gt_sections: list[tuple[str, list[str]]] = [
+            (
+                "# 1. CI・統治境界",
+                [
+                    "\\.(github|gitea)/.*",
+                    "(docs/|\\.(gitea|github)/)?CODEOWNERS",
+                    *(["AGENTS\\.md", "CLAUDE\\.md"] if include_agent_docs else []),
+                ],
+            ),
+            (
+                "# 2. 隔離・不可逆インフラ",
+                [
+                    "(.*/)?pib(-[^/]*)?(/.*)?",
+                    "infra/.*",
+                    "migrations/.*",
+                ],
+            ),
+            (
+                "# 3. 外部依存・供給網",
+                [
+                    "(.*/)?[^/]+\\.lockb?",
+                    "(.*/)?(package-lock\\.json|npm-shrinkwrap\\.json|pnpm-lock\\.yaml|go\\.sum)",
+                    "(.*/)?(pyproject\\.toml|package\\.json|Cargo\\.toml)",
+                ],
+            ),
+            (
+                "# 4. 仕様・不変条件契約",
+                [
+                    "contracts/.*",
+                    "tests/invariants/.*",
+                ],
+            ),
+        ]
+        lines = [
+            f"# Gitea 用 CODEOWNERS（全リポ共通ゴールポスト 4 種・{loc_note}・Go 正規表現。末尾に .* は書かない）",
+        ]
+        seen_gt: set[str] = set()
+        for heading, pats in gt_sections:
+            lines.append("")
+            lines.append(heading)
+            for pat in pats:
+                if pat not in seen_gt:
+                    seen_gt.add(pat)
+                    lines.append(f"{pat} @{clean_owner}")
+        extra_gt: list[str] = []
+        for raw in protect_paths:
+            norm = raw.strip().lstrip("/")
+            if norm and norm not in seen_gt:
+                seen_gt.add(norm)
+                extra_gt.append(norm)
+        if extra_gt:
+            lines.append("")
+            lines.append("# 追加保護パス")
+            lines.extend(f"{pat} @{clean_owner}" for pat in extra_gt)
+        return gitea_path, "\n".join(lines) + "\n"
 
     if platform == "github":
         defaults = [
@@ -2492,6 +2873,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         protect_paths=args.protect or [],
         include_agent_docs=not args.no_agent_docs,
         gitea_path=gitea_co_path if target.platform == "gitea" else "CODEOWNERS",
+        goalposts=bool(getattr(args, "goalposts", False)),
     )
     co_path = cwd / co_rel
     co_exists = co_path.exists()
@@ -3334,7 +3716,12 @@ def cmd_start(args: argparse.Namespace) -> int:
         # リポジトリ側の .gitignore に .tmp/ が無くても git status を汚さないよう自己完結 .gitignore を置く
         if not wt_tmp_ignore.exists():
             wt_tmp_ignore.write_text("*\n", encoding="utf-8", newline="\n")
-        brief_path.write_text(_render_issue_brief_markdown(target, issue_detail), encoding="utf-8", newline="\n")
+        brief_md = _render_issue_brief_markdown(target, issue_detail)
+        brief_path.write_text(brief_md, encoding="utf-8", newline="\n")
+        # ホスト側（main_root）にも同一仕様の原本を保存し、無菌 ship-tree 時はエージェント改変不能な原本を参照する
+        host_brief = main_root / ".tmp" / "keep" / f"issue-{issue_num}.md"
+        host_brief.parent.mkdir(parents=True, exist_ok=True)
+        host_brief.write_text(brief_md, encoding="utf-8", newline="\n")
         out["issue"] = {
             "number": issue_num,
             "title": issue_detail["title"],
@@ -3342,14 +3729,324 @@ def cmd_start(args: argparse.Namespace) -> int:
             "labels": issue_detail["labels"],
             "digest": issue_detail["digest"],
             "brief_path": str(brief_path),
+            "host_brief_path": str(host_brief),
         }
     print(json.dumps(out, ensure_ascii=False))
     return 0
 
 
-def cmd_submit(args: argparse.Namespace) -> int:
+@dataclass(frozen=True)
+class SterilityFindings:
+    """無菌 worktree 検査の観測結果（純粋判定関数の入力・形式検証対象）。"""
+
+    worktree_dirty: bool = False
+    inbox_paths: tuple[str, ...] = ()
+    secret_files: tuple[str, ...] = ()
+    workflow_files: tuple[str, ...] = ()
+    tmp_tracked_files: tuple[str, ...] = ()
+    escaping_symlinks: tuple[str, ...] = ()
+    tree_diff_empty: bool = False
+    base_not_ancestor: bool = False
+    hooks_inherited: bool = False
+    worktree_commits_reachable: bool = False
+
+
+def evaluate_sterility_findings(findings: SterilityFindings) -> tuple[bool, tuple[str, ...]]:
+    """無菌 worktree 検査結果を fail-closed で合否判定する（純粋関数・形式検証対象）。"""
+    reasons: list[str] = []
+    if findings.worktree_dirty:
+        reasons.append("worktree_dirty: 未コミット変更が残っています")
+    if findings.inbox_paths:
+        reasons.append(f"inbox_present: 生データ投函領域が存在します ({', '.join(findings.inbox_paths)})")
+    if findings.secret_files:
+        reasons.append(f"secret_file_present: 機密候補ファイルが存在します ({', '.join(findings.secret_files[:5])})")
+    if findings.workflow_files:
+        reasons.append(f"workflow_changed: ワークフロー定義の変更は公開不可 ({', '.join(findings.workflow_files[:5])})")
+    if findings.tmp_tracked_files:
+        reasons.append(f"tmp_tracked: .tmp 配下が HEAD^{{tree}} に追跡されています ({', '.join(findings.tmp_tracked_files[:5])})")
+    if findings.escaping_symlinks:
+        reasons.append(
+            f"escaping_symlink: リポジトリ境界外を指すシンボリックリンクが含まれます ({', '.join(findings.escaping_symlinks[:5])})"
+        )
+    if findings.tree_diff_empty:
+        reasons.append("tree_diff_empty: 承認済みベースからのツリー差分がありません")
+    if findings.base_not_ancestor:
+        reasons.append(
+            "base_not_ancestor: 承認済みベースが HEAD の祖先ではありません（上流変更の先祖返り防止のため先に rebase/merge してください）"
+        )
+    if findings.hooks_inherited:
+        reasons.append("hooks_inherited: 再構成環境に作業用 Git hooks が継承されています")
+    if findings.worktree_commits_reachable:
+        reasons.append("worktree_commits_reachable: 再構成コミットから作業用コミット履歴が到達可能です")
+    return (len(reasons) == 0), tuple(reasons)
+
+
+def _is_sensitive_filename(name: str) -> bool:
+    if _SENSITIVE_SAFE_ENV_RE.match(name):
+        return False
+    return bool(_SENSITIVE_FILE_RE.match(name))
+
+
+def _symlink_escapes_root(rel_path: str, target_str: str) -> bool:
+    """リポジトリ相対パス上のシンボリックリンクが絶対パスまたはリポジトリ外へ脱出するかを判定する。"""
+    cleaned = target_str.strip()
+    if not cleaned:
+        return True
+    if cleaned.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:[\\/]", cleaned):
+        return True
+    parent_parts = [p for p in Path(rel_path).parent.as_posix().split("/") if p and p != "."]
+    stack = list(parent_parts)
+    for seg in cleaned.replace("\\", "/").split("/"):
+        if not seg or seg == ".":
+            continue
+        if seg == "..":
+            if not stack:
+                return True
+            stack.pop()
+        else:
+            stack.append(seg)
+    return False
+
+
+def inspect_worktree_sterility(root: Path, base_sha: str, tree_sha: str) -> SterilityFindings:
+    """対象 worktree と確定ツリー (HEAD^{tree}) が無菌実装レーンであるかを走査して返す。"""
+    dirty = bool(
+        _git(root, "-c", "core.fsmonitor=false", "status", "--porcelain", check=True).stdout.strip()
+    )
+
+    inbox_hits: list[str] = []
+    for rel in _INBOX_MARKER_RELPATHS:
+        if os.path.lexists(root / rel):
+            inbox_hits.append(rel)
+
+    secret_hits: set[str] = set()
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        cur = Path(dirpath)
+        rel_dir = cur.relative_to(root).as_posix()
+        kept_dirs: list[str] = []
+        for d in dirnames:
+            if d in _STERILE_PRUNE_DIRS:
+                continue
+            if rel_dir == ".tmp" and d in _STERILE_SAFE_TMP_SUBDIRS:
+                continue
+            child_rel = f"{rel_dir}/{d}" if rel_dir != "." else d
+            if child_rel in _INBOX_MARKER_RELPATHS and child_rel not in inbox_hits:
+                inbox_hits.append(child_rel)
+                continue
+            kept_dirs.append(d)
+        dirnames[:] = kept_dirs
+        for fname in filenames:
+            if _is_sensitive_filename(fname):
+                f_rel = f"{rel_dir}/{fname}" if rel_dir != "." else fname
+                secret_hits.add(f_rel)
+
+    base_tree_sha = _git(root, "rev-parse", f"{base_sha}^{{tree}}").stdout.strip()
+    tree_diff_empty = tree_sha == base_tree_sha
+    # 承認済みベースが HEAD の祖先であることを必須化し、上流先行コミットのサイレント先祖返りを防ぐ
+    base_is_ancestor = _git(root, "merge-base", "--is-ancestor", base_sha, "HEAD", check=False).returncode == 0
+    base_not_ancestor = not base_is_ancestor
+
+    diff_proc = subprocess.run(
+        ["git", "-c", "core.quotePath=false", "diff", "--no-renames", "-z", "--name-only", base_sha, tree_sha, "--"],
+        cwd=root,
+        capture_output=True,
+        check=False,
+    )
+    if diff_proc.returncode != 0:
+        err = diff_proc.stderr.decode("utf-8", errors="replace").strip()
+        raise AiPrCliError(f"git diff (base..tree) に失敗しました:\n{err}")
+    changed_paths = [c.decode("utf-8", errors="surrogateescape") for c in diff_proc.stdout.split(b"\0") if c]
+    workflow_hits = [p for p in changed_paths if WORKFLOW_PATH_RE.match(p)]
+    for p in changed_paths:
+        if _is_sensitive_filename(Path(p).name):
+            secret_hits.add(p)
+
+    # HEAD^{tree} に .tmp/** が追跡されていないこと、および変更シンボリックリンクが外へ脱出しないこと
+    ls_proc = subprocess.run(
+        ["git", "-c", "core.quotePath=false", "ls-tree", "-r", "-z", tree_sha],
+        cwd=root,
+        capture_output=True,
+        check=False,
+    )
+    if ls_proc.returncode != 0:
+        err = ls_proc.stderr.decode("utf-8", errors="replace").strip()
+        raise AiPrCliError(f"git ls-tree に失敗しました:\n{err}")
+    changed_set = set(changed_paths)
+    tmp_tracked: list[str] = []
+    escaping_symlinks: list[str] = []
+    for entry in ls_proc.stdout.split(b"\0"):
+        if not entry:
+            continue
+        meta_b, sep, path_b = entry.partition(b"\t")
+        if not sep:
+            continue
+        rel_p = path_b.decode("utf-8", errors="surrogateescape")
+        if rel_p == ".tmp" or rel_p.startswith(".tmp/"):
+            tmp_tracked.append(rel_p)
+        meta_parts = meta_b.decode("ascii", errors="replace").split()
+        if len(meta_parts) >= 3 and meta_parts[0] == "120000" and rel_p in changed_set:
+            blob_oid = meta_parts[2]
+            link_target = _git(root, "cat-file", "blob", blob_oid).stdout
+            if _symlink_escapes_root(rel_p, link_target):
+                escaping_symlinks.append(rel_p)
+
+    return SterilityFindings(
+        worktree_dirty=dirty,
+        inbox_paths=tuple(sorted(set(inbox_hits))),
+        secret_files=tuple(sorted(secret_hits)),
+        workflow_files=tuple(sorted(set(workflow_hits))),
+        tmp_tracked_files=tuple(sorted(set(tmp_tracked))),
+        escaping_symlinks=tuple(sorted(set(escaping_symlinks))),
+        tree_diff_empty=tree_diff_empty,
+        base_not_ancestor=base_not_ancestor,
+        hooks_inherited=False,
+        worktree_commits_reachable=False,
+    )
+
+
+def _ensure_sterile_worktree(root: Path, base_sha: str, tree_sha: str) -> SterilityFindings:
+    findings = inspect_worktree_sterility(root, base_sha, tree_sha)
+    ok, reasons = evaluate_sterility_findings(findings)
+    if not ok:
+        raise AiPrCliError("無菌 worktree 検査に失敗したため公開を拒否しました（fail-closed）:\n- " + "\n- ".join(reasons))
+    return findings
+
+
+@contextmanager
+def _reconstruct_tree_in_isolated_repo(
+    root: Path,
+    *,
+    branch: str,
+    base_sha: str,
+    tree_sha: str,
+    commit_title: str,
+    commit_summary: str,
+    parent_sha: str | None = None,
+    committer_name: str = "tachy-bot",
+    committer_email: str = "tachy-bot@local.invalid",
+) -> Iterator[tuple[Path, Path, str, str]]:
+    """ホスト側の一時隔離 bare リポジトリ上で HEAD^{tree} のみからクリーン単一コミットを再構成する。
+
+    作業用 worktree の Git hooks・.git/config・過去コミット履歴・自己弁護メッセージを一切持ち出さない。
+    yield: (iso_repo_path, empty_hooks_path, new_commit_sha, source_head_sha)
+    """
+    source_head_sha = _git(root, "rev-parse", "HEAD").stdout.strip()
+    common_dir_raw = _git(root, "rev-parse", "--git-common-dir").stdout.strip()
+    common_dir = Path(common_dir_raw)
+    if not common_dir.is_absolute():
+        common_dir = (root / common_dir).resolve()
+    source_objects_dir = (common_dir / "objects").resolve()
+
+    commit_parent = parent_sha or base_sha
+    clean_msg = commit_title.strip()
+    if commit_summary.strip():
+        clean_msg = f"{clean_msg}\n\n{commit_summary.strip()}"
+
+    with tempfile.TemporaryDirectory(prefix="tachy-ship-tree-") as tmp:
+        tmp_dir = Path(tmp)
+        iso_repo = tmp_dir / "iso.git"
+        empty_hooks = tmp_dir / "empty-hooks"
+        iso_repo.mkdir()
+        empty_hooks.mkdir()
+
+        iso_env = dict(
+            os.environ,
+            GIT_CONFIG_NOSYSTEM="1",
+            GIT_CONFIG_GLOBAL=os.devnull,
+        )
+
+        def _iso_git(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+            proc = subprocess.run(
+                ["git", "-c", f"core.hooksPath={empty_hooks}", *args],
+                cwd=iso_repo,
+                env=iso_env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            if check and proc.returncode != 0:
+                raise AiPrCliError(f"隔離再構成 git {' '.join(args)} が失敗しました:\n{proc.stderr.strip()}")
+            return proc
+
+        _iso_git("init", "--bare", "-q")
+        # 読み取り専用オブジェクト参照 (alternates) により大規模リポでも O(1) で base_sha と tree_sha に到達しつつ
+        # worktree の refs / config / hooks / コミット履歴は一切隔離リポに持ち込まない
+        alt_file = iso_repo / "objects" / "info" / "alternates"
+        alt_file.parent.mkdir(parents=True, exist_ok=True)
+        alt_file.write_text(source_objects_dir.as_posix() + "\n", encoding="utf-8", newline="\n")
+
+        # 隔離リポ自身の config に作業用 hooksPath / fsmonitor が混入していないことを実体検査
+        iso_cfg_text = (iso_repo / "config").read_text(encoding="utf-8", errors="replace").lower()
+        hooks_inherited = ("hookspath" in iso_cfg_text) or ("fsmonitor" in iso_cfg_text)
+
+        ct_proc = _iso_git(
+            "-c",
+            f"user.name={committer_name}",
+            "-c",
+            f"user.email={committer_email}",
+            "commit-tree",
+            tree_sha,
+            "-p",
+            commit_parent,
+            "-m",
+            clean_msg,
+        )
+        new_commit_sha = ct_proc.stdout.strip()
+        _iso_git("update-ref", f"refs/heads/{branch}", new_commit_sha)
+
+        # 生成コミット実体 (git cat-file -p) の tree と単一 parent が期待通りで作業用 HEAD が非到達であることを検査
+        cat_lines = _iso_git("cat-file", "-p", new_commit_sha).stdout.splitlines()
+        parent_lines = [ln for ln in cat_lines if ln.startswith("parent ")]
+        tree_lines = [ln for ln in cat_lines if ln.startswith("tree ")]
+        reachable = _iso_git("rev-list", f"{base_sha}..{new_commit_sha}").stdout.splitlines()
+        wt_commits_reachable = (
+            (source_head_sha in {ln.strip() for ln in reachable if ln.strip()})
+            or parent_lines != [f"parent {commit_parent}"]
+            or tree_lines != [f"tree {tree_sha}"]
+        )
+
+        ok_iso, iso_reasons = evaluate_sterility_findings(
+            SterilityFindings(
+                hooks_inherited=hooks_inherited,
+                worktree_commits_reachable=wt_commits_reachable,
+            )
+        )
+        if not ok_iso:
+            raise AiPrCliError("隔離コミット再構成の安全不変条件違反（fail-closed）:\n- " + "\n- ".join(iso_reasons))
+
+        yield iso_repo, empty_hooks, new_commit_sha, source_head_sha
+
+
+def _derive_ship_tree_title(host_root: Path, branch: str, issue_num: int | None) -> str:
+    """無人 ship-tree 実行時に作業用コミットメッセージや worktree 内ファイルを一切参照せず安全なタイトルを組み立てる。"""
+    if issue_num is not None:
+        brief = host_root / ".tmp" / "keep" / f"issue-{issue_num}.md"
+        if brief.is_file():
+            for line in brief.read_text(encoding="utf-8", errors="replace").splitlines():
+                m = re.match(r"^#\s+Issue\s+#\d+:\s+(.+)$", line.strip())
+                if m:
+                    raw_t = _surprise_gate.collapse_one_line(m.group(1), max_len=72)
+                    if CONVENTIONAL_TITLE_RE.match(raw_t):
+                        return raw_t
+                    return f"feat: {raw_t}"
+    slug = branch.removeprefix("ai/")
+    return f"feat: ship {slug}"
+
+
+def _execute_submit_pipeline(
+    args: argparse.Namespace,
+    *,
+    reconstruct_tree: bool,
+    allow_auto_title: bool = False,
+) -> int:
     root = Path(args.cwd).resolve() if args.cwd else Path.cwd()
-    branch = validate_ai_branch(_git(root, "branch", "--show-current").stdout.strip())
+    explicit_branch = getattr(args, "branch", None)
+    if explicit_branch:
+        branch = validate_ai_branch(explicit_branch)
+    else:
+        branch = validate_ai_branch(_git(root, "branch", "--show-current").stdout.strip())
     target = detect_repo_target(
         root,
         platform_hint=args.platform,
@@ -3357,9 +4054,7 @@ def cmd_submit(args: argparse.Namespace) -> int:
         remote_name=args.remote,
         branch_hint=branch,
     )
-    title = validate_pr_title(args.title)
-    summary = args.summary.strip()
-    _ensure_clean_worktree(root)
+    main_root = _main_worktree_root(root)
 
     issue_num: int | None = None
     if getattr(args, "issue", None) is not None:
@@ -3369,16 +4064,67 @@ def cmd_submit(args: argparse.Namespace) -> int:
         if rec_issue.isdigit() and int(rec_issue) > 0:
             issue_num = int(rec_issue)
 
-    close_flag: bool | None = getattr(args, "close_issue", None)
+    raw_title = getattr(args, "title", None)
+    auto_generated_title = False
+    if raw_title:
+        title = validate_pr_title(raw_title)
+    elif allow_auto_title:
+        title = validate_pr_title(_derive_ship_tree_title(main_root, branch, issue_num))
+        auto_generated_title = True
+    else:
+        raise AiPrCliError("--title は必須です。")
 
-    changed = _changed_files_from_base(root, target.base_branch, remote_name=target.remote_name)
-    if not changed:
-        raise AiPrCliError(f"{target.remote_name}/{target.base_branch} からの差分がありません。")
-    workflow_hits = [p for p in changed if WORKFLOW_PATH_RE.match(p)]
-    if workflow_hits:
-        raise AiPrCliError(
-            f"ワークフロー定義の変更は AI から submit できません（人間が push してください）: {workflow_hits}"
-        )
+    raw_summary = getattr(args, "summary", None)
+    summary = (
+        raw_summary.strip()
+        if raw_summary is not None
+        else ("Reconstructed clean commit from sterile worktree tree." if reconstruct_tree else "")
+    )
+
+    try:
+        surprise_mode = _surprise_gate.resolve_surprise_mode(root, explicit=getattr(args, "surprise_mode", None))
+        surprise_model = _surprise_gate.resolve_surprise_model(root, explicit=getattr(args, "surprise_model", None))
+    except _surprise_gate.SurpriseGateError as exc:
+        raise AiPrCliError(str(exc)) from None
+
+    base_ref = f"{target.remote_name}/{target.base_branch}"
+    base_sha = _git(root, "rev-parse", "--verify", base_ref).stdout.strip()
+    tree_sha = _git(root, "rev-parse", "HEAD^{tree}").stdout.strip()
+
+    # 無人ウォッチャー向けの冪等スキップ（同一 HEAD^{tree} を既に公開済みなら何もしない）
+    if getattr(args, "if_changed", False):
+        prev_tree = _git(
+            main_root, "config", "--local", "--get", f"branch.{branch}.tachyShippedTree", check=False
+        ).stdout.strip()
+        if prev_tree and prev_tree == tree_sha:
+            print(
+                json.dumps(
+                    {
+                        "skipped": True,
+                        "reason": "already_shipped",
+                        "branch": branch,
+                        "tree_sha": tree_sha,
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            return 0
+
+    if reconstruct_tree:
+        _ensure_sterile_worktree(root, base_sha, tree_sha)
+        changed = _changed_files_between_trees(root, base_sha, tree_sha)
+    else:
+        _ensure_clean_worktree(root)
+        changed = _changed_files_from_base(root, target.base_branch, remote_name=target.remote_name)
+        if not changed:
+            raise AiPrCliError(f"{target.remote_name}/{target.base_branch} からの差分がありません。")
+        workflow_hits = [p for p in changed if WORKFLOW_PATH_RE.match(p)]
+        if workflow_hits:
+            raise AiPrCliError(
+                f"ワークフロー定義の変更は AI から submit できません（人間が push してください）: {workflow_hits}"
+            )
+
+    close_flag: bool | None = getattr(args, "close_issue", None)
 
     if args.dry_run:
         dry_kw: str | None = None
@@ -3396,13 +4142,38 @@ def cmd_submit(args: argparse.Namespace) -> int:
             "title": title,
             "changed_count": len(changed),
         }
+        if surprise_mode != "off":
+            dry_out["surprise_mode"] = surprise_mode
+            dry_out["surprise_model"] = surprise_model
+        if reconstruct_tree:
+            dry_out["reconstruct_tree"] = True
+            dry_out["sterile_verified"] = True
+            dry_out["source_tree_sha"] = tree_sha
         if issue_num is not None:
             dry_out["issue"] = issue_num
             dry_out["issue_reference"] = f"{dry_kw} #{issue_num}"
         print(json.dumps(dry_out, ensure_ascii=False))
         return 0
 
-    _run_gitleaks(root, target.base_branch, remote_name=target.remote_name)
+    # 元の依頼文は push 前に解決（--intent-file 不在等なら早期に fail-closed 停止）
+    intent_text = ""
+    intent_source = ""
+    intent_file_arg = getattr(args, "intent_file", None)
+    if surprise_mode != "off":
+        try:
+            intent_text, intent_source = _surprise_gate.resolve_intent_text(
+                root,
+                intent_file=Path(intent_file_arg) if intent_file_arg else None,
+                issue_num=issue_num,
+                branch=branch,
+                title=title,
+                summary=summary,
+                trusted_brief_root=main_root if reconstruct_tree else None,
+                allow_title_summary_fallback=not auto_generated_title,
+            )
+        except _surprise_gate.SurpriseGateError as exc:
+            raise AiPrCliError(str(exc)) from None
+
     profiles = load_profiles(Path(args.profiles) if args.profiles else None)
     profile = resolve_platform_profile(target, profiles)
     target = apply_profile_base_url(target, profile)
@@ -3413,7 +4184,9 @@ def cmd_submit(args: argparse.Namespace) -> int:
         default_branch_name: str | None = None
         accept = "application/vnd.github+json" if target.platform == "github" else "application/json"
         try:
-            repo_meta = _http_json("GET", f"{target.api_base}/repos/{target.full_name}", auth_header=auth_header, accept=accept)
+            repo_meta = _http_json(
+                "GET", f"{target.api_base}/repos/{target.full_name}", auth_header=auth_header, accept=accept
+            )
             if isinstance(repo_meta, dict) and repo_meta.get("default_branch"):
                 default_branch_name = str(repo_meta["default_branch"])
         except AiPrCliError:
@@ -3429,7 +4202,9 @@ def cmd_submit(args: argparse.Namespace) -> int:
 
         # 着手時ダイジェストがあれば最新 Issue の状態・本文変更（ドリフト）を照合する（--strict-issue は fail-closed）
         strict_issue = bool(getattr(args, "strict_issue", False))
-        recorded_digest = _git(root, "config", "--local", "--get", f"branch.{branch}.tachyIssueDigest", check=False).stdout.strip()
+        recorded_digest = _git(
+            root, "config", "--local", "--get", f"branch.{branch}.tachyIssueDigest", check=False
+        ).stdout.strip()
         if recorded_digest or strict_issue:
             try:
                 latest_issue = _fetch_issue_detail(target, issue_num, auth_header, include_comments=False)
@@ -3448,22 +4223,206 @@ def cmd_submit(args: argparse.Namespace) -> int:
                     raise AiPrCliError(f"{issue_drift_warning} 最新内容を確認してください（--strict-issue により停止）。")
                 print(f"WARNING: {issue_drift_warning}", file=sys.stderr)
 
-    _push_with_askpass(root, target, branch, git_user, token)
-    _fetch_with_optional_auth(root, target.remote_name, "--", branch, git_user=git_user, token=token, check=False)
-    _git(root, "branch", f"--set-upstream-to={target.remote_name}/{branch}", branch, check=False)
-    _git(root, "config", "--local", f"branch.{branch}.tachyRemote", target.remote_name, check=False)
-    if issue_num is not None:
-        _git(root, "config", "--local", f"branch.{branch}.tachyIssue", str(issue_num), check=False)
-    head_sha = _git(root, "rev-parse", "HEAD").stdout.strip()
+    surprise_eval: _surprise_gate.SurpriseEvaluation | None = None
+    reconstructed_meta: dict[str, object] | None = None
+    surprise_cmd = getattr(args, "surprise_cmd", None)
+    surprise_timeout = int(getattr(args, "surprise_timeout", _surprise_gate.DEFAULT_SURPRISE_TIMEOUT_SEC) or 90)
+
+    if reconstruct_tree:
+        # 2回目以降の非強制 push 互換: 既に同一枝へ自分が再構成 push 済みでリモート先端が一致すれば親を繋ぐ
+        prev_shipped = _git(
+            main_root, "config", "--local", "--get", f"branch.{branch}.tachyShippedSha", check=False
+        ).stdout.strip()
+        remote_br_ref = f"refs/remotes/{target.remote_name}/{branch}"
+        remote_br_sha = _git(main_root, "rev-parse", "--verify", "--quiet", remote_br_ref, check=False).stdout.strip()
+        commit_parent = prev_shipped if (prev_shipped and remote_br_sha == prev_shipped) else base_sha
+
+        with _reconstruct_tree_in_isolated_repo(
+            root,
+            branch=branch,
+            base_sha=base_sha,
+            tree_sha=tree_sha,
+            commit_title=title,
+            commit_summary=summary,
+            parent_sha=commit_parent,
+            committer_name=git_user,
+        ) as (iso_repo, empty_hooks, new_commit_sha, source_head_sha):
+            _run_gitleaks(
+                iso_repo,
+                target.base_branch,
+                remote_name=target.remote_name,
+                log_opts=f"{base_sha}..{new_commit_sha}",
+                require_binary=True,
+            )
+            if surprise_mode != "off":
+                try:
+                    diff_stat, diff_body, truncated, has_binary = _surprise_gate.collect_blind_diff(
+                        iso_repo, base_sha, new_commit_sha
+                    )
+                except _surprise_gate.SurpriseGateError as exc:
+                    raise AiPrCliError(str(exc)) from None
+                surprise_eval = _surprise_gate.run_surprise_judge(
+                    intent_text,
+                    diff_stat,
+                    diff_body,
+                    model=surprise_model,
+                    judge_cmd=surprise_cmd,
+                    timeout_sec=surprise_timeout,
+                    intent_source=intent_source,
+                    diff_truncated=truncated,
+                    has_binary_diff=has_binary,
+                )
+            _push_with_askpass(iso_repo, target, branch, git_user, token, hooks_path=empty_hooks)
+            head_sha = new_commit_sha
+            reconstructed_meta = {
+                "sterile_verified": True,
+                "source_head_sha": source_head_sha,
+                "source_tree_sha": tree_sha,
+                "base_sha": base_sha,
+                "reconstructed_commit_sha": new_commit_sha,
+                "hooks_isolated": True,
+                "worktree_history_stripped": True,
+            }
+        _fetch_with_optional_auth(main_root, target.remote_name, "--", branch, git_user=git_user, token=token, check=False)
+        _git(main_root, "branch", f"--set-upstream-to={target.remote_name}/{branch}", branch, check=False)
+        _git(main_root, "config", "--local", f"branch.{branch}.tachyRemote", target.remote_name, check=False)
+        if issue_num is not None:
+            _git(main_root, "config", "--local", f"branch.{branch}.tachyIssue", str(issue_num), check=False)
+    else:
+        _run_gitleaks(
+            root,
+            target.base_branch,
+            remote_name=target.remote_name,
+            require_binary=(surprise_mode != "off"),
+        )
+        if surprise_mode != "off":
+            try:
+                diff_stat, diff_body, truncated, has_binary = _surprise_gate.collect_blind_diff(root, base_ref, "HEAD")
+            except _surprise_gate.SurpriseGateError as exc:
+                raise AiPrCliError(str(exc)) from None
+            surprise_eval = _surprise_gate.run_surprise_judge(
+                intent_text,
+                diff_stat,
+                diff_body,
+                model=surprise_model,
+                judge_cmd=surprise_cmd,
+                timeout_sec=surprise_timeout,
+                intent_source=intent_source,
+                diff_truncated=truncated,
+                has_binary_diff=has_binary,
+            )
+        _push_with_askpass(root, target, branch, git_user, token)
+        _fetch_with_optional_auth(root, target.remote_name, "--", branch, git_user=git_user, token=token, check=False)
+        _git(root, "branch", f"--set-upstream-to={target.remote_name}/{branch}", branch, check=False)
+        _git(root, "config", "--local", f"branch.{branch}.tachyRemote", target.remote_name, check=False)
+        if issue_num is not None:
+            _git(root, "config", "--local", f"branch.{branch}.tachyIssue", str(issue_num), check=False)
+        head_sha = _git(root, "rev-parse", "HEAD").stdout.strip()
 
     if target.platform == "github":
         pr = _github_create_or_update_pr(target, branch, title, summary, auth_header)
-        am_ok, am_note = _github_enable_auto_merge(
-            target, str(pr["node_id"]), title, summary, auth_header, head_sha=head_sha
-        )
     else:
         pr = _gitea_create_or_update_pr(target, branch, title, summary, auth_header)
-        am_ok, am_note = _gitea_enable_auto_merge(target, int(pr["number"]), head_sha, auth_header)
+    pr_number = int(pr["number"])  # type: ignore[arg-type]
+
+    existing_labels = {
+        str(lb.get("name") or "").lower()
+        for lb in (pr.get("labels") or [])
+        if isinstance(lb, dict) and lb.get("name")
+    }
+
+    gate_action = _surprise_gate.decide_gate_action(surprise_mode, surprise_eval)
+    disarm_failed_msg: str | None = None
+    if gate_action.schedule_auto_merge:
+        if target.platform == "github":
+            am_ok, am_note = _github_enable_auto_merge(
+                target, str(pr["node_id"]), title, summary, auth_header, head_sha=head_sha
+            )
+        else:
+            am_ok, am_note = _gitea_enable_auto_merge(target, pr_number, head_sha, auth_header)
+        # 過去 push で付与された needs-human ラベルが残っていればクリーン通過時に自動解除する
+        if surprise_mode == "enforce" and "needs-human" in existing_labels:
+            _remove_pr_label(target, pr_number, "needs-human", auth_header)
+    else:
+        # 先行 push で Auto-Merge が予約済みだった場合に備えて明示解除する（fail-closed）
+        if target.platform == "github":
+            if pr.get("auto_merge") and pr.get("node_id"):
+                dis_ok, dis_note = _github_disable_auto_merge(target, str(pr["node_id"]), auth_header)
+                if dis_ok:
+                    am_note = f"held_by_surprise_gate (auto_merge_disarmed: {dis_note})"
+                else:
+                    am_note = f"held_by_surprise_gate (disarm_failed: {dis_note})"
+                    disarm_failed_msg = f"既存 Auto-Merge の解除に失敗しました（手動確認要）: {dis_note}"
+            else:
+                am_note = "held_by_surprise_gate"
+        else:
+            dis_ok, dis_note = _gitea_disable_auto_merge(target, pr_number, auth_header)
+            if dis_note == "not_scheduled":
+                am_note = "held_by_surprise_gate"
+            elif dis_ok:
+                am_note = f"held_by_surprise_gate (auto_merge_disarmed: {dis_note})"
+            else:
+                am_note = f"held_by_surprise_gate (disarm_failed: {dis_note})"
+                disarm_failed_msg = f"既存 Auto-Merge の解除に失敗しました（手動確認要）: {dis_note}"
+        am_ok = False
+
+    # PR 作成/更新（および保留時の Auto-Merge 解除）が成功した後でのみ tachyShipped* を確定記録する
+    if reconstruct_tree and disarm_failed_msg is None:
+        _git(main_root, "config", "--local", f"branch.{branch}.tachyShippedSha", head_sha, check=False)
+        _git(main_root, "config", "--local", f"branch.{branch}.tachyShippedTree", tree_sha, check=False)
+
+    card_text: str | None = None
+    comment_ok: bool | None = None
+    comment_note: str | None = None
+    label_ok: bool | None = None
+    label_note: str | None = None
+    metrics_path_str: str | None = None
+
+    if gate_action.post_comment and surprise_eval is not None and gate_action.comment_prefix:
+        card_text = _surprise_gate.format_surprise_card(surprise_eval, prefix=gate_action.comment_prefix)
+        comment_ok, comment_note = _post_pr_comment(target, pr_number, card_text, auth_header)
+        if not comment_ok:
+            print(f"WARNING: 驚きカードコメントの投稿に失敗しました: {comment_note}", file=sys.stderr)
+
+    if gate_action.add_needs_human_label:
+        label_ok, label_note = _add_pr_label(target, pr_number, "needs-human", auth_header)
+        if not label_ok:
+            print(f"WARNING: needs-human ラベルの付与に失敗しました: {label_note}", file=sys.stderr)
+
+    if gate_action.record_metrics and surprise_eval is not None:
+        raw_metrics = getattr(args, "surprise_metrics", None)
+        metrics_path = (
+            Path(raw_metrics).expanduser().resolve()
+            if raw_metrics
+            else (main_root / ".tmp" / "keep" / "surprise-metrics.jsonl")
+        )
+        _surprise_gate.append_metrics_jsonl(
+            metrics_path,
+            {
+                "repo": target.full_name,
+                "platform": target.platform,
+                "remote": target.remote_name,
+                "branch": branch,
+                "pr_number": pr_number,
+                "head_sha": head_sha,
+                "mode": surprise_mode,
+                "model": surprise_eval.model,
+                "intent_source": surprise_eval.intent_source,
+                "verdict": surprise_eval.verdict,
+                "confidence": surprise_eval.confidence,
+                "surprises_count": len(surprise_eval.surprises),
+                "requested": surprise_eval.requested,
+                "actual": surprise_eval.actual,
+                "surprises": list(surprise_eval.surprises),
+                "auto_merge_scheduled": gate_action.schedule_auto_merge,
+                "needs_human_labeled": bool(label_ok),
+                "comment_posted": bool(comment_ok),
+                "reconstructed": bool(reconstruct_tree),
+                "duration_ms": surprise_eval.duration_ms,
+                "error": surprise_eval.error,
+            },
+        )
+        metrics_path_str = str(metrics_path)
 
     submit_out: dict[str, object] = {
         "platform": target.platform,
@@ -3479,8 +4438,40 @@ def cmd_submit(args: argparse.Namespace) -> int:
         submit_out["issue"] = issue_num
     if issue_drift_warning:
         submit_out["issue_drift_warning"] = issue_drift_warning
+    if reconstructed_meta is not None:
+        submit_out["reconstructed"] = reconstructed_meta
+    if surprise_mode != "off" and surprise_eval is not None:
+        submit_out["surprise_gate"] = {
+            "mode": surprise_mode,
+            "evaluation": surprise_eval.to_dict(),
+            "card_markdown": card_text,
+            "comment_posted": bool(comment_ok) if comment_ok is not None else False,
+            "comment_note": comment_note,
+            "needs_human_labeled": bool(label_ok) if label_ok is not None else False,
+            "label_note": label_note,
+            "metrics_path": metrics_path_str,
+        }
     print(json.dumps(submit_out, ensure_ascii=False))
+    if disarm_failed_msg is not None:
+        raise AiPrCliError(disarm_failed_msg)
     return 0
+
+
+def cmd_submit(args: argparse.Namespace) -> int:
+    return _execute_submit_pipeline(
+        args,
+        reconstruct_tree=bool(getattr(args, "reconstruct_tree", False)),
+        allow_auto_title=False,
+    )
+
+
+def cmd_ship_tree(args: argparse.Namespace) -> int:
+    """無菌 worktree の確定ツリー (HEAD^{tree}) だけをホスト側隔離環境で単一コミット再構成し、PR 公開まで貫通する。"""
+    return _execute_submit_pipeline(
+        args,
+        reconstruct_tree=True,
+        allow_auto_title=True,
+    )
 
 
 def cmd_cleanup(args: argparse.Namespace) -> int:
@@ -3603,6 +4594,18 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
                 local_sha = _git(main_root, "rev-parse", f"refs/heads/{branch}").stdout.strip()
                 resolved_target, auth_header = get_auth()
                 ok, reason = _verify_pr_merged_on_remote(resolved_target, branch, local_sha, auth_header)
+                if not ok:
+                    shipped_sha = _git(
+                        main_root, "config", "--local", "--get", f"branch.{branch}.tachyShippedSha", check=False
+                    ).stdout.strip()
+                    shipped_tree = _git(
+                        main_root, "config", "--local", "--get", f"branch.{branch}.tachyShippedTree", check=False
+                    ).stdout.strip()
+                    cur_tree = _git(
+                        main_root, "rev-parse", f"refs/heads/{branch}^{{tree}}", check=False
+                    ).stdout.strip()
+                    if shipped_sha and shipped_tree and cur_tree == shipped_tree:
+                        ok, reason = _verify_pr_merged_on_remote(resolved_target, branch, shipped_sha, auth_header)
                 if not ok:
                     skipped.append(f"{branch} ({reason})")
                     continue
@@ -3914,6 +4917,11 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_init.add_argument("--protect", action="append", default=[], help="追加で保護するパス（複数回指定可）")
+    p_init.add_argument(
+        "--goalposts",
+        action="store_true",
+        help="全リポ共通のゴールポスト 4 種（CI統治・隔離インフラ・依存供給網・仕様不変条件）で CODEOWNERS を生成する",
+    )
     p_init.add_argument("--no-agent-docs", action="store_true", help="AGENTS.md / CLAUDE.md を保護テンプレートから外す")
     p_init.add_argument(
         "--strict",
@@ -3943,6 +4951,40 @@ def build_parser() -> argparse.ArgumentParser:
     p_st.add_argument("--from-ref", default=None, help="分岐元の git ref（既定: ベースブランチ）")
     p_st.add_argument("--cwd", default=None, help="対象リポジトリのディレクトリ（既定: カレント）")
 
+    def _add_surprise_and_issue_args(parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("--issue", type=int, default=None, help="PR 本文へ紐付ける Issue 番号（既定: start 時の記録を自動引き継ぎ）")
+        parser.add_argument(
+            "--close-issue",
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help="Closes #<N> を付与する（--no-close-issue で Refs #<N>。未指定時は default_branch 宛てのみ Closes）",
+        )
+        parser.add_argument("--strict-issue", action="store_true", help="着手後に Issue 本文が編集または close されていたら提出を中止する")
+        parser.add_argument("--intent-file", default=None, help="驚きカード判定に使う元の依頼文ファイル（最優先）")
+        parser.add_argument(
+            "--surprise-mode",
+            choices=list(_surprise_gate.VALID_SURPRISE_MODES),
+            default=None,
+            help="Reasoning-blind 驚きカード自動トリガーモード（off / observe / enforce。未指定時は git config tachy.surpriseMode → off）",
+        )
+        parser.add_argument(
+            "--surprise-model",
+            default=None,
+            help=f"驚きカード独立判定モデル（既定: git config tachy.surpriseModel → {_surprise_gate.DEFAULT_SURPRISE_MODEL}）",
+        )
+        parser.add_argument("--surprise-cmd", default=None, help="驚きカード判定器コマンド差し替え（テスト・カスタム判定器用）")
+        parser.add_argument(
+            "--surprise-timeout",
+            type=int,
+            default=_surprise_gate.DEFAULT_SURPRISE_TIMEOUT_SEC,
+            help=f"驚きカード判定タイムアウト秒（既定: {_surprise_gate.DEFAULT_SURPRISE_TIMEOUT_SEC}）",
+        )
+        parser.add_argument(
+            "--surprise-metrics",
+            default=None,
+            help="驚きカード判定メトリクス JSONL の出力先（既定: <repo>/.tmp/keep/surprise-metrics.jsonl）",
+        )
+
     p_sub = sub.add_parser(
         "submit",
         aliases=["finish"],
@@ -3952,16 +4994,32 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_sub.add_argument("--title", required=True, help="PR タイトル（Conventional Commits 形式。例: 'feat: ...'）")
     p_sub.add_argument("--summary", required=True, help="PR 本文の要約（1〜3 行）")
-    p_sub.add_argument("--issue", type=int, default=None, help="PR 本文へ紐付ける Issue 番号（既定: start 時の記録を自動引き継ぎ）")
+    _add_surprise_and_issue_args(p_sub)
     p_sub.add_argument(
-        "--close-issue",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Closes #<N> を付与する（--no-close-issue で Refs #<N>。未指定時は default_branch 宛てのみ Closes）",
+        "--reconstruct-tree",
+        action="store_true",
+        help="無菌 worktree 検査のうえ HEAD^{tree} だけをホスト側隔離環境で単一公開コミットへ再構成して提出する",
     )
-    p_sub.add_argument("--strict-issue", action="store_true", help="着手後に Issue 本文が編集または close されていたら提出を中止する")
     p_sub.add_argument("--cwd", default=None, help="提出する worktree のディレクトリ（既定: カレント）")
     p_sub.add_argument("--dry-run", action="store_true", help="push・PR 作成を行わず事前検査のみ実行する")
+
+    p_ship = sub.add_parser(
+        "ship-tree",
+        parents=[common],
+        help="無菌 worktree の確定ツリー (HEAD^{tree}) だけを隔離再構成し gitleaks → 驚きカード → PR 公開まで貫通する",
+        allow_abbrev=False,
+    )
+    p_ship.add_argument("--branch", default=None, help="公開する ai/<slug> ブランチ名（既定: worktree の現在ブランチ）")
+    p_ship.add_argument("--title", default=None, help="PR タイトル（省略時は Issue 見出しまたはブランチ名から安全生成）")
+    p_ship.add_argument("--summary", default=None, help="PR 本文の要約（省略時は定型文）")
+    _add_surprise_and_issue_args(p_ship)
+    p_ship.add_argument(
+        "--if-changed",
+        action="store_true",
+        help="前回 ship-tree 済みの HEAD^{tree} と同一なら何もしないで終了する（systemd.path / ref 監視向け）",
+    )
+    p_ship.add_argument("--cwd", default=None, help="対象の無菌 worktree ディレクトリ（既定: カレント）")
+    p_ship.add_argument("--dry-run", action="store_true", help="push・PR 作成を行わず無菌検査と事前確認のみ実行する")
 
     p_cl = sub.add_parser(
         "cleanup",
@@ -4012,6 +5070,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return cmd_start(args)
         if args.cmd in ("submit", "finish"):
             return cmd_submit(args)
+        if args.cmd == "ship-tree":
+            return cmd_ship_tree(args)
         if args.cmd == "cleanup":
             return cmd_cleanup(args)
         if args.cmd == "promote":
