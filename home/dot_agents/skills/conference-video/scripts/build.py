@@ -289,7 +289,7 @@ def _needed(out: Path, inputs: list[Path]) -> bool:
     return not out.is_file() or any(p.stat().st_mtime_ns > out.stat().st_mtime_ns for p in inputs)
 
 
-def _assemble(w, staging, entries, paths, sfx):
+def _assemble(w, staging, entries, paths, sfx, theme):
     concat = w / 'concat.draft.txt'
     silent = w / 'draft_silent.mp4'
     draft = w / 'draft.mp4'
@@ -308,13 +308,20 @@ def _assemble(w, staging, entries, paths, sfx):
     else:
         staged_silent = silent
     voice, times = w / 'voiceover.wav', w / 'timestamps.json'
-    mix_version = digest([file_hash(voice), file_hash(times), file_hash(sfx) if sfx else None])
+    mix_version = digest([
+        file_hash(voice),
+        file_hash(times),
+        file_hash(sfx) if sfx else None,
+        theme,
+        file_hash(STYLES / 'themes.json'),
+        file_hash(Path(finish.__file__)),
+    ])
     mix_stamp = w / '.build-scenes/draft-inputs.sha256'
     mix_changed = not mix_stamp.is_file() or mix_stamp.read_text(encoding='ascii').strip() != mix_version
     if join or mix_changed or _needed(draft, [silent]):
         print('[finish]')
         finish_args = ['--workdir', str(staging), '--draft', '--video', str(staged_silent),
-                       '--voice', str(voice), '--timestamps', str(times)]
+                       '--voice', str(voice), '--timestamps', str(times), '--theme', theme]
         if sfx:
             finish_args += ['--sfx', str(sfx)]
         if finish.main(finish_args):
@@ -476,7 +483,7 @@ def main(argv=None) -> int:
                 rendered += 1
             if sfx and (not sfx.is_file() or file_hash(new_sfx) != file_hash(sfx)):
                 os.replace(new_sfx, sfx)
-            _assemble(w, staging, lengths, paths, sfx)
+            _assemble(w, staging, lengths, paths, sfx, theme)
             try:
                 diff_reel.generate_diff_reel(w, changed_scenes, timestamps=ts)
             except (OSError, ValueError, RuntimeError, state_store.StoreError) as e:

@@ -55,6 +55,28 @@ class ThemesAndLicensesTests(unittest.TestCase):
         paper = manifest["themes"]["editorial-paper"]["palette"]
         self.assertEqual([paper[k] for k in ("bg", "ink", "accent1", "accent2")],
                          ["#F4F1EA", "#14161F", "#1D4ED8", "#D9381E"])
+        # One Voice: all 5 themes share the same OFL sans-serif typography and stage floor
+        typos = [theme["typography"] for theme in manifest["themes"].values()]
+        self.assertEqual(len({json.dumps(t, sort_keys=True) for t in typos}), 1)
+        t0 = typos[0]
+        self.assertIn("Lato", t0["family"])
+        self.assertIn("Noto Sans CJK JP", t0["family"])
+        self.assertGreaterEqual(t0["hero_px"], 64)
+        self.assertGreaterEqual(t0["label_px"], 40)
+        self.assertLessEqual(t0["weight_hero"], 600)
+        self.assertLessEqual(t0["weight_label"], 600)
+        self.assertGreaterEqual(t0["caption_top_px"], 880)
+        self.assertTrue(440 <= t0["stage_center_calm_px"] <= 510)
+        self.assertLessEqual(t0["stage_bottom_math_px"], 700)
+        for name in THEMES:
+            css = (STYLES / name / "tokens.css").read_text()
+            self.assertNotIn("--stage-bottom:", css, f"{name}/tokens.css still defines legacy --stage-bottom")
+            for tok in ("--font-voice:", "--t-hero:", "--t-label:", "--caption-top:", "--stage-center-calm:", "--stage-bottom-math:"):
+                self.assertIn(tok, css, f"{name}/tokens.css missing {tok}")
+            self.assertIn(f"--t-hero: {t0['hero_px']}px;", css)
+            self.assertIn(f"--caption-top: {t0['caption_top_px']}px;", css)
+            self.assertIn(f"--stage-center-calm: {t0['stage_center_calm_px']}px;", css)
+            self.assertIn(f"--stage-bottom-math: {t0['stage_bottom_math_px']}px;", css)
 
     def test_node_manifest_and_lock_have_no_gsap(self):
         for name in ("package.json", "package-lock.json"):

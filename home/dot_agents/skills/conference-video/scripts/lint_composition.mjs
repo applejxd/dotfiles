@@ -238,6 +238,100 @@ function hasDarkCanvasOrSvgBackdrop(nodes, scripts, inline, variables, theme) {
   return false;
 }
 
+const minReadablePx = 24;
+const smallTextExemptSelector = /(?:^|[\s>+~])(?:[a-z][\w-]*)?(?:[.#](?:credit|attribution|source-credit|sr-only)|\.katex(?:[\w-]*))(?=$|[\s>+~.:#\[])/i;
+const katexSelector = /(?:^|[\s>+~])(?:[a-z][\w-]*)?\.katex(?:[\w-]*)(?=$|[\s>+~.:#\[])/i;
+const disallowedFontFamily = /(?:^|[\s,'",])(?:georgia|times(?:\s+new\s+roman)?|garamond|palatino|cambria|didot|bodoni|mincho|yu\s*mincho|hiragino\s+mincho|noto\s+serif|source\s+han\s+serif|dejavu\s+serif|liberation\s+serif|ipa(?:ex|p)?mincho|ui-serif|arial|helvetica|jetbrains\s+mono|fira\s+code|consolas|courier(?:\s+new)?|menlo|monaco|sf\s+mono|source\s+code\s+pro|dejavu\s+sans\s+mono|noto\s+sans\s+mono|ui-monospace)(?=$|[\s,'",;])|(?<![\w-])(?:(?<!sans-)serif|monospace)(?![\w-])/i;
+const heavyNumericWeight = /^(?:8\d\d|9\d\d|1000)$/;
+const canvasFontAssign = /\.font\s*=\s*([^;\r\n}]+)/g;
+const jsStringLiteral = /'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)"|`((?:\\.|[^`\\])*)`/g;
+
+function hasExemptAncestor(node, idPattern, classPattern = idPattern) {
+  for (let cur = node; cur; cur = cur.parent) {
+    if (idPattern && idPattern.test(cur.attrs.id ?? '')) return true;
+    if (cur.classes.some(token => classPattern.test(token))) return true;
+  }
+  return false;
+}
+
+function pxBelowMin(value, minPx = minReadablePx) {
+  const withoutLineHeight = value.replace(/\s*\/\s*\d+(?:\.\d+)?\s*px\b/gi, '');
+  for (const [, raw] of withoutLineHeight.matchAll(/(?<![\w./-])(\d+(?:\.\d+)?)\s*px\b/gi)) {
+    const px = Number(raw);
+    if (px > 0 && px < minPx) return true;
+  }
+  return false;
+}
+
+function fontShorthandHasHeavyWeight(value) {
+  return /(?:^|[\s,'"])(?:8\d\d|9\d\d|1000)\s+\d+(?:\.\d+)?\s*px\b/i.test(value);
+}
+
+function typographyViolations(styles, inline, nodes, scripts, variables, add) {
+  let tooSmall = false;
+  let badVoice = false;
+
+  const checkDecls = (decls, exemptSmall, exemptVoice) => {
+    for (const [prop, raw] of decls) {
+      const value = substituteVariables(raw, variables);
+      if (!exemptSmall && (prop === 'font-size' || prop === 'font') && pxBelowMin(value)) {
+        tooSmall = true;
+      }
+      if (!exemptVoice) {
+        if ((prop === 'font-family' || prop === 'font') && disallowedFontFamily.test(value)) badVoice = true;
+        if (prop === 'font-weight' && heavyNumericWeight.test(value.trim())) badVoice = true;
+        if (prop === 'font' && fontShorthandHasHeavyWeight(value)) badVoice = true;
+      }
+    }
+  };
+
+  for (const [selectors, decls] of styles) {
+    const exemptSmall = selectors.length > 0 && selectors.every(sel => smallTextExemptSelector.test(sel));
+    const exemptVoice = selectors.length > 0 && selectors.every(sel => katexSelector.test(sel));
+    checkDecls(decls, exemptSmall, exemptVoice);
+  }
+
+  const smallIdPattern = /^(?:credit|attribution|source-credit|sr-only)$/i;
+  const smallClassPattern = /^(?:credit|attribution|source-credit|sr-only|katex[\w-]*)$/i;
+  const katexClassPattern = /^katex[\w-]*$/i;
+  for (const node of nodes) {
+    const exemptSmall = hasExemptAncestor(node, smallIdPattern, smallClassPattern);
+    const exemptVoice = hasExemptAncestor(node, null, katexClassPattern);
+    checkDecls(inline.get(node) ?? [], exemptSmall, exemptVoice);
+    if (!exemptSmall && node.attrs['font-size']) {
+      const val = substituteVariables(node.attrs['font-size'], variables).trim();
+      const num = /^\d+(?:\.\d+)?(?:px)?$/i.test(val) ? parseFloat(val) : NaN;
+      if (Number.isFinite(num) && num > 0 && num < minReadablePx) tooSmall = true;
+    }
+    if (!exemptVoice) {
+      if (node.attrs['font-family'] && disallowedFontFamily.test(substituteVariables(node.attrs['font-family'], variables))) {
+        badVoice = true;
+      }
+      if (node.attrs['font-weight'] && heavyNumericWeight.test(substituteVariables(node.attrs['font-weight'], variables).trim())) {
+        badVoice = true;
+      }
+    }
+  }
+
+  for (const code of scripts) {
+    for (const [, rhs] of code.matchAll(canvasFontAssign)) {
+      for (const m of rhs.matchAll(jsStringLiteral)) {
+        const spec = m[1] ?? m[2] ?? m[3] ?? '';
+        if (!spec) continue;
+        if (pxBelowMin(spec)) tooSmall = true;
+        if (disallowedFontFamily.test(spec) || fontShorthandHasHeavyWeight(spec)) badVoice = true;
+      }
+    }
+  }
+
+  if (tooSmall) {
+    add('min-readable-size', 'Text under 24px is prohibited on 1080p stages (except explicit credit/attribution).');
+  }
+  if (badVoice) {
+    add('one-voice-typography', 'Use the shared sans-serif voice at moderate weight (<=700); avoid serif/monospace/uninstalled fonts or 800+ weight.');
+  }
+}
+
 function visualViolations({ nodes, css, scripts }, theme, allowDark, add) {
   const styles = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selectors, content]) =>
     [selectors.trim().split(/\s*,\s*/), declarations(content)]);
@@ -352,6 +446,7 @@ function visualViolations({ nodes, css, scripts }, theme, allowDark, add) {
   if (framed || unresolved > 1 || [...formulas].filter(node => !inactive(node)).length > 1) {
     add('single-frameless-math', 'Only one active, frameless math formula is allowed.');
   }
+  typographyViolations(styles, inline, nodes, scripts, variables, add);
 }
 
 const segmentProgress = /\b(?:segProgress|beatProgress|sceneProgress|cueProgress|lineProgress)\b/;

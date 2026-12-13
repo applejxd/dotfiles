@@ -14,7 +14,7 @@
 | `grid` | `#DDD8CC` |
 | `axis` | `#827F79` |
 
-注記を置く場合は `Georgia, serif`、32 px。小さな文字にアクセント色を使わない。
+書体・サイズ・安全帯は [動画専用のコンポジション文法](../../../references/composition-grammar.md) の 3 原則に従う。
 
 ## 動き
 

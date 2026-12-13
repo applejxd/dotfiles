@@ -232,6 +232,69 @@ test('fixed-time division and figure captions pass for all bundled themes', t =>
   }
 });
 
+test('min-readable-size rejects sub-24px text across CSS/inline/SVG/Canvas while exempting credit and KaTeX', t => {
+  for (const bad of [
+    '<style>.sub{font-size:14px}</style><p class="sub">tiny</p>',
+    '<style>.sub{font:500 18px "Lato", sans-serif}</style>',
+    '<style>:root{--sz:16px}.sub{font-size:var(--sz)}</style>',
+    '<span style="font-size:20px">note</span>',
+    '<svg><text font-size="16">axis</text></svg>',
+    '<script>ctx.font = \'500 18px "Lato", sans-serif\';</script>',
+    '<style>.credit-hero{font-size:14px}</style>',
+    '<script>ctx.font = ok ? \'500 44px "Lato", sans-serif\' : \'500 16px "Lato", sans-serif\';</script>',
+  ]) {
+    assert.ok(check(t, stage(bad)).rules.includes('min-readable-size'), bad);
+  }
+  const okHtml = stage(`
+    <style>
+      .hero { font: 600 64px/20px "Lato", "Noto Sans CJK JP", sans-serif; }
+      .label { font-size: 44px; font-weight: 500; }
+      p.credit, #credit { font-size: 20px; }
+      .credit { font-size: 18px; }
+      .sr-only { font-size: 12px; }
+      .katex .sizing { font-size: 14px; }
+      .zero { font-size: 0px; }
+    </style>
+    <p id="credit" style="font-size:20px">VOICEVOX:四国めたん</p>
+    <span class="katex"><span style="font-size:12px">x</span></span>
+    <svg><text font-size="44">PAT</text></svg>
+    <script>ctx.font = '500 44px "Lato", "Noto Sans CJK JP", sans-serif';</script>
+  `);
+  assert.deepEqual(check(t, okHtml), { code: 0, rules: [] });
+});
+
+test('one-voice-typography rejects serif/monospace/uninstalled fonts and 800+ weight while allowing KaTeX and Lato 500/600', t => {
+  for (const bad of [
+    '<style>.a{font-family:Georgia, serif}</style>',
+    '<style>.a{font-family:Arial, sans-serif}</style>',
+    '<style>.a{font-family:"JetBrains Mono", monospace}</style>',
+    '<style>.a{font-family:"Noto Serif CJK JP", serif}</style>',
+    '<style>.a{font-family:ui-serif}</style>',
+    '<style>:root{--f:ui-monospace, monospace}.a{font-family:var(--f)}</style>',
+    '<style>.a{font-weight:800}</style>',
+    '<style>.a{font-weight:900}</style>',
+    '<style>.a{font:800 52px "Lato", sans-serif}</style>',
+    '<span style="font-family:monospace">x</span>',
+    '<svg><text font-family="serif" font-size="48">X</text></svg>',
+    '<svg><text font-weight="800" font-size="48">X</text></svg>',
+    '<script>ctx.font = \'800 54px "Lato", sans-serif\';</script>',
+    '<script>ctx.font = \'600 48px "JetBrains Mono", monospace\';</script>',
+  ]) {
+    assert.ok(check(t, stage(bad)).rules.includes('one-voice-typography'), bad);
+  }
+  const okHtml = stage(`
+    <style>
+      :root { --font-voice: "Lato", "Noto Sans CJK JP", sans-serif; }
+      .a { font-family: var(--font-voice); font-weight: 600; font-size: 48px; font-variant-numeric: tabular-nums; }
+      .b { font: 600 64px / 20px "Lato", sans-serif; }
+      .katex { font-family: KaTeX_Main, "Times New Roman", serif; }
+    </style>
+    <span class="katex" style="font-family: serif">y</span>
+    <script>ctx.font = '600 64px "Lato", "Noto Sans CJK JP", sans-serif';</script>
+  `);
+  assert.deepEqual(check(t, okHtml), { code: 0, rules: [] });
+});
+
 test('missing files and unknown CLI options exit 2', t => {
   assert.equal(check(t).code, 2);
   assert.equal(check(t, stage(''), { args: ['--bogus'] }).code, 2);

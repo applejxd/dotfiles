@@ -5,8 +5,9 @@
 
 - **配布の場所**: `home/dot_agents/skills/conference-video/`（`chezmoi apply` で `~/.agents/skills/conference-video/` へ）。pi など、`~/.agents/skills` を読む CLI から使える。
 - **正本は skill-lab**（個人のスキル開発用リポジトリの `skills/conference-video/`）。ここへは**複製**（vendor）で、このリポジトリでは編集しない。直すときは skill-lab 側で直して、取り込み直す。
-- **取り込んだ版**: skill-lab のコミット `e637d38`（2026-12-14）の `skills/conference-video/` の追跡ファイル（94 件。`git archive` で取り出した）。実行時生成物（`.venv`・`node_modules`・`.ruff_cache`・`__pycache__` 等）は含めない。
+- **取り込んだ版**: skill-lab のコミット `3715aad`（2026-12-14）の `skills/conference-video/` の追跡ファイル（94 件。`git archive` で取り出した）。実行時生成物（`.venv`・`node_modules`・`.ruff_cache`・`__pycache__` 等）は含めない。
 - **v3.1 刷新による変更**: 旧 v2 の Manim・`pyproject.toml` / `uv.lock`・第三者コード同梱（`vendor/manim-skill/`）を廃止し、純 OSI の HyperFrames（Node.js 24+ / `package.json` + `package-lock.json`）と標準ライブラリの Python 3、5 スタイルパック、3 フェーズ分離・コンテナ物理隔離、1 画面 DRAFT スタジオ UI へ移行した。
+- **v3.2 の変更**: 視覚の 3 原則（Hero `>= 64px` / Label `>= 40px` の 2 段構成と無音 1 秒動詞テストによるピクトグラム優先、`calm` / `math` 2 モードの光学中心レイアウト、全 5 テーマ共通の単一 OFL サンセリフ `"Lato", "Noto Sans CJK JP", sans-serif` 統一）を導入。あわせて `finish.py --theme` によるテーマ連動の紙面一体型 ASS 字幕（`ink` 文字＋`bg` 紙色縁）と文節優先折返し、`lint_composition.mjs` の 2 規則（`min-readable-size`・`one-voice-typography`）を追加した。
 
 ## 依存と契約
 

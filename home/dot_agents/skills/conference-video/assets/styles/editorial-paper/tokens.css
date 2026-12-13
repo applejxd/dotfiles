@@ -6,6 +6,14 @@
   --accent2: #D9381E;
   --grid: #DDD8CC;
   --axis: #827F79;
-  --font: Georgia, serif;
-  --annotation-size: 32px;
+  --font-voice: "Lato", "Noto Sans CJK JP", sans-serif;
+  --font: var(--font-voice);
+  --t-hero: 64px;
+  --t-label: 44px;
+  --annotation-size: var(--t-label);
+  --weight-hero: 600;
+  --weight-label: 500;
+  --caption-top: 900px;
+  --stage-center-calm: 475px;
+  --stage-bottom-math: 680px;
 }
