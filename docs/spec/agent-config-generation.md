@@ -324,7 +324,7 @@ Pi の `trust.json` は `cwd` とその親階層しか探索しないため、T3
 ### Copilot Gemini の画像ガード
 
 自宅・会社の標準 Pi で [`pi-copilot-image-guard`](../../home/dot_pi/agent/local-packages/pi-copilot-image-guard/README.md) を既定で読み込む。
-対象は Copilot 経由の Neon・Carbon・Argon・Hydrogen・3.8 Flash。送信用コピー（`context_with_system`）で、後続に正常完了した `assistant` 応答（`stopReason` が `error` / `aborted` 以外）が存在する確認済み画像だけを即座に固定テキストへ畳み（Ephemeral Image Tail）、未読画像（上限内のエラー・中断後に「続けて」や `custom` 通知が挟まった場合を含む）は保護し続ける（ただし直前の失敗試行と新しい `user` メッセージの合算が上限を超える場合に限り、セッション文鎮化を防ぐため直近 `user` より前の失敗試行画像を畳む）。これにより連続視覚検証でも生画像が蓄積せず、確定済みプレフィックスの Prompt Cache も壊さない。現在の試行だけで上限（10 枚・全体 4 MiB）を超えた場合は送信前に中止する。Sol・Claude・Google 直接 API・Bedrock、既定モデルの割り当ては変えない。あわせて `modify_pi_stock_settings.py.tmpl` は `httpIdleTimeoutMs` 未設定時に `900000`（15 分）を補い、巨大 `toolCall` 生成中の無通信による 5 分切断（`UND_ERR_BODY_TIMEOUT`）を防ぐ。
+対象は Copilot 経由の Neon・Carbon・Argon・Hydrogen・3.8 Flash。送信用コピー（`context_with_system`）で、実際に到達し後続に正常完了した `assistant` 応答（`stopReason` が `error` / `aborted` 以外）が存在する確認済み画像だけを即座に固定テキストへ畳み（Ephemeral Image Tail）、未読画像（上限内のエラー・中断後に「続けて」や `custom` 通知が挟まった場合を含む）は保護し続ける（ただし直前の失敗試行と新しい `user` メッセージの合算が上限を超える場合に限り、セッション文鎮化を防ぐため上限内に収まる最古の `user` 境界より前の失敗試行画像を「確認済み」と区別した未到達・モデル未確認の固定文へ畳み、後続の正常応答後も未到達扱いのまま固定する）。これにより連続視覚検証でも生画像が蓄積せず、確定済みプレフィックスの Prompt Cache も壊さない。現在の試行だけで上限（10 枚・全体 4 MiB）を超えた場合は送信前に中止する。Sol・Claude・Google 直接 API・Bedrock、既定モデルの割り当ては変えない。あわせて `modify_pi_stock_settings.py.tmpl` は `httpIdleTimeoutMs` 未設定時に `900000`（15 分）を補い、巨大 `toolCall` 生成中の無通信による 5 分切断（`UND_ERR_BODY_TIMEOUT`）を防ぐ。
 
 既存環境では `chezmoi apply ~/.pi/agent/local-packages/pi-copilot-image-guard ~/.pi/agent/settings.json` で配備し、Pi を開き直す。
 
