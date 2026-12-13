@@ -26,8 +26,9 @@ def test_image_guard_hooks():
     node = shutil.which("node")
     if not node:
         pytest.skip("Node.js が無いため拡張の単体試験を実行できない")
+    # Spec-Lock 全探索テストを含み単体実行でも約 5 秒かかるため、4 vCPU CI 並列実行時の揺らぎを見込んで 60 秒にする
     result = subprocess.run(
-        [node, "--test", str(GUARD_TEST)], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=20,
+        [node, "--test", str(GUARD_TEST)], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=60,
     )
     assert result.returncode == 0, result.stdout + result.stderr
 
