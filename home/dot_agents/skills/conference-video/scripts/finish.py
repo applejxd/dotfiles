@@ -26,6 +26,69 @@ from pathlib import Path
 from preflight import ffmpeg_filters
 
 CREDIT_PREFIX = "VOICEVOX:"
+THEMES_PATH = Path(__file__).resolve().parents[1] / "assets/styles/themes.json"
+_NO_LINE_START = set("、。・）」』】％%.,!?:;ーっゃゅょッャュョぁぃぅぇぉァィゥェォ")
+_NO_LINE_END = set("（「『【")
+_PARTICLES = set("はがをにでともへ")
+_CLAUSE_TAILS = ("ため", "ので", "から", "まで", "して", "され", "では", "には", "とは", "への", "より", "ほど", "だけ", "など", "です", "ます")
+
+
+def _load_theme_palette(theme: str | None) -> dict | None:
+    if theme is None:
+        return None
+    manifest = json.loads(THEMES_PATH.read_text(encoding="utf-8"))
+    if theme not in manifest["themes"]:
+        raise ValueError(f"不明なテーマ: {theme}")
+    return manifest["themes"][theme]["palette"]
+
+
+def _ass_bgr(hex_rgb: str) -> str:
+    h = hex_rgb.lstrip("#")
+    if len(h) != 6:
+        raise ValueError(f"不正な HEX 色: {hex_rgb}")
+    r, g, b = h[0:2], h[2:4], h[4:6]
+    return f"&H00{b.upper()}{g.upper()}{r.upper()}"
+
+
+def _is_kanji(ch: str) -> bool:
+    return "\u4e00" <= ch <= "\u9fff" or ch == "々"
+
+
+def _is_kata(ch: str) -> bool:
+    return "\u30a0" <= ch <= "\u30ff"
+
+
+def _is_hira(ch: str) -> bool:
+    return "\u3040" <= ch <= "\u309f"
+
+
+def _is_ascii_word(ch: str) -> bool:
+    return ch.isascii() and (ch.isalnum() or ch in "._-+/%")
+
+
+def _split_score(text: str, k: int, target: float) -> float | None:
+    prev, nxt = text[k - 1], text[k]
+    if nxt in _NO_LINE_START or prev in _NO_LINE_END:
+        return None
+    score = 30.0 - abs(k - target) * 1.4
+    if prev in "、。 　":
+        score += 120.0
+    elif any(text[:k].endswith(tail) for tail in _CLAUSE_TAILS) and not _is_hira(nxt):
+        score += 85.0
+    elif prev in _PARTICLES and not _is_hira(nxt):
+        score += 70.0
+    elif prev == "・":
+        score += 50.0
+    # 語中切断に強いペナルティ
+    if _is_ascii_word(prev) and _is_ascii_word(nxt):
+        score -= 110.0
+    elif _is_kanji(prev) and _is_kanji(nxt):
+        score -= 90.0
+    elif _is_kata(prev) and _is_kata(nxt):
+        score -= 90.0
+    elif _is_kanji(prev) and _is_hira(nxt):
+        score -= 65.0
+    return score
 
 
 def credit_text(character: str) -> str:
@@ -54,18 +117,31 @@ def ass_escape(text: str) -> str:
     return text.replace("\\", "＼").replace("{", "(").replace("}", ")")
 
 
-def wrap(text: str, max_chars: int) -> str:
-    """読点・句点・空白の後で折り返す。無ければ max_chars+8 字で強制的に折る。"""
-    text = ass_escape(text)
-    lines, cur = [], ""
-    for ch in text:
-        cur += ch
-        n = len(cur)
-        if (n >= max_chars and ch in "、。 　") or n >= max_chars + 8:
-            lines.append(cur.strip())
-            cur = ""
-    if cur.strip():
-        lines.append(cur.strip())
+def wrap(text: str, max_chars: int = 34) -> str:
+    """1 行に収まれば折らず、超えるときは句読点・文節境界を優先して語中切断を避ける。"""
+    max_chars = max(2, int(max_chars))
+    text = ass_escape(text).strip()
+    if len(text) <= max_chars:
+        return text
+    lines: list[str] = []
+    rem = text
+    while len(rem) > max_chars:
+        two_line = len(rem) <= max_chars * 2
+        lo = max(4, len(rem) - max_chars) if two_line else max(4, int(max_chars * 0.45))
+        hi = min(len(rem) - 2, max_chars)
+        if lo > hi:
+            lo, hi = max(1, hi - 4), max(1, hi)
+        target = len(rem) / 2.0 if two_line else max_chars * 0.85
+        best_k, best_score = None, -1e9
+        for k in range(lo, hi + 1):
+            sc = _split_score(rem, k, target)
+            if sc is not None and sc > best_score:
+                best_k, best_score = k, sc
+        cut = max(1, best_k if best_k is not None else hi)
+        lines.append(rem[:cut].strip())
+        rem = rem[cut:].strip()
+    if rem:
+        lines.append(rem)
     return r"\N".join(lines)
 
 
@@ -74,18 +150,27 @@ def build_ass(
     width: int,
     height: int,
     font: str,
-    max_chars: int = 28,
+    max_chars: int = 34,
     credit: str | None = None,
     video_sec: float | None = None,
     credit_sec: float = 4.0,
     draft: bool = False,
+    theme: str | None = "editorial-paper",
 ) -> str:
-    size = round(height * 0.052)
-    margin_v = round(height * 0.05)
-    outline = max(
-        2, round(height * 0.0035)
-    )  # 縁取りは解像度に比例させる(480p: 2、1080p: 4)
-    csize = round(height * 0.032)
+    palette = _load_theme_palette(theme)
+    if palette:
+        primary = _ass_bgr(palette["ink"])
+        outline_col = _ass_bgr(palette["bg"])
+        credit_col = _ass_bgr(palette["muted"])
+        outline = max(2, round(height * 0.0028))  # 1080p: 3px の紙色消しゴム縁
+    else:
+        primary = "&H00FFFFFF"
+        outline_col = "&H00000000"
+        credit_col = "&H00FFFFFF"
+        outline = max(2, round(height * 0.0035))
+    size = round(height * 0.048)
+    margin_v = round(height * 0.045)
+    csize = round(height * 0.030)
     out = [
         "[Script Info]",
         "ScriptType: v4.00+",
@@ -97,9 +182,9 @@ def build_ass(
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
         "Alignment, MarginL, MarginR, MarginV, Encoding",
-        f"Style: Default,{font},{size},&H00FFFFFF,&H000000FF,&H00000000,&H80000000,1,0,0,0,100,100,0,0,1,{outline},0,2,"
+        f"Style: Default,{font},{size},{primary},&H000000FF,{outline_col},&H80000000,0,0,0,0,100,100,0,0,1,{outline},0,2,"
         f"{round(width * 0.05)},{round(width * 0.05)},{margin_v},1",
-        f"Style: Credit,{font},{csize},&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,0,9,"
+        f"Style: Credit,{font},{csize},{credit_col},&H000000FF,{outline_col},&H80000000,0,0,0,0,100,100,0,0,1,2,0,9,"
         f"{round(width * 0.03)},{round(width * 0.03)},{round(height * 0.04)},1",
         f"Style: Draft,{font},{csize},&H003C3CFF,&H000000FF,&H00FFFFFF,&H80000000,1,0,0,0,100,100,0,0,1,2,0,7,"
         f"{round(width * 0.02)},{round(width * 0.02)},{round(height * 0.03)},1",
@@ -221,6 +306,8 @@ def main(argv=None) -> int:
     ap.add_argument("--sfx", help="手続き型音響 WAV (任意)")
     ap.add_argument("--sfx-volume", type=float, default=0.35)
     ap.add_argument("--font", default="Noto Sans CJK JP")
+    ap.add_argument("--theme", default="editorial-paper",
+                    help="ASS 字幕の色を揃えるテーマ ID (既定: editorial-paper)")
     ap.add_argument("--lufs", type=float, default=-16.0)
     ap.add_argument("--credit", help="例: VOICEVOX:四国めたん / AivisSpeech: 話者名 (ACML-1.0)")
     ap.add_argument("--title")
@@ -269,10 +356,19 @@ def main(argv=None) -> int:
             for f in fails:
                 print(f"  - {f}")
             return 2
+    try:
+        _load_theme_palette(a.theme)
+    except ValueError as e:
+        print(f"エラー: {e}")
+        return 2
     video, voice, tsp, out = w / a.video, w / a.voice, w / a.timestamps, w / a.out
-    # Accept both the legacy CWD-relative BGM and workdir-relative paths.
+    # Prefer workdir-relative SFX (avoid picking an unrelated CWD sfx.wav), falling back to CWD-relative.
     bgm = Path(a.bgm).resolve() if a.bgm and Path(a.bgm).is_file() else (w / a.bgm if a.bgm else None)
-    sfx = w / a.sfx if a.sfx else None
+    sfx = (
+        (w / a.sfx)
+        if a.sfx and (w / a.sfx).is_file()
+        else (Path(a.sfx).resolve() if a.sfx and Path(a.sfx).is_file() else (w / a.sfx if a.sfx else None))
+    )
     if shutil.which("ffmpeg") is None:
         print("エラー: ffmpeg が見つからない")
         return 2
@@ -331,7 +427,7 @@ def main(argv=None) -> int:
             staged_desc = staging / desc.name
             if burn:
                 staged_ass.write_text(build_ass(events, width, height, a.font, credit=a.credit,
-                                                video_sec=vsec, draft=a.draft), encoding="utf-8")
+                                                video_sec=vsec, draft=a.draft, theme=a.theme), encoding="utf-8")
                 vf = f"ass={staging.name}/{ass.name}"
             else:
                 vf = _mark_filters(staging, height, vsec, a.draft, a.credit, a.font)

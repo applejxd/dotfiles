@@ -18,8 +18,15 @@
         "axis": "#827F79"
       },
       "typography": {
-        "family": "Georgia, serif",
-        "annotation_px": 32
+        "family": "\"Lato\", \"Noto Sans CJK JP\", sans-serif",
+        "hero_px": 64,
+        "label_px": 44,
+        "annotation_px": 44,
+        "weight_hero": 600,
+        "weight_label": 500,
+        "caption_top_px": 900,
+        "stage_center_calm_px": 475,
+        "stage_bottom_math_px": 680
       },
       "motion": "ink-settle",
       "banned": [
@@ -47,8 +54,15 @@
         "axis": "#6592BC"
       },
       "typography": {
-        "family": "ui-monospace, monospace",
-        "annotation_px": 32
+        "family": "\"Lato\", \"Noto Sans CJK JP\", sans-serif",
+        "hero_px": 64,
+        "label_px": 44,
+        "annotation_px": 44,
+        "weight_hero": 600,
+        "weight_label": 500,
+        "caption_top_px": 900,
+        "stage_center_calm_px": 475,
+        "stage_bottom_math_px": 680
       },
       "motion": "plotter-sweep",
       "banned": [
@@ -76,8 +90,15 @@
         "axis": "#686868"
       },
       "typography": {
-        "family": "Arial, sans-serif",
-        "annotation_px": 32
+        "family": "\"Lato\", \"Noto Sans CJK JP\", sans-serif",
+        "hero_px": 64,
+        "label_px": 44,
+        "annotation_px": 44,
+        "weight_hero": 600,
+        "weight_label": 500,
+        "caption_top_px": 900,
+        "stage_center_calm_px": 475,
+        "stage_bottom_math_px": 680
       },
       "motion": "print-snap",
       "banned": [
@@ -105,8 +126,15 @@
         "axis": "#415670"
       },
       "typography": {
-        "family": "system-ui, sans-serif",
-        "annotation_px": 32
+        "family": "\"Lato\", \"Noto Sans CJK JP\", sans-serif",
+        "hero_px": 64,
+        "label_px": 44,
+        "annotation_px": 44,
+        "weight_hero": 600,
+        "weight_label": 500,
+        "caption_top_px": 900,
+        "stage_center_calm_px": 475,
+        "stage_bottom_math_px": 680
       },
       "motion": "dolly-settle",
       "banned": [
@@ -134,8 +162,15 @@
         "axis": "#3F5169"
       },
       "typography": {
-        "family": "system-ui, sans-serif",
-        "annotation_px": 32
+        "family": "\"Lato\", \"Noto Sans CJK JP\", sans-serif",
+        "hero_px": 64,
+        "label_px": 44,
+        "annotation_px": 44,
+        "weight_hero": 600,
+        "weight_label": 500,
+        "caption_top_px": 900,
+        "stage_center_calm_px": 475,
+        "stage_bottom_math_px": 680
       },
       "motion": "cinema-dolly",
       "banned": [

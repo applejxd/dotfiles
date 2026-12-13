@@ -60,13 +60,18 @@ class AssTests(unittest.TestCase):
         }
         ass = finish.build_ass(ts, width=1920, height=1080, font="Noto Sans CJK JP")
         self.assertIn("PlayResX: 1920", ass)
+        # Default editorial-paper subtitle style uses theme ink (#14161F -> &H001F1614), paper halo (#F4F1EA -> &H00EAF1F4), Bold=0
+        self.assertRegex(ass, r"Style: Default,Noto Sans CJK JP,\d+,&H001F1614,&H000000FF,&H00EAF1F4,&H80000000,0,0,0,0,")
+        dark_ass = finish.build_ass(ts, width=1920, height=1080, font="Noto Sans CJK JP", theme="obsidian-cinema", credit="VOICEVOX:テスト")
+        self.assertRegex(dark_ass, r"Style: Default,Noto Sans CJK JP,\d+,&H00F8F0EA,&H000000FF,&H000A0402,&H80000000,0,0,0,0,")
+        self.assertRegex(dark_ass, r"Style: Credit,Noto Sans CJK JP,\d+,&H00AE9383,&H000000FF,&H000A0402,&H80000000,0,0,0,0,")
         self.assertIn(
             "Dialogue: 0,0:00:00.00,0:00:02.50,Default,,0,0,0,,単眼 SLAM を説明します。",
             ass,
         )
         self.assertIn("0:00:02.50,0:00:04.00", ass)
 
-    def test_long_lines_are_wrapped(self):
+    def test_long_lines_are_wrapped_at_phrase_boundaries(self):
         text = "あ" * 60 + "。"
         ass = finish.build_ass(
             {"subtitles": [{"text": text, "start_s": 0, "end_s": 5}]},
@@ -76,6 +81,18 @@ class AssTests(unittest.TestCase):
             max_chars=30,
         )
         self.assertIn(r"\N", ass)
+        # Phrase-aware wrapping must not split inside compound kanji or okurigana
+        s1 = finish.wrap("接続を再利用したところ、開始時間は1.74秒へ縮み、41.5パーセント高速化しました。", 34)
+        self.assertEqual(s1, r"接続を再利用したところ、開始時間は1.74秒へ縮み、\N41.5パーセント高速化しました。")
+        s2 = finish.wrap("楕円曲線と鍵隔離の暗号設計、そして球面幾何のAIで、自宅のテレビ体験を書き換えます。", 34)
+        self.assertNotIn(r"書\Nき", s2)
+        self.assertIn(r"、\N", s2)
+        # Edge guard: tiny max_chars must terminate without infinite loop
+        self.assertTrue(finish.wrap("abcdef", 1).count(r"\N") >= 1)
+        # Unknown theme exits 2 at CLI
+        with tempfile.TemporaryDirectory() as tmp:
+            rc = finish.main(["--workdir", tmp, "--theme", "bogus"])
+            self.assertEqual(rc, 2)
 
     def test_credit_event_sits_at_the_end(self):
         ts = {"subtitles": [{"text": "あ。", "start_s": 0, "end_s": 1}]}
