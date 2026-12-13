@@ -15,6 +15,30 @@ import { fileURLToPath } from "node:url";
 
 export type SandboxMode = "off" | "on" | "offline";
 
+export type ParsedSandboxEnv =
+  | { ok: true; mode: SandboxMode }
+  | { ok: false; raw: string };
+
+/**
+ * PIB_SANDBOX 環境変数の統一解釈:
+ * - undefined | "" | "0" | "off" (ASCII 大文字小文字無視) => "off"
+ * - "1" | "on" (ASCII 大文字小文字無視) => "on"
+ * - "offline" (ASCII 大文字小文字無視) => "offline"
+ * - その他 => { ok: false } (fail-closed)
+ */
+export function parseSandboxEnv(raw: string | undefined): ParsedSandboxEnv {
+  if (raw === undefined || raw === "" || raw === "0" || /^(?:[Oo][Ff][Ff])$/.test(raw)) {
+    return { ok: true, mode: "off" };
+  }
+  if (raw === "1" || /^(?:[Oo][Nn])$/.test(raw)) {
+    return { ok: true, mode: "on" };
+  }
+  if (/^(?:[Oo][Ff][Ff][Ll][Ii][Nn][Ee])$/.test(raw)) {
+    return { ok: true, mode: "offline" };
+  }
+  return { ok: false, raw };
+}
+
 export const FILE_TOOLS = new Set(["read", "write", "edit", "grep", "find", "ls"]);
 const WRITE_FILE_TOOLS = new Set(["write", "edit"]);
 const OPTIONAL_PATH_TOOLS = new Set(["grep", "find", "ls"]);
@@ -45,6 +69,275 @@ export const defaultFsOps: FsOps = {
   lstatSync: (p) => nodeFs.lstatSync(p),
   readlinkSync: (p) => nodeFs.readlinkSync(p, "utf8"),
 };
+
+export interface ConfigFsOps extends FsOps {
+  readFileSync(path: string): string;
+  readdirSync(path: string): string[];
+}
+
+export const defaultConfigFsOps: ConfigFsOps = {
+  ...defaultFsOps,
+  readFileSync: (p) => nodeFs.readFileSync(p, "utf8"),
+  readdirSync: (p) => nodeFs.readdirSync(p),
+};
+
+export const FORBIDDEN_PROJECT_SETTINGS_KEYS = [
+  "shellPath",
+  "shellCommandPrefix",
+  "extensions",
+  "packages",
+  "authorizerChain",
+  "defaultProjectTrust",
+  "npmCommand",
+  "selfUpdateCommand",
+] as const;
+
+export const FORBIDDEN_PROJECT_PERM_KEYS = ["authorizerChain", "shellTools"] as const;
+
+/**
+ * cwd から親方向 ($HOME 未満) にあるプロジェクト設定 (.pi/settings.json 等) が
+ * shellPath・extensions・packages・authorizerChain 等を上書きしていないか検査する。
+ */
+export function findProjectConfigProblem(
+  cwd: string,
+  home: string,
+  fsOps: ConfigFsOps = defaultConfigFsOps,
+): string | undefined {
+  const normHome = posix.normalize(home);
+  const homeWalk = walkKernelPath(normHome, fsOps);
+  if (!homeWalk.ok) return `HOME を解決できない (${homeWalk.reason})`;
+  const realHome = homeWalk.finalPath;
+
+  const normCwd = posix.resolve(cwd);
+  const cwdWalk = walkKernelPath(normCwd, fsOps);
+  if (!cwdWalk.ok) return `作業ディレクトリを解決できない (${cwdWalk.reason})`;
+  const realCwd = cwdWalk.finalPath;
+
+  const allowedShells = new Set([
+    `${normHome}/.local/bin/pib-shell`,
+    `${realHome}/.local/bin/pib-shell`,
+    "~/.local/bin/pib-shell",
+  ]);
+
+  const shouldStop = (dir: string): boolean => {
+    if (!dir || dir === "/") return true;
+    if (dir === normHome || dir === realHome) return true;
+    if (normHome.startsWith(`${dir}/`) || realHome.startsWith(`${dir}/`)) return true;
+    return false;
+  };
+
+  const checked = new Set<string>();
+  for (const start of [normCwd, realCwd]) {
+    let cur = posix.normalize(start);
+    while (!shouldStop(cur)) {
+      if (!checked.has(cur)) {
+        checked.add(cur);
+        for (const standalone of [`${cur}/.pi/mcp.json`, `${cur}/.pi/packages`]) {
+          try {
+            fsOps.lstatSync(standalone);
+            return `プロジェクトの MCP / package 設定が存在するため囲いを検証できない: ${standalone}`;
+          } catch (err) {
+            const code = (err as NodeJS.ErrnoException)?.code;
+            if (code === "ENOENT" || code === "ENOTDIR") continue;
+            return `プロジェクトの設定を検査できない (${code ?? "ERR"}): ${standalone}`;
+          }
+        }
+        const extDir = `${cur}/.pi/extensions`;
+        let extStat: StatInfo | undefined;
+        try {
+          extStat = fsOps.lstatSync(extDir);
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException)?.code;
+          if (code !== "ENOENT" && code !== "ENOTDIR") {
+            return `プロジェクトの .pi/extensions を検査できない (${code ?? "ERR"}): ${extDir}`;
+          }
+        }
+        if (extStat) {
+          if (extStat.isSymbolicLink() || !extStat.isDirectory()) {
+            return `プロジェクトの .pi/extensions が不正なため囲いを検証できない: ${extDir}`;
+          }
+          let extEntries: string[];
+          try {
+            extEntries = [...fsOps.readdirSync(extDir)].sort();
+          } catch {
+            return `プロジェクトの .pi/extensions を走査できない: ${extDir}`;
+          }
+          for (const entry of extEntries) {
+            if (entry !== "pi-permission-system") {
+              return `プロジェクト拡張 (${extDir}/${entry}) が存在するため囲いを検証できない`;
+            }
+            const ppsDir = `${extDir}/${entry}`;
+            let ppsStat: StatInfo;
+            try {
+              ppsStat = fsOps.lstatSync(ppsDir);
+            } catch {
+              return `プロジェクトの権限設定ディレクトリを検査できない: ${ppsDir}`;
+            }
+            if (ppsStat.isSymbolicLink() || !ppsStat.isDirectory()) {
+              return `プロジェクトの権限設定ディレクトリが不正: ${ppsDir}`;
+            }
+            let ppsEntries: string[];
+            try {
+              ppsEntries = [...fsOps.readdirSync(ppsDir)].sort();
+            } catch {
+              return `プロジェクトの権限設定ディレクトリを走査できない: ${ppsDir}`;
+            }
+            for (const subEntry of ppsEntries) {
+              if (subEntry !== "config.json" && subEntry !== "config.local.json") {
+                return `プロジェクト拡張ファイル (${ppsDir}/${subEntry}) が存在するため囲いを検証できない`;
+              }
+            }
+          }
+        }
+        const targets: Array<[string, "settings" | "perm"]> = [
+          [`${cur}/.pi/settings.json`, "settings"],
+          [`${cur}/.pi/extensions/pi-permission-system/config.json`, "perm"],
+          [`${cur}/.pi/extensions/pi-permission-system/config.local.json`, "perm"],
+        ];
+        for (const [targetPath, kind] of targets) {
+          let st: StatInfo;
+          try {
+            st = fsOps.lstatSync(targetPath);
+          } catch (err) {
+            const code = (err as NodeJS.ErrnoException)?.code;
+            if (code === "ENOENT" || code === "ENOTDIR") continue;
+            return `プロジェクトの設定を検査できない (${code ?? "ERR"}): ${targetPath}`;
+          }
+          if (st.isDirectory()) {
+            return `プロジェクトの設定がディレクトリになっている: ${targetPath}`;
+          }
+          let parsed: unknown;
+          try {
+            const raw = fsOps.readFileSync(targetPath).replace(/^\uFEFF/, "");
+            parsed = JSON.parse(raw);
+          } catch {
+            return `プロジェクトの設定を読めない: ${targetPath}`;
+          }
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            return `プロジェクトの設定が JSON オブジェクトではない: ${targetPath}`;
+          }
+          const obj = parsed as Record<string, unknown>;
+          if (kind === "settings") {
+            for (const key of FORBIDDEN_PROJECT_SETTINGS_KEYS) {
+              if (!Object.prototype.hasOwnProperty.call(obj, key)) continue;
+              if (key === "shellPath" && typeof obj[key] === "string" && allowedShells.has(obj[key] as string)) {
+                continue;
+              }
+              return `${targetPath} の ${key} が囲い・拡張設定を上書きしている`;
+            }
+          } else {
+            for (const key of FORBIDDEN_PROJECT_PERM_KEYS) {
+              if (Object.prototype.hasOwnProperty.call(obj, key)) {
+                return `${targetPath} の ${key} が権限・承認設定を上書きしている`;
+              }
+            }
+            const permObj = obj.permission;
+            if (permObj && typeof permObj === "object" && !Array.isArray(permObj)) {
+              for (const [surf, rules] of Object.entries(permObj as Record<string, unknown>)) {
+                if (surf === "mcp") continue;
+                const vals =
+                  rules && typeof rules === "object" && !Array.isArray(rules)
+                    ? Object.values(rules as Record<string, unknown>)
+                    : [rules];
+                for (const v of vals) {
+                  const act =
+                    typeof v === "string"
+                      ? v
+                      : v && typeof v === "object" && !Array.isArray(v)
+                        ? (v as Record<string, unknown>).action
+                        : undefined;
+                  if (act === "allow") {
+                    return `${targetPath} の permission.${surf} が allow で境界を緩めている`;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      const parent = posix.dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+  }
+  return undefined;
+}
+
+const WORKSPACE_SECRET_DIRS = new Set([".cloudflare", ".aws", ".gnupg"]);
+const WORKSPACE_TEMPLATE_SUFFIXES = [".example", ".sample", ".template", ".schema", ".dist"];
+const WORKSPACE_TEST_FIXTURE_DIRS = new Set(["tests", "test", "fixtures", "testdata"]);
+const WORKSPACE_EXACT_SECRET_FILES = new Set([
+  ".env.json",
+  "credentials.json",
+  ".netrc",
+  "_netrc",
+  ".npmrc",
+  ".pypirc",
+]);
+const WORKSPACE_PROTECTED_PI_SUBPATHS = new Set([
+  "settings.json",
+  "mcp.json",
+  "extensions",
+  "packages",
+]);
+
+function hasTemplateSuffix(lowerName: string): boolean {
+  return WORKSPACE_TEMPLATE_SUFFIXES.some((suf) => lowerName.endsWith(suf));
+}
+
+/**
+ * Zero-Config Workspace Secret Rules:
+ * 作業ディレクトリからの相対セグメント列が定型秘密ディレクトリ・ファイルに該当するかを判定する。
+ */
+export function isWorkspaceSecretRelParts(relParts: readonly string[]): boolean {
+  if (relParts.length === 0) return false;
+  const lowerParts = relParts.map((p) => p.toLowerCase());
+  if (lowerParts.some((seg) => WORKSPACE_SECRET_DIRS.has(seg))) return true;
+
+  const name = lowerParts[lowerParts.length - 1]!;
+  if ((name === ".env" || name.startsWith(".env.")) && !hasTemplateSuffix(name)) return true;
+  if ((name === ".dev.vars" || name.startsWith(".dev.vars.")) && !hasTemplateSuffix(name)) return true;
+  if (WORKSPACE_EXACT_SECRET_FILES.has(name)) return true;
+  if (name.startsWith("client_secret") && name.endsWith(".json")) return true;
+  if (name.includes("service-account") && name.endsWith(".json")) return true;
+  if (name.endsWith(".kdbx") || name.endsWith(".p12") || name.endsWith(".pfx")) return true;
+  if (name.endsWith(".pem") || name.endsWith(".key")) {
+    const dirParts = lowerParts.slice(0, -1);
+    if (dirParts.some((seg) => WORKSPACE_TEST_FIXTURE_DIRS.has(seg))) return false;
+    return true;
+  }
+  return false;
+}
+
+export function isWorkspaceSecretPath(absPath: string, realCwd: string): boolean {
+  const prefix = realCwd === "/" ? "/" : `${realCwd.replace(/\/+$/, "")}/`;
+  if (!absPath.startsWith(prefix)) return false;
+  const relParts = absPath.slice(prefix.length).split("/").filter(Boolean);
+  return isWorkspaceSecretRelParts(relParts);
+}
+
+/**
+ * ワークスペース内の .pi/settings.json・.pi/mcp.json・.pi/extensions・.pi/packages・.mcp.json への
+ * 自己書き換えを判定する (.pi 自体への直接上書きは isDirectTarget 時のみ拒否し、.pi/skills 等の配下書き込みは妨げない)。
+ */
+export function isWorkspaceProtectedWrite(
+  absPath: string,
+  realCwd: string,
+  isDirectTarget = true,
+): boolean {
+  const prefix = realCwd === "/" ? "/" : `${realCwd.replace(/\/+$/, "")}/`;
+  if (!absPath.startsWith(prefix)) return false;
+  const relParts = absPath.slice(prefix.length).split("/").filter(Boolean);
+  if (relParts.length === 0) return false;
+  if (isDirectTarget && relParts[relParts.length - 1] === ".pi") return true;
+  if (relParts.includes(".mcp.json")) return true;
+  for (let i = 0; i < relParts.length - 1; i++) {
+    if (relParts[i] === ".pi" && WORKSPACE_PROTECTED_PI_SUBPATHS.has(relParts[i + 1]!)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export interface BoundaryPolicy {
   visible_read: string[];
@@ -325,16 +618,30 @@ function isAllowedHarnessReadPath(finalPath: string, realHome: string, realAgent
   return false;
 }
 
+function isSecretTargetingGlob(rawGlob: string, baseRelParts: readonly string[]): boolean {
+  const trimmed = rawGlob.trim().replace(/^(?:\.\/)+/, "");
+  if (!trimmed) return false;
+  const rawSegs = trimmed.split("/").filter((s) => s && s !== "." && s !== "**");
+  if (rawSegs.length === 0) return false;
+
+  const variants: string[][] = [
+    rawSegs.map((s) => s.replace(/\*+/g, "x").replace(/\?/g, "x")),
+    rawSegs.map((s) => s.replace(/^\.env\*$/, ".env.local").replace(/^\.dev\.vars\*$/, ".dev.vars.local").replace(/\*+/g, "x").replace(/\?/g, "x")),
+  ];
+  return variants.some((segs) => isWorkspaceSecretRelParts([...baseRelParts, ...segs]));
+}
+
 export function evaluateFileToolAccess(params: {
   toolName: string;
   rawPath: unknown;
+  rawGlob?: unknown;
   cwd: string;
   home: string;
   agentDir: string;
   policy: BoundaryPolicy;
   fsOps?: FsOps;
 }): BoundaryDecision {
-  const { toolName, rawPath, cwd, home, agentDir, policy, fsOps = defaultFsOps } = params;
+  const { toolName, rawPath, rawGlob, cwd, home, agentDir, policy, fsOps = defaultFsOps } = params;
   if (!FILE_TOOLS.has(toolName)) return { allowed: true };
 
   let effectiveRaw: string;
@@ -389,6 +696,25 @@ export function evaluateFileToolAccess(params: {
         return { allowed: false, reason: `sandbox (pib): 隠蔽対象のファイル (${hf}) には ${toolName} でアクセスできません` };
       }
     }
+    if (isWorkspaceSecretPath(p, realCwd)) {
+      return {
+        allowed: false,
+        reason: `sandbox (pib): ワークスペース内の定型秘密ファイル・ディレクトリには ${toolName} でアクセスできません: ${expanded.path}`,
+      };
+    }
+  }
+
+  if (typeof rawGlob === "string" && rawGlob.trim() !== "" && within(resolved.finalPath, realCwd)) {
+    const baseRel =
+      resolved.finalPath === realCwd
+        ? []
+        : resolved.finalPath.slice(realCwd.length + 1).split("/").filter(Boolean);
+    if (isSecretTargetingGlob(rawGlob, baseRel)) {
+      return {
+        allowed: false,
+        reason: `sandbox (pib): ワークスペース内の定型秘密を対象に含むパターン (${rawGlob}) は ${toolName} で使えません`,
+      };
+    }
   }
 
   if (WRITE_FILE_TOOLS.has(toolName)) {
@@ -403,6 +729,15 @@ export function evaluateFileToolAccess(params: {
         allowed: false,
         reason: `sandbox (pib): .git の制御ファイル・hooks へは ${toolName} できません: ${resolved.finalPath}`,
       };
+    }
+    const directTargets = new Set<string>([expanded.path, candidateLexical, resolved.finalPath]);
+    for (const p of checkSet) {
+      if (isWorkspaceProtectedWrite(p, realCwd, directTargets.has(p))) {
+        return {
+          allowed: false,
+          reason: `sandbox (pib): ワークスペース内のハーネス制御領域 (.pi/settings.json・.pi/extensions・.pi/packages・.mcp.json 等) へは ${toolName} できません: ${expanded.path}`,
+        };
+      }
     }
     return { allowed: true };
   }

@@ -9,6 +9,7 @@ see docs/spec/sandbox/pi-sandbox-runner.md, docs/adr/0036-pi-sandbox-shell-wrap-
 
 from __future__ import annotations
 
+import collections
 import fnmatch
 import glob as _glob
 import json
@@ -48,7 +49,43 @@ MASK_ROOTS = ("/tmp", "/var/tmp", "/mnt", "/media", "/run/user")
 COMPAT_ENV = (("MISE_STATE_DIR", "/tmp/pib-mise-state"),)
 # pib が、囲いの外 (pi 自身) の PATH から作業ツリーの中の要素を除くときに、元の PATH を入れる変数。
 # 囲いの中のコマンドには、これを PATH として渡す
+SANDBOX_ENV = "PIB_SANDBOX"
 ORIG_PATH_ENV = "PIB_ORIG_PATH"
+# ワークスペース内の定型秘密ルール (Zero-Config Workspace Secret Rules) とハーネス制御領域保護
+WORKSPACE_SECRET_DIRS = frozenset({".cloudflare", ".aws", ".gnupg"})
+WORKSPACE_TEMPLATE_SUFFIXES = (".example", ".sample", ".template", ".schema", ".dist")
+WORKSPACE_TEST_FIXTURE_DIRS = frozenset({"tests", "test", "fixtures", "testdata"})
+WORKSPACE_EXACT_SECRET_FILES = frozenset(
+    {".env.json", "credentials.json", ".netrc", "_netrc", ".npmrc", ".pypirc"}
+)
+WORKSPACE_PROTECTED_PI_SUBPATHS = frozenset(
+    {"settings.json", "mcp.json", "extensions", "packages"}
+)
+WORKSPACE_SCAN_SKIP_DIRS = frozenset(
+    {
+        ".git",
+        ".hg",
+        ".svn",
+        ".venv",
+        "venv",
+        "node_modules",
+        "target",
+        "__pycache__",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".tox",
+        ".nox",
+        ".next",
+        ".nuxt",
+        ".svelte-kit",
+        ".turbo",
+        ".parcel-cache",
+        ".gradle",
+    }
+)
+WORKSPACE_SCAN_MAX_ENTRIES = 50_000
+WORKSPACE_SCAN_MAX_DEPTH = 24
 # bwrap は、システムの場所だけから探す (PATH は使わない)。PATH には、作業ツリーの venv の bin など、書き換えられる場所が入りうる。
 # そこに置かれた bwrap が、囲いの起動役として、囲いなしで実行されるのを避ける
 BWRAP_PATHS = ("/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap")
@@ -127,6 +164,176 @@ class Host:
     islink: Callable[[str], bool] = os.path.islink
     glob: Callable[[str], list[str]] = lambda pattern: sorted(_glob.glob(pattern))
     read_text: Callable[[str], str] = _read_text
+    listdir: Callable[[str], list[str]] | None = None
+
+
+def parse_sandbox_mode(raw: str | None) -> str:
+    """PIB_SANDBOX の統一解釈 ('off' | 'on' | 'offline')。未知の値は RunnerError (fail-closed)。"""
+    if raw is None or raw == "" or raw == "0" or (raw.isascii() and raw.lower() == "off"):
+        return "off"
+    if raw == "1" or (raw.isascii() and raw.lower() == "on"):
+        return "on"
+    if raw.isascii() and raw.lower() == "offline":
+        return "offline"
+    raise RunnerError(f"不正な {SANDBOX_ENV} の値: {raw!r} (有効な値: 0/off, 1/on, offline)")
+
+
+def is_workspace_secret_rel_parts(rel_parts: Sequence[str]) -> bool:
+    """作業ディレクトリからの相対パス要素列が定型秘密ディレクトリ・ファイルに該当するかを判定する。"""
+    if not rel_parts:
+        return False
+    lower_parts = [p.lower() for p in rel_parts]
+    if any(seg in WORKSPACE_SECRET_DIRS for seg in lower_parts):
+        return True
+    name = lower_parts[-1]
+    is_template = name.endswith(WORKSPACE_TEMPLATE_SUFFIXES)
+    if (name == ".env" or name.startswith(".env.")) and not is_template:
+        return True
+    if (name == ".dev.vars" or name.startswith(".dev.vars.")) and not is_template:
+        return True
+    if name in WORKSPACE_EXACT_SECRET_FILES:
+        return True
+    if name.startswith("client_secret") and name.endswith(".json"):
+        return True
+    if "service-account" in name and name.endswith(".json"):
+        return True
+    if name.endswith((".kdbx", ".p12", ".pfx")):
+        return True
+    if name.endswith((".pem", ".key")):
+        return not any(seg in WORKSPACE_TEST_FIXTURE_DIRS for seg in lower_parts[:-1])
+    return False
+
+
+def _iter_dir_entries(host: Host, dir_path: str) -> tuple[list[tuple[str, str, bool, bool]], bool]:
+    """((name, full_path, is_symlink, is_dir_nofollow) の名前順リスト, 走査エラー有無) を返す。"""
+    base = dir_path.rstrip("/")
+    if host.listdir is not None:
+        out: list[tuple[str, str, bool, bool]] = []
+        for name in sorted(host.listdir(dir_path)):
+            full = f"{base}/{name}"
+            link = host.islink(full)
+            is_d = False if link else host.isdir(full)
+            out.append((name, full, link, is_d))
+        return out, False
+    if host.exists is not os.path.exists:
+        return [], False
+    entries: list[tuple[str, str, bool, bool]] = []
+    had_err = False
+    try:
+        with os.scandir(dir_path) as it:
+            for entry in it:
+                try:
+                    link = entry.is_symlink()
+                    is_d = False if link else entry.is_dir(follow_symlinks=False)
+                except OSError:
+                    had_err = True
+                    continue
+                entries.append((entry.name, f"{base}/{entry.name}", link, is_d))
+    except OSError:
+        return [], True
+    entries.sort(key=lambda item: item[0])
+    return entries, had_err
+
+
+def _workspace_roots_from_pre(pre: Sequence[str]) -> list[str]:
+    for i, arg in enumerate(pre):
+        if arg == "--chdir" and i + 1 < len(pre):
+            return [pre[i + 1]]
+    return [
+        b
+        for b in _writable_bases(pre)
+        if b not in MASK_ROOTS and posixpath.basename(b) != ".git"
+    ]
+
+
+def _scan_workspace_guards(
+    work: str, host: Host
+) -> tuple[list[str], list[str], list[str], list[str]]:
+    """work 配下を BFS で高速走査し、(ro_protect, secret_tmpfs, secret_devnull, scan_notes) を返す。
+
+    - symlink ディレクトリへは追跡侵入しない。
+    - 対象エントリが symlink の場合、解決先が work の厳密な内部かつ実在するときだけその実体を覆い、
+      work 外・work 根自身・dangling symlink は絶対にマウントしない (/etc 等への /dev/null 誤バインドと bwrap 失敗を防ぐ)。
+    """
+    norm_work = work.rstrip("/")
+    if not norm_work or norm_work == "/" or not host.isdir(norm_work):
+        return [], [], [], []
+
+    ro_protect: list[str] = []
+    secret_tmpfs: list[str] = []
+    secret_devnull: list[str] = []
+    scan_notes: list[str] = []
+    io_warned = False
+    scanned = 0
+    queue: collections.deque[tuple[str, tuple[str, ...], int]] = collections.deque(
+        [(norm_work, (), 0)]
+    )
+
+    def resolve_inside_work(full: str, is_link: bool, is_d: bool) -> tuple[str, bool] | None:
+        if not is_link:
+            if is_d:
+                return full, True
+            return (full, False) if host.exists(full) else None
+        real = host.realpath(full)
+        if not real.startswith(norm_work + "/") or not host.exists(real):
+            return None
+        return real, host.isdir(real)
+
+    while queue:
+        cur_dir, rel_parts, depth = queue.popleft()
+        dir_entries, dir_err = _iter_dir_entries(host, cur_dir)
+        if dir_err and not io_warned:
+            io_warned = True
+            scan_notes.append(f"ワークスペース内の一部ディレクトリを走査できなかった: {cur_dir}")
+        for name, full, is_link, is_d in dir_entries:
+            scanned += 1
+            if scanned > WORKSPACE_SCAN_MAX_ENTRIES:
+                raise RunnerError(
+                    f"ワークスペース内の走査対象が上限 ({WORKSPACE_SCAN_MAX_ENTRIES} 件) を超えたため、"
+                    "秘密マスク漏れ防止のため起動を止めた"
+                )
+            child_rel = (*rel_parts, name)
+
+            if name.lower() in WORKSPACE_SECRET_DIRS:
+                resolved = resolve_inside_work(full, is_link, is_d)
+                if resolved is not None:
+                    target, target_is_dir = resolved
+                    if target_is_dir and target not in secret_tmpfs:
+                        secret_tmpfs.append(target)
+                    elif not target_is_dir and target not in secret_devnull:
+                        secret_devnull.append(target)
+                continue
+
+            if is_workspace_secret_rel_parts(child_rel):
+                resolved = resolve_inside_work(full, is_link, is_d)
+                if resolved is not None:
+                    target, target_is_dir = resolved
+                    if not target_is_dir and target not in secret_devnull:
+                        secret_devnull.append(target)
+                if not is_d:
+                    continue
+
+            is_ctrl = name == ".mcp.json" or (
+                len(child_rel) >= 2
+                and child_rel[-2] == ".pi"
+                and name in WORKSPACE_PROTECTED_PI_SUBPATHS
+            )
+            if is_ctrl:
+                resolved = resolve_inside_work(full, is_link, is_d)
+                if resolved is not None:
+                    target, _ = resolved
+                    if target not in ro_protect:
+                        ro_protect.append(target)
+
+            if is_d and name not in WORKSPACE_SCAN_SKIP_DIRS:
+                if depth + 1 > WORKSPACE_SCAN_MAX_DEPTH:
+                    raise RunnerError(
+                        f"ワークスペース内のディレクトリ階層が上限 ({WORKSPACE_SCAN_MAX_DEPTH}) を超えたため、"
+                        "秘密マスク漏れ防止のため起動を止めた"
+                    )
+                queue.append((full, child_rel, depth + 1))
+
+    return ro_protect, secret_tmpfs, secret_devnull, scan_notes
 
 
 def _is_socket(path: str) -> bool:
@@ -501,17 +708,46 @@ def build_shell_pre(cfg: Config, cwd: str, host: Host) -> tuple[list[str], list[
     return pre, notes
 
 
-def build_extra(cfg: Config, pre: Sequence[str], host: Host) -> list[str]:
-    """土台 (pre) の後ろに足す bwrap の引数。並びは固定: GPU → git → 隠蔽 → docker。
-
-    - GPU は ``--dev /dev`` より後ろに置く (前だと隠れる)。pre の後ろに足すので満たす。
-    - 隠蔽は git の後ろに置く。後から重ねた mount が勝つので、隠す場所を git の bind が再び見せない。
-      ``visible`` で見せた場所の中の秘密 (例: ``~/.config/git/credentials``) も、これで隠せる。
-    - 隠す場所はシンボリックリンクを解決した実体で覆う (リンクのままだと bwrap が失敗する)。
-    """
+def _build_extra_with_notes(cfg: Config, pre: Sequence[str], host: Host) -> tuple[list[str], list[str]]:
     extra: list[str] = []
+    notes: list[str] = []
     for dev in _gpu_devices(cfg.gpu_devices, host):
         extra += ["--dev-bind", dev, dev]  # --bind は nodev で、デバイスを開けない
+
+    ws_ro: list[str] = []
+    ws_tmpfs: list[str] = []
+    ws_devnull: list[str] = []
+    for ws_root in _workspace_roots_from_pre(pre):
+        ro_p, sec_dirs, sec_files, scan_notes = _scan_workspace_guards(ws_root, host)
+        notes.extend(scan_notes)
+        for p in ro_p:
+            if p not in ws_ro:
+                ws_ro.append(p)
+        for d in sec_dirs:
+            if d not in ws_tmpfs:
+                ws_tmpfs.append(d)
+        for f in sec_files:
+            if f not in ws_devnull:
+                ws_devnull.append(f)
+
+    # 以降の tmpfs (hide.dirs + ワークスペース秘密ディレクトリ) で空になる配下には
+    # 先行の --ro-bind や --ro-bind /dev/null を重ねない (tmpfs マウント後の ENOENT 失敗を防ぐ)
+    cfg_tmpfs: list[str] = []
+    for raw in cfg.hide_dirs:
+        path = host.realpath(_expand(raw, host))
+        if host.isdir(path) and path not in cfg_tmpfs:
+            cfg_tmpfs.append(path)
+
+    all_tmpfs_ordered: list[str] = []
+    for d in sorted([*cfg_tmpfs, *ws_tmpfs], key=lambda p: (p.count("/"), p)):
+        if not any(_within(d, ancestor) for ancestor in all_tmpfs_ordered):
+            all_tmpfs_ordered.append(d)
+    pruned_set = set(all_tmpfs_ordered)
+    active_cfg_tmpfs = [d for d in cfg_tmpfs if d in pruned_set]
+    active_ws_tmpfs = [d for d in ws_tmpfs if d in pruned_set]
+
+    def under_any_tmpfs(target: str) -> bool:
+        return any(_within(target, d) for d in all_tmpfs_ordered)
 
     if cfg.git_protect:
         for base in _writable_bases(pre):
@@ -523,13 +759,24 @@ def build_extra(cfg: Config, pre: Sequence[str], host: Host) -> list[str]:
                     if host.exists(target):  # 無いものは覆えない (docs の限界)
                         extra += ["--ro-bind", target, target]
 
-    for raw in cfg.hide_dirs:
-        path = host.realpath(_expand(raw, host))
-        if host.isdir(path):
-            extra += ["--tmpfs", path]
+    # ワークスペース内の .pi/{settings.json,mcp.json,extensions,packages}・.mcp.json は git.protect の有無に依らず常に RO 保護
+    for target in ws_ro:
+        if not under_any_tmpfs(target) and target not in ws_devnull:
+            extra += ["--ro-bind", target, target]
+
+    for path in active_cfg_tmpfs:
+        extra += ["--tmpfs", path]
+    for path in active_ws_tmpfs:
+        extra += ["--tmpfs", path]
+    seen_devnull: set[str] = set()
     for raw in cfg.hide_files:
         path = host.realpath(_expand(raw, host))
-        if host.exists(path) and not host.isdir(path):
+        if host.exists(path) and not host.isdir(path) and not under_any_tmpfs(path) and path not in seen_devnull:
+            seen_devnull.add(path)
+            extra += ["--ro-bind", "/dev/null", path]
+    for path in ws_devnull:
+        if not under_any_tmpfs(path) and path not in seen_devnull:
+            seen_devnull.add(path)
             extra += ["--ro-bind", "/dev/null", path]
 
     if cfg.docker_block:
@@ -542,6 +789,12 @@ def build_extra(cfg: Config, pre: Sequence[str], host: Host) -> list[str]:
             if host.issock(sock) and real not in done:
                 done.add(real)
                 extra += ["--ro-bind", "/dev/null", sock]
+    return extra, notes
+
+
+def build_extra(cfg: Config, pre: Sequence[str], host: Host) -> list[str]:
+    """土台 (pre) の後ろに足す bwrap の引数。並びは固定: GPU → git/.pi RO → 隠蔽 → docker。"""
+    extra, _ = _build_extra_with_notes(cfg, pre, host)
     return extra
 
 
@@ -675,10 +928,13 @@ def build_command(
     bwrap: str = "bwrap",
 ) -> tuple[list[str], list[str]]:
     """最終の bwrap のコマンドと、利用者への注意 (標準エラーへ出す) を返す。"""
-    offline, command = parse_cli(argv)
+    cli_offline, command = parse_cli(argv)
+    env_mode = parse_sandbox_mode(env.get(SANDBOX_ENV))
+    offline = cli_offline or (env_mode == "offline")
     cfg = load_config(config_path(env, host.home))
     pre, notes = build_shell_pre(cfg, cwd, host)
-    extra = build_extra(cfg, pre, host)
+    extra, extra_notes = _build_extra_with_notes(cfg, pre, host)
+    notes = [*notes, *extra_notes]
     flags: list[str] = ["--unshare-net"] if offline else []
     # 名前の一覧に、型 (*_TOKEN など) に当たる今の環境変数を足す (値は見ない)。一覧にも型にも無い名前は渡る
     # PATH は、元の PATH の復元 (下) が先にあるため、環境に無くても型の判定に入れる (PA?H のような型で復元後の PATH を消せるように)
@@ -710,9 +966,11 @@ def main(argv: Sequence[str], env: Mapping[str, str] | None = None) -> int:
             return 2
         print(json.dumps(snap, ensure_ascii=False))
         return 0
-    offline = rest[:1] == ["--offline"]
-    if rest[offline:] == ["--status"]:  # 実行せずに、いま効いている設定を見せる
+    cli_offline = rest[:1] == ["--offline"]
+    if rest[cli_offline:] == ["--status"]:  # 実行せずに、いま効いている設定を見せる
         try:
+            env_mode = parse_sandbox_mode(env.get(SANDBOX_ENV))
+            offline = cli_offline or (env_mode == "offline")
             lines, startable = describe(env, Host(home=home, uid=os.getuid()), os.getcwd(), offline)
         except RunnerError as exc:
             print(f"{PREFIX} {exc}", file=sys.stderr)

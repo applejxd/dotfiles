@@ -16,6 +16,8 @@ read = [
   "~/.local/share/mise",
   "~/.local/share/uv",
   "~/.local/bin",
+  "~/.agents/skills",
+  "~/.config/agents/env_check.py",
   "~/.config/mise",
   "~/.config/uv",
   "~/.gitconfig",

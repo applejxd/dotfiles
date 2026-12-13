@@ -33,7 +33,8 @@ pi 本体・LLM 認証・拡張・MCP（外側）
 
 | 起動 | 層 | 守り・手軽さ |
 | --- | --- | --- |
-| `pi` | 判断だけ | 隔離なし。最も手軽。ホストの認証が見える。docker・Windows 側の実行ファイルも使える |
+| `pi-t3`（T3 Code / Linux） | b（既定 ON） | `PIB_SANDBOX` 未指定・空のときは既定で `PIB_SANDBOX=1` を立てて `pi` を起動（設定ゼロで物理隔離 + `pi-sandbox` authorizer による境界内 `ask` 0 回）。明示 `PIB_SANDBOX=0` / `off` は隔離なし、`PIB_SANDBOX=offline` は通信遮断、未知の値は終了コード 2 で拒否 |
+| `pi` | 判断だけ | 隔離なし。ホストの認証が見える。docker・Windows 側の実行ファイルも使える |
 | `pib` | b | 作業ツリーだけ書き込み可。ホーム・`/mnt`・`/tmp` は空で覆い、設定に書いた所だけ見せる。秘密を隠す・docker 遮断・環境変数のトークンを消す。GPU 可。通信は開いている |
 | `pib --offline` | b | `pib` に加えて、通信を丸ごと遮断する（強い設定）。ネットワークが要る作業は、`pib` か `pi` で行う |
 | `pi -e <ssh.ts> --ssh root@host:/work` | c | read・write・edit・bash が環境の中で動く。GPU・compose は環境が持つ。環境の準備が要る（[調査記録](../../research/agents/pi-gpu-sandbox-2026-11.md#sshts-によるツール委譲の試験)） |
@@ -87,12 +88,18 @@ pi は、シェルを `<shellPath> -c <コマンド>` で起動する（`shellPa
 
 ```text
 pib-shell -c <コマンド>
-  PIB_SANDBOX が空   → /bin/bash -c <コマンド>（普段の pi は何も変わらない。`PIB_ORIG_PATH` があれば、元の PATH を渡して変数を消す）
-  PIB_SANDBOX = 1    → pi-sandbox-runner -c <コマンド>
-  PIB_SANDBOX = offline → pi-sandbox-runner --offline -c <コマンド>
+  PIB_SANDBOX が空 / 0 / off → /bin/bash -c <コマンド>（普段の pi・明示 OFF。`PIB_ORIG_PATH` があれば元の PATH を渡す）
+  PIB_SANDBOX = 1 / on      → pi-sandbox-runner -c <コマンド>
+  PIB_SANDBOX = offline     → pi-sandbox-runner --offline -c <コマンド>
+  上記以外の値              → 終了コード 2 で拒否（素の bash へ落とさない = fail-closed）
 ```
 
-`pib` が `PIB_SANDBOX` を立てて pi を exec する。囲いを通す指定なのに runner が無い場合、`pib-shell` は素の bash へ落とさず失敗終了する。
+`pib` および `pi-t3`（既定 ON）が `PIB_SANDBOX` を立てて pi を exec する。`PIB_SANDBOX` の値解釈（`"" | "0" | "off"` = OFF、`"1" | "on"` = ON、`"offline"` = OFFLINE、ASCII 大文字小文字無視・その他はエラー）は `pi-t3`・`pib-shell`・`pi-sandbox-runner`・`pib-handoff`・`pi-sandbox-toggle` で統一している。囲いを通す指定なのに runner が無い場合も、`pib-shell` は素の bash へ落とさず失敗終了する。
+
+**プロジェクト `.pi/` 経由の脱獄・次回起動汚染封鎖**:
+
+- **起動時検査**: `pib`・`pi-t3`（囲い有効時）・`pi-sandbox-toggle` は、`cwd` から親方向（`$HOME` 未満）に `.pi/mcp.json`・`.pi/packages`、または `.pi/extensions` 配下に `pi-permission-system/{config.json,config.local.json}` 以外のファイル・サブディレクトリが存在する場合、および `.pi/settings.json` が `shellPath`（配備 `pib-shell` 以外）・`shellCommandPrefix`・`extensions`・`packages`・`authorizerChain`・`defaultProjectTrust`・`npmCommand`・`selfUpdateCommand` を上書きしている場合や `.pi/extensions/pi-permission-system/config{.local,}.json` が `authorizerChain`・`shellTools` を上書きするか `mcp` 以外の面で `allow`（境界緩和）を定義している場合（壊れた JSON・symlink・読取不能を含む）を fail-closed で拒否する（通常の `.pi/skills/` 利用、OSS に同梱されやすい根の `.mcp.json` の存在、および `deny`/`ask` による引き締めルール定義は妨げない）。
+- **自己書き換え防止と残余境界**: 作業ディレクトリ内の実在する `.pi/settings.json`・`.pi/mcp.json`・`.pi/extensions`・`.pi/packages`・`.mcp.json` は、`git.protect` の値に依らず常に `bwrap` 内で `--ro-bind` により読み取り専用化し、さらに組み込みファイルツール（`write` / `edit`）に対しては `pi-sandbox-toggle`（P0）と `pi-permission-policy.json`（`path_write` deny）で未作成時を含め作成・編集を禁止する（`.pi/skills/` の読み書きは維持。リポジトリ自身の `.pi/extensions/pi-permission-system/config.json` 変更は人間が行う）。なお未作成パスは `.git/hooks` 不在時と同様カーネルの `--ro-bind` を事前に張れないため、囲い内 `bash` による新規作成に対する次回起動汚染は `defaultProjectTrust: "ask"`（未信頼プロジェクト）と上記の起動時検査（信頼済みプロジェクトでも実行コード・境界緩和 `allow` を次回起動・`/reload` 時に拒否）で塞ぐ。
 
 囲いを作る前の実行は、作業ツリーや mise/venv の改ざんを受けないよう書き換え不能な場所へ固定する。
 
@@ -115,8 +122,8 @@ pib-shell -c <コマンド>
 | 6 | worktree の git ディレクトリを `--bind` | 作業ディレクトリが git の worktree のとき、共有の `.git` と worktree の領域（下の「git」） |
 | 7 | `--chdir <作業ディレクトリ>` | |
 | 8 | GPU のデバイスを `--dev-bind` | `gpu.devices`。`auto` は `/dev/dxg`・`/dev/nvidia*` のうち存在するもの。`--dev /dev` の**後**に置く（前だと隠れる。通常の `--bind` は nodev でデバイスを開けない） |
-| 9 | 書き込み可で渡る git ディレクトリの、**存在する** `hooks`・`config`・`config.worktree` を `--ro-bind` | `git.protect` |
-| 10 | 隠す場所: ディレクトリは `--tmpfs`、ファイルは `--ro-bind /dev/null` | `hide.dirs` / `hide.files`。**`visible` の後**なので、見せた場所の中の秘密（例: `~/.config/git/credentials`）も隠せる。シンボリックリンクは解決した実体で覆う（リンクのままだと bwrap が失敗する） |
+| 9 | 書き込み可で渡る git ディレクトリの**存在する** `hooks`・`config`・`config.worktree`（`git.protect` 有効時）と、作業ディレクトリ内の**存在する** `.pi/{settings.json,mcp.json,extensions,packages}`・`.mcp.json`（常時）を `--ro-bind` | `git.protect` / 常時制御保護 |
+| 10 | 隠す場所（`hide.dirs` / `hide.files` + **ワークスペース内の定型秘密自動マスク**）: ディレクトリは `--tmpfs`、ファイルは `--ro-bind /dev/null` | **`visible` および作業ディレクトリ `--bind` の後**なので、見せた場所の中の秘密（例: `~/.config/git/credentials`）も、個別設定を書いていない任意のリポジトリ内の `.env` / `.cloudflare` 等も自動で隠せる。作業ディレクトリの自動走査は VCS・巨大キャッシュディレクトリ（`.git`・`.hg`・`.svn`・`.venv`・`venv`・`node_modules`・`target`・`__pycache__`・`.mypy_cache`・`.pytest_cache`・`.ruff_cache`・`.tox`・`.nox`・`.next`・`.nuxt`・`.svelte-kit`・`.turbo`・`.parcel-cache`・`.gradle`）と symlink ディレクトリ追跡を除いた上限ガード（50,000 件・深さ 24。上限超過時はマスク漏れ防止のため `RunnerError` で fail-closed 停止、走査不能ディレクトリは stderr に警告）付き BFS で行い、外部・壊れた symlink は絶対にマウントせず、親 `--tmpfs` 配下の子マウントは省いて `bwrap` の `ENOENT` 失敗を防ぐ |
 | 11 | `/run/user/<uid>` を空にし、`/run/docker.sock`・`/var/run/docker.sock` を `/dev/null` で覆う | `docker.block` |
 | 12 | `--unshare-net`（`--offline` のときだけ）、`--unsetenv <名前>`、`--setenv MISE_STATE_DIR /tmp/pib-mise-state` | `env.unset` の名前と、`env.unset_patterns` の型に当たるいまの環境変数。`mise` の状態（信頼の記録）をホームの外の使い捨ての場所へ向け、ホームの状態を書き換えさせない |
 | 13 | `--`、`/bin/bash -c <コマンド>` | |
@@ -131,6 +138,16 @@ pib-shell -c <コマンド>
   - **登録情報がエージェントの書ける場所（作業ディレクトリ・書き込み可の `visible`）にあるものは、形が揃っても信じない。** gitdir のディレクトリだけでなく、読む 2 つのファイル（`gitdir`・`commondir`）の実体（リンク先を含む）も調べる。そこに `.git`・`gitdir`・`commondir` を作って自己証明すれば、形の検証を通せるため（祖先に `HEAD` と `objects` がある場所を、共有の `.git` に見せかけて書き込み可にされる）。
   - 共有の `.git` が作業ディレクトリを含む場合も渡さない。
 - pi は、**リポジトリの根か、worktree の根**で起動する。サブディレクトリで起動すると、親の `.git` は渡らない。サブモジュール（back-reference が無い）も渡らない。
+
+### ワークスペース内の定型秘密自動マスク（Zero-Config Workspace Secret Rules）
+
+リポジトリごとに設定を追加しなくても、`bwrap`（`bash` 経路における実在対象の `--tmpfs` / `--ro-bind /dev/null` 物理マスク）と `pi-sandbox-toggle` の P0 境界ガード（未作成 `.env` への新規書き込み・直接パス指定・秘密名を対象にする `find` / `grep` の glob パターンの即拒否）、および `pi-permission-policy.json` の `path` deny で次の対象を保護する。なお `bwrap` の外で動く組み込み `grep` / `find` / `ls` に `path="."` と汎用パターンを渡した根起点走査は `.gitignore` 対象外のファイル名・本文を返しうる既知の限界がある（物理マスクは `bwrap` 内の `bash` が担う）。
+
+- **秘密ディレクトリ（任意階層・配下すべて遮断）**: `.cloudflare`・`.aws`・`.gnupg`
+- **秘密ファイル（任意階層）**:
+  - `.env`・`.env.*`、`.dev.vars`・`.dev.vars.*`（ただし末尾が `.example`・`.sample`・`.template`・`.schema`・`.dist` のテンプレートは読み書き可）
+  - `.env.json`・`credentials.json`・`client_secret*.json`・`*service-account*.json`・`.netrc`・`_netrc`・`.npmrc`・`.pypirc`・`*.kdbx`・`*.p12`・`*.pfx`
+  - `*.pem`・`*.key`（ただしワークスペース相対の親ディレクトリセグメントに `tests`・`test`・`fixtures`・`testdata` を含むテスト用ダミー鍵は除外。P0 では symlink 解決後の実体パスも照合するため、`tests/` 内からの symlink 迂回も遮断する）
 
 ## 設定（`runner.toml`）
 

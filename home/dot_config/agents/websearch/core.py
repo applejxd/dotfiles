@@ -201,7 +201,7 @@ def cache_key(kind: str, query: str, n: int, extra: str = "") -> str:
 # ─── クエリの秘匿チェック ─────────────────────────────────────────────────
 
 SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("秘密鍵", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+    ("秘密鍵", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
     ("AWS のアクセスキー", re.compile(r"\b(AKIA|ASIA)[0-9A-Z]{16}\b")),
     (
         "GitHub のトークン",
@@ -210,7 +210,10 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
         "API キー",
         re.compile(
-            r"\bsk-[A-Za-z0-9_-]{20,}\b|\bxox[baprs]-[A-Za-z0-9-]{10,}\b|\bAIza[0-9A-Za-z_-]{30,}\b"
+            r"\bsk-[A-Za-z0-9_-]{20,}\b"
+            r"|\bxai-[A-Za-z0-9_-]{16,}\b"
+            r"|\bxox[baprs]-[A-Za-z0-9-]{10,}\b"
+            r"|\bAIza[0-9A-Za-z_-]{30,}\b"
         ),
     ),
     ("JWT", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.")),

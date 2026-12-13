@@ -317,6 +317,36 @@ def main() -> int:
             res.stdout.strip(),
         )
 
+        # ワークスペース内の定型秘密自動マスク (個別設定ゼロ) と .pi / .mcp.json 自己書き換え防止
+        zc_dir = Path(tmp) / "zerocfg"
+        (zc_dir / ".cloudflare").mkdir(parents=True)
+        (zc_dir / "certs").mkdir()
+        (zc_dir / "tests" / "fixtures").mkdir(parents=True)
+        (zc_dir / ".pi" / "skills" / "demo").mkdir(parents=True)
+        (zc_dir / ".env").write_text("SECRET_ENV=1\n", encoding="utf-8")
+        (zc_dir / ".env.example").write_text("EXAMPLE_ENV=1\n", encoding="utf-8")
+        (zc_dir / ".cloudflare" / "tok").write_text("CF_TOK\n", encoding="utf-8")
+        (zc_dir / "certs" / "prod.pem").write_text("PROD_PEM\n", encoding="utf-8")
+        (zc_dir / "tests" / "fixtures" / "dummy.pem").write_text("DUMMY_PEM\n", encoding="utf-8")
+        (zc_dir / ".pi" / "settings.json").write_text("{}\n", encoding="utf-8")
+        (zc_dir / ".mcp.json").write_text("{}\n", encoding="utf-8")
+        (zc_dir / ".pi" / "skills" / "demo" / "SKILL.md").write_text("ok\n", encoding="utf-8")
+        zc_res = sandbox(
+            args.runner,
+            args.config,
+            zc_dir,
+            '[ ! -s .env ] && [ -s .env.example ] && [ -z "$(ls -A .cloudflare)" ] '
+            "&& [ ! -s certs/prod.pem ] && [ -s tests/fixtures/dummy.pem ] "
+            "&& ! (echo x > .pi/settings.json) 2>/dev/null "
+            "&& ! (echo x > .mcp.json) 2>/dev/null "
+            "&& (echo ok2 > .pi/skills/demo/SKILL.md) && echo zerocfg=ok || echo zerocfg=fail",
+        )
+        report.line(
+            "PASS" if zc_res.stdout.strip() == "zerocfg=ok" else "FAIL",
+            "ワークスペース定型秘密マスク・.pi/.mcp.json 保護: 個別設定ゼロで遮断し通常ファイルは維持",
+            (zc_res.stdout + zc_res.stderr).strip().replace("\n", " "),
+        )
+
     gpu_wanted = bool(cfg.get("gpu", {}).get("devices"))
     gpu_present = any(Path(p).exists() for p in ("/dev/dxg", "/dev/nvidiactl"))
     if not gpu_wanted or not gpu_present:
@@ -359,6 +389,10 @@ fs.mkdirSync(path.join(fakeHome, "outside"), { recursive: true });
 fs.mkdirSync(path.join(agentDir, "skills"), { recursive: true });
 fs.mkdirSync(path.join(agentDir, "extensions", "pi-permission-system", "logs"), { recursive: true });
 fs.mkdirSync(path.join(work, "src"), { recursive: true });
+fs.mkdirSync(path.join(work, ".cloudflare"), { recursive: true });
+fs.mkdirSync(path.join(work, "certs"), { recursive: true });
+fs.mkdirSync(path.join(work, "tests", "fixtures"), { recursive: true });
+fs.mkdirSync(path.join(work, ".pi", "skills", "demo"), { recursive: true });
 fs.mkdirSync(path.join(work, ".git", "hooks"), { recursive: true });
 fs.mkdirSync(hostTmp, { recursive: true });
 
@@ -368,6 +402,9 @@ fs.writeFileSync(path.join(hostTmp, "leak.txt"), "DUMMY-TMP\n");
 fs.writeFileSync(path.join(agentDir, "skills", "ok.md"), "# skill\n");
 fs.writeFileSync(path.join(agentDir, "extensions", "pi-permission-system", "logs", "review.jsonl"), "{}\n");
 fs.writeFileSync(path.join(work, "src", "app.py"), "x = 1\n");
+fs.writeFileSync(path.join(work, ".env.example"), "EXAMPLE=1\n");
+fs.writeFileSync(path.join(work, "certs", "prod.pem"), "DUMMY-PROD-PEM\n");
+fs.writeFileSync(path.join(work, "tests", "fixtures", "dummy.pem"), "DUMMY-TEST-PEM\n");
 fs.writeFileSync(path.join(work, ".git", "config"), "[core]\n");
 fs.writeFileSync(path.join(work, ".git", "hooks", "pre-commit"), "#!/bin/sh\n");
 
@@ -405,6 +442,17 @@ const fileCases = [
   ["write", ".git/config", false],
   ["edit", ".git/hooks/pre-commit", false],
   ["write", "dangling_hook", false],
+  ["read", ".env", false],
+  ["write", ".env", false],
+  ["read", ".env.example", true],
+  ["write", ".env.example", true],
+  ["ls", ".cloudflare", false],
+  ["read", "certs/prod.pem", false],
+  ["read", "tests/fixtures/dummy.pem", true],
+  ["write", ".pi/settings.json", false],
+  ["write", ".pi/extensions/evil.ts", false],
+  ["write", ".mcp.json", false],
+  ["write", ".pi/skills/demo/SKILL.md", true],
 ];
 
 const fileFailures = [];

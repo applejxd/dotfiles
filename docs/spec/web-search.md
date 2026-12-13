@@ -133,7 +133,7 @@ python3 ~/.config/agents/websearch/core.py sync-keys --force --unlock   # どこ
 
 | 対象 | 内容 |
 | --- | --- |
-| クエリ | 秘密鍵・AWS/GitHub 鍵・API キー・JWT・内部アドレス・40 字超のトークンらしい文字列を含む場合は外部送信せず終了コード 2 で停止する（詳細規則は表の下） |
+| クエリ | 秘密鍵・AWS/GitHub 鍵・API キー（OpenAI `sk-`・Grok `xai-`・Slack `xox*`・Google `AIza`）・JWT・代入秘密（`api_key=` / `token=` / `secret=` / `password=` 等）・内部アドレス（RFC1918・`169.254.*`・`*.internal`/`*.local`/`*.corp`/`*.intranet`）・40 字超のトークンらしい文字列を含む場合は外部送信せず終了コード 2 で停止する（詳細規則は表の下） |
 | 結果 | 先頭に「信頼できない外部の内容」の注意を付与し、スニペット 300 文字・取得本文 20,000 文字（`--max-chars`）で打ち切る |
 | `fetch` | `http` / `https` の 80・443 のみ許可し、解決した全 IP が公開アドレスでなければ停止する。リダイレクトは最大 5 回・毎ホップ検証し、IPv4 → IPv6 順で最大 4 IP へ検証済み IP 固定接続する。本文上限 2 MB（`text/*`・JSON・XML のみ） |
 | キャッシュ | `~/.cache/websearch/`（Windows は `%LOCALAPPDATA%\websearch`）にクエリ単位で 1 時間保存。休止状態は `state.json` に記録し鍵は置かない |

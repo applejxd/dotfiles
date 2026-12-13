@@ -10,15 +10,26 @@
 # see docs/spec/sandbox/pi-sandbox-runner.md
 set -u
 PYTHON=/usr/bin/python3
-if [ -n "${PIB_SANDBOX:-}" ]; then
+case "${PIB_SANDBOX:-}" in
+  ""|0|[Oo][Ff][Ff]) _pib_active= ;;
+  *) _pib_active=1 ;;
+esac
+if [ -n "${_pib_active}" ]; then
   # PATH は引かない (dirname・readlink を絶対パスで呼ぶ): PATH には、作業ツリーの venv の bin など、書き換えられる場所が入りうる
   here=$(/usr/bin/dirname "$(/usr/bin/readlink -f "$0")")
-  opts=()
-  [ "$PIB_SANDBOX" = "offline" ] && opts=(--offline)
+  case "${PIB_SANDBOX:-}" in
+    1|[Oo][Nn]) opts=() ;;
+    [Oo][Ff][Ff][Ll][Ii][Nn][Ee]) opts=(--offline) ;;
+    *)
+      echo "pib-shell: 不正な PIB_SANDBOX の値: ${PIB_SANDBOX:-}" >&2
+      exit 2
+      ;;
+  esac
   exec "$PYTHON" -I -S "$here/pi-sandbox-runner" ${opts[@]+"${opts[@]}"} "$@"
 fi
 # 囲いなし。pib で起動して /sandbox で外したときは、pi 自身の PATH (作業ツリーの中を除いたもの) ではなく、元の PATH を渡す
 # (囲いの中と同じ。pib でない普通の pi は PIB_ORIG_PATH を持たないので何も変わらない)
+unset _pib_active
 if [ -n "${PIB_ORIG_PATH:-}" ]; then export PATH="$PIB_ORIG_PATH"; fi
 unset PIB_ORIG_PATH
 exec /bin/bash "$@"

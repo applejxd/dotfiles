@@ -73,17 +73,39 @@ DEFAULT_SPAM_TERMS = ("LINE", "無料", "プロフ", "抽選", "プレゼント"
 # 同一プロセス内の Grok 同時実行を直列化 (auth.json リフレッシュ競合防止)
 _GROK_SEMAPHORE = threading.Semaphore(1)
 
-# クエリ秘匿検査 (websearch/core.py が隣にあれば共通利用、無ければ内蔵版を使う)
+# クエリ秘匿検査 (websearch/core.py の動的 import が失敗・単体配置された場合でも同等の検査を保証する)
 _SECRET_PATTERNS = (
     ("秘密鍵", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
     ("AWS の鍵", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
     ("GitHub のトークン", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b")),
     ("GitHub のトークン", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
-    ("API キー", re.compile(r"\b(?:sk-[A-Za-z0-9_-]{20,}|xai-[A-Za-z0-9_-]{20,})\b")),
-    ("JWT", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")),
-    ("内部アドレス", re.compile(r"\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\b")),
+    (
+        "API キー",
+        re.compile(
+            r"\b(?:sk-[A-Za-z0-9_-]{20,}|xai-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,})\b"
+        ),
+    ),
+    ("JWT", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.")),
+    (
+        "代入された秘密",
+        re.compile(
+            r"(?i)\b(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)\b\s*[:=]\s*\S{6,}"
+        ),
+    ),
+    (
+        "内部アドレス",
+        re.compile(
+            r"\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01])|169\.254)\.\d{1,3}\.\d{1,3}\b"
+            r"|\b[\w-]+\.(?:internal|corp|intranet|local)\b"
+        ),
+    ),
     ("localhost", re.compile(r"(?:^|[\s:/@])(?:localhost|127\.0\.0\.1)(?:[:/\s]|$)", re.I)),
 )
+_LONG_TOKEN = re.compile(r"[A-Za-z0-9+/_=-]{40,}")
+_WORD_PART = re.compile(r"[A-Za-z]{1,20}")
+_DIGIT_PART = re.compile(r"\d{1,8}")
+_SHORT_MIXED = re.compile(r"(?=[a-z0-9]*\d)(?=[a-z0-9]*[a-z])[a-z0-9]{2,6}")
+_URL_IN_TEXT = re.compile(r"https?://\S+", re.IGNORECASE)
 
 
 class XSearchError(Exception):
@@ -153,15 +175,50 @@ def _load_websearch_check_query() -> Callable[[str], str | None] | None:
 _WEBSEARCH_CHECK_QUERY = _load_websearch_check_query()
 
 
+def _is_slug(segment: str) -> bool:
+    parts = [p for p in re.split(r"[-_]", segment) if p]
+    if not parts:
+        return False
+    mixed = 0
+    words = 0
+    for p in parts:
+        if _WORD_PART.fullmatch(p):
+            words += 1
+        elif _DIGIT_PART.fullmatch(p):
+            continue
+        elif _SHORT_MIXED.fullmatch(p):
+            mixed += 1
+        else:
+            return False
+    if mixed > 2:
+        return False
+    if len(parts) >= 4:
+        return words >= 3
+    return mixed == 0 and len(segment) <= 30
+
+
+def _check_query_builtin(query: str) -> str | None:
+    for label, pattern in _SECRET_PATTERNS:
+        if pattern.search(query):
+            return label
+    url_spans = [m.span() for m in _URL_IN_TEXT.finditer(query)]
+    for found in _LONG_TOKEN.finditer(query):
+        token = found.group()
+        if any(s <= found.start() < e for s, e in url_spans):
+            token = "/".join(seg for seg in token.split("/") if not _is_slug(seg))
+        if len(token) < 40:
+            continue
+        if re.search(r"\d", token) and re.search(r"[A-Za-z]", token):
+            return "長いトークンらしき文字列"
+    return None
+
+
 def check_query(query: str) -> str | None:
     if _WEBSEARCH_CHECK_QUERY is not None:
         reason = _WEBSEARCH_CHECK_QUERY(query)
         if reason:
             return reason
-    for label, pattern in _SECRET_PATTERNS:
-        if pattern.search(query):
-            return label
-    return None
+    return _check_query_builtin(query)
 
 
 def cache_dir(env: dict[str, str] | None = None) -> Path:

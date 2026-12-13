@@ -1020,3 +1020,15 @@ def test_capture_check_output_completes_on_huge_log_without_byte_limit_kill():
         "row-49998-padding",
         "row-49999-padding",
     ]
+
+
+def test_pib_handoff_allows_explicit_off_modes_and_blocks_active_or_unknown_sandbox(capsys):
+    """PIB_SANDBOX が未設定・空・0・off のときはホスト実行を認め、1・on・offline・未知の値は拒否する。"""
+    for allowed_env in ({}, {"PIB_SANDBOX": ""}, {"PIB_SANDBOX": "0"}, {"PIB_SANDBOX": "off"}, {"PIB_SANDBOX": "OFF"}):
+        with pytest.raises(SystemExit) as exc:
+            ph.main(["--unknown-flag"], env=allowed_env)
+        assert exc.value.code == 2
+        capsys.readouterr()
+    for blocked_val in ("1", "on", "ON", "offline", "OFFLINE", "bogus"):
+        assert ph.main(["status"], env={"PIB_SANDBOX": blocked_val}) == 2
+        assert "サンドボックス内からは実行できません" in capsys.readouterr().err

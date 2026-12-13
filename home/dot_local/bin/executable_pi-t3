@@ -6,12 +6,202 @@
 # 公式マネージドインストールの pi は $HOME 基準で解決した実体 node から直接 exec する
 # (子プロセス向けの PATH 先頭 mise/shims は維持し、MISE_IGNORED_CONFIG_PATHS 等も汚染しない)。
 # see docs/spec/shell.md#t3-code-から起動する-pi-の入口-pi-t3
+_caller_pib_sandbox="${PIB_SANDBOX-}"
 _f=
 case "${HOME:-}" in
 /*) _f="${HOME}/.config/shell/shellenv.sh" ;; # 空・相対の HOME からは読まない
 esac
 # shellcheck source=/dev/null
 [ -r "$_f" ] && . "$_f" >&2 </dev/null
+
+# PIB_SANDBOX の正規化: 未指定(空)は既定で 1 (ON)、0/off は off、offline は維持、未知の値は fail-closed。
+_raw_pib_sandbox="${_caller_pib_sandbox:-${PIB_SANDBOX-}}"
+case "$_raw_pib_sandbox" in
+  ""|1|[Oo][Nn])
+    PIB_SANDBOX=1
+    export PIB_SANDBOX
+    ;;
+  [Oo][Ff][Ff][Ll][Ii][Nn][Ee])
+    PIB_SANDBOX=offline
+    export PIB_SANDBOX
+    ;;
+  0|[Oo][Ff][Ff])
+    PIB_SANDBOX=off
+    export PIB_SANDBOX
+    ;;
+  *)
+    printf 'pi-t3: invalid PIB_SANDBOX: %s\n' "$_raw_pib_sandbox" >&2
+    exit 2
+    ;;
+esac
+unset _caller_pib_sandbox _raw_pib_sandbox
+
+# 囲い有効時、cwd から親方向 ($HOME 未満) のプロジェクト .pi 設定が shellPath・extensions・packages・
+# authorizerChain 等を上書きしていれば起動前に拒否する (--no-approve を付けない T3 経路の脱獄防止)。
+_check_project_pi_configs() {
+  local _home_norm _home_real _cwd_lex _cwd_real _dir _hit _py
+  _home_norm=
+  _home_real=
+  case "${HOME:-}" in
+    /*)
+      _home_norm="${HOME%/}"
+      [ -z "$_home_norm" ] && _home_norm="/"
+      _home_real=$(cd "$HOME" 2>/dev/null && pwd -P) || _home_real="$_home_norm"
+      ;;
+  esac
+  _cwd_lex="${PWD:-}"
+  _cwd_real=$(pwd -P 2>/dev/null) || _cwd_real="$_cwd_lex"
+  _hit=0
+  for _dir in "$_cwd_lex" "$_cwd_real"; do
+    [ -n "$_dir" ] || continue
+    while [ -n "$_dir" ] && [ "$_dir" != "/" ]; do
+      if [ -n "$_home_norm" ]; then
+        case "$_dir" in
+          "$_home_norm"|"$_home_real") break ;;
+        esac
+        case "$_home_norm/" in
+          "$_dir/"*) break ;;
+        esac
+        case "$_home_real/" in
+          "$_dir/"*) break ;;
+        esac
+      fi
+      if [ -e "$_dir/.pi/settings.json" ] || [ -L "$_dir/.pi/settings.json" ] \
+        || [ -e "$_dir/.pi/mcp.json" ] || [ -L "$_dir/.pi/mcp.json" ] \
+        || [ -e "$_dir/.pi/packages" ] || [ -L "$_dir/.pi/packages" ] \
+        || [ -e "$_dir/.pi/extensions" ] || [ -L "$_dir/.pi/extensions" ]; then
+        _hit=1
+        break 2
+      fi
+      _dir="${_dir%/*}"
+    done
+  done
+  [ "$_hit" -eq 0 ] && return 0
+
+  _py=/usr/bin/python3
+  [ -x "$_py" ] || _py=$(command -v python3 2>/dev/null) || _py=
+  if [ -z "$_py" ]; then
+    printf 'pi-t3: python3 not found to validate project .pi config\n' >&2
+    return 1
+  fi
+  "$_py" -I -S -c '
+import json, os, posixpath, stat, sys
+home_raw, cwd_lex, cwd_real = sys.argv[1], sys.argv[2], sys.argv[3]
+homes = set()
+if home_raw.startswith("/"):
+    hn = posixpath.normpath(home_raw)
+    hr = os.path.realpath(hn)
+    homes.update((hn, hr))
+pib_shells = {f"{h}/.local/bin/pib-shell" for h in homes} | {"~/.local/bin/pib-shell"}
+FORBIDDEN_SETTINGS = {
+    "shellPath", "shellCommandPrefix", "extensions", "packages",
+    "authorizerChain", "defaultProjectTrust", "npmCommand", "selfUpdateCommand",
+}
+FORBIDDEN_PERM = {"authorizerChain", "shellTools"}
+
+def stop_at(d: str) -> bool:
+    if not d or d == "/":
+        return True
+    for h in homes:
+        if d == h or h.startswith(d.rstrip("/") + "/"):
+            return True
+    return False
+
+checked = set()
+for start in (cwd_lex, cwd_real):
+    if not start or not start.startswith("/"):
+        continue
+    cur = posixpath.normpath(start)
+    while not stop_at(cur):
+        if cur not in checked:
+            checked.add(cur)
+            for standalone in (f"{cur}/.pi/mcp.json", f"{cur}/.pi/packages"):
+                if os.path.lexists(standalone):
+                    sys.stderr.write(f"pi-t3: project MCP/package config rejected: {standalone}\n")
+                    sys.exit(2)
+            ext_dir = f"{cur}/.pi/extensions"
+            if os.path.lexists(ext_dir):
+                if os.path.islink(ext_dir) or not os.path.isdir(ext_dir):
+                    sys.stderr.write(f"pi-t3: invalid project .pi/extensions rejected: {ext_dir}\n")
+                    sys.exit(2)
+                try:
+                    ext_entries = sorted(os.listdir(ext_dir))
+                except OSError as exc:
+                    sys.stderr.write(f"pi-t3: cannot scan {ext_dir}: {exc}\n")
+                    sys.exit(2)
+                for entry in ext_entries:
+                    if entry != "pi-permission-system":
+                        sys.stderr.write(f"pi-t3: project extension rejected: {ext_dir}/{entry}\n")
+                        sys.exit(2)
+                    pps_dir = f"{ext_dir}/{entry}"
+                    if os.path.islink(pps_dir) or not os.path.isdir(pps_dir):
+                        sys.stderr.write(f"pi-t3: invalid permission config dir rejected: {pps_dir}\n")
+                        sys.exit(2)
+                    try:
+                        pps_entries = sorted(os.listdir(pps_dir))
+                    except OSError as exc:
+                        sys.stderr.write(f"pi-t3: cannot scan {pps_dir}: {exc}\n")
+                        sys.exit(2)
+                    for sub_entry in pps_entries:
+                        if sub_entry not in ("config.json", "config.local.json"):
+                            sys.stderr.write(f"pi-t3: project extension file rejected: {pps_dir}/{sub_entry}\n")
+                            sys.exit(2)
+            targets = [
+                (f"{cur}/.pi/settings.json", "settings"),
+                (f"{cur}/.pi/extensions/pi-permission-system/config.json", "perm"),
+                (f"{cur}/.pi/extensions/pi-permission-system/config.local.json", "perm"),
+            ]
+            for p, kind in targets:
+                try:
+                    st = os.lstat(p)
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+                except OSError as exc:
+                    sys.stderr.write(f"pi-t3: cannot stat project config {p}: {exc}\n")
+                    sys.exit(2)
+                if stat.S_ISDIR(st.st_mode):
+                    sys.stderr.write(f"pi-t3: project config is a directory: {p}\n")
+                    sys.exit(2)
+                try:
+                    with open(p, "r", encoding="utf-8-sig") as f:
+                        data = json.load(f)
+                except Exception as exc:
+                    sys.stderr.write(f"pi-t3: unreadable project config {p}: {exc}\n")
+                    sys.exit(2)
+                if not isinstance(data, dict):
+                    sys.stderr.write(f"pi-t3: project config must be a JSON object: {p}\n")
+                    sys.exit(2)
+                if kind == "settings":
+                    for k in sorted(FORBIDDEN_SETTINGS & set(data)):
+                        if k == "shellPath" and isinstance(data[k], str) and data[k] in pib_shells and homes:
+                            continue
+                        sys.stderr.write(f"pi-t3: project {p} overrides forbidden sandbox key: {k}\n")
+                        sys.exit(2)
+                else:
+                    for k in sorted(FORBIDDEN_PERM & set(data)):
+                        sys.stderr.write(f"pi-t3: project {p} overrides forbidden permission key: {k}\n")
+                        sys.exit(2)
+                    perm_obj = data.get("permission")
+                    if isinstance(perm_obj, dict):
+                        for surf, rules in perm_obj.items():
+                            if surf == "mcp":
+                                continue
+                            vals = [rules] if not isinstance(rules, dict) else list(rules.values())
+                            for v in vals:
+                                act = v if isinstance(v, str) else (v.get("action") if isinstance(v, dict) else None)
+                                if act == "allow":
+                                    sys.stderr.write(f"pi-t3: project {p} loosens {surf} with allow\n")
+                                    sys.exit(2)
+        parent = posixpath.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+' "${HOME:-}" "$_cwd_lex" "$_cwd_real" </dev/null >&2
+}
+
+if [ "$PIB_SANDBOX" != "off" ]; then
+  _check_project_pi_configs || exit 2
+fi
 
 # $HOME 基準で mise/shims を経由しない実体 node を解決する (WSL で /mnt/c/... の node.exe は拾わない)。
 _resolve_pi_node() {

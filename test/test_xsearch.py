@@ -403,3 +403,36 @@ def test_mcp_x_post_and_x_thread_roundtrip():
     assert "just setting up my twttr" in lines[0]["result"]["content"][0]["text"]
     assert lines[1]["result"]["isError"] is False
     assert "# x_thread: 20 (1 件)" in lines[1]["result"]["content"][0]["text"]
+
+
+@pytest.mark.parametrize("use_websearch_peer", [True, False])
+def test_xsearch_check_query_blocks_secrets_even_without_websearch_import(
+    monkeypatch, use_websearch_peer
+):
+    """動的 import 不在時でも代入秘密・長大トークン・内部ホスト・Grok 鍵を確実に遮断する。"""
+    if not use_websearch_peer:
+        monkeypatch.setattr(xcore, "_WEBSEARCH_CHECK_QUERY", None)
+
+    for bad_query in (
+        "xai-" + "A1b2_" * 4,
+        "sk-" + "aB3_" * 6,
+        "AIza" + "0123456789abcdefABCDEF_-012345",
+        "api_key=super_secret_val_123",
+        "token: my_secret_token_value",
+        "secret = hunter2hunter2",
+        "password=correcthorsebatterystaple",
+        "169.254.169.254/latest/meta-data",
+        "api.internal timeout",
+        "printer.local error",
+        "http://localhost:8080/health",
+        "https://example.com/?k=" + "a1b2c3d4" * 6,
+        "correct-horse-battery-staple-correct-horse-battery-staple-9",
+    ):
+        assert xcore.check_query(bad_query) is not None, (use_websearch_peer, bad_query)
+
+    for ok_query in (
+        "Claude Code sandbox bubblewrap",
+        "https://nvidia.github.io/OpenShell-Research/articles/2026-09-10-learning-formal-methods-agent-policy",
+        "python asyncio TaskGroup",
+    ):
+        assert xcore.check_query(ok_query) is None, (use_websearch_peer, ok_query)
