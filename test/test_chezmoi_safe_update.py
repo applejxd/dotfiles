@@ -684,3 +684,150 @@ def test_advisory_warning_in_check_dest_keeps_ok_and_never_rolls_back(tmp_path, 
     assert st["last_good_sha"] == sha_v2
     assert st["last_attempt"]["status"] == "ok"
     assert st["last_attempt"]["warnings"] == out["warnings"]
+
+
+def test_noninteractive_env_injects_apt_and_needrestart_defaults_without_overwriting_explicit(monkeypatch):
+    """_noninteractive_env は既定で非対話/needrestart 抑止を注入し、明示設定があれば尊重する。"""
+    for k in safe_update.NONINTERACTIVE_ENV_DEFAULTS:
+        monkeypatch.delenv(k, raising=False)
+    env = safe_update._noninteractive_env()
+    assert env["DEBIAN_FRONTEND"] == "noninteractive"
+    assert env["NEEDRESTART_SUSPEND"] == "1"
+    assert env["NEEDRESTART_MODE"] == "l"
+    assert env["UCF_FORCE_CONFFOLD"] == "1"
+
+    custom = safe_update._noninteractive_env({"NEEDRESTART_MODE": "a"})
+    assert custom["NEEDRESTART_MODE"] == "a"
+    assert custom["NEEDRESTART_SUSPEND"] == "1"
+
+
+def test_run_streaming_forwards_output_emits_heartbeat_and_handles_timeout(capsys):
+    """_run_streaming がリアルタイム出力・無音ハートビート・タイムアウト (exit 124) を安全に処理する。"""
+    progress = safe_update._ProgressReporter(enabled=True, prefix="safe-update")
+
+    # 1. stdout/stderr 混在出力のリアルタイム転送 + 無音時ハートビート
+    py_script = (
+        "import sys, time\n"
+        "print('LINE_ONE', flush=True)\n"
+        "time.sleep(0.25)\n"
+        "print('ERR_TWO', file=sys.stderr, flush=True)\n"
+    )
+    proc = safe_update._run_streaming(
+        [sys.executable, "-c", py_script],
+        timeout=10,
+        progress=progress,
+        stream_prefix="apply",
+        heartbeat_sec=0.08,
+    )
+    cap = capsys.readouterr()
+    assert proc.returncode == 0
+    assert "LINE_ONE" in proc.stdout
+    assert "ERR_TWO" in proc.stderr
+    assert cap.out == ""  # stdout を一切汚染しないこと
+    assert "[apply] LINE_ONE" in cap.err
+    assert "[apply] ERR_TWO" in cap.err
+    assert "[apply] 実行中..." in cap.err
+
+    # 2. タイムアウト時に exit 124 を返して子プロセスを確実に終了させる
+    proc_to = safe_update._run_streaming(
+        [sys.executable, "-c", "import time; time.sleep(10)"],
+        timeout=0.2,
+        progress=progress,
+        stream_prefix="apply",
+        heartbeat_sec=0.05,
+    )
+    cap_to = capsys.readouterr()
+    assert proc_to.returncode == 124
+    assert "timed out" in proc_to.stderr
+    assert cap_to.out == ""
+
+    # 3. 孫プロセスがパイプを握ったままでも pipe.close() でハングせず exit 124 で即返ること
+    #    (親をタイムアウト終了させた後も孫が 6 秒パイプを保持するが、合計 2 秒の join 上限後に close をスキップして戻る)
+    grandchild_py = (
+        "import subprocess, sys, time\n"
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(6)'])\n"
+        "time.sleep(10)\n"
+    )
+    t_gc = safe_update.time.monotonic()
+    proc_gc = safe_update._run_streaming(
+        [sys.executable, "-c", grandchild_py],
+        timeout=0.2,
+        progress=progress,
+        stream_prefix="apply",
+        heartbeat_sec=0.05,
+    )
+    gc_elapsed = safe_update.time.monotonic() - t_gc
+    assert proc_gc.returncode == 124
+    assert gc_elapsed < 3.5, f"孫プロセスがパイプを保持した状態でハングしました ({gc_elapsed:.2f}s)"
+
+    # 4. stderr が BrokenPipeError を出しても _ProgressReporter は例外を外へ漏らさないこと
+    class _BrokenStream:
+        def write(self, _s: str) -> int:
+            raise BrokenPipeError("broken pipe")
+
+        def flush(self) -> None:
+            raise BrokenPipeError("broken pipe")
+
+    orig_stderr = sys.stderr
+    try:
+        sys.stderr = _BrokenStream()  # type: ignore[assignment]
+        progress.step(1, 1, "ignored on broken pipe")
+    finally:
+        sys.stderr = orig_stderr
+
+
+@needs_chezmoi
+def test_safe_update_emits_japanese_nm_progress_to_stderr_and_respects_quiet(tmp_path, capsys):
+    """safe-update は既定で日本語 N/M 進捗を stderr へ出し stdout JSON を汚染せず、--quiet で抑止できる。"""
+    repo = tmp_path / "repo"
+    sha_v1 = _create_mini_dotfiles_repo(repo, marker="v1")
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    state_dir = tmp_path / "state"
+    cz_cfg = tmp_path / "cz" / "chezmoi.toml"
+    cz_state = tmp_path / "cz" / "state.boltdb"
+    common = [
+        "--source",
+        str(repo),
+        "--dest",
+        str(dest),
+        "--state-dir",
+        str(state_dir),
+        "--chezmoi-config",
+        str(cz_cfg),
+        "--chezmoi-state",
+        str(cz_state),
+        "--min-entries",
+        "5",
+    ]
+
+    # 1. dry-run（全 3 ステップ）の N/M 進捗
+    rc_dry = safe_update.main(["update", *common, "--target", sha_v1, "--no-fetch", "--dry-run"])
+    cap_dry = capsys.readouterr()
+    assert rc_dry == 0
+    assert json.loads(cap_dry.out)["dry_run"] is True
+    for step_tag in ("[safe-update 1/3]", "[safe-update 2/3]", "[safe-update 3/3]", "[preflight 1/5]", "[preflight 5/5]"):
+        assert step_tag in cap_dry.err
+
+    # 2. 通常 update（全 6 ステップ）の N/M 進捗
+    rc_up = safe_update.main(["update", *common, "--target", sha_v1, "--no-fetch", "--exclude-scripts"])
+    cap_up = capsys.readouterr()
+    assert rc_up == 0
+    assert json.loads(cap_up.out)["ok"] is True
+    for step_tag in (
+        "[safe-update 1/6]",
+        "[safe-update 2/6]",
+        "[safe-update 3/6]",
+        "[safe-update 4/6]",
+        "[safe-update 5/6]",
+        "[safe-update 6/6]",
+    ):
+        assert step_tag in cap_up.err
+
+    # 3. --quiet 指定時は進捗ログを一切出さない
+    rc_quiet = safe_update.main(["update", *common, "--target", sha_v1, "--no-fetch", "--exclude-scripts", "--quiet"])
+    cap_quiet = capsys.readouterr()
+    assert rc_quiet == 0
+    assert json.loads(cap_quiet.out)["ok"] is True
+    assert "[safe-update" not in cap_quiet.err
+    assert "[preflight" not in cap_quiet.err

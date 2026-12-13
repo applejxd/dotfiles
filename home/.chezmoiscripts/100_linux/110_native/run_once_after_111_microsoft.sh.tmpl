@@ -4,8 +4,6 @@ set -euo pipefail
 
 echo "Microsoft 製品をインストール/更新します..."
 
-export DEBIAN_FRONTEND=noninteractive
-
 ARCH="$(dpkg --print-architecture)"
 KEYRING="/usr/share/keyrings/microsoft.gpg"
 VSCODE_LIST="/etc/apt/sources.list.d/vscode.list"
@@ -13,10 +11,11 @@ VSCODE_SOURCES="/etc/apt/sources.list.d/vscode.sources"
 VSCODE_LINE="deb [arch=${ARCH} signed-by=${KEYRING}] https://packages.microsoft.com/repos/code stable main"
 
 {{ template "sudo-keepalive.sh.tmpl" . }}
+{{ template "apt-noninteractive.sh.tmpl" . }}
 start_sudo_keepalive
 # まっさらな機械ではパッケージ一覧が空のことがある (121 の update より先に走る)
-sudo apt-get -yq update
-sudo apt-get -yq install --no-install-recommends ca-certificates apt-transport-https wget gpg
+apt_get_noninteractive -yq update
+apt_get_noninteractive -yq install --no-install-recommends ca-certificates apt-transport-https wget gpg
 
 #---[ 1) Microsoft GPGキー ]---
 changed=0
@@ -40,7 +39,7 @@ elif [[ ! -e "$VSCODE_LIST" ]] || ! grep -Fqx "$VSCODE_LINE" "$VSCODE_LIST" 2>/d
   echo "$VSCODE_LINE" | sudo tee "$VSCODE_LIST" >/dev/null
   changed=1
 fi
-if (( changed )); then sudo apt-get -yq update; changed=0; fi
-command -v code >/dev/null 2>&1 || sudo apt-get -yq install code
+if (( changed )); then apt_get_noninteractive -yq update; changed=0; fi
+command -v code >/dev/null 2>&1 || apt_get_noninteractive -yq install code
 
 echo "✅ 完了：Microsoft 製品をインストール/更新しました"

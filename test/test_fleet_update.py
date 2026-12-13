@@ -890,3 +890,59 @@ def test_t3coderelay_classified_as_unresolved_and_skipped_or_overridden(tmp_path
     res_off = fleet_update.run_fleet_update(hosts_off, max_workers=1, timeout=30)
     assert res_off[0].status == "skipped_disabled"
     assert res_off[0].ok is True
+
+
+def test_fleet_update_emits_nm_progress_heartbeat_and_respects_quiet(tmp_path, monkeypatch, capsys):
+    """fleet-update は stderr へ逐次 N/M 進捗とハートビートを出し stdout JSON を汚染せず、--quiet で抑止できる。"""
+    hosts = [
+        fleet_update.HostTarget(name="fast-host", kind="local", source="local"),
+        fleet_update.HostTarget(name="slow-host", kind="ssh", source="static", target="slow.example.test"),
+    ]
+
+    def fake_execute(host, **_kwargs):
+        if host.name == "slow-host":
+            time.sleep(0.22)
+        return fleet_update.HostExecutionResult(
+            name=host.name,
+            kind=host.kind,
+            source=host.source,
+            status="ok",
+            ok=True,
+            from_sha="aaaa1111",
+            to_sha="bbbb2222",
+            already_up_to_date=False,
+        )
+
+    monkeypatch.setattr(fleet_update, "execute_host_update", fake_execute)
+
+    res = fleet_update.run_fleet_update(hosts, max_workers=2, progress=True, heartbeat_sec=0.07)
+    cap = capsys.readouterr()
+    assert [r.name for r in res] == ["fast-host", "slow-host"]
+    assert cap.out == ""
+    assert "[fleet-update 1/2] fast-host (local):" in cap.err
+    assert "[fleet-update 2/2] slow-host (ssh):" in cap.err
+    assert "[fleet-update] 実行中..." in cap.err
+    assert "[fleet-update 完了]" in cap.err
+
+    # CLI の --json と --quiet 併用時は stderr 進捗を出さず stdout JSON のみ出力する
+    monkeypatch.setattr(
+        fleet_update,
+        "discover_hosts",
+        lambda **_kwargs: (fleet_update.FleetDefaults(), hosts[:1]),
+    )
+    rc_q = fleet_update.main(["update", "--json", "--quiet"])
+    cap_q = capsys.readouterr()
+    assert rc_q == 0
+    assert json.loads(cap_q.out)["ok"] is True
+    assert "[fleet-update" not in cap_q.err
+
+    # 非 JSON 失敗時は進捗行を除いた末尾から実エラー本文を抽出すること
+    noisy_progress_stderr = (
+        "\n".join(f"[safe-update {i}/6] 進捗行 {'x' * 80}" for i in range(1, 7))
+        + "\n  [apply] 通常の適用ログ\n"
+        + "Traceback (most recent call last):\n"
+        + "RuntimeError: REAL_FAILURE_TAIL_MARKER\n"
+    )
+    extracted = fleet_update._extract_non_json_error(noisy_progress_stderr, "", 1)
+    assert "REAL_FAILURE_TAIL_MARKER" in extracted
+    assert "[safe-update 1/6]" not in extracted

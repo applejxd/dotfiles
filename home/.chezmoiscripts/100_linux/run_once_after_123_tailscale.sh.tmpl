@@ -8,10 +8,9 @@ set -euo pipefail
 # ログイン (tailscale up) は対話が要るのでここでは行わない。
 
 {{ template "sudo-keepalive.sh.tmpl" . }}
+{{ template "apt-noninteractive.sh.tmpl" . }}
 
 echo "Tailscale をインストール/更新します..."
-
-export DEBIAN_FRONTEND=noninteractive
 
 # shellcheck disable=SC1091
 . /etc/os-release
@@ -34,8 +33,8 @@ LIST="/etc/apt/sources.list.d/tailscale.list"
 BASE="https://pkgs.tailscale.com/stable/${distro}/${codename}"
 
 start_sudo_keepalive
-sudo apt-get -yq update
-sudo apt-get -yq install --no-install-recommends ca-certificates curl
+apt_get_noninteractive -yq update
+apt_get_noninteractive -yq install --no-install-recommends ca-certificates curl
 
 tmp_key="$(mktemp)"
 tmp_list="$(mktemp)"
@@ -56,10 +55,10 @@ if ! cmp -s "$tmp_list" "$LIST"; then
   sudo install -m 0644 "$tmp_list" "$LIST"
   changed=1
 fi
-if (( changed )); then sudo apt-get -yq update; fi
+if (( changed )); then apt_get_noninteractive -yq update; fi
 
 # 導入済みの更新は OS 側の apt 管理に任せる
-command -v tailscale >/dev/null 2>&1 || sudo apt-get -yq install tailscale
+command -v tailscale >/dev/null 2>&1 || apt_get_noninteractive -yq install tailscale
 
 echo "Tailscale: ログインは手動です: sudo tailscale up"
 echo "✅ 完了：Tailscale をインストール/更新しました"

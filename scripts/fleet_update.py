@@ -15,6 +15,7 @@ see docs/spec/automation-pipeline.md
 from __future__ import annotations
 
 import argparse
+import contextlib
 import ipaddress
 import json
 import os
@@ -24,9 +25,10 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 import tomllib
 from collections.abc import Sequence
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -40,6 +42,7 @@ DEFAULT_REMOTE_REPO_PATH = "~/.local/share/chezmoi"
 DEFAULT_TIMEOUT = 600
 DEFAULT_MAX_WORKERS = 4
 DEFAULT_SSH_CONNECT_TIMEOUT = 10
+DEFAULT_HEARTBEAT_SECONDS = 15.0
 
 VALID_KINDS = frozenset({"local", "wsl", "ssh", "unresolved"})
 
@@ -1193,7 +1196,7 @@ def execute_host_update(
                 or f"update failed (exit {proc.returncode})"
             )
         else:
-            err_msg = (proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}")[:400]
+            err_msg = _extract_non_json_error(proc.stderr, proc.stdout, proc.returncode)
         return HostExecutionResult(
             name=host.name,
             kind=host.kind,
@@ -1257,6 +1260,49 @@ def execute_host_update(
     )
 
 
+_PROGRESS_LINE_PREFIXES = (
+    "[safe-update",
+    "[preflight",
+    "[fallback",
+    "[rollback",
+    "[init]",
+    "[apply]",
+)
+
+
+def _extract_non_json_error(stderr: str, stdout: str, returncode: int, *, max_chars: int = 400) -> str:
+    """JSON 出力がない失敗時に、進捗ログを除いた末尾から実エラー本文を抽出する。"""
+    raw = stderr.strip() or stdout.strip()
+    if not raw:
+        return f"exit {returncode}"
+    filtered = [ln for ln in raw.splitlines() if not ln.lstrip().startswith(_PROGRESS_LINE_PREFIXES)]
+    candidate = "\n".join(filtered).strip() or raw
+    if len(candidate) <= max_chars:
+        return candidate
+    return candidate[-max_chars:]
+
+
+def _emit_fleet_progress(enabled: bool, line: str) -> None:
+    if not enabled:
+        return
+    with contextlib.suppress(OSError, ValueError):
+        print(line, file=sys.stderr, flush=True)
+
+
+def _format_fleet_status_ja(result: HostExecutionResult) -> str:
+    if result.status == "ok":
+        return "更新完了 (最新)" if result.already_up_to_date else f"更新完了 ({_short_sha(result.from_sha)}->{_short_sha(result.to_sha)})"
+    if result.status == "dry_run_ok":
+        return "dry-run 合格"
+    if result.status == "skipped_unresolved":
+        return "スキップ (未解決)"
+    if result.status == "skipped_disabled":
+        return "スキップ (無効)"
+    rb = " / ロールバック済み" if result.rolled_back else ""
+    err = (result.error or "").splitlines()[0][:60] if result.error else "failed"
+    return f"失敗{rb}: {err}"
+
+
 def run_fleet_update(
     hosts: Sequence[HostTarget],
     *,
@@ -1267,42 +1313,95 @@ def run_fleet_update(
     no_recycle: bool = False,
     max_workers: int = DEFAULT_MAX_WORKERS,
     timeout: int = DEFAULT_TIMEOUT,
+    progress: bool = False,
+    heartbeat_sec: float | None = None,
 ) -> list[HostExecutionResult]:
     """全ホストを並列実行し、入力順を保った結果リストを返す（1 台失敗しても他ホストは完走する）。"""
     if not hosts:
         return []
     workers = max(1, min(int(max_workers), len(hosts)))
+    total = len(hosts)
+    hb = DEFAULT_HEARTBEAT_SECONDS if heartbeat_sec is None else heartbeat_sec
     results_by_idx: dict[int, HostExecutionResult] = {}
+    started_all = time.monotonic()
+    last_emit = started_all
+
+    if progress:
+        mode_label = "dry-run 確認" if dry_run else "更新"
+        host_names = ", ".join(h.name for h in hosts)
+        _emit_fleet_progress(
+            progress,
+            f"[fleet-update] 対象ホスト {total} 件の{mode_label}を開始します (並列数={workers}: {host_names})...",
+        )
+
+    def _run_one(target_host: HostTarget) -> tuple[HostExecutionResult, float]:
+        t0 = time.monotonic()
+        res = execute_host_update(
+            target_host,
+            branch_override=branch_override,
+            dry_run=dry_run,
+            include_scripts=include_scripts,
+            local_exclude_scripts=local_exclude_scripts,
+            no_recycle=no_recycle,
+            timeout=timeout,
+        )
+        return res, time.monotonic() - t0
 
     with ThreadPoolExecutor(max_workers=workers) as executor:
-        future_map = {
-            executor.submit(
-                execute_host_update,
-                host,
-                branch_override=branch_override,
-                dry_run=dry_run,
-                include_scripts=include_scripts,
-                local_exclude_scripts=local_exclude_scripts,
-                no_recycle=no_recycle,
-                timeout=timeout,
-            ): idx
-            for idx, host in enumerate(hosts)
-        }
-        for future in as_completed(future_map):
-            idx = future_map[future]
-            host = hosts[idx]
-            try:
-                results_by_idx[idx] = future.result()
-            except Exception as exc:
-                results_by_idx[idx] = HostExecutionResult(
-                    name=host.name,
-                    kind=host.kind,
-                    source=host.source,
-                    status="failed",
-                    ok=False,
-                    branch=branch_override or host.branch,
-                    error=f"unexpected error: {exc}",
-                )
+        future_map = {executor.submit(_run_one, host): idx for idx, host in enumerate(hosts)}
+        pending = set(future_map.keys())
+        completed_count = 0
+        poll_slice = min(0.5, hb / 2) if (progress and hb > 0) else None
+        if poll_slice is not None:
+            poll_slice = max(0.05, poll_slice)
+
+        while pending:
+            done, pending = wait(pending, timeout=poll_slice, return_when=FIRST_COMPLETED)
+            for future in done:
+                idx = future_map[future]
+                host = hosts[idx]
+                try:
+                    res, elapsed = future.result()
+                except Exception as exc:
+                    res = HostExecutionResult(
+                        name=host.name,
+                        kind=host.kind,
+                        source=host.source,
+                        status="failed",
+                        ok=False,
+                        branch=branch_override or host.branch,
+                        error=f"unexpected error: {exc}",
+                    )
+                    elapsed = time.monotonic() - started_all
+                results_by_idx[idx] = res
+                completed_count += 1
+                if progress:
+                    last_emit = time.monotonic()
+                    _emit_fleet_progress(
+                        progress,
+                        f"[fleet-update {completed_count}/{total}] {res.name} ({res.kind}): "
+                        f"{_format_fleet_status_ja(res)} ({elapsed:.1f}s)",
+                    )
+
+            if progress and pending and hb > 0:
+                now = time.monotonic()
+                if now - last_emit >= hb:
+                    last_emit = now
+                    remaining_names = [hosts[future_map[f]].name for f in pending]
+                    _emit_fleet_progress(
+                        progress,
+                        f"[fleet-update] 実行中... (完了 {completed_count}/{total}, "
+                        f"残り: {', '.join(remaining_names)}, 経過 {int(now - started_all)}s)",
+                    )
+
+    if progress:
+        ok_count = sum(1 for r in results_by_idx.values() if r.ok)
+        fail_count = total - ok_count
+        _emit_fleet_progress(
+            progress,
+            f"[fleet-update 完了] 全 {total} 件完了 (成功/スキップ={ok_count}, 失敗={fail_count}, "
+            f"合計 {time.monotonic() - started_all:.1f}s)",
+        )
 
     return [results_by_idx[i] for i in range(len(hosts))]
 
@@ -1441,6 +1540,7 @@ def _cmd_update(args: argparse.Namespace) -> int:
         no_recycle=args.no_recycle,
         max_workers=max_workers,
         timeout=timeout,
+        progress=not getattr(args, "quiet", False),
     )
     overall_ok = all(r.ok for r in results)
 
@@ -1508,6 +1608,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_up.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH, help="hosts.toml のパス")
     p_up.add_argument("--max-workers", type=int, default=None, help=f"並列数（既定 {DEFAULT_MAX_WORKERS}）")
     p_up.add_argument("--timeout", type=int, default=None, help=f"ホストあたりのタイムアウト秒数（既定 {DEFAULT_TIMEOUT}）")
+    p_up.add_argument("-q", "--quiet", action="store_true", help="標準エラーへの日本語進捗出力を抑止する")
     p_up.add_argument("--json", action="store_true", help="構造化 JSON で出力する")
     p_up.set_defaults(func=_cmd_update)
 
