@@ -49,20 +49,32 @@ class _MockHandler(BaseHTTPRequestHandler):
         self.server.requests.append((self.path, body))
         envelope = {"id": "mock", "object": "chat.completion.chunk", "created": 0, "model": MODEL}
         content = body["messages"][-1]["content"]
+        needs_parallel_large_read = isinstance(content, list) and any(
+            part.get("text") == "tool six large" for part in content
+        )
         needs_read = isinstance(content, list) and any(
             part.get("text") in {"tool nine", "tool ten"}
             or (isinstance(part.get("text"), str) and part.get("text").startswith("trigger custom wake"))
             for part in content
         )
-        if needs_read:
+        if needs_parallel_large_read:
+            delta = {"role": "assistant", "tool_calls": [
+                {
+                    "index": idx, "id": f"call_mock_large_{len(self.server.requests)}_{idx}", "type": "function",
+                    "function": {"name": "read", "arguments": json.dumps({"path": str(self.server.large_image_path)})},
+                }
+                for idx in range(6)
+            ]}
+        elif needs_read:
             delta = {"role": "assistant", "tool_calls": [{
                 "index": 0, "id": f"call_mock_{len(self.server.requests)}", "type": "function",
                 "function": {"name": "read", "arguments": json.dumps({"path": str(self.server.image_path)})},
             }]}
         else:
             delta = {"role": "assistant", "content": "ok"}
+        finish_reason = "tool_calls" if (needs_read or needs_parallel_large_read) else "stop"
         first = {**envelope, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]}
-        last = {**envelope, "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls" if needs_read else "stop"}]}
+        last = {**envelope, "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}]}
         result = f"data: {json.dumps(first)}\n\ndata: {json.dumps(last)}\n\ndata: [DONE]\n\n".encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -104,6 +116,8 @@ def test_pi_mock_gateway(tmp_path):
         server.requests = []
         server.image_path = tmp_path / "tool.png"
         server.image_path.write_bytes(base64.b64decode(_image(33)["data"]))
+        server.large_image_path = tmp_path / "tool-large.png"
+        server.large_image_path.write_bytes(base64.b64decode(_image(77, padding=650_000)["data"]))
         origin = f"http://127.0.0.1:{server.server_port}"
         models_json = json.dumps({
             "providers": {"github-copilot": {
@@ -234,6 +248,35 @@ def _exercise_rpc(pi, tmp_path, agent_dir, origin, network_guard, requests):
             prompt("continue " + ("b" * 2_000_000), [])
             assert len(requests) == 8
             assert sent_urls() == []
+            # 6枚並列 read で 4 MiB 超過 I4 拒否→次ターン「続けて」で未到達省略文言（非「確認済み」）になり、
+            # さらに後続の正常応答後も未到達扱いのまま維持される。
+            events = prompt("tool six large", [])
+            assert len(requests) == 9  # 最初の prompt POST は到達、6枚 read 後の POST は I4 で中止
+            assert notified(events, "上限 10 枚・4 MiB")
+            events = prompt("continue after i4", [])
+            assert len(requests) == 10
+            assert sent_urls() == []
+            assert notified(events, "未到達だった画像 6 枚")
+            sent_texts_after_i4 = [
+                part.get("text", "")
+                for msg in requests[-1][1]["messages"]
+                if isinstance(msg.get("content"), list)
+                for part in msg["content"]
+                if part.get("type") == "text"
+            ]
+            assert sum("未到達の画像を省略（モデル未確認）" in text for text in sent_texts_after_i4) >= 6
+            prompt("follow up after recovery", [])
+            assert len(requests) == 11
+            sent_texts_followup = [
+                part.get("text", "")
+                for msg in requests[-1][1]["messages"]
+                if isinstance(msg.get("content"), list)
+                for part in msg["content"]
+                if part.get("type") == "text"
+            ]
+            assert sum("未到達の画像を省略（モデル未確認）" in text for text in sent_texts_followup) == sum(
+                "未到達の画像を省略（モデル未確認）" in text for text in sent_texts_after_i4
+            )
         finally:
             process.stdin.close()
             try:

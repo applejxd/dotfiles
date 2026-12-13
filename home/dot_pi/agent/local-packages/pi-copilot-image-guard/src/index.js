@@ -5,11 +5,12 @@ export const MAX_IMAGES = 10;
 export const MAX_BYTES = 4 * 1024 * 1024;
 const DEFAULT_OVERHEAD_BYTES = 512 * 1024;
 export const OMITTED = "[確認済みの画像を省略。再確認は元パスを read してください。]";
-const OMITTED_BYTES = Buffer.byteLength(OMITTED, "utf8");
+export const OMITTED_UNSEEN = "[上限超過で送信中止された未到達の画像を省略（モデル未確認）。枚数を減らすか縮小して元パスを再 read してください。]";
 const KNOWN_ROLES = new Set(["system", "developer", "assistant", "tool", "user"]);
 const isTarget = (model) => model?.provider === "github-copilot" && model.api === "openai-completions" && MODELS.has(model.id);
 const size = (value) => Buffer.byteLength(JSON.stringify(value), "utf8");
 const mib = (bytes) => `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
+const OMITTED_UNSEEN_DELTA = size({ type: "text", text: OMITTED_UNSEEN }) - size(null);
 
 // 生画像の寿命は「モデルが正常応答（stop / toolUse / length 等）を 1 回返すまで」の 1 ステップとする。
 // stopReason が "error" / "aborted" の応答は未完了のため既読境界を進めず、後続の「続けて」でも上限内なら未読画像を救済する。
@@ -24,91 +25,143 @@ export function findLastCompletedAssistant(messages) {
   return -1;
 }
 
-function measureNonImageBytes(messages) {
+function imagePartBytes(part) {
+  return Buffer.byteLength(`data:${part.mimeType};base64,`, "utf8") + Buffer.byteLength(String(part.data), "utf8");
+}
+
+function measureMessageNonImageBytes(message) {
+  if (!message || typeof message !== "object") return size(message);
+  if (message.role === "bashExecution" && message.excludeFromContext) return 0;
+  if (!Array.isArray(message.content)) {
+    return size({ role: message.role, content: message.content, summary: message.summary, output: message.output, command: message.command });
+  }
+  const content = message.content.map((part) => (part?.type === "image" ? null : part));
+  return size({ role: message.role, content, toolName: message.toolName, toolCallId: message.toolCallId });
+}
+
+function measurePrefixNonImageBytes(messages, edited, end) {
   let bytes = 0;
-  for (const message of messages) {
-    if (!message || typeof message !== "object") {
-      bytes += size(message);
-      continue;
-    }
-    if (message.role === "bashExecution" && message.excludeFromContext) continue;
-    if (!Array.isArray(message.content)) {
-      bytes += size({ role: message.role, content: message.content, summary: message.summary, output: message.output, command: message.command });
-      continue;
-    }
-    const content = message.content.map((part) => (part?.type === "image" ? null : part));
-    bytes += size({ role: message.role, content, toolName: message.toolName, toolCallId: message.toolCallId });
+  for (let i = 0; i < end; i++) {
+    bytes += measureMessageNonImageBytes(edited.get(i) ?? messages[i]);
   }
   return bytes;
 }
 
 export function planHistory(messages, overheadBytes = DEFAULT_OVERHEAD_BYTES) {
-  const seenBoundary = findLastCompletedAssistant(messages);
-  let lastUserAfterSeen = -1;
-  for (let i = messages.length - 1; i > seenBoundary; i--) {
-    if (messages[i]?.role === "user") {
-      lastUserAfterSeen = i;
-      break;
-    }
-  }
-
-  const unread = [];
   const edited = new Map();
   let omitted = 0;
 
-  const foldAt = (messageIndex, partIndex) => {
+  const foldAt = (messageIndex, partIndex, placeholder) => {
     const message = messages[messageIndex];
     const copy = edited.get(messageIndex) ?? { ...message, content: [...message.content] };
-    copy.content[partIndex] = { type: "text", text: OMITTED };
+    copy.content[partIndex] = { type: "text", text: placeholder };
     edited.set(messageIndex, copy);
     omitted++;
   };
 
-  messages.forEach((message, messageIndex) => {
-    if (!message || typeof message !== "object") return;
-    if (message.role === "bashExecution" && message.excludeFromContext) return;
-    if (!Array.isArray(message.content)) return;
-    message.content.forEach((part, partIndex) => {
-      if (part?.type !== "image") return;
-      if (messageIndex <= seenBoundary) {
-        foldAt(messageIndex, partIndex);
-      } else {
-        const url = `data:${part.mimeType};base64,${part.data}`;
-        unread.push({ messageIndex, partIndex, url, bytes: Buffer.byteLength(url, "utf8") });
-      }
-    });
-  });
+  // 正常完了した assistant 応答で履歴をセグメント分割し、各セグメントを時系列に評価する。
+  // 上限超過で送信中止された未到達画像が後続 user メッセージで畳まれるときは OMITTED_UNSEEN を使い、
+  // 後続の assistant 応答が完了しても「確認済み(OMITTED)」へ上書きせず OMITTED_UNSEEN のまま固定する
+  // （モデルへの事実整合性と確定済みプレフィックスの Prompt Cache 不変性 I3 を両立）。
+  const processSegment = (segStart, segEnd) => {
+    const segImages = [];
+    for (let i = segStart; i < segEnd; i++) {
+      const message = messages[i];
+      if (!message || typeof message !== "object") continue;
+      if (message.role === "bashExecution" && message.excludeFromContext) continue;
+      if (!Array.isArray(message.content)) continue;
+      message.content.forEach((part, partIndex) => {
+        if (part?.type !== "image") return;
+        segImages.push({ messageIndex: i, partIndex, part });
+      });
+    }
+    if (segImages.length === 0) return { kept: [], foldedUnseen: 0 };
 
-  // 直前の試行が 11 枚添付や巨大画像で error/aborted になった後、利用者が新しい user メッセージでやり直したときに
-  // 失敗試行の画像を引きずってセッションが永久停止（文鎮化）しないよう、上限超過時のみ lastUserAfterSeen より前の失敗試行画像を畳む。
-  // 一方、上限内に収まる通常画像がタイムアウトした後の「続けて」では畳まず未読のまま救済する。
-  if (unread.length > 0 && lastUserAfterSeen > seenBoundary) {
-    let nonImage = 0;
-    try {
-      nonImage = measureNonImageBytes(messages) + omitted * OMITTED_BYTES;
-    } catch {
-      nonImage = 0;
-    }
-    const imageBudget = Math.max(0, MAX_BYTES - nonImage - overheadBytes);
-    const unreadBytes = unread.reduce((sum, item) => sum + item.bytes, 0);
-    if (unread.length > MAX_IMAGES || unreadBytes > imageBudget) {
-      const kept = [];
-      for (const item of unread) {
-        if (item.messageIndex < lastUserAfterSeen) foldAt(item.messageIndex, item.partIndex);
-        else kept.push(item);
+    const firstImgIndex = segImages[0].messageIndex;
+    const userBoundaries = [];
+    for (let i = segStart; i < segEnd; i++) {
+      if (i > firstImgIndex && messages[i]?.role === "user") {
+        userBoundaries.push(i);
       }
-      unread.length = 0;
-      unread.push(...kept);
     }
+    // 後続 user 境界が無いセグメントでは超過省略が起き得ないため、文字列生成・サイズ計測を行わず即返す。
+    if (userBoundaries.length === 0) return { kept: segImages, foldedUnseen: 0 };
+
+    let baseNonImage = 0;
+    try {
+      baseNonImage = measurePrefixNonImageBytes(messages, edited, segEnd);
+    } catch {
+      baseNonImage = 0;
+    }
+    const baseBudget = Math.max(0, MAX_BYTES - baseNonImage - overheadBytes);
+    const bytesByItem = segImages.map(({ part }) => imagePartBytes(part));
+    const totalImageBytes = bytesByItem.reduce((sum, bytes) => sum + bytes, 0);
+    // 上限内に収まる通常画像がタイムアウト等で失敗した後の「続けて」では畳まず未読のまま救済する。
+    if (segImages.length <= MAX_IMAGES && totalImageBytes <= baseBudget) {
+      return { kept: segImages, foldedUnseen: 0 };
+    }
+
+    // 上限超過時は最古の失敗試行から user 境界単位で OMITTED_UNSEEN へ畳み、
+    // 上限内に収まる最も古い user 境界（いずれも収まらなければ最新 user 境界）を cutoff に選ぶ。
+    let cutoff = userBoundaries.at(-1);
+    for (const boundary of userBoundaries) {
+      let keptCount = 0;
+      let keptBytes = 0;
+      let foldedCount = 0;
+      for (let idx = 0; idx < segImages.length; idx++) {
+        if (segImages[idx].messageIndex < boundary) foldedCount++;
+        else {
+          keptCount++;
+          keptBytes += bytesByItem[idx];
+        }
+      }
+      const budget = Math.max(0, MAX_BYTES - (baseNonImage + foldedCount * OMITTED_UNSEEN_DELTA) - overheadBytes);
+      if (keptCount <= MAX_IMAGES && keptBytes <= budget) {
+        cutoff = boundary;
+        break;
+      }
+    }
+
+    const kept = [];
+    let foldedUnseen = 0;
+    for (const item of segImages) {
+      if (item.messageIndex < cutoff) {
+        foldAt(item.messageIndex, item.partIndex, OMITTED_UNSEEN);
+        foldedUnseen++;
+      } else {
+        kept.push(item);
+      }
+    }
+    return { kept, foldedUnseen };
+  };
+
+  let segStart = 0;
+  for (let i = 0; i < messages.length; i++) {
+    if (!isCompletedAssistant(messages[i])) continue;
+    const { kept } = processSegment(segStart, i);
+    // 正常完了した assistant 応答へ実際に到達した画像だけを「確認済み」に畳む。
+    for (const item of kept) {
+      foldAt(item.messageIndex, item.partIndex, OMITTED);
+    }
+    const assistant = messages[i];
+    if (Array.isArray(assistant.content)) {
+      assistant.content.forEach((part, partIndex) => {
+        if (part?.type === "image") foldAt(i, partIndex, OMITTED);
+      });
+    }
+    segStart = i + 1;
   }
 
-  const urls = unread.map((item) => item.url);
+  const { kept: unread, foldedUnseen: omittedUnseen } = processSegment(segStart, messages.length);
+
+  const urls = unread.map(({ part }) => `data:${part.mimeType};base64,${part.data}`);
   const projected = omitted ? messages.map((message, i) => edited.get(i) ?? message) : undefined;
   if (urls.length > MAX_IMAGES) {
     return {
       messages: projected,
       urls,
       omitted,
+      omittedUnseen,
       reason: `未読の画像が ${urls.length} 枚あります（上限 ${MAX_IMAGES} 枚）。分割するか、Sol の新規セッションへ切り出してください。`,
     };
   }
@@ -116,6 +169,7 @@ export function planHistory(messages, overheadBytes = DEFAULT_OVERHEAD_BYTES) {
     messages: projected,
     urls,
     omitted,
+    omittedUnseen,
   };
 }
 
@@ -209,6 +263,13 @@ export default function copilotImageGuard(pi) {
       const imageBytes = urls.reduce((sum, url) => sum + Buffer.byteLength(url, "utf8"), 0);
       stop(ctx, `未読画像を含めると上限を超えます（画像 ${urls.length} 枚 / 全体 ${mib(bytes)} / 画像 ${mib(imageBytes)}、上限 ${MAX_IMAGES} 枚・4 MiB）。画像の分割・縮小、/compact、または Sol の新規セッションを使ってください。`);
       return;
+    }
+    if (plan?.omittedUnseen) {
+      notify(
+        ctx,
+        `Copilot Gemini: 前回の上限超過で未到達だった画像 ${plan.omittedUnseen} 枚を未確認として省略しました（再確認は少数ずつ read してください）。`,
+        "warning",
+      );
     }
   });
 }
