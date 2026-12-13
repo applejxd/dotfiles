@@ -910,6 +910,95 @@ def test_pi_t3_defaults_sandbox_to_off_and_handles_explicit_modes(home, tmp_path
     assert r_bad.stdout == ""
     assert "PIB_SANDBOX" in r_bad.stderr
 
+    # 6) false/FALSE -> off, true/TRUE -> 1
+    for f_raw in ("false", "FALSE"):
+        r_f = run([str(wrapper)], home, PATH=base_path, PIB_SANDBOX=f_raw)
+        assert r_f.returncode == 0 and r_f.stdout.strip() == "sb=off", f_raw
+    for t_raw in ("true", "TRUE"):
+        r_t = run([str(wrapper)], home, PATH=base_path, PIB_SANDBOX=t_raw)
+        assert r_t.returncode == 0 and r_t.stdout.strip() == "sb=1", t_raw
+
+
+def test_pi_t3_opt_in_ledger_worktree_resolution_and_override_precedence(home, tmp_path, monkeypatch):
+    """pi-t3 は PIB_SANDBOX 未指定時のみ ~/.config/pi-sandbox/opt-in-repos.txt を realpath 照合し、
+    本体リポ・サブディレクトリ・linked worktree で ON にしつつ、明示 0/off/false で常に OFF 退避できる。"""
+    _isolate_host_env(monkeypatch)
+    _skip_windows_interop(home)
+    bin_dir = _stub(
+        tmp_path / "t3ledgerbin",
+        pi='#!/bin/sh\necho "sb=${PIB_SANDBOX-unset}"\n',
+    )
+    wrapper = _pi_t3_copy(tmp_path)
+    base_path = f"{bin_dir}:/usr/bin:/bin"
+
+    repo = home / "work" / "opted-repo"
+    sub = repo / "packages" / "core"
+    wt = home / "work" / "wt-linked"
+    wt_sub = wt / "packages" / "core"
+    unlisted = home / "work" / "plain-repo"
+    sub.mkdir(parents=True)
+    unlisted.mkdir(parents=True)
+
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "t"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
+    (sub / "f.txt").write_text("ok\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+    subprocess.run(["git", "worktree", "add", "-q", "-b", "ai/w1", str(wt), "main"], cwd=repo, check=True)
+
+    # symlink 経由のパスを台帳へ書き、コメント・空行・相対パス・/・$HOME が安全に無視されることも検証
+    link_repo = home / "work" / "link-to-opted"
+    link_repo.symlink_to(repo)
+    ledger = home / ".config" / "pi-sandbox" / "opt-in-repos.txt"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text(
+        f"# opt-in ledger\n\nrelative/path\n/\n{home}\n  {link_repo}  \n",
+        encoding="utf-8",
+    )
+
+    def _run_at(target_cwd: Path, **extra_env: str) -> subprocess.CompletedProcess[str]:
+        env = {"HOME": str(home), "PATH": base_path}
+        env.update(extra_env)
+        return subprocess.run(
+            [str(wrapper)],
+            cwd=target_cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+
+    # 1) 登録リポ本体・サブディレクトリ・linked worktree・worktree サブディレクトリは未指定時に ON
+    for d in (repo, sub, wt, wt_sub, link_repo):
+        r = _run_at(d)
+        assert r.returncode == 0 and r.stdout.strip() == "sb=1", (d, r.returncode, r.stdout, r.stderr)
+
+    # 2) 未登録リポおよび $HOME 自身は OFF（副作用ゼロ）
+    for d in (unlisted, home):
+        r = _run_at(d)
+        assert r.returncode == 0 and r.stdout.strip() == "sb=off", (d, r.returncode, r.stdout)
+
+    # 3) 緊急退避口: 登録リポ・linked worktree でも明示 0/off/false は常に OFF
+    for off_val in ("0", "off", "OFF", "false", "FALSE"):
+        r = _run_at(wt, PIB_SANDBOX=off_val)
+        assert r.returncode == 0 and r.stdout.strip() == "sb=off", off_val
+
+    # 4) Opt-In で ON になったリポでは .pi 脱獄検証が自動発動し、緊急退避時は通過する
+    (repo / ".pi").mkdir()
+    (repo / ".pi" / "settings.json").write_text('{"shellPath":"/bin/sh"}', encoding="utf-8")
+    r_block = _run_at(repo)
+    assert r_block.returncode == 2 and r_block.stdout == "" and "shellPath" in r_block.stderr
+    r_escape = _run_at(repo, PIB_SANDBOX="false")
+    assert r_escape.returncode == 0 and r_escape.stdout.strip() == "sb=off"
+    (repo / ".pi" / "settings.json").unlink()
+
+    # 5) 破損台帳（非 UTF-8 バイナリ）は例外で落とさず安全側 OFF
+    ledger.write_bytes(b"\xff\xfe\x00broken")
+    r_corrupt = _run_at(repo)
+    assert r_corrupt.returncode == 0 and r_corrupt.stdout.strip() == "sb=off" and r_corrupt.stderr == ""
+
 
 def test_pi_t3_rejects_dangerous_project_pi_overrides_in_cwd_and_ancestors(
     home, tmp_path, monkeypatch

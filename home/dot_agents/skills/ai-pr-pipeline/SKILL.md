@@ -9,11 +9,11 @@ GitHub / Gitea 向け。実行前に [`~/.agents/skills/ai-pr-pipeline/reference
 
 | `tachy` の入口 | 用途 |
 | --- | --- |
-| `detect` / `doctor` | 対象リモートの判別・診断 |
-| `init --dry-run` / `init` | 設定の確認 / 安全なローカル初期化 |
+| `detect` / `doctor` / `doctor --sandbox` | 対象リモートの判別・診断 / 隔離 Opt-In 前 5 点実機プローブ |
+| `init --dry-run` / `init` / `init --profile <...>` | 設定の確認 / ローカル初期化 / 標準プロファイル初期化（`sterile` / `raw-data` / `daemon` / `scheduled`） |
 | `issues --json` | `ai:ready` の未着手キュー |
 | `start <slug>` / `start --issue <N>` | `ai/<slug>` の worktree 作成 |
-| `list` / `status` | 進行中の枝・PR・CI の確認 |
+| `list` / `status` / `status --metrics` | 進行中の枝・PR・CI の確認 / 驚きゲート影運用集計と `enforce` 昇格判定 |
 | `finish --dry-run` / `finish` (`submit`) | 事前確認 / 秘密走査・驚きカード自動判定・非強制 push・PR・自動マージ予約 |
 | `ship-tree` | 無菌 `pib` worktree の `HEAD^{tree}` だけを再構成して自動公開（`systemd.path` 監視対応） |
 | `cleanup --verify` | マージ後の片付け |

@@ -24,6 +24,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -33,7 +34,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -66,6 +67,74 @@ SAFE_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
 SAFE_WORKFLOW_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.ya?ml$")
 DEFAULT_PROFILE_PATH = Path.home() / ".config" / "ai-pr" / "profiles.json"
 LEGACY_DOTFILES_APP_DIR = Path.home() / ".config" / "dotfiles-ai"
+
+VALID_SANDBOX_PROFILES = ("sterile", "raw-data", "daemon", "scheduled")
+_SANDBOX_OPT_IN_RELPATH = Path(".config") / "pi-sandbox" / "opt-in-repos.txt"
+
+_PROFILE_CHECKLISTS: dict[str, tuple[str, ...]] = {
+    "sterile": (
+        "ワークスペース内に定型秘密ファイル（.env* / .cloudflare/ / 非テスト *.pem・*.key）を置かない",
+        "単体テストが D-Bus・外部ネットワーク・Docker ソケットに暗黙依存しないことを "
+        '`tachy doctor --sandbox --test-cmd "<cmd>"` で確認する',
+        "無菌ツリー再構成公開（`tachy ship-tree`）と `tachy status --metrics` の影運用集計で observe -> enforce 昇格を判定する",
+    ),
+    "raw-data": (
+        "生データ箱は `tachy ship-tree` / `tachy finish --reconstruct-tree` が構造的に自動ロック（fail-closed）される",
+        "AI への内向きデータ受け渡しは人間側 `ph`（pib-handoff）で `.tmp/inbox/` へ無毒化ビューを置く",
+        "コード公開は分離した sterile worktree / 別リポで行い、生データ・中間出力をコミットしない",
+    ),
+    "daemon": (
+        "常駐サービス（systemd --user / Docker Compose / tailnet 公開）の起動・再読込はホスト側人間に分離する",
+        "隔離内で通るモック／単体テストを `tachy doctor --sandbox --test-cmd \"<cmd>\"` で検証する",
+        "unit 定義・設定はリポジトリ管理し、ホスト反映コマンドは人間ハンドオフ手順で案内する",
+    ),
+    "scheduled": (
+        "定期ジョブが gh / ssh / tachy finish 等のホスト認証を使う場合、opt-in 台帳登録前に影響を確認する",
+        "緊急退避やホスト認証が要る単発ジョブでは実行時環境変数 `PIB_SANDBOX=0` で安全に OFF へ戻せる",
+        "驚きゲートは observe 影運用から始め、`tachy status --metrics` でエラー 0%・サンプル充足後に enforce へ昇格する",
+    ),
+}
+
+_WORKSPACE_SECRET_DIRS = frozenset({".cloudflare", ".aws", ".gnupg"})
+_WORKSPACE_TEMPLATE_SUFFIXES = (".example", ".sample", ".template", ".schema", ".dist")
+_WORKSPACE_TEST_FIXTURE_DIRS = frozenset({"tests", "test", "fixtures", "testdata"})
+_WORKSPACE_EXACT_SECRET_FILES = frozenset(
+    {".env.json", "credentials.json", ".netrc", "_netrc", ".npmrc", ".pypirc"}
+)
+_WORKSPACE_SCAN_SKIP_DIRS = frozenset(
+    {
+        ".git",
+        ".hg",
+        ".svn",
+        ".venv",
+        ".venv-windows",
+        "venv",
+        "node_modules",
+        "target",
+        "__pycache__",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".tox",
+        ".nox",
+        ".next",
+        ".nuxt",
+        ".svelte-kit",
+        ".turbo",
+        ".parcel-cache",
+        ".gradle",
+    }
+)
+_WORKSPACE_SCAN_MAX_DEPTH = 24
+_DBUS_HINT_RE = re.compile(
+    r"(dbus|org\.freedesktop|DBUS_SESSION_BUS_ADDRESS|Failed to connect to bus|/run/user/\d+/bus)",
+    re.IGNORECASE,
+)
+_NET_HINT_RE = re.compile(
+    r"(Temporary failure in name resolution|Name or service not known|Network is unreachable|"
+    r"Could not resolve host|Connection refused|ENOTFOUND|EAI_AGAIN|getaddrinfo failed)",
+    re.IGNORECASE,
+)
 
 _INBOX_MARKER_RELPATHS = (
     ".tmp/inbox",
@@ -160,6 +229,253 @@ def validate_pr_title(title: str) -> str:
             f"PR タイトルは Conventional Commits 形式にしてください（例: 'feat: ...'）: {cleaned!r}"
         )
     return cleaned
+
+
+def validate_sandbox_profile(raw: str | None) -> str | None:
+    """`tachy.sandboxProfile` / `--profile` を正規化・検証する（未設定は None、未知の値は fail-closed エラー）。"""
+    if raw is None or not raw.strip():
+        return None
+    cleaned = raw.strip().lower()
+    if cleaned not in VALID_SANDBOX_PROFILES:
+        raise AiPrCliError(
+            f"不正な sandbox profile です（許可: {', '.join(VALID_SANDBOX_PROFILES)}）: {raw!r}"
+        )
+    return cleaned
+
+
+def resolve_init_profile_transition(
+    current_profile: str | None,
+    requested_profile: str | None,
+) -> str | None:
+    """`tachy init --profile` 時の `tachy.sandboxProfile` 遷移を検証する（純粋関数・形式検証対象）。
+
+    - `requested_profile` が未指定なら変更なし（None）。
+    - 既に `current_profile == "raw-data"` のリポジトリを他のプロファイルへ変更する操作は
+      AI による自動出荷ロック解除を防ぐため無条件で fail-closed 拒否する。
+    """
+    req = validate_sandbox_profile(requested_profile)
+    if req is None:
+        return None
+    cur = validate_sandbox_profile(current_profile)
+    if cur == "raw-data" and req != "raw-data":
+        raise AiPrCliError(
+            "既存の tachy.sandboxProfile='raw-data' を他プロファイルへ変更して自動出荷ロックを解除することはできません"
+            "（fail-closed）。解除が必要な場合は人間端末で `git config --local --unset tachy.sandboxProfile` を実行してください。"
+        )
+    return req
+
+
+def check_ship_tree_profile_lock(
+    repo_profile: str | None,
+    explicit_profile: str | None = None,
+    *,
+    reconstruct_tree: bool = True,
+) -> tuple[bool, str | None]:
+    """`raw-data` レーンの自動出荷ロックを判定する（純粋関数・形式検証対象）。
+
+    `reconstruct_tree=True`（`tachy ship-tree` / `tachy finish --reconstruct-tree`）において:
+    - `repo_profile` または `explicit_profile` のいずれかが不正値なら fail-closed 拒否。
+    - `repo_profile == "raw-data"` または `explicit_profile == "raw-data"` なら無条件で fail-closed 拒否
+      （`--profile sterile` 等による上書き突破を許さない）。
+    """
+    if not reconstruct_tree:
+        return True, None
+    try:
+        repo_norm = validate_sandbox_profile(repo_profile)
+        explicit_norm = validate_sandbox_profile(explicit_profile)
+    except AiPrCliError as exc:
+        return False, str(exc)
+    if repo_norm == "raw-data" or explicit_norm == "raw-data":
+        src = "tachy.sandboxProfile=raw-data" if repo_norm == "raw-data" else "--profile raw-data"
+        return (
+            False,
+            f"raw-data レーン ({src}) では自動ツリー出荷（tachy ship-tree / tachy finish --reconstruct-tree）"
+            "が構造的にロックされています（fail-closed）。コード公開は分離した sterile レーンから行ってください。",
+        )
+    return True, None
+
+
+def _opt_in_ledger_path() -> Path:
+    return Path.home() / _SANDBOX_OPT_IN_RELPATH
+
+
+def _opt_in_repo_root(cwd: Path) -> Path:
+    """pi-t3 と同一規則で Opt-In 台帳照合用の本体リポジトリルートを返す（bare リポ対応）。"""
+    common = _git(cwd, "rev-parse", "--git-common-dir").stdout.strip()
+    common_path = Path(common)
+    if not common_path.is_absolute():
+        common_path = (cwd / common_path).resolve()
+    else:
+        common_path = common_path.resolve()
+    return common_path.parent if common_path.name == ".git" else common_path
+
+
+def _norm_ledger_path(raw: str) -> str:
+    rp = os.path.realpath(raw)
+    if os.name == "nt":
+        return rp.rstrip("\\/") or rp
+    return rp.rstrip("/") or "/"
+
+
+def _is_absolute_ledger_entry(cleaned: str) -> bool:
+    if cleaned.startswith("/"):
+        return True
+    if os.name == "nt":
+        return Path(cleaned).is_absolute()
+    return False
+
+
+def parse_opt_in_ledger_lines(
+    lines: Sequence[str],
+    *,
+    home_dir: str | None = None,
+) -> tuple[str, ...]:
+    """`~/.config/pi-sandbox/opt-in-repos.txt` の行を `realpath` 正規化して返す（純粋・安全側）。
+
+    - 空行・`#` コメント・制御文字含む行・相対パス・`/` およびホームディレクトリ自身は安全のため無視する。
+    """
+    forbidden: set[str] = {"/"}
+    if home_dir:
+        with suppress(OSError):
+            forbidden.add(_norm_ledger_path(home_dir))
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in lines:
+        if any(ord(ch) < 32 and ch not in ("\t", "\r", "\n") for ch in raw):
+            continue
+        cleaned = raw.strip()
+        if not cleaned or cleaned.startswith("#"):
+            continue
+        if not _is_absolute_ledger_entry(cleaned):
+            continue
+        try:
+            rp = _norm_ledger_path(cleaned)
+        except OSError:
+            continue
+        if rp in forbidden or rp in seen:
+            continue
+        seen.add(rp)
+        out.append(rp)
+    return tuple(out)
+
+
+def _read_opt_in_ledger(ledger_path: Path | None = None) -> tuple[bool, tuple[str, ...]]:
+    path = ledger_path or _opt_in_ledger_path()
+    try:
+        if not path.is_file():
+            return False, ()
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False, ()
+    return True, parse_opt_in_ledger_lines(text.splitlines(), home_dir=str(Path.home()))
+
+
+def _is_repo_opted_in(repo_root: Path, *, ledger_path: Path | None = None) -> tuple[bool, bool, str]:
+    """(ledger_exists, is_registered, normalized_repo_root) を返す。"""
+    norm_root = _norm_ledger_path(str(repo_root))
+    exists, entries = _read_opt_in_ledger(ledger_path)
+    return exists, (norm_root in entries), norm_root
+
+
+def _register_opt_in_repo(repo_root: Path, *, ledger_path: Path | None = None) -> dict[str, object]:
+    """対象リポジトリ本体ルートの realpath をホスト Opt-In 台帳へ冪等追記する（人間 TTY 専用）。"""
+    path = ledger_path or _opt_in_ledger_path()
+    exists, registered, norm_root = _is_repo_opted_in(repo_root, ledger_path=path)
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in norm_root):
+        raise AiPrCliError("制御文字や改行を含むパスは安全のため台帳へ登録できません。")
+    if norm_root in ("/", _norm_ledger_path(str(Path.home()))):
+        raise AiPrCliError(f"安全のためホームディレクトリまたはルートは台帳へ登録できません: {norm_root}")
+    if registered:
+        return {
+            "ledger_path": str(path),
+            "repo_realpath": norm_root,
+            "status": "already_registered",
+        }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    header = ""
+    if not exists:
+        header = "# pi-t3 ホスト Opt-In サンドボックス台帳（1 行 1 絶対パス / # コメント・空行無視）\n"
+    need_nl = False
+    if exists:
+        try:
+            existing_raw = path.read_text(encoding="utf-8")
+            need_nl = bool(existing_raw) and not existing_raw.endswith("\n")
+        except OSError:
+            need_nl = False
+    with path.open("a", encoding="utf-8", newline="\n") as fh:
+        if header:
+            fh.write(header)
+        elif need_nl:
+            fh.write("\n")
+        fh.write(f"{norm_root}\n")
+    return {
+        "ledger_path": str(path),
+        "repo_realpath": norm_root,
+        "status": "registered",
+    }
+
+
+def _build_profile_template_files(
+    profile: str,
+    target: RepoTarget,
+    main_root_real: str,
+    surprise_mode: str,
+) -> dict[str, str]:
+    """`--emit-templates` 用の最小雛形群（`.tmp/keep/tachy-profile-<profile>/` 配下）を返す。"""
+    checklist_md = "\n".join(f"- [ ] {item}" for item in _PROFILE_CHECKLISTS[profile])
+    opt_in_cmd = f"tachy init --profile {profile} --opt-in-sandbox"
+    quoted_root = shlex.quote(main_root_real)
+    manual_opt_in = (
+        f"mkdir -p ~/.config/pi-sandbox && printf '%s\\n' {quoted_root} >> ~/.config/pi-sandbox/opt-in-repos.txt"
+    )
+    readme = (
+        f"# tachy sandbox profile: `{profile}`\n\n"
+        f"- Repository: `{target.full_name}` (`{target.platform}` / base: `{target.base_branch}`)\n"
+        f"- `tachy.sandboxProfile`: `{profile}`\n"
+        f"- `tachy.surpriseMode`: `{surprise_mode}`\n"
+        f"- `ship-tree` 自動出荷ロック: `{'LOCKED (fail-closed)' if profile == 'raw-data' else 'allowed'}`\n\n"
+        "## 外部接点チェックリスト\n\n"
+        f"{checklist_md}\n\n"
+        "## Opt-In 前プローブと台帳登録（人間端末）\n\n"
+        "```bash\n"
+        "# 1. 5点実機プローブで事前診断\n"
+        "tachy doctor --sandbox\n\n"
+        "# 2. 人間端末 TTY から Opt-In 台帳へ登録\n"
+        f"{opt_in_cmd}\n"
+        f"# または手動追記: {manual_opt_in}\n"
+        "```\n"
+    )
+    files: dict[str, str] = {"README.md": readme}
+    if profile == "sterile":
+        intent_example = shlex.quote(f"{main_root_real}/.tmp/keep/issue-<N>.md")
+        files["ship-tree-watch.example.txt"] = (
+            "# ホスト側からの無人 ship-tree 呼び出し例（特権 systemctl 操作は人間が配置・管理する）\n"
+            f"# 対象リポジトリ: {main_root_real}\n"
+            "tachy ship-tree --cwd <worktree> --if-changed "
+            f"--surprise-mode {surprise_mode} --intent-file {intent_example}\n"
+        )
+    elif profile == "raw-data":
+        files["handoff-checklist.md"] = (
+            "# raw-data レーン運用メモ\n\n"
+            "- このリポジトリは `tachy.sandboxProfile=raw-data` により `tachy ship-tree` / "
+            "`tachy finish --reconstruct-tree` が無条件で拒否されます。\n"
+            "- AI へのデータ受け渡しは人間端末の `ph`（pib-handoff）を使い、`.tmp/inbox/` の無毒化ビューのみ参照させてください。\n"
+        )
+    elif profile == "daemon":
+        files["daemon-boundary.md"] = (
+            "# daemon レーン責務分離メモ\n\n"
+            "- 隔離内 AI: コード実装・単体/モックテスト・unit 定義の編集まで。\n"
+            "- ホスト側人間: `systemctl --user daemon-reload` / `restart` / Docker Compose 反映。\n"
+            "- 事前確認: `tachy doctor --sandbox --test-cmd \"<単体テストコマンド>\"`\n"
+        )
+    elif profile == "scheduled":
+        files["scheduled-env.example"] = (
+            "# 定期ジョブ用環境変数メモ\n"
+            "# ホスト認証 (gh / ssh / tachy finish) が必要な単発ジョブの緊急退避口:\n"
+            "PIB_SANDBOX=0\n"
+            f"TACHY_SURPRISE_MODE={surprise_mode}\n"
+        )
+    return files
 
 
 def _git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -1577,9 +1893,25 @@ def cmd_list(args: argparse.Namespace) -> int:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
-    """現在（または --branch 指定）ブランチのローカル差分・リモート PR・レビュー・CI を読み取り専用で表示する。"""
+    """現在（または --branch 指定）ブランチのローカル差分・リモート PR・レビュー・CI、または --metrics 影運用集計を表示する。"""
     cwd = Path(args.cwd).resolve() if args.cwd else Path.cwd()
     main_root = _main_worktree_root(cwd)
+    if getattr(args, "metrics", False):
+        if args.branch:
+            raise AiPrCliError("--metrics と --branch は同時に指定できません。")
+        metrics_path = main_root / ".tmp" / "keep" / "surprise-metrics.jsonl"
+        raw_mode = _git(main_root, "config", "--local", "--get", "tachy.surpriseMode", check=False).stdout.strip()
+        try:
+            cur_mode = _surprise_gate.validate_surprise_mode(raw_mode) if raw_mode else "off"
+        except _surprise_gate.SurpriseGateError as exc:
+            raise AiPrCliError(str(exc)) from None
+        summary = _surprise_gate.load_and_summarize_metrics(metrics_path, current_mode=cur_mode)
+        if args.json:
+            print(json.dumps(summary, ensure_ascii=False, indent=2))
+        else:
+            print(_surprise_gate.format_metrics_human(summary))
+        return 0
+
     if args.branch:
         branch = args.branch.strip()
         if not SAFE_REF_RE.match(branch) or ".." in branch:
@@ -2684,14 +3016,20 @@ def _gitea_branch_protection_payload(
     }
 
 
-def _require_human_tty(target: RepoTarget, summary_lines: Sequence[str], *, action_label: str = "tachy init --apply") -> None:
-    """人間専用操作（`tachy init --apply` / `tachy promote`）は対話端末（TTY）からの明示確認を必須とする。"""
+def _require_human_tty(
+    target: RepoTarget,
+    summary_lines: Sequence[str],
+    *,
+    action_label: str = "tachy init --apply",
+    operation_desc: str = "リモート操作",
+) -> None:
+    """人間専用操作（init --apply / --opt-in-sandbox / promote）は対話端末（TTY）からの明示確認を必須とする。"""
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise AiPrCliError(
             f"{action_label} は人間の対話端末（TTY）からのみ実行できます（エージェントや非対話シェルからは実行禁止）。"
         )
     print(
-        f"\n[{action_label}] リモート操作を実行します: {target.platform} / {target.full_name} ({target.api_base})",
+        f"\n[{action_label}] {operation_desc}を実行します: {target.platform} / {target.full_name} ({target.api_base})",
         flush=True,
     )
     for ln in summary_lines:
@@ -2864,6 +3202,42 @@ def cmd_init(args: argparse.Namespace) -> int:
 
     owner = args.owner or target.owner
     required_check = args.check.strip()
+    main_root = _main_worktree_root(cwd)
+    opt_in_root = _opt_in_repo_root(cwd)
+    opt_in_root_real = _norm_ledger_path(str(opt_in_root))
+
+    raw_profile = getattr(args, "profile", None)
+    raw_surprise = getattr(args, "surprise", None)
+    emit_templates = bool(getattr(args, "emit_templates", False))
+    opt_in_sandbox = bool(getattr(args, "opt_in_sandbox", False))
+
+    if emit_templates and not raw_profile:
+        raise AiPrCliError("--emit-templates は --profile と併用してください。")
+    if args.dry_run and args.apply:
+        raise AiPrCliError("--dry-run と --apply は同時に指定できません。")
+    if args.dry_run and opt_in_sandbox:
+        raise AiPrCliError("--dry-run と --opt-in-sandbox は同時に指定できません。")
+
+    # プロファイル・驚きモード指定時のみ単調非弱体化を検証（プレーン `tachy init` の既存互換を 100% 維持）
+    profile_name: str | None = None
+    prev_surprise_mode = "off"
+    target_surprise_mode: str | None = None
+    if raw_profile is not None or raw_surprise is not None or opt_in_sandbox:
+        cur_profile_raw = _git(main_root, "config", "--local", "--get", "tachy.sandboxProfile", check=False).stdout.strip()
+        profile_name = resolve_init_profile_transition(cur_profile_raw or None, raw_profile)
+
+        cur_surprise_raw = _git(main_root, "config", "--local", "--get", "tachy.surpriseMode", check=False).stdout.strip()
+        try:
+            prev_surprise_mode = _surprise_gate.validate_surprise_mode(cur_surprise_raw) if cur_surprise_raw else "off"
+            target_surprise_mode = _surprise_gate.resolve_init_surprise_transition(
+                prev_surprise_mode,
+                raw_surprise,
+                has_profile=(profile_name is not None),
+            )
+        except _surprise_gate.SurpriseGateError as exc:
+            raise AiPrCliError(str(exc)) from None
+
+    effective_goalposts = bool(getattr(args, "goalposts", False)) or (profile_name is not None)
     has_github_co = (cwd / ".github" / "CODEOWNERS").is_file() and not (cwd / "CODEOWNERS").is_file()
     default_gitea_co = ".gitea/CODEOWNERS" if (target.platform == "gitea" and has_github_co) else "CODEOWNERS"
     gitea_co_path = getattr(args, "codeowners_path", None) or default_gitea_co
@@ -2873,18 +3247,30 @@ def cmd_init(args: argparse.Namespace) -> int:
         protect_paths=args.protect or [],
         include_agent_docs=not args.no_agent_docs,
         gitea_path=gitea_co_path if target.platform == "gitea" else "CODEOWNERS",
-        goalposts=bool(getattr(args, "goalposts", False)),
+        goalposts=effective_goalposts,
     )
     co_path = cwd / co_rel
     co_exists = co_path.exists()
-
-    if args.dry_run and args.apply:
-        raise AiPrCliError("--dry-run と --apply は同時に指定できません。")
 
     use_strict = bool(getattr(args, "strict", False))
     use_mq = bool(getattr(args, "merge_queue", False))
     if use_strict and use_mq:
         raise AiPrCliError("--strict と --merge-queue は併用できません（Merge Queue 利用時は strict=false にしてください）。")
+
+    # --opt-in-sandbox は人間端末 TTY 専用（ローカルファイルや git config 変更より前に確認する）
+    if opt_in_sandbox:
+        ledger_p = _opt_in_ledger_path()
+        _require_human_tty(
+            target,
+            [
+                f"ホスト Opt-In 台帳へリポジトリ本体ルートを登録: {opt_in_root_real}",
+                f"台帳パス: {ledger_p}",
+                "登録後、対象リポおよび linked worktree の T3 Code (pi-t3) は PIB_SANDBOX 未指定時に既定 ON になります"
+                "（緊急退避: PIB_SANDBOX=0）。",
+            ],
+            action_label="tachy init --opt-in-sandbox",
+            operation_desc="ホスト設定操作",
+        )
 
     # --apply 時はローカルファイルへ書く前に人間の対話確認を行う（拒否時にゴミを残さない）
     remote_result: dict[str, object] = {"mode": "dry-run" if args.dry_run else ("apply" if args.apply else "local-only")}
@@ -2952,7 +3338,7 @@ def cmd_init(args: argparse.Namespace) -> int:
                 target, required_check, bot_user, strict_status_checks=use_strict
             )
 
-    # CODEOWNERS の生成（--apply が承認された後、または既定のローカル初期化時のみ書き込む）
+    # CODEOWNERS の生成（--apply / --opt-in-sandbox が承認された後、または既定のローカル初期化時のみ書き込む）
     if args.dry_run:
         co_status = "would_skip_existing" if (co_exists and not args.force) else "would_write"
     elif co_exists and not args.force:
@@ -2962,7 +3348,74 @@ def cmd_init(args: argparse.Namespace) -> int:
         co_path.write_text(co_content, encoding="utf-8", newline="\n")
         co_status = "written"
 
-    out = {
+    # プロファイル設定・雛形生成・ホスト Opt-In 台帳案内/登録
+    profile_result: dict[str, object] | None = None
+    if profile_name is not None or target_surprise_mode is not None or opt_in_sandbox:
+        effective_surprise = target_surprise_mode if target_surprise_mode is not None else prev_surprise_mode
+        if args.dry_run:
+            cfg_status = "would_write"
+        else:
+            if profile_name is not None:
+                _git(main_root, "config", "--local", "tachy.sandboxProfile", profile_name)
+            if target_surprise_mode is not None:
+                _git(main_root, "config", "--local", "tachy.surpriseMode", target_surprise_mode)
+            cfg_status = "written"
+
+        templates_info: dict[str, object] | None = None
+        if emit_templates and profile_name is not None:
+            tmpl_dir = main_root / ".tmp" / "keep" / f"tachy-profile-{profile_name}"
+            tmpl_files = _build_profile_template_files(profile_name, target, opt_in_root_real, effective_surprise)
+            if args.dry_run:
+                templates_info = {
+                    "status": "would_write",
+                    "dir": str(tmpl_dir),
+                    "files": sorted(tmpl_files.keys()),
+                }
+            else:
+                tmp_gi = main_root / ".tmp" / ".gitignore"
+                tmp_gi.parent.mkdir(parents=True, exist_ok=True)
+                if not tmp_gi.exists():
+                    tmp_gi.write_text("*\n", encoding="utf-8", newline="\n")
+                tmpl_dir.mkdir(parents=True, exist_ok=True)
+                for fname, content in tmpl_files.items():
+                    (tmpl_dir / fname).write_text(content, encoding="utf-8", newline="\n")
+                templates_info = {
+                    "status": "written",
+                    "dir": str(tmpl_dir),
+                    "files": sorted(tmpl_files.keys()),
+                }
+
+        ledger_exists, ledger_registered, _ = _is_repo_opted_in(opt_in_root)
+        if opt_in_sandbox:
+            opt_in_info: dict[str, object] = _register_opt_in_repo(opt_in_root)
+        else:
+            prof_flag = f"--profile {profile_name} " if profile_name else ""
+            quoted_opt_in_root = shlex.quote(opt_in_root_real)
+            opt_in_info = {
+                "ledger_path": str(_opt_in_ledger_path()),
+                "repo_realpath": opt_in_root_real,
+                "ledger_exists": ledger_exists,
+                "registered": ledger_registered,
+                "status": "already_registered" if ledger_registered else "not_modified",
+                "human_command": f"tachy init {prof_flag}--opt-in-sandbox".strip(),
+                "manual_append": (
+                    f"mkdir -p ~/.config/pi-sandbox && printf '%s\\n' {quoted_opt_in_root} "
+                    ">> ~/.config/pi-sandbox/opt-in-repos.txt"
+                ),
+            }
+
+        profile_result = {
+            "name": profile_name,
+            "git_config_status": cfg_status,
+            "previous_surprise_mode": prev_surprise_mode,
+            "surprise_mode": effective_surprise,
+            "ship_tree_locked": profile_name == "raw-data",
+            "checklist": list(_PROFILE_CHECKLISTS[profile_name]) if profile_name else [],
+            "templates": templates_info,
+            "opt_in_ledger": opt_in_info,
+        }
+
+    out: dict[str, object] = {
         "platform": target.platform,
         "repo": target.full_name,
         "base_branch": target.base_branch,
@@ -2971,6 +3424,8 @@ def cmd_init(args: argparse.Namespace) -> int:
         "codeowners_preview": co_content if args.dry_run else None,
         "remote": remote_result,
     }
+    if profile_result is not None:
+        out["profile"] = profile_result
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0
 
@@ -3019,9 +3474,668 @@ def _workflows_have_merge_group_trigger(cwd: Path) -> tuple[bool, list[str]]:
     return bool(matched), matched
 
 
+def _classify_workspace_secret_rel_parts(rel_parts: Sequence[str]) -> tuple[bool, bool, str | None]:
+    """ワークスペース相対パス要素列を (is_secret, masked_by_runner, category) へ分類する（内容は読まない）。"""
+    if not rel_parts:
+        return False, False, None
+    lower_parts = [p.lower() for p in rel_parts]
+    for seg in lower_parts:
+        if seg in _WORKSPACE_SECRET_DIRS:
+            return True, True, f"secret_dir:{seg}"
+    name = lower_parts[-1]
+    is_template = name.endswith(_WORKSPACE_TEMPLATE_SUFFIXES)
+    if (name == ".env" or name.startswith(".env.")) and not is_template:
+        return True, True, "env"
+    if (name == ".dev.vars" or name.startswith(".dev.vars.")) and not is_template:
+        return True, True, "dev_vars"
+    if name in _WORKSPACE_EXACT_SECRET_FILES:
+        return True, True, "exact_secret"
+    if name.startswith("client_secret") and name.endswith(".json"):
+        return True, True, "oauth_secret"
+    if "service-account" in name and name.endswith(".json"):
+        return True, True, "service_account"
+    if name.endswith((".kdbx", ".p12", ".pfx")):
+        return True, True, "keystore"
+    if name.endswith((".pem", ".key")):
+        if any(seg in _WORKSPACE_TEST_FIXTURE_DIRS for seg in lower_parts[:-1]):
+            return False, False, None
+        return True, True, "private_key"
+    return False, False, None
+
+
+def _scan_workspace_secrets_for_doctor(cwd: Path) -> dict[str, object]:
+    """項目 1: ワークスペース定型秘密スキャンと pi-sandbox-runner マスク対象突合（ファイル内容は一切読まない）。"""
+    tracked_proc = subprocess.run(
+        ["git", "-c", "core.quotePath=false", "ls-files", "-z"],
+        cwd=cwd,
+        capture_output=True,
+        check=False,
+    )
+    tracked_set: set[str] = set()
+    if tracked_proc.returncode == 0 and tracked_proc.stdout:
+        tracked_set = {
+            c.decode("utf-8", errors="surrogateescape")
+            for c in tracked_proc.stdout.split(b"\0")
+            if c
+        }
+
+    findings: list[dict[str, object]] = []
+    max_entries = 50_000
+    scanned = 0
+    truncated = False
+
+    for dirpath, dirnames, filenames in os.walk(cwd, followlinks=False):
+        cur = Path(dirpath)
+        rel_dir = cur.relative_to(cwd).as_posix()
+        rel_dir_parts = () if rel_dir == "." else tuple(rel_dir.split("/"))
+        depth = len(rel_dir_parts)
+
+        kept_dirs: list[str] = []
+        for d in sorted(dirnames):
+            scanned += 1
+            if scanned > max_entries:
+                truncated = True
+                break
+            d_rel_parts = (*rel_dir_parts, d)
+            d_rel = "/".join(d_rel_parts)
+            if d in _WORKSPACE_SCAN_SKIP_DIRS:
+                continue
+            if rel_dir == ".tmp" and d in _STERILE_SAFE_TMP_SUBDIRS:
+                continue
+            if d.lower() in _WORKSPACE_SECRET_DIRS:
+                is_tracked = any(tp == d_rel or tp.startswith(d_rel + "/") for tp in tracked_set)
+                findings.append(
+                    {
+                        "path": f"{d_rel}/",
+                        "kind": "dir",
+                        "category": f"secret_dir:{d.lower()}",
+                        "masked_by_runner": True,
+                        "git_tracked": is_tracked,
+                    }
+                )
+                continue
+            if not (cur / d).is_symlink():
+                if depth + 1 > _WORKSPACE_SCAN_MAX_DEPTH:
+                    truncated = True
+                    break
+                kept_dirs.append(d)
+        dirnames[:] = kept_dirs
+        if truncated:
+            break
+
+        for fname in sorted(filenames):
+            scanned += 1
+            if scanned > max_entries:
+                truncated = True
+                break
+            f_rel_parts = (*rel_dir_parts, fname)
+            is_sec, masked, cat = _classify_workspace_secret_rel_parts(f_rel_parts)
+            if is_sec:
+                f_rel = "/".join(f_rel_parts)
+                findings.append(
+                    {
+                        "path": f_rel,
+                        "kind": "file",
+                        "category": cat,
+                        "masked_by_runner": masked,
+                        "git_tracked": f_rel in tracked_set,
+                    }
+                )
+        if truncated:
+            break
+
+    tracked_hits = [f["path"] for f in findings if f.get("git_tracked")]
+    unmasked_hits = [f["path"] for f in findings if not f.get("masked_by_runner")]
+
+    if truncated:
+        status = "FAIL"
+        detail = f"走査対象が上限 ({max_entries} 件) を超過したため秘密スキャンを完了できませんでした"
+    elif tracked_hits:
+        status = "FAIL"
+        detail = f"Git 追跡中の定型秘密ファイルが {len(tracked_hits)} 件あります: {', '.join(str(x) for x in tracked_hits[:5])}"
+    elif unmasked_hits:
+        status = "FAIL"
+        detail = f"自動マスク対象外の定型秘密候補が {len(unmasked_hits)} 件あります: {', '.join(str(x) for x in unmasked_hits[:5])}"
+    elif findings:
+        status = "WARN"
+        detail = (
+            f"未追跡の定型秘密候補を {len(findings)} 件検出（全件 pi-sandbox-runner 自動マスク対象と突合済み）: "
+            + ", ".join(str(f["path"]) for f in findings[:5])
+        )
+    else:
+        status = "PASS"
+        detail = "定型秘密ファイル（.env* / .cloudflare/ / 非テスト *.pem・*.key 等）は 0 件"
+
+    return {
+        "name": "workspace-secrets",
+        "status": status,
+        "detail": detail,
+        "data": {
+            "count": len(findings),
+            "tracked_count": len(tracked_hits),
+            "unmasked_count": len(unmasked_hits),
+            "truncated": truncated,
+            "findings": findings[:30],
+        },
+    }
+
+
+def _find_pib_binaries() -> tuple[str | None, str | None]:
+    """ホスト導入済みの (pib, pib-shell) パスを返す（bwrap 自体は tachy で直接扱わない）。"""
+    pib_bin = shutil.which("pib")
+    if not pib_bin:
+        cand = Path.home() / ".local" / "bin" / "pib"
+        if cand.is_file() and os.access(cand, os.X_OK):
+            pib_bin = str(cand)
+    if not pib_bin:
+        return None, None
+    sibling = Path(pib_bin).resolve().parent / "pib-shell"
+    if sibling.is_file() and os.access(sibling, os.X_OK):
+        return pib_bin, str(sibling)
+    shell_bin = shutil.which("pib-shell")
+    if not shell_bin:
+        cand_sh = Path.home() / ".local" / "bin" / "pib-shell"
+        if cand_sh.is_file() and os.access(cand_sh, os.X_OK):
+            shell_bin = str(cand_sh)
+    return pib_bin, shell_bin
+
+
+_SANDBOX_READONLY_PROBE_PY = """\
+import json, os, pathlib
+home = pathlib.Path.home()
+home_s = str(home).rstrip("/") or "/"
+home_r = os.path.realpath(home_s).rstrip("/") or "/"
+mi = pathlib.Path("/proc/self/mountinfo").read_text(encoding="utf-8", errors="replace")
+tmpfs = [ln.split()[4] for ln in mi.splitlines() if " - tmpfs " in ln and len(ln.split()) >= 5]
+tmpfs_set = set(tmpfs)
+keys = [".ssh", ".grok", ".config/gh", ".config/ai-pr"]
+exposed = []
+for rel in keys:
+    p = home / rel
+    if p.is_dir():
+        try:
+            if any(p.iterdir()):
+                exposed.append(rel)
+        except OSError:
+            pass
+    elif p.is_file():
+        try:
+            if p.stat().st_size > 0:
+                exposed.append(rel)
+        except OSError:
+            pass
+uid = os.getuid()
+print(json.dumps({
+    "mountinfo_isolated": (
+        ("/tmp" in tmpfs_set)
+        and ("/run/user" in tmpfs_set)
+        and ((home_s in tmpfs_set) or (home_r in tmpfs_set))
+        and (os.environ.get("MISE_STATE_DIR") == "/tmp/pib-mise-state")
+    ),
+    "mise_state_dir": os.environ.get("MISE_STATE_DIR"),
+    "tmpfs_count": len(tmpfs),
+    "exposed_host_keys": exposed,
+    "dbus_env_present": bool(os.environ.get("DBUS_SESSION_BUS_ADDRESS")),
+    "dbus_socket_present": os.path.exists(f"/run/user/{uid}/bus"),
+}, ensure_ascii=False))
+"""
+
+
+def _run_pib_shell(
+    pib_shell: str,
+    shell_cmd: str,
+    *,
+    cwd: Path,
+    timeout: int,
+) -> subprocess.CompletedProcess[str]:
+    """pib-shell を PIB_SANDBOX=1 で非対話実行する薄い境界（テスト時は全 OS で安全に差し替え可能）。"""
+    env = dict(os.environ, PIB_SANDBOX="1")
+    return subprocess.run(
+        [pib_shell, "-c", shell_cmd],
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        check=False,
+    )
+
+
+def _run_sandbox_readonly_probe(cwd: Path) -> dict[str, object]:
+    """項目 2: ホストの pib / pib-shell を通じた読み取り専用隔離実機プローブ。"""
+    pib_bin, pib_shell = _find_pib_binaries()
+    if not pib_bin or not pib_shell:
+        return {
+            "name": "sandbox-probe",
+            "status": "SKIP",
+            "detail": "ホストに pib / pib-shell が見つからないため隔離実機プローブをスキップしました",
+            "data": {"pib": pib_bin, "pib_shell": pib_shell},
+        }
+    py_in_box = "/usr/bin/python3" if Path("/usr/bin/python3").is_file() else "python3"
+    probe_shell_cmd = f"{shlex.quote(py_in_box)} -I -S -c {shlex.quote(_SANDBOX_READONLY_PROBE_PY)}"
+    start_ts = time.monotonic()
+    try:
+        proc = _run_pib_shell(pib_shell, probe_shell_cmd, cwd=cwd, timeout=20)
+    except subprocess.TimeoutExpired:
+        return {
+            "name": "sandbox-probe",
+            "status": "FAIL",
+            "detail": "隔離実機プローブが 20 秒でタイムアウトしました",
+            "data": {"pib": pib_bin, "pib_shell": pib_shell, "timed_out": True},
+        }
+    except OSError as exc:
+        return {
+            "name": "sandbox-probe",
+            "status": "FAIL",
+            "detail": f"pib-shell の起動に失敗しました: {exc}",
+            "data": {"pib": pib_bin, "pib_shell": pib_shell},
+        }
+    elapsed_ms = int((time.monotonic() - start_ts) * 1000)
+    if proc.returncode != 0:
+        err_snip = _sanitize_terminal_text(proc.stderr.strip() or proc.stdout.strip())[:300]
+        return {
+            "name": "sandbox-probe",
+            "status": "FAIL",
+            "detail": f"隔離実機プローブが失敗しました (exit={proc.returncode}): {err_snip}",
+            "data": {"pib": pib_bin, "pib_shell": pib_shell, "exit_code": proc.returncode, "duration_ms": elapsed_ms},
+        }
+    last_line = next((ln.strip() for ln in reversed(proc.stdout.splitlines()) if ln.strip()), "")
+    try:
+        parsed = json.loads(last_line)
+    except json.JSONDecodeError:
+        return {
+            "name": "sandbox-probe",
+            "status": "FAIL",
+            "detail": "隔離実機プローブの出力 JSON を解釈できませんでした",
+            "data": {"pib": pib_bin, "pib_shell": pib_shell, "duration_ms": elapsed_ms},
+        }
+    if not isinstance(parsed, dict):
+        return {
+            "name": "sandbox-probe",
+            "status": "FAIL",
+            "detail": "隔離実機プローブの出力形式が不正です",
+            "data": {"pib": pib_bin, "pib_shell": pib_shell, "duration_ms": elapsed_ms},
+        }
+
+    isolated = bool(parsed.get("mountinfo_isolated"))
+    exposed = parsed.get("exposed_host_keys") if isinstance(parsed.get("exposed_host_keys"), list) else []
+    dbus_env = bool(parsed.get("dbus_env_present"))
+    dbus_sock = bool(parsed.get("dbus_socket_present"))
+    dbus_absent = (not dbus_env) and (not dbus_sock)
+
+    problems: list[str] = []
+    if not isolated:
+        problems.append("/proc/self/mountinfo の隔離マウントを確認できない")
+    if exposed:
+        problems.append(f"ホスト鍵が露出 ({len(exposed)} 件: {', '.join(str(x) for x in exposed)})")
+    if not dbus_absent:
+        problems.append(f"D-Bus が残存 (env={dbus_env}, socket={dbus_sock})")
+
+    if problems:
+        status = "FAIL"
+        detail = " / ".join(problems)
+    else:
+        status = "PASS"
+        detail = (
+            f"mountinfo 隔離 OK (tmpfs={parsed.get('tmpfs_count')}) / "
+            "ホスト鍵露出 0 件 (~/.ssh, ~/.grok, ~/.config/gh, ~/.config/ai-pr) / D-Bus 非存在 "
+            f"({elapsed_ms} ms)"
+        )
+    parsed["duration_ms"] = elapsed_ms
+    parsed["pib"] = pib_bin
+    parsed["pib_shell"] = pib_shell
+    return {"name": "sandbox-probe", "status": status, "detail": detail, "data": parsed}
+
+
+def _run_sandbox_test_cmd_probe(cwd: Path, test_cmd: str | None) -> dict[str, object]:
+    """項目 3: 任意の --test-cmd を pib 隔離内で実行して D-Bus / ネットワーク暗黙依存を検出する。"""
+    if not test_cmd or not test_cmd.strip():
+        return {
+            "name": "sandbox-test-cmd",
+            "status": "SKIP",
+            "detail": "--test-cmd 未指定のためスキップ",
+            "data": {"command": None},
+        }
+    pib_bin, pib_shell = _find_pib_binaries()
+    if not pib_bin or not pib_shell:
+        return {
+            "name": "sandbox-test-cmd",
+            "status": "SKIP",
+            "detail": "ホストに pib / pib-shell が見つからないため --test-cmd をスキップしました",
+            "data": {"command": test_cmd},
+        }
+    start_ts = time.monotonic()
+    try:
+        proc = _run_pib_shell(pib_shell, test_cmd, cwd=cwd, timeout=120)
+    except subprocess.TimeoutExpired:
+        return {
+            "name": "sandbox-test-cmd",
+            "status": "FAIL",
+            "detail": "隔離テスト dry-run が 120 秒でタイムアウトしました",
+            "data": {"command": test_cmd, "timed_out": True},
+        }
+    except OSError as exc:
+        return {
+            "name": "sandbox-test-cmd",
+            "status": "FAIL",
+            "detail": f"隔離テストの起動に失敗しました: {exc}",
+            "data": {"command": test_cmd},
+        }
+    elapsed_ms = int((time.monotonic() - start_ts) * 1000)
+    combined = f"{proc.stdout}\n{proc.stderr}"
+    dbus_suspected = bool(_DBUS_HINT_RE.search(combined))
+    net_suspected = bool(_NET_HINT_RE.search(combined))
+    tail_snip = _sanitize_terminal_text((proc.stderr.strip() or proc.stdout.strip())[-280:])
+
+    if proc.returncode == 0:
+        status = "PASS"
+        detail = f"隔離内で成功 (exit=0 / {elapsed_ms} ms)"
+    else:
+        hints: list[str] = []
+        if dbus_suspected:
+            hints.append("D-Bus 暗黙依存の疑い")
+        if net_suspected:
+            hints.append("ネットワーク/DNS 暗黙依存の疑い")
+        hint_str = f" [{' / '.join(hints)}]" if hints else ""
+        status = "FAIL"
+        detail = f"隔離内で失敗 (exit={proc.returncode} / {elapsed_ms} ms){hint_str}"
+        if tail_snip:
+            detail += f": {tail_snip}"
+
+    return {
+        "name": "sandbox-test-cmd",
+        "status": status,
+        "detail": detail,
+        "data": {
+            "command": test_cmd,
+            "exit_code": proc.returncode,
+            "duration_ms": elapsed_ms,
+            "dbus_suspected": dbus_suspected,
+            "network_suspected": net_suspected,
+        },
+    }
+
+
+def check_codeowners_goalposts_coverage(content: str) -> dict[str, object]:
+    """CODEOWNERS 本文が全リポ共通ゴールポスト 4 種をカバーしているか検査する（純粋関数）。"""
+    patterns: list[str] = []
+    for raw in content.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) >= 2:
+            patterns.append(parts[0].lower())
+    joined = "\n".join(patterns).replace("\\.", ".")
+
+    has_co_self = any("codeowners" in p for p in patterns)
+    has_ci_dir = any(
+        tok in joined for tok in (".github", ".gitea", ".(github|gitea)", ".(gitea|github)")
+    )
+    ci_governance = has_co_self and has_ci_dir
+
+    isolation_infra = any(
+        tok in joined for tok in ("pib", "pi-sandbox", "infra/", "migrations/")
+    )
+    supply_chain = any(
+        tok in joined
+        for tok in (
+            "pyproject.toml",
+            "package.json",
+            "cargo.toml",
+            ".lock",
+            "go.sum",
+            "mise.toml",
+        )
+    )
+    contracts_invariants = any(
+        tok in joined for tok in ("contracts/", "tests/invariants/")
+    )
+
+    covered = {
+        "ci_governance": ci_governance,
+        "isolation_infra": isolation_infra,
+        "supply_chain": supply_chain,
+        "contracts_invariants": contracts_invariants,
+    }
+    missing = [k for k, ok in covered.items() if not ok]
+    return {
+        "covered": covered,
+        "covered_count": sum(1 for ok in covered.values() if ok),
+        "total_categories": 4,
+        "missing": missing,
+    }
+
+
+def _check_codeowners_goalposts_for_doctor(
+    cwd: Path,
+    target: RepoTarget,
+    profiles_arg: str | None,
+) -> dict[str, object]:
+    """項目 4: CODEOWNERS 配置・（GitHub API 可なら）codeowners/errors == 0・ゴールポスト 4 種カバー確認。"""
+    co_file: Path | None = None
+    co_rel: str | None = None
+    hidden_warning: str | None = None
+    non_preferred_path_note: str | None = None
+    if target.platform == "github":
+        for cand_rel in (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"):
+            cand = cwd / cand_rel
+            if cand.is_file():
+                co_file = cand
+                co_rel = cand_rel
+                if cand_rel != ".github/CODEOWNERS":
+                    non_preferred_path_note = f"最優先パス .github/CODEOWNERS への配置を推奨 (現在: {cand_rel})"
+                break
+    else:
+        gitea_candidates = ("CODEOWNERS", "docs/CODEOWNERS", ".gitea/CODEOWNERS")
+        found_co = [rel for rel in gitea_candidates if (cwd / rel).is_file()]
+        if found_co:
+            co_rel = found_co[0]
+            co_file = cwd / found_co[0]
+            if len(found_co) > 1 and found_co[0] != ".gitea/CODEOWNERS" and ".gitea/CODEOWNERS" in found_co:
+                hidden_warning = f"{found_co[0]} が .gitea/CODEOWNERS を隠蔽しています"
+
+    if co_file is None or co_rel is None:
+        return {
+            "name": "codeowners-goalposts",
+            "status": "FAIL",
+            "detail": "CODEOWNERS が未配置です（`tachy init --profile <profile>` で生成してください）",
+            "data": {"path": None, "api_errors_count": None, "goalposts": None},
+        }
+
+    content = co_file.read_text(encoding="utf-8", errors="replace")
+    gp = check_codeowners_goalposts_coverage(content)
+
+    api_errors_count: int | None = None
+    api_note = "API未確認"
+    if target.platform == "github":
+        resolved_t, auth_header, auth_err = _try_auth(target, profiles_arg)
+        if auth_header is not None:
+            try:
+                base_enc = urllib.parse.quote(resolved_t.base_branch, safe="")
+                co_err = _http_json(
+                    "GET",
+                    f"{resolved_t.api_base}/repos/{resolved_t.full_name}/codeowners/errors?ref={base_enc}",
+                    auth_header=auth_header,
+                    accept="application/vnd.github+json",
+                )
+                errs = co_err.get("errors", []) if isinstance(co_err, dict) else []
+                api_errors_count = len(errs) if isinstance(errs, list) else 0
+                api_note = f"codeowners/errors={api_errors_count}"
+            except AiPrCliError as exc:
+                api_note = f"API確認スキップ ({_sanitize_terminal_text(str(exc))[:80]})"
+        else:
+            api_note = f"API未認証 ({_sanitize_terminal_text(str(auth_err or 'offline'))[:60]})"
+    else:
+        api_note = "Gitea (ローカル検査)"
+
+    missing = gp["missing"] if isinstance(gp.get("missing"), list) else []
+    if hidden_warning:
+        status = "FAIL"
+        detail = f"{hidden_warning} / ゴールポスト {gp['covered_count']}/4"
+    elif api_errors_count is not None and api_errors_count > 0:
+        status = "FAIL"
+        detail = f"{co_rel} に GitHub CODEOWNERS 構文エラーが {api_errors_count} 件あります"
+    elif missing or non_preferred_path_note:
+        status = "WARN"
+        notes: list[str] = []
+        if non_preferred_path_note:
+            notes.append(non_preferred_path_note)
+        if missing:
+            notes.append(f"未カバー: {', '.join(str(x) for x in missing)}")
+        detail = f"{co_rel} あり ({api_note}) / ゴールポスト {gp['covered_count']}/4 ({'; '.join(notes)})"
+    else:
+        status = "PASS"
+        detail = f"{co_rel} あり ({api_note}) / ゴールポスト 4/4 カバー"
+
+    return {
+        "name": "codeowners-goalposts",
+        "status": status,
+        "detail": detail,
+        "data": {
+            "path": co_rel,
+            "api_errors_count": api_errors_count,
+            "api_note": api_note,
+            "goalposts": gp,
+        },
+    }
+
+
+def _check_profile_and_ledger_for_doctor(cwd: Path, main_root: Path) -> dict[str, object]:
+    """項目 5: tachy.sandboxProfile・tachy.surpriseMode・opt-in 台帳・raw-data ロック整合を確認する。"""
+    raw_prof = _git(main_root, "config", "--local", "--get", "tachy.sandboxProfile", check=False).stdout.strip()
+    raw_surp = _git(main_root, "config", "--local", "--get", "tachy.surpriseMode", check=False).stdout.strip()
+    errors: list[str] = []
+
+    profile_val: str | None = None
+    if raw_prof:
+        try:
+            profile_val = validate_sandbox_profile(raw_prof)
+        except AiPrCliError as exc:
+            errors.append(str(exc))
+
+    surprise_val = "off"
+    if raw_surp:
+        try:
+            surprise_val = _surprise_gate.validate_surprise_mode(raw_surp)
+        except _surprise_gate.SurpriseGateError as exc:
+            errors.append(str(exc))
+
+    opt_in_root = _opt_in_repo_root(cwd)
+    ledger_exists, registered, norm_root = _is_repo_opted_in(opt_in_root)
+    ship_ok, ship_lock_reason = check_ship_tree_profile_lock(profile_val, None, reconstruct_tree=True)
+    ship_tree_locked = not ship_ok
+
+    if errors:
+        status = "FAIL"
+        detail = " / ".join(errors)
+    elif profile_val is not None and registered:
+        status = "PASS"
+        lock_tag = " / ship-tree=LOCKED(raw-data)" if ship_tree_locked else " / ship-tree=enabled"
+        detail = (
+            f"profile={profile_val} / surpriseMode={surprise_val} / "
+            f"opt-in台帳=登録済み{lock_tag}"
+        )
+    else:
+        status = "WARN"
+        missing_parts: list[str] = []
+        if profile_val is None:
+            missing_parts.append("tachy.sandboxProfile 未設定")
+        if not registered:
+            missing_parts.append("opt-in-repos.txt 未登録")
+        lock_tag = " / ship-tree=LOCKED(raw-data)" if ship_tree_locked else ""
+        detail = (
+            f"profile={profile_val or '(未設定)'} / surpriseMode={surprise_val} / "
+            f"opt-in台帳={'登録済み' if registered else '未登録'}{lock_tag} "
+            f"({', '.join(missing_parts)})"
+        )
+
+    return {
+        "name": "profile-and-ledger",
+        "status": status,
+        "detail": detail,
+        "data": {
+            "sandbox_profile": profile_val,
+            "surprise_mode": surprise_val,
+            "ledger_path": str(_opt_in_ledger_path()),
+            "ledger_exists": ledger_exists,
+            "opt_in_registered": registered,
+            "repo_realpath": norm_root,
+            "ship_tree_locked": ship_tree_locked,
+            "ship_tree_lock_reason": ship_lock_reason,
+        },
+    }
+
+
+def _summarize_sandbox_doctor(items: Sequence[dict[str, object]]) -> tuple[str, bool]:
+    """5 点プローブの (overall, ready_for_opt_in) を返す。隔離実機プローブが SKIP のときは楽観 PASS/OK にしない。"""
+    statuses = {str(it.get("status") or "FAIL") for it in items}
+    probe_status = next((str(it.get("status") or "") for it in items if it.get("name") == "sandbox-probe"), "")
+    if "FAIL" in statuses:
+        return "FAIL", False
+    if probe_status != "PASS":
+        return "WARN", False
+    if "WARN" in statuses:
+        return "WARN", True
+    return "PASS", True
+
+
+def _format_sandbox_doctor_human(data: dict[str, object]) -> str:
+    ready_str = "OK" if data.get("ready_for_opt_in") else "未完了 (FAIL 解消または pib 実機プローブ通過が必要)"
+    lines = [
+        f"リポジトリ: {data.get('repo')} ({data.get('platform')} / remote: {data.get('remote')} / base: {data.get('base_branch')})",
+        f"総合判定  : {data.get('overall')} (Opt-In 準備: {ready_str})",
+        "",
+        "5点プローブ結果:",
+    ]
+    for idx, it in enumerate(data.get("checks") or [], 1):
+        if not isinstance(it, dict):
+            continue
+        st = str(it.get("status") or "?")
+        name = str(it.get("name") or "")
+        detail = _sanitize_terminal_text(str(it.get("detail") or ""))
+        lines.append(f"  {idx}. [{st:<4}] {name}: {detail}")
+    return "\n".join(lines)
+
+
+def _cmd_doctor_sandbox(args: argparse.Namespace, cwd: Path, target: RepoTarget) -> int:
+    main_root = _main_worktree_root(cwd)
+    items = [
+        _scan_workspace_secrets_for_doctor(cwd),
+        _run_sandbox_readonly_probe(cwd),
+        _run_sandbox_test_cmd_probe(cwd, getattr(args, "test_cmd", None)),
+        _check_codeowners_goalposts_for_doctor(cwd, target, args.profiles),
+        _check_profile_and_ledger_for_doctor(cwd, main_root),
+    ]
+    overall, ready = _summarize_sandbox_doctor(items)
+    out: dict[str, object] = {
+        "mode": "sandbox",
+        "overall": overall,
+        "ok": overall != "FAIL",
+        "ready_for_opt_in": ready,
+        "platform": target.platform,
+        "remote": target.remote_name,
+        "repo": target.full_name,
+        "base_branch": target.base_branch,
+        "checks": items,
+    }
+    if getattr(args, "json", False):
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+    else:
+        print(_format_sandbox_doctor_human(out))
+    return 0 if overall != "FAIL" else 1
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     """対象リポジトリの認証・設定・CODEOWNERS・保護ルールの状態を読み取り専用で一括診断する。"""
     cwd = Path(args.cwd).resolve() if args.cwd else Path.cwd()
+    if getattr(args, "test_cmd", None) and not getattr(args, "sandbox", False):
+        raise AiPrCliError("--test-cmd は --sandbox と併用してください。")
+    if getattr(args, "json", False) and not getattr(args, "sandbox", False):
+        raise AiPrCliError("--json は --sandbox と併用してください（通常の tachy doctor は既定で JSON 出力です）。")
     target = detect_repo_target(
         cwd,
         platform_hint=args.platform,
@@ -3029,6 +4143,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         remote_name=args.remote,
         use_branch_config=False,
     )
+    if getattr(args, "sandbox", False):
+        return _cmd_doctor_sandbox(args, cwd, target)
     profiles = load_profiles(Path(args.profiles) if args.profiles else None)
     checks: list[dict[str, object]] = []
 
@@ -4056,6 +5172,20 @@ def _execute_submit_pipeline(
     )
     main_root = _main_worktree_root(root)
 
+    # raw-data レーンの自動出荷ロック: ship-tree / finish --reconstruct-tree は --if-changed / --dry-run より前に無条件で fail-closed 拒否
+    explicit_profile = getattr(args, "profile", None)
+    if explicit_profile is not None and not reconstruct_tree:
+        raise AiPrCliError("--profile は ship-tree または finish --reconstruct-tree と併用してください。")
+    if reconstruct_tree:
+        repo_profile = _git(main_root, "config", "--local", "--get", "tachy.sandboxProfile", check=False).stdout.strip()
+        ship_allowed, lock_reason = check_ship_tree_profile_lock(
+            repo_profile or None,
+            explicit_profile,
+            reconstruct_tree=True,
+        )
+        if not ship_allowed:
+            raise AiPrCliError(lock_reason or "raw-data レーンのため自動出荷を拒否しました（fail-closed）。")
+
     issue_num: int | None = None
     if getattr(args, "issue", None) is not None:
         issue_num = _validate_issue_number(args.issue)
@@ -4864,9 +5994,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_doc = sub.add_parser(
         "doctor",
         parents=[common],
-        help="認証・リポ設定・CODEOWNERS・保護ルールを読み取り専用で一括診断する",
+        help="認証・リポ設定・CODEOWNERS・保護ルールを読み取り専用で一括診断する（--sandbox で隔離 Opt-In 前 5 点実機プローブ）",
         allow_abbrev=False,
     )
+    p_doc.add_argument("--sandbox", action="store_true", help="隔離 Opt-In 前の 5 点実機プローブを実行する")
+    p_doc.add_argument(
+        "--test-cmd",
+        default=None,
+        help="(--sandbox 併用) pib 隔離内で dry-run 実行するテストコマンド（D-Bus / ネットワーク暗黙依存を検出）",
+    )
+    p_doc.add_argument("--json", action="store_true", help="構造化 JSON 形式で出力する（--sandbox 併用）")
     p_doc.add_argument("--cwd", default=None, help="対象リポジトリのディレクトリ（既定: カレント）")
 
     p_iss = sub.add_parser(
@@ -4894,10 +6031,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_stat = sub.add_parser(
         "status",
         parents=[common],
-        help="現在（または指定）ブランチの差分・PR・承認待ち・CI チェックを読み取り専用で表示する",
+        help="現在（または指定）ブランチの差分・PR・承認待ち・CI チェック、または --metrics で驚きゲート影運用を集計する",
         allow_abbrev=False,
     )
     p_stat.add_argument("--branch", default=None, help="確認するブランチ名（既定: 現在のブランチ）")
+    p_stat.add_argument(
+        "--metrics",
+        action="store_true",
+        help="驚きカード影運用メトリクス (.tmp/keep/surprise-metrics.jsonl) と enforce 昇格判定を表示する",
+    )
     p_stat.add_argument("--json", action="store_true", help="構造化 JSON 形式で出力する")
     p_stat.add_argument("--cwd", default=None, help="対象リポジトリのディレクトリ（既定: カレント）")
 
@@ -4921,6 +6063,28 @@ def build_parser() -> argparse.ArgumentParser:
         "--goalposts",
         action="store_true",
         help="全リポ共通のゴールポスト 4 種（CI統治・隔離インフラ・依存供給網・仕様不変条件）で CODEOWNERS を生成する",
+    )
+    p_init.add_argument(
+        "--profile",
+        choices=list(VALID_SANDBOX_PROFILES),
+        default=None,
+        help="標準プロファイル（sterile / raw-data / daemon / scheduled）。ゴールポスト 4 種と git config を設定",
+    )
+    p_init.add_argument(
+        "--surprise",
+        choices=list(_surprise_gate.VALID_SURPRISE_MODES),
+        default=None,
+        help="tachy.surpriseMode に記録する値（--profile 時の既定: observe。既存 enforce からの格下げは fail-closed 拒否）",
+    )
+    p_init.add_argument(
+        "--emit-templates",
+        action="store_true",
+        help="(--profile 併用) .tmp/keep/tachy-profile-<profile>/ へプロファイル別の最小雛形を書き出す",
+    )
+    p_init.add_argument(
+        "--opt-in-sandbox",
+        action="store_true",
+        help="【人間 TTY 専用】対象リポ本体ルートを ~/.config/pi-sandbox/opt-in-repos.txt へ登録する",
     )
     p_init.add_argument("--no-agent-docs", action="store_true", help="AGENTS.md / CLAUDE.md を保護テンプレートから外す")
     p_init.add_argument(
@@ -5000,6 +6164,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="無菌 worktree 検査のうえ HEAD^{tree} だけをホスト側隔離環境で単一公開コミットへ再構成して提出する",
     )
+    p_sub.add_argument(
+        "--profile",
+        choices=list(VALID_SANDBOX_PROFILES),
+        default=None,
+        help="(--reconstruct-tree 併用時) プロファイル明示指定（raw-data は無条件で fail-closed 拒否）",
+    )
     p_sub.add_argument("--cwd", default=None, help="提出する worktree のディレクトリ（既定: カレント）")
     p_sub.add_argument("--dry-run", action="store_true", help="push・PR 作成を行わず事前検査のみ実行する")
 
@@ -5013,6 +6183,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_ship.add_argument("--title", default=None, help="PR タイトル（省略時は Issue 見出しまたはブランチ名から安全生成）")
     p_ship.add_argument("--summary", default=None, help="PR 本文の要約（省略時は定型文）")
     _add_surprise_and_issue_args(p_ship)
+    p_ship.add_argument(
+        "--profile",
+        choices=list(VALID_SANDBOX_PROFILES),
+        default=None,
+        help="プロファイル明示指定（raw-data は無条件で fail-closed 拒否）",
+    )
     p_ship.add_argument(
         "--if-changed",
         action="store_true",

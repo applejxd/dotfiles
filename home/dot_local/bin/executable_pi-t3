@@ -14,19 +14,146 @@ esac
 # shellcheck source=/dev/null
 [ -r "$_f" ] && . "$_f" >&2 </dev/null
 
-# PIB_SANDBOX の正規化: 未指定(空)・0・off は既定で off (opt-in 運用)、1/on は 1、offline は offline、未知の値は fail-closed。
+# ホスト非 Git Opt-In 台帳 (~/.config/pi-sandbox/opt-in-repos.txt) の realpath 照合。
+# 台帳不在・読取不能・未一致・エラー時は安全側 (OFF: return 1) へ倒す。
+_check_sandbox_opt_in_ledger() {
+  local _ledger _py _cwd_real
+  case "${HOME:-}" in
+    /*) _ledger="${HOME%/}/.config/pi-sandbox/opt-in-repos.txt" ;;
+    *) return 1 ;;
+  esac
+  [ -f "$_ledger" ] && [ -r "$_ledger" ] || return 1
+  _py=/usr/bin/python3
+  [ -x "$_py" ] || _py=$(command -v python3 2>/dev/null) || _py=
+  [ -n "$_py" ] || return 1
+  _cwd_real=$(pwd -P 2>/dev/null) || _cwd_real="${PWD:-}"
+  [ -n "$_cwd_real" ] || return 1
+  # shellcheck disable=SC2016
+  "$_py" -I -S -c '
+import os, stat, subprocess, sys
+
+home_raw, ledger_path, cwd_raw = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    st = os.stat(ledger_path)
+    if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > 1_048_576:
+        sys.exit(1)
+    with open(ledger_path, "r", encoding="utf-8") as fh:
+        raw_lines = fh.read().splitlines()
+except Exception:
+    sys.exit(1)
+
+forbidden = {"/"}
+if home_raw.startswith("/"):
+    try:
+        forbidden.add(os.path.realpath(home_raw).rstrip("/") or "/")
+    except OSError:
+        pass
+
+ledger = set()
+for line in raw_lines:
+    s = line.strip()
+    if not s or s.startswith("#") or not s.startswith("/"):
+        continue
+    try:
+        rp = os.path.realpath(s).rstrip("/") or "/"
+    except OSError:
+        continue
+    if rp not in forbidden:
+        ledger.add(rp)
+
+if not ledger:
+    sys.exit(1)
+
+candidates = set()
+try:
+    cwd_rp = os.path.realpath(cwd_raw).rstrip("/") or "/"
+    if cwd_rp not in forbidden:
+        candidates.add(cwd_rp)
+except OSError:
+    sys.exit(1)
+
+def add_git_candidates():
+    proc = subprocess.run(
+        ["git", "-c", "core.fsmonitor=false", "rev-parse", "--git-common-dir", "--show-toplevel"],
+        cwd=cwd_rp,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=5,
+        check=False,
+    )
+    if proc.returncode == 0:
+        out_lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+        if len(out_lines) >= 1:
+            common_raw = out_lines[0]
+            common_abs = common_raw if common_raw.startswith("/") else os.path.join(cwd_rp, common_raw)
+            common_rp = os.path.realpath(common_abs).rstrip("/") or "/"
+            main_root = os.path.dirname(common_rp) if os.path.basename(common_rp) == ".git" else common_rp
+            main_root = main_root.rstrip("/") or "/"
+            if main_root not in forbidden:
+                candidates.add(main_root)
+        if len(out_lines) >= 2:
+            top_rp = os.path.realpath(out_lines[1]).rstrip("/") or "/"
+            if top_rp not in forbidden:
+                candidates.add(top_rp)
+        return
+    # bare リポ等 --show-toplevel が失敗する環境向けフォールバック
+    proc2 = subprocess.run(
+        ["git", "-c", "core.fsmonitor=false", "rev-parse", "--git-common-dir"],
+        cwd=cwd_rp,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=5,
+        check=False,
+    )
+    if proc2.returncode == 0 and proc2.stdout.strip():
+        common_raw = proc2.stdout.strip().splitlines()[0].strip()
+        common_abs = common_raw if common_raw.startswith("/") else os.path.join(cwd_rp, common_raw)
+        common_rp = os.path.realpath(common_abs).rstrip("/") or "/"
+        main_root = os.path.dirname(common_rp) if os.path.basename(common_rp) == ".git" else common_rp
+        main_root = main_root.rstrip("/") or "/"
+        if main_root not in forbidden:
+            candidates.add(main_root)
+
+try:
+    add_git_candidates()
+except Exception:
+    pass
+
+sys.exit(0 if (candidates & ledger) else 1)
+' "${HOME:-}" "$_ledger" "$_cwd_real" </dev/null >/dev/null 2>&1
+}
+
+# PIB_SANDBOX の正規化優先順位:
+# 1. 明示 OFF (0/off/false) -> 常に off（緊急退避口）
+# 2. 明示 ON (1/on/true) -> 常に 1、offline -> offline
+# 3. 未指定(空) -> ホスト Opt-In 台帳 (~/.config/pi-sandbox/opt-in-repos.txt) に現在 cwd / 本体リポルートが realpath 一致すれば 1、未一致・不在・エラー時は既定 off
+# 4. 未知の値 -> fail-closed (exit 2)
 _raw_pib_sandbox="${_caller_pib_sandbox:-${PIB_SANDBOX-}}"
 case "$_raw_pib_sandbox" in
-  ""|0|[Oo][Ff][Ff])
+  0|[Oo][Ff][Ff]|[Ff][Aa][Ll][Ss][Ee])
     PIB_SANDBOX=off
     export PIB_SANDBOX
     ;;
-  1|[Oo][Nn])
+  1|[Oo][Nn]|[Tt][Rr][Uu][Ee])
     PIB_SANDBOX=1
     export PIB_SANDBOX
     ;;
   [Oo][Ff][Ff][Ll][Ii][Nn][Ee])
     PIB_SANDBOX=offline
+    export PIB_SANDBOX
+    ;;
+  "")
+    if _check_sandbox_opt_in_ledger; then
+      PIB_SANDBOX=1
+    else
+      PIB_SANDBOX=off
+    fi
     export PIB_SANDBOX
     ;;
   *)
