@@ -58,6 +58,8 @@ export const SYNTHETIC_BASH_FLOORS = new Set([
 export interface StatInfo {
   isSymbolicLink(): boolean;
   isDirectory(): boolean;
+  isFile?(): boolean;
+  size?: number;
 }
 
 export interface FsOps {
@@ -94,6 +96,431 @@ export const FORBIDDEN_PROJECT_SETTINGS_KEYS = [
 
 export const FORBIDDEN_PROJECT_PERM_KEYS = ["authorizerChain", "shellTools"] as const;
 
+const MCP_SERVER_NAME_RE = /^[A-Za-z0-9_-]+$/;
+const MCP_TOP_KEYS = new Set(["$schema", "mcpServers", "autoEnableCodemode"]);
+const MCP_OVERRIDE_KEYS = new Set(["enabled", "exposure", "toolExposure"]);
+const MCP_SHARED_ENTRY_KEYS = ["enabled", "description", "timeout", "protocol", "exposure", "toolExposure"];
+const MCP_HTTP_KEYS = new Set(["type", "url", "headers", "oauth", ...MCP_SHARED_ENTRY_KEYS]);
+const MCP_STDIO_KEYS = new Set(["type", "command", "args", "env", "cwd", ...MCP_SHARED_ENTRY_KEYS]);
+const MCP_OAUTH_KEYS = new Set([
+  "clientId",
+  "clientSecret",
+  "callbackPort",
+  "callbackUrl",
+  "scope",
+  "clientName",
+  "clientRegistration",
+  "authServerMetadataUrl",
+]);
+const MAX_GIT_POINTER_BYTES = 8192;
+const MAX_PARENT_SCAN_DEPTH = 256;
+const MAX_EXT_SCAN_ENTRIES = 4096;
+
+export type ProjectMcpClassification =
+  | { kind: "safe_non_exec" }
+  | { kind: "requires_trust" }
+  | { kind: "invalid"; reason: string };
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function hasCommandOrEnvInterpolation(value: string): boolean {
+  return value.startsWith("!") || value.includes("$");
+}
+
+function isRegularFileStat(st: StatInfo): boolean {
+  if (st.isSymbolicLink() || st.isDirectory()) return false;
+  return typeof st.isFile === "function" ? st.isFile() : true;
+}
+
+function isValidHttpMcpUrl(rawUrl: string): boolean {
+  if (!rawUrl || /[\s\x00-\x1f\x7f]/.test(rawUrl) || rawUrl.startsWith("!")) return false;
+  if (!/^https?:\/\//i.test(rawUrl)) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    return (parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * プロジェクトの .pi/mcp.json を検証し、以下 3 種に分類する:
+ * - safe_non_exec: HTTP/HTTPS URL のみ (!cmd 無し・command 無し・auth 無し) または override のみ (未 trust でも安全)
+ * - requires_trust: 有効な stdio command または !cmd ヘッダ/OAuth 値を含む (trust 済みプロジェクトのみ許可)
+ * - invalid: 構文・スキーマ違反、command と url の混在、project で禁止された auth 等 (常に拒否)
+ */
+export function classifyProjectMcpConfig(parsed: unknown): ProjectMcpClassification {
+  if (!isPlainRecord(parsed)) {
+    return { kind: "invalid", reason: "JSON オブジェクトではない" };
+  }
+  if (!Object.keys(parsed).every((k) => MCP_TOP_KEYS.has(k))) {
+    return { kind: "invalid", reason: "未知のトップレベルキーがある" };
+  }
+  if (parsed.$schema !== undefined && typeof parsed.$schema !== "string") {
+    return { kind: "invalid", reason: "$schema が文字列ではない" };
+  }
+  if (parsed.autoEnableCodemode !== undefined && typeof parsed.autoEnableCodemode !== "boolean") {
+    return { kind: "invalid", reason: "autoEnableCodemode が真偽値ではない" };
+  }
+  if (parsed.mcpServers !== undefined && !isPlainRecord(parsed.mcpServers)) {
+    return { kind: "invalid", reason: "mcpServers が JSON オブジェクトではない" };
+  }
+
+  let requiresTrust = false;
+  const servers = (parsed.mcpServers ?? {}) as Record<string, unknown>;
+  for (const [name, entry] of Object.entries(servers)) {
+    if (!MCP_SERVER_NAME_RE.test(name) || !isPlainRecord(entry)) {
+      return { kind: "invalid", reason: `mcpServers.${name} の定義が不正` };
+    }
+    if (entry.auth !== undefined) {
+      return { kind: "invalid", reason: `mcpServers.${name}.auth はプロジェクト mcp.json では使えない` };
+    }
+    if (entry.enabled !== undefined && typeof entry.enabled !== "boolean") {
+      return { kind: "invalid", reason: `mcpServers.${name}.enabled が真偽値ではない` };
+    }
+
+    const keys = Object.keys(entry);
+    const hasCommand = Object.prototype.hasOwnProperty.call(entry, "command") && entry.command !== undefined;
+    const hasUrl = Object.prototype.hasOwnProperty.call(entry, "url") && entry.url !== undefined;
+    const hasType = Object.prototype.hasOwnProperty.call(entry, "type") && entry.type !== undefined;
+
+    if (!hasCommand && !hasUrl && !hasType) {
+      if (!keys.every((k) => MCP_OVERRIDE_KEYS.has(k))) {
+        return { kind: "invalid", reason: `mcpServers.${name} に command または url が無い` };
+      }
+      continue;
+    }
+
+    if (hasUrl && !hasCommand) {
+      if (!keys.every((k) => MCP_HTTP_KEYS.has(k))) {
+        return { kind: "invalid", reason: `mcpServers.${name} に未知または不正なキーがある` };
+      }
+      if (typeof entry.url !== "string" || !isValidHttpMcpUrl(entry.url)) {
+        return { kind: "invalid", reason: `mcpServers.${name}.url が有効な http/https URL ではない` };
+      }
+      if (hasType && entry.type !== "http" && entry.type !== "streamable-http") {
+        return { kind: "invalid", reason: `mcpServers.${name}.type が不正` };
+      }
+      if (entry.headers !== undefined) {
+        if (!isPlainRecord(entry.headers)) {
+          return { kind: "invalid", reason: `mcpServers.${name}.headers がオブジェクトではない` };
+        }
+        for (const hv of Object.values(entry.headers)) {
+          if (typeof hv !== "string") {
+            return { kind: "invalid", reason: `mcpServers.${name}.headers の値が文字列ではない` };
+          }
+          if (hasCommandOrEnvInterpolation(hv)) requiresTrust = true;
+        }
+      }
+      if (entry.oauth !== undefined) {
+        if (!isPlainRecord(entry.oauth) || !Object.keys(entry.oauth).every((k) => MCP_OAUTH_KEYS.has(k))) {
+          return { kind: "invalid", reason: `mcpServers.${name}.oauth が不正` };
+        }
+        if (entry.oauth.clientSecret !== undefined && typeof entry.oauth.clientSecret !== "string") {
+          return { kind: "invalid", reason: `mcpServers.${name}.oauth.clientSecret が文字列ではない` };
+        }
+        for (const ov of Object.values(entry.oauth)) {
+          if (typeof ov === "string" && hasCommandOrEnvInterpolation(ov)) requiresTrust = true;
+        }
+      }
+      continue;
+    }
+
+    if (hasCommand && !hasUrl) {
+      if (!keys.every((k) => MCP_STDIO_KEYS.has(k))) {
+        return { kind: "invalid", reason: `mcpServers.${name} に未知または不正なキーがある` };
+      }
+      if (typeof entry.command !== "string" || entry.command.trim().length === 0) {
+        return { kind: "invalid", reason: `mcpServers.${name}.command が空または文字列ではない` };
+      }
+      if (hasType && entry.type !== "stdio") {
+        return { kind: "invalid", reason: `mcpServers.${name}.type が stdio ではない` };
+      }
+      if (entry.args !== undefined && (!Array.isArray(entry.args) || !entry.args.every((a) => typeof a === "string"))) {
+        return { kind: "invalid", reason: `mcpServers.${name}.args が文字列配列ではない` };
+      }
+      if (entry.env !== undefined) {
+        if (!isPlainRecord(entry.env) || !Object.values(entry.env).every((ev) => typeof ev === "string")) {
+          return { kind: "invalid", reason: `mcpServers.${name}.env が文字列マップではない` };
+        }
+      }
+      if (entry.cwd !== undefined && typeof entry.cwd !== "string") {
+        return { kind: "invalid", reason: `mcpServers.${name}.cwd が文字列ではない` };
+      }
+      requiresTrust = true;
+      continue;
+    }
+
+    return { kind: "invalid", reason: `mcpServers.${name} の transport 指定が不正` };
+  }
+
+  return requiresTrust ? { kind: "requires_trust" } : { kind: "safe_non_exec" };
+}
+
+function resolveRealDir(targetPath: string, fsOps: ConfigFsOps): string | null {
+  const walked = walkKernelPath(posix.resolve(targetPath), fsOps);
+  if (!walked.ok) return null;
+  try {
+    const st = fsOps.lstatSync(walked.finalPath);
+    return !st.isSymbolicLink() && st.isDirectory() ? walked.finalPath : null;
+  } catch {
+    return null;
+  }
+}
+
+function readSingleLineSmallRegularFile(filePath: string, fsOps: ConfigFsOps): string | null {
+  let st: StatInfo;
+  try {
+    st = fsOps.lstatSync(filePath);
+  } catch {
+    return null;
+  }
+  if (!isRegularFileStat(st)) return null;
+  if (st.size !== undefined && (st.size <= 0 || st.size > MAX_GIT_POINTER_BYTES)) return null;
+  let text: string;
+  try {
+    text = fsOps.readFileSync(filePath);
+  } catch {
+    return null;
+  }
+  if (!text || text.length > MAX_GIT_POINTER_BYTES || text.includes("\0")) return null;
+  const lines = text.split(/\r?\n/);
+  while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  return lines.length === 1 ? lines[0]! : null;
+}
+
+function loadTrustMap(agentDir: string, fsOps: ConfigFsOps): Map<string, boolean> | null {
+  if (!agentDir || !agentDir.startsWith("/")) return null;
+  const walkedAgent = walkKernelPath(posix.normalize(agentDir), fsOps);
+  const baseAgentDir = walkedAgent.ok ? walkedAgent.finalPath : posix.normalize(agentDir);
+  const trustPath = `${baseAgentDir.replace(/\/+$/, "")}/trust.json`;
+  let st: StatInfo;
+  try {
+    st = fsOps.lstatSync(trustPath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT" || code === "ENOTDIR") return new Map();
+    return null;
+  }
+  if (st.isDirectory()) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fsOps.readFileSync(trustPath).replace(/^\uFEFF/, ""));
+  } catch {
+    return null;
+  }
+  if (!isPlainRecord(parsed)) return null;
+
+  const map = new Map<string, boolean>();
+  const setDecision = (k: string, val: boolean) => {
+    const prev = map.get(k);
+    // 同一実体パスに true と false が競合する場合は fail-closed (false 優先)
+    map.set(k, prev === false ? false : val);
+  };
+  for (const [rawKey, val] of Object.entries(parsed)) {
+    if (val !== true && val !== false && val !== null) return null;
+    if (val === null || !rawKey.startsWith("/")) continue;
+    const normKey = posix.normalize(rawKey);
+    setDecision(normKey, val);
+    const walkedKey = walkKernelPath(normKey, fsOps);
+    if (walkedKey.ok) setDecision(walkedKey.finalPath, val);
+  }
+  return map;
+}
+
+function lookupNearestTrust(dirPath: string, trustMap: Map<string, boolean>, fsOps: ConfigFsOps): boolean | undefined {
+  const normDir = posix.resolve(dirPath);
+  const walked = walkKernelPath(normDir, fsOps);
+  const starts = walked.ok && walked.finalPath !== normDir ? [walked.finalPath, normDir] : [walked.ok ? walked.finalPath : normDir];
+  let sawTrue = false;
+  for (const start of starts) {
+    let cur = start;
+    while (true) {
+      const hit = trustMap.get(cur);
+      if (hit === false) return false;
+      if (hit === true) {
+        sawTrue = true;
+        break;
+      }
+      const parent = posix.dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+  }
+  return sawTrue ? true : undefined;
+}
+
+function resolveVerifiedWorktree(
+  realCwd: string,
+  fsOps: ConfigFsOps,
+): { worktreeRoot: string; mainRepo: string } | null {
+  let current = realCwd;
+  let worktreeRoot: string | null = null;
+  let dotGitFile: string | null = null;
+  for (let depth = 0; depth < MAX_PARENT_SCAN_DEPTH; depth++) {
+    const candidate = current === "/" ? "/.git" : `${current}/.git`;
+    try {
+      const st = fsOps.lstatSync(candidate);
+      if (!isRegularFileStat(st) || (st.size !== undefined && (st.size <= 0 || st.size > MAX_GIT_POINTER_BYTES))) {
+        return null;
+      }
+      worktreeRoot = current;
+      dotGitFile = candidate;
+      break;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== "ENOENT") return null;
+    }
+    const parent = posix.dirname(current);
+    if (parent === current) return null;
+    current = parent;
+  }
+  if (!worktreeRoot || !dotGitFile) return null;
+
+  const ptrLine = readSingleLineSmallRegularFile(dotGitFile, fsOps);
+  const ptrMatch = ptrLine ? /^gitdir:[ \t]+(.+?)[ \t]*$/.exec(ptrLine) : null;
+  if (!ptrMatch) return null;
+
+  const rawGitdir = ptrMatch[1]!;
+  const gitdirCand = rawGitdir.includes("\\") && !/^(?:[A-Za-z]:[\\/]|\\\\)/.test(rawGitdir)
+    ? posix.resolve(worktreeRoot, rawGitdir.replaceAll("\\", "/"))
+    : posix.resolve(worktreeRoot, rawGitdir);
+  const gitdirReal = resolveRealDir(gitdirCand, fsOps);
+  if (!gitdirReal || within(gitdirReal, worktreeRoot)) return null;
+
+  const commondirLine = readSingleLineSmallRegularFile(`${gitdirReal}/commondir`, fsOps);
+  const commondirRaw = commondirLine?.trim() ?? "";
+  if (!commondirRaw) return null;
+  const commonCand = commondirRaw.includes("\\") && !/^(?:[A-Za-z]:[\\/]|\\\\)/.test(commondirRaw)
+    ? posix.resolve(gitdirReal, commondirRaw.replaceAll("\\", "/"))
+    : posix.resolve(gitdirReal, commondirRaw);
+  const commonGitDirReal = resolveRealDir(commonCand, fsOps);
+  if (!commonGitDirReal || posix.basename(commonGitDirReal) !== ".git") return null;
+
+  const worktreesDir = `${commonGitDirReal}/worktrees`;
+  let wtSt: StatInfo;
+  try {
+    wtSt = fsOps.lstatSync(worktreesDir);
+  } catch {
+    return null;
+  }
+  if (wtSt.isSymbolicLink() || !wtSt.isDirectory()) return null;
+  const worktreesDirReal = resolveRealDir(worktreesDir, fsOps);
+  const entryName = posix.basename(gitdirReal);
+  if (
+    !worktreesDirReal ||
+    worktreesDirReal !== worktreesDir ||
+    !entryName ||
+    entryName === "." ||
+    entryName === ".." ||
+    posix.dirname(gitdirReal) !== worktreesDirReal
+  ) {
+    return null;
+  }
+
+  const backlinkPath = `${gitdirReal}/gitdir`;
+  try {
+    fsOps.lstatSync(backlinkPath);
+    const backRaw = readSingleLineSmallRegularFile(backlinkPath, fsOps)?.trim() ?? "";
+    if (!backRaw) return null;
+    const backCand = backRaw.includes("\\") && !/^(?:[A-Za-z]:[\\/]|\\\\)/.test(backRaw)
+      ? posix.resolve(gitdirReal, backRaw.replaceAll("\\", "/"))
+      : posix.resolve(gitdirReal, backRaw);
+    let backSt: StatInfo;
+    try {
+      backSt = fsOps.lstatSync(backCand);
+    } catch {
+      return null;
+    }
+    if (!isRegularFileStat(backSt) || posix.basename(backCand) !== ".git") return null;
+    const backRootReal = resolveRealDir(posix.dirname(backCand), fsOps);
+    if (!backRootReal || backRootReal !== worktreeRoot) return null;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code !== "ENOENT") return null;
+  }
+
+  const mainCandidate = posix.dirname(commonGitDirReal);
+  if (!mainCandidate || mainCandidate === "/" || mainCandidate === commonGitDirReal) return null;
+  const mainRepo = resolveRealDir(mainCandidate, fsOps);
+  if (!mainRepo || mainRepo === worktreeRoot) return null;
+  return { worktreeRoot, mainRepo };
+}
+
+function scanProjectExtensions(
+  extDir: string,
+  fsOps: ConfigFsOps,
+): { hardError?: string; firstCustomExt?: string } {
+  let rootStat: StatInfo;
+  try {
+    rootStat = fsOps.lstatSync(extDir);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT" || code === "ENOTDIR") return {};
+    return { hardError: `プロジェクトの .pi/extensions を検査できない (${code ?? "ERR"}): ${extDir}` };
+  }
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    return { hardError: `プロジェクトの .pi/extensions が不正なため囲いを検証できない: ${extDir}` };
+  }
+
+  const queue: Array<[string, string[]]> = [[extDir, []]];
+  let qi = 0;
+  let scanned = 0;
+  let firstCustomExt: string | undefined;
+  while (qi < queue.length) {
+    const [curDir, rel] = queue[qi++]!;
+    let entries: string[];
+    try {
+      entries = [...fsOps.readdirSync(curDir)].sort();
+    } catch {
+      return { hardError: `プロジェクトの .pi/extensions を走査できない: ${curDir}` };
+    }
+    for (const name of entries) {
+      scanned += 1;
+      if (scanned > MAX_EXT_SCAN_ENTRIES) {
+        return {
+          hardError: `プロジェクトの .pi/extensions の要素数が上限 (${MAX_EXT_SCAN_ENTRIES}) を超えている: ${extDir}`,
+        };
+      }
+      const childPath = `${curDir}/${name}`;
+      const childRel = [...rel, name];
+      let cst: StatInfo;
+      try {
+        cst = fsOps.lstatSync(childPath);
+      } catch {
+        return { hardError: `プロジェクトの .pi/extensions 内を検査できない: ${childPath}` };
+      }
+      if (cst.isSymbolicLink()) {
+        return {
+          hardError: `プロジェクトの .pi/extensions 内にシンボリックリンクがあるため囲いを検証できない: ${childPath}`,
+        };
+      }
+      const isDir = cst.isDirectory();
+      const isFile = isRegularFileStat(cst);
+      if (!isDir && !isFile) {
+        return {
+          hardError: `プロジェクトの .pi/extensions 内に通常ファイル以外の要素があるため囲いを検証できない: ${childPath}`,
+        };
+      }
+      const isPermMeta =
+        (childRel.length === 1 && childRel[0] === "pi-permission-system" && isDir) ||
+        (childRel.length === 2 &&
+          childRel[0] === "pi-permission-system" &&
+          (childRel[1] === "config.json" || childRel[1] === "config.local.json") &&
+          isFile);
+      if (!isPermMeta && firstCustomExt === undefined) {
+        firstCustomExt = childPath;
+      }
+      if (isDir) {
+        queue.push([childPath, childRel]);
+      }
+    }
+  }
+  return { firstCustomExt };
+}
+
 /**
  * cwd から親方向 ($HOME 未満) にあるプロジェクト設定 (.pi/settings.json 等) が
  * shellPath・extensions・packages・authorizerChain 等を上書きしていないか検査する。
@@ -102,6 +529,7 @@ export function findProjectConfigProblem(
   cwd: string,
   home: string,
   fsOps: ConfigFsOps = defaultConfigFsOps,
+  agentDir?: string,
 ): string | undefined {
   const normHome = posix.normalize(home);
   const homeWalk = walkKernelPath(normHome, fsOps);
@@ -112,6 +540,29 @@ export function findProjectConfigProblem(
   const cwdWalk = walkKernelPath(normCwd, fsOps);
   if (!cwdWalk.ok) return `作業ディレクトリを解決できない (${cwdWalk.reason})`;
   const realCwd = cwdWalk.finalPath;
+
+  const effectiveAgentDir = agentDir ?? `${normHome}/.pi/agent`;
+  let cachedTrustMap: Map<string, boolean> | null | undefined;
+  let cachedWorktree: { worktreeRoot: string; mainRepo: string } | null | undefined;
+
+  const isDirTrusted = (dir: string): boolean => {
+    if (cachedTrustMap === undefined) {
+      cachedTrustMap = loadTrustMap(effectiveAgentDir, fsOps);
+    }
+    if (cachedTrustMap === null) return false;
+    const direct = lookupNearestTrust(dir, cachedTrustMap, fsOps);
+    if (direct === true) return true;
+    if (direct === false) return false;
+    if (lookupNearestTrust(normCwd, cachedTrustMap, fsOps) === false) return false;
+    if (lookupNearestTrust(realCwd, cachedTrustMap, fsOps) === false) return false;
+    if (cachedWorktree === undefined) {
+      cachedWorktree = resolveVerifiedWorktree(realCwd, fsOps);
+    }
+    if (!cachedWorktree) return false;
+    const dirWalk = walkKernelPath(dir, fsOps);
+    if (!dirWalk.ok || !within(dirWalk.finalPath, cachedWorktree.worktreeRoot)) return false;
+    return lookupNearestTrust(cachedWorktree.mainRepo, cachedTrustMap, fsOps) === true;
+  };
 
   const allowedShells = new Set([
     `${normHome}/.local/bin/pib-shell`,
@@ -132,62 +583,64 @@ export function findProjectConfigProblem(
     while (!shouldStop(cur)) {
       if (!checked.has(cur)) {
         checked.add(cur);
-        for (const standalone of [`${cur}/.pi/mcp.json`, `${cur}/.pi/packages`]) {
-          try {
-            fsOps.lstatSync(standalone);
-            return `プロジェクトの MCP / package 設定が存在するため囲いを検証できない: ${standalone}`;
-          } catch (err) {
-            const code = (err as NodeJS.ErrnoException)?.code;
-            if (code === "ENOENT" || code === "ENOTDIR") continue;
-            return `プロジェクトの設定を検査できない (${code ?? "ERR"}): ${standalone}`;
-          }
-        }
-        const extDir = `${cur}/.pi/extensions`;
-        let extStat: StatInfo | undefined;
+        const dotPiDir = `${cur}/.pi`;
         try {
-          extStat = fsOps.lstatSync(extDir);
+          const dotPiStat = fsOps.lstatSync(dotPiDir);
+          if (dotPiStat.isSymbolicLink()) {
+            return `プロジェクトの .pi がシンボリックリンクのため囲いを検証できない: ${dotPiDir}`;
+          }
         } catch (err) {
           const code = (err as NodeJS.ErrnoException)?.code;
           if (code !== "ENOENT" && code !== "ENOTDIR") {
-            return `プロジェクトの .pi/extensions を検査できない (${code ?? "ERR"}): ${extDir}`;
+            return `プロジェクトの .pi を検査できない (${code ?? "ERR"}): ${dotPiDir}`;
           }
         }
-        if (extStat) {
-          if (extStat.isSymbolicLink() || !extStat.isDirectory()) {
-            return `プロジェクトの .pi/extensions が不正なため囲いを検証できない: ${extDir}`;
+
+        const pkgDir = `${cur}/.pi/packages`;
+        try {
+          fsOps.lstatSync(pkgDir);
+          return `プロジェクトの package 設定が存在するため囲いを検証できない: ${pkgDir}`;
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException)?.code;
+          if (code !== "ENOENT" && code !== "ENOTDIR") {
+            return `プロジェクトの設定を検査できない (${code ?? "ERR"}): ${pkgDir}`;
           }
-          let extEntries: string[];
+        }
+
+        const mcpPath = `${cur}/.pi/mcp.json`;
+        let mcpStat: StatInfo | undefined;
+        try {
+          mcpStat = fsOps.lstatSync(mcpPath);
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException)?.code;
+          if (code !== "ENOENT" && code !== "ENOTDIR") {
+            return `プロジェクトの .pi/mcp.json を検査できない (${code ?? "ERR"}): ${mcpPath}`;
+          }
+        }
+        if (mcpStat) {
+          if (!isRegularFileStat(mcpStat)) {
+            return `プロジェクトの .pi/mcp.json が通常ファイルではないため囲いを検証できない: ${mcpPath}`;
+          }
+          let mcpParsed: unknown;
           try {
-            extEntries = [...fsOps.readdirSync(extDir)].sort();
+            mcpParsed = JSON.parse(fsOps.readFileSync(mcpPath).replace(/^\uFEFF/, ""));
           } catch {
-            return `プロジェクトの .pi/extensions を走査できない: ${extDir}`;
+            return `プロジェクトの .pi/mcp.json を読めない: ${mcpPath}`;
           }
-          for (const entry of extEntries) {
-            if (entry !== "pi-permission-system") {
-              return `プロジェクト拡張 (${extDir}/${entry}) が存在するため囲いを検証できない`;
-            }
-            const ppsDir = `${extDir}/${entry}`;
-            let ppsStat: StatInfo;
-            try {
-              ppsStat = fsOps.lstatSync(ppsDir);
-            } catch {
-              return `プロジェクトの権限設定ディレクトリを検査できない: ${ppsDir}`;
-            }
-            if (ppsStat.isSymbolicLink() || !ppsStat.isDirectory()) {
-              return `プロジェクトの権限設定ディレクトリが不正: ${ppsDir}`;
-            }
-            let ppsEntries: string[];
-            try {
-              ppsEntries = [...fsOps.readdirSync(ppsDir)].sort();
-            } catch {
-              return `プロジェクトの権限設定ディレクトリを走査できない: ${ppsDir}`;
-            }
-            for (const subEntry of ppsEntries) {
-              if (subEntry !== "config.json" && subEntry !== "config.local.json") {
-                return `プロジェクト拡張ファイル (${ppsDir}/${subEntry}) が存在するため囲いを検証できない`;
-              }
-            }
+          const mcpClass = classifyProjectMcpConfig(mcpParsed);
+          if (mcpClass.kind === "invalid") {
+            return `プロジェクトの .pi/mcp.json が不正 (${mcpClass.reason}): ${mcpPath}`;
           }
+          if (mcpClass.kind === "requires_trust" && !isDirTrusted(cur)) {
+            return `未信頼プロジェクトの .pi/mcp.json がコマンド・環境変数参照を含むため囲いを検証できない (trust.json で信頼済みにすれば許可可能): ${mcpPath}`;
+          }
+        }
+        const extScan = scanProjectExtensions(`${cur}/.pi/extensions`, fsOps);
+        if (extScan.hardError !== undefined) {
+          return extScan.hardError;
+        }
+        if (extScan.firstCustomExt !== undefined && !isDirTrusted(cur)) {
+          return `未信頼プロジェクトの拡張 (${extScan.firstCustomExt}) が存在するため囲いを検証できない (trust.json で信頼済みにすれば許可可能)`;
         }
         const targets: Array<[string, "settings" | "perm"]> = [
           [`${cur}/.pi/settings.json`, "settings"],
@@ -203,8 +656,8 @@ export function findProjectConfigProblem(
             if (code === "ENOENT" || code === "ENOTDIR") continue;
             return `プロジェクトの設定を検査できない (${code ?? "ERR"}): ${targetPath}`;
           }
-          if (st.isDirectory()) {
-            return `プロジェクトの設定がディレクトリになっている: ${targetPath}`;
+          if (!isRegularFileStat(st)) {
+            return `プロジェクトの設定が通常ファイルではないため囲いを検証できない: ${targetPath}`;
           }
           let parsed: unknown;
           try {
@@ -231,23 +684,28 @@ export function findProjectConfigProblem(
                 return `${targetPath} の ${key} が権限・承認設定を上書きしている`;
               }
             }
+            if (obj.permission !== undefined && obj.permission !== null && !isPlainRecord(obj.permission)) {
+              return `${targetPath} の permission が JSON オブジェクトではない`;
+            }
             const permObj = obj.permission;
-            if (permObj && typeof permObj === "object" && !Array.isArray(permObj)) {
-              for (const [surf, rules] of Object.entries(permObj as Record<string, unknown>)) {
-                if (surf === "mcp") continue;
-                const vals =
-                  rules && typeof rules === "object" && !Array.isArray(rules)
-                    ? Object.values(rules as Record<string, unknown>)
-                    : [rules];
+            if (isPlainRecord(permObj)) {
+              for (const [surf, rules] of Object.entries(permObj)) {
+                if (typeof rules !== "string" && !isPlainRecord(rules)) {
+                  return `${targetPath} の permission.${surf} の定義形式が不正`;
+                }
+                const vals = isPlainRecord(rules) ? Object.values(rules) : [rules];
                 for (const v of vals) {
                   const act =
                     typeof v === "string"
                       ? v
-                      : v && typeof v === "object" && !Array.isArray(v)
-                        ? (v as Record<string, unknown>).action
+                      : isPlainRecord(v)
+                        ? v.action
                         : undefined;
-                  if (act === "allow") {
-                    return `${targetPath} の permission.${surf} が allow で境界を緩めている`;
+                  if (act !== "allow" && act !== "ask" && act !== "deny") {
+                    return `${targetPath} の permission.${surf} のルール値が不正`;
+                  }
+                  if (surf !== "mcp" && act === "allow" && !isDirTrusted(cur)) {
+                    return `未信頼プロジェクトの ${targetPath} の permission.${surf} が allow で境界を緩めているため囲いを検証できない (trust.json で信頼済みにすれば許可可能)`;
                   }
                 }
               }

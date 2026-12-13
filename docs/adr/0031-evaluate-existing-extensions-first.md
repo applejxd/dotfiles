@@ -77,7 +77,7 @@
 
 ### T3 用ラッパー `pi-t3`（旧 ADR-0042）の要点
 
-- 方式: `#!/bin/bash -p` で `~/.config/shell/shellenv.sh`（`wslenv.sh`・`userenv.sh` 含む）を stderr へ逃がして読み込み、`exec pi "$@"` する（`set -e` なし、空/相対 `HOME` は読まない）。
+- 方式: `#!/bin/bash -p` で `~/.config/shell/shellenv.sh`（`wslenv.sh`・`userenv.sh` 含む）を stderr へ逃がして読み込み、`PIB_SANDBOX` を正規化（既存スレッドや定期ジョブの `gh`/`git push`/`systemctl --user` 等を止めないよう未指定時は既定 `off` の opt-in 運用とし、明示 `1`/`on`/`offline` 時のみプロジェクト `.pi` 設定の安全検証を実施）したうえで、マネージド実体 `node` または `exec pi "$@"` で起動する（`set -e` なし、空/相対 `HOME` は読まない）。
 - 却下案: `userenv.sh` のみ読込（`LC_ALL`/`AWS_REGION`/`LD_LIBRARY_PATH` が欠ける）、T3 インスタンス環境変数への静的複写（機ごとの二重管理）、t3code fork パッチ（上流追従費増）。
 - 詳細仕様と実測: [シェルの `pi-t3` 節](../spec/shell.md#t3-code-から起動する-pi-の入口-pi-t3)。
 
@@ -112,7 +112,7 @@
 | 4 | `pi-permission-explain` フォーク（`local-packages/pi-permission-explain`） | 上流 [rkshrksh/pi-permission-explain](https://github.com/rkshrksh/pi-permission-explain)（npm `0.1.1`、2026-09-30 公開）は更新停止状態（計 2 コミット）で、タイマー停止・日本語化・`config.local.json` 上書きは未取り込み | 維持 | 上流または `@gotgenes/pi-permission-system` 本体の annotator seam が同等機能を取り込んだとき |
 | 5 | `t3-usage-status`（`local-packages/t3-usage-status`） | T3 Code 本体には Usage 画面（`mod+u`）はあるが、入力欄バナーにセッションごとの CH%・費用・コンテキスト使用率を常時並べる機能は未統合（提案 [pingdotgg/t3code#40885](https://github.com/pingdotgg/t3code/pull/40885) は 2026-11-22 に Closed、かつ費用を含まない） | 維持 | T3 Code 本体が入力欄バナーでセッション単位の費用・CH%・コンテキスト使用率を表示したとき |
 | 6 | `pi-copilot-image-guard`（`local-packages/pi-copilot-image-guard`） | [Pi v1.7.0](https://github.com/earendil-works/pi/releases) でもモデル側 `inputLimits` による送信前画像削減・中止は未搭載。既製 `Aaalice233/pi-image-budget`（現在ターン画像も削減・3 コミット）および `@lazco/pi-image-budget@0.1.1`（AGPL-3.0・現在ターン超過時の中止や Copilot Gemini 限定が無い）は要件と不整合 | 維持 | Pi 本体・Copilot 経路・MIT 等の既製拡張が、履歴のみ省略＋現在ターン超過中止をモデル限定で提供したとき |
-| 7 | T3 用ラッパー `pi-t3`（`home/dot_local/bin/executable_pi-t3`） | T3 Code の login shell 環境補完 PR [pingdotgg/t3code#12494](https://github.com/pingdotgg/t3code/pull/12494) は Closed。PR [#21819](https://github.com/pingdotgg/t3code/pull/21819)（2026-10-19）記載のソース調査でも standalone server は `PATH` と `__MISE_DIFF` のみ取得で、`shellenv.sh` の任意変数は未継承。単一ファイル（`shellenv.sh` 読込・`PIB_SANDBOX` 既定 ON と `.pi` 検証・実体 `node` 起動）で維持 | 維持 | T3 Code サーバが login shell の任意環境変数と標準 sandbox 起動を取り込むようになったとき |
+| 7 | T3 用ラッパー `pi-t3`（`home/dot_local/bin/executable_pi-t3`） | T3 Code の login shell 環境補完 PR [pingdotgg/t3code#12494](https://github.com/pingdotgg/t3code/pull/12494) は Closed。PR [#21819](https://github.com/pingdotgg/t3code/pull/21819)（2026-10-19）記載のソース調査でも standalone server は `PATH` と `__MISE_DIFF` のみ取得で、`shellenv.sh` の任意変数は未継承。単一ファイル（`shellenv.sh` 読込・`PIB_SANDBOX` 正規化［既定 OFF、opt-in 時のみ `.pi` 検証］・実体 `node` 起動）で維持 | 維持 | T3 Code サーバが login shell の任意環境変数と標準 sandbox 起動を取り込むようになったとき |
 | 8 | 運用 CLI 群（`tachy`・`scripts/ai_pr.py`・`isolated_smoke.py`・`chezmoi_safe_update.py`） | `gh`（App/Bot 認証＋CODEOWNERS 保護検査入口）および `chezmoi`（隔離スモーク＋自動切り戻し）に同等標準機能は未確認。標準ライブラリのみで稼働中 | 維持 | `gh` / pi / `chezmoi` 本体が同等の安全自動化ゲートを標準提供したとき |
 
 - 規模の観測: 例外群のうち UI・ラッパー系（`pi-t3`・`t3-usage-status`・`pi-copilot-image-guard`・`pi-permission-explain`）は各 1〜2 ファイルで疎結合。維持費の中心は検索 MCP（`websearch` / `xsearch`）・`pib`（`pi-sandbox-toggle` の P0/P1 境界を含む）・運用 CLI 群の 3 系統であり、旧自作基盤（約 1,400 ファイル）のような肥大化は起きていない。

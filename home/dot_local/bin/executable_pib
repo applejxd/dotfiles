@@ -20,12 +20,16 @@ see docs/spec/sandbox/pi-sandbox-runner.md#導入と確認
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import posixpath
+import re
 import shutil
+import stat
 import subprocess
 import sys
+import urllib.parse
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -113,6 +117,324 @@ FORBIDDEN_PROJECT_SETTINGS_KEYS = (
     "selfUpdateCommand",
 )
 FORBIDDEN_PROJECT_PERM_KEYS = ("authorizerChain", "shellTools")
+_MCP_SERVER_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
+_MCP_TOP_KEYS = frozenset({"$schema", "mcpServers", "autoEnableCodemode"})
+_MCP_OVERRIDE_KEYS = frozenset({"enabled", "exposure", "toolExposure"})
+_MCP_SHARED_ENTRY_KEYS = frozenset(
+    {"enabled", "description", "timeout", "protocol", "exposure", "toolExposure"}
+)
+_MCP_HTTP_KEYS = frozenset({"type", "url", "headers", "oauth"}) | _MCP_SHARED_ENTRY_KEYS
+_MCP_STDIO_KEYS = frozenset({"type", "command", "args", "env", "cwd"}) | _MCP_SHARED_ENTRY_KEYS
+_MCP_OAUTH_KEYS = frozenset(
+    {
+        "clientId",
+        "clientSecret",
+        "callbackPort",
+        "callbackUrl",
+        "scope",
+        "clientName",
+        "clientRegistration",
+        "authServerMetadataUrl",
+    }
+)
+_BAD_URL_CHARS_RE = re.compile(r"[\s\x00-\x1f\x7f]")
+_MAX_EXT_SCAN_ENTRIES = 4096
+
+
+def _norm_cmp_path(p: Path | str) -> str:
+    s = os.path.normcase(os.path.normpath(str(p))).replace("\\", "/")
+    if s == "/" or (len(s) == 3 and s[1:] == ":/"):
+        return s
+    return s.rstrip("/")
+
+
+def _is_valid_http_mcp_url(raw_url: str) -> bool:
+    if not raw_url or _BAD_URL_CHARS_RE.search(raw_url) or raw_url.startswith("!"):
+        return False
+    if not raw_url.lower().startswith(("http://", "https://")):
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(raw_url)
+        _ = parsed.port
+    except ValueError:
+        return False
+    return parsed.scheme in ("http", "https") and bool(parsed.hostname)
+
+
+def _classify_project_mcp_config(data: object) -> tuple[str, str]:
+    """プロジェクト .pi/mcp.json を ('safe_non_exec' | 'requires_trust' | 'invalid', 理由) に分類する。"""
+    if not isinstance(data, dict):
+        return "invalid", "JSON オブジェクトではない"
+    if not set(data.keys()).issubset(_MCP_TOP_KEYS):
+        return "invalid", "未知のトップレベルキーがある"
+    if "$schema" in data and not isinstance(data["$schema"], str):
+        return "invalid", "$schema が文字列ではない"
+    if "autoEnableCodemode" in data and not isinstance(data["autoEnableCodemode"], bool):
+        return "invalid", "autoEnableCodemode が真偽値ではない"
+    if "mcpServers" in data and not isinstance(data["mcpServers"], dict):
+        return "invalid", "mcpServers が JSON オブジェクトではない"
+
+    requires_trust = False
+    for name, entry in (data.get("mcpServers") or {}).items():
+        if (
+            not isinstance(name, str)
+            or not _MCP_SERVER_NAME_RE.fullmatch(name)
+            or not isinstance(entry, dict)
+        ):
+            return "invalid", f"mcpServers.{name} の定義が不正"
+        if "auth" in entry:
+            return "invalid", f"mcpServers.{name}.auth はプロジェクト mcp.json では使えない"
+        if "enabled" in entry and not isinstance(entry["enabled"], bool):
+            return "invalid", f"mcpServers.{name}.enabled が真偽値ではない"
+
+        keys = set(entry.keys())
+        has_cmd = "command" in entry
+        has_url = "url" in entry
+        has_type = "type" in entry
+        if not has_cmd and not has_url and not has_type:
+            if not keys.issubset(_MCP_OVERRIDE_KEYS):
+                return "invalid", f"mcpServers.{name} に command または url が無い"
+            continue
+
+        if has_url and not has_cmd:
+            if not keys.issubset(_MCP_HTTP_KEYS):
+                return "invalid", f"mcpServers.{name} に未知または不正なキーがある"
+            url_val = entry["url"]
+            if not isinstance(url_val, str) or not _is_valid_http_mcp_url(url_val):
+                return "invalid", f"mcpServers.{name}.url が有効な http/https URL ではない"
+            if has_type and entry["type"] not in ("http", "streamable-http"):
+                return "invalid", f"mcpServers.{name}.type が不正"
+            if "headers" in entry:
+                hdrs = entry["headers"]
+                if not isinstance(hdrs, dict):
+                    return "invalid", f"mcpServers.{name}.headers がオブジェクトではない"
+                for hv in hdrs.values():
+                    if not isinstance(hv, str):
+                        return "invalid", f"mcpServers.{name}.headers の値が文字列ではない"
+                    if hv.startswith("!") or "$" in hv:
+                        requires_trust = True
+            if "oauth" in entry:
+                oauth = entry["oauth"]
+                if not isinstance(oauth, dict) or not set(oauth.keys()).issubset(_MCP_OAUTH_KEYS):
+                    return "invalid", f"mcpServers.{name}.oauth が不正"
+                if "clientSecret" in oauth and not isinstance(oauth["clientSecret"], str):
+                    return "invalid", f"mcpServers.{name}.oauth.clientSecret が文字列ではない"
+                for ov in oauth.values():
+                    if isinstance(ov, str) and (ov.startswith("!") or "$" in ov):
+                        requires_trust = True
+            continue
+
+        if has_cmd and not has_url:
+            if not keys.issubset(_MCP_STDIO_KEYS):
+                return "invalid", f"mcpServers.{name} に未知または不正なキーがある"
+            cmd_val = entry["command"]
+            if not isinstance(cmd_val, str) or not cmd_val.strip():
+                return "invalid", f"mcpServers.{name}.command が空または文字列ではない"
+            if has_type and entry["type"] != "stdio":
+                return "invalid", f"mcpServers.{name}.type が stdio ではない"
+            if "args" in entry and (
+                not isinstance(entry["args"], list) or not all(isinstance(a, str) for a in entry["args"])
+            ):
+                return "invalid", f"mcpServers.{name}.args が文字列配列ではない"
+            if "env" in entry and (
+                not isinstance(entry["env"], dict) or not all(isinstance(v, str) for v in entry["env"].values())
+            ):
+                return "invalid", f"mcpServers.{name}.env が文字列マップではない"
+            if "cwd" in entry and not isinstance(entry["cwd"], str):
+                return "invalid", f"mcpServers.{name}.cwd が文字列ではない"
+            requires_trust = True
+            continue
+
+        return "invalid", f"mcpServers.{name} の transport 指定が不正"
+
+    return ("requires_trust", "") if requires_trust else ("safe_non_exec", "")
+
+
+def _read_single_line_small_reg(path: Path) -> str | None:
+    try:
+        st = path.lstat()
+        if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > 8192:
+            return None
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not text or len(text) > 8192 or "\0" in text:
+        return None
+    lines = text.splitlines()
+    while lines and lines[-1] == "":
+        lines.pop()
+    return lines[0] if len(lines) == 1 else None
+
+
+def _real_dir_path(path: Path) -> Path | None:
+    try:
+        rp = Path(os.path.realpath(path))
+        return rp if rp.is_dir() else None
+    except OSError:
+        return None
+
+
+def _within_cmp(target: Path, root: Path) -> bool:
+    nt = _norm_cmp_path(target)
+    nr = _norm_cmp_path(root)
+    if nr.endswith("/"):
+        return nt.startswith(nr)
+    return nt == nr or nt.startswith(nr + "/")
+
+
+def _load_trust_map(agent_dir: Path) -> dict[str, bool] | None:
+    trust_path = Path(os.path.realpath(agent_dir)) / "trust.json"
+    try:
+        st = trust_path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return {}
+    except OSError:
+        return None
+    if stat.S_ISDIR(st.st_mode):
+        return None
+    try:
+        raw = json.loads(trust_path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    tmap: dict[str, bool] = {}
+
+    def put(key_path: Path | str, val: bool) -> None:
+        nk = _norm_cmp_path(key_path)
+        prev = tmap.get(nk)
+        tmap[nk] = False if prev is False else val
+
+    for k, val in raw.items():
+        if val is not True and val is not False and val is not None:
+            return None
+        if val is None or not isinstance(k, str) or not os.path.isabs(k):
+            continue
+        put(k, val)
+        with contextlib.suppress(OSError):
+            put(os.path.realpath(k), val)
+    return tmap
+
+
+def _lookup_trust(dir_path: Path, tmap: dict[str, bool]) -> bool | None:
+    abs_dir = Path(os.path.abspath(dir_path))
+    try:
+        real_dir = Path(os.path.realpath(abs_dir))
+    except OSError:
+        real_dir = abs_dir
+    starts = [real_dir, abs_dir] if _norm_cmp_path(real_dir) != _norm_cmp_path(abs_dir) else [real_dir]
+    saw_true = False
+    for start in starts:
+        cur = start
+        while True:
+            hit = tmap.get(_norm_cmp_path(cur))
+            if hit is False:
+                return False
+            if hit is True:
+                saw_true = True
+                break
+            parent = cur.parent
+            if parent == cur:
+                break
+            cur = parent
+    return True if saw_true else None
+
+
+def _resolve_verified_worktree(cwd: Path) -> tuple[Path, Path] | None:
+    real_cwd = _real_dir_path(cwd)
+    if real_cwd is None:
+        return None
+    cur = real_cwd
+    wt_root: Path | None = None
+    dot_git: Path | None = None
+    for _ in range(256):
+        cand = cur / ".git"
+        try:
+            st = cand.lstat()
+            if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > 8192:
+                return None
+            wt_root, dot_git = cur, cand
+            break
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return None
+        parent = cur.parent
+        if parent == cur:
+            return None
+        cur = parent
+    if wt_root is None or dot_git is None:
+        return None
+
+    ptr_line = _read_single_line_small_reg(dot_git)
+    m = re.fullmatch(r"gitdir:[ \t]+(.+?)[ \t]*", ptr_line or "")
+    if not m:
+        return None
+    g_raw = m.group(1)
+    if os.sep == "/" and "\\" in g_raw and not re.match(r"^(?:[A-Za-z]:[\\/]|\\\\)", g_raw):
+        g_raw = g_raw.replace("\\", "/")
+    gitdir_real = _real_dir_path(wt_root / g_raw)
+    if gitdir_real is None or _within_cmp(gitdir_real, wt_root):
+        return None
+
+    c_raw = (_read_single_line_small_reg(gitdir_real / "commondir") or "").strip()
+    if not c_raw:
+        return None
+    if os.sep == "/" and "\\" in c_raw and not re.match(r"^(?:[A-Za-z]:[\\/]|\\\\)", c_raw):
+        c_raw = c_raw.replace("\\", "/")
+    common_real = _real_dir_path(gitdir_real / c_raw)
+    if common_real is None or common_real.name != ".git":
+        return None
+
+    wts_dir = common_real / "worktrees"
+    try:
+        wts_st = wts_dir.lstat()
+    except OSError:
+        return None
+    if stat.S_ISLNK(wts_st.st_mode) or not stat.S_ISDIR(wts_st.st_mode):
+        return None
+    wts_real = _real_dir_path(wts_dir)
+    if (
+        wts_real is None
+        or _norm_cmp_path(wts_real) != _norm_cmp_path(wts_dir)
+        or gitdir_real.name in ("", ".", "..")
+        or _norm_cmp_path(gitdir_real.parent) != _norm_cmp_path(wts_real)
+    ):
+        return None
+
+    back_path = gitdir_real / "gitdir"
+    has_back = False
+    try:
+        back_path.lstat()
+        has_back = True
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return None
+    if has_back:
+        b_raw = (_read_single_line_small_reg(back_path) or "").strip()
+        if not b_raw:
+            return None
+        if os.sep == "/" and "\\" in b_raw and not re.match(r"^(?:[A-Za-z]:[\\/]|\\\\)", b_raw):
+            b_raw = b_raw.replace("\\", "/")
+        b_cand = Path(os.path.normpath(str(gitdir_real / b_raw)))
+        try:
+            b_st = b_cand.lstat()
+        except OSError:
+            return None
+        if not stat.S_ISREG(b_st.st_mode) or b_cand.name != ".git":
+            return None
+        b_root = _real_dir_path(b_cand.parent)
+        if b_root is None or _norm_cmp_path(b_root) != _norm_cmp_path(wt_root):
+            return None
+
+    main_cand = common_real.parent
+    if _norm_cmp_path(main_cand) == _norm_cmp_path(common_real) or main_cand.parent == main_cand:
+        return None
+    main_repo = _real_dir_path(main_cand)
+    if main_repo is None or _norm_cmp_path(main_repo) == _norm_cmp_path(wt_root):
+        return None
+    return wt_root, main_repo
 
 
 def _project_config_dirs(cwd: Path, home: Path) -> list[Path]:
@@ -146,52 +468,166 @@ def _project_config_dirs(cwd: Path, home: Path) -> list[Path]:
     return seen
 
 
-def _check_project_configs(cwd: Path, shell: Path, home: Path) -> list[str]:
-    found: list[str] = []
-    for proj_dir in _project_config_dirs(cwd, home):
-        for standalone in (
-            proj_dir / ".pi" / "mcp.json",
-            proj_dir / ".pi" / "packages",
-        ):
-            if os.path.lexists(standalone):
-                found.append(
-                    f"プロジェクトの MCP / package 設定が存在する (囲いの外で実行されうるため拒否): {standalone}"
+def _scan_project_extensions(ext_dir: Path) -> tuple[str | None, Path | None]:
+    """プロジェクト .pi/extensions を再帰走査し (ハードエラー理由, 最初のカスタム拡張パス) を返す。"""
+    try:
+        root_st = ext_dir.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None, None
+    except OSError:
+        return f"プロジェクトの .pi/extensions を検査できない: {ext_dir}", None
+    if stat.S_ISLNK(root_st.st_mode) or not stat.S_ISDIR(root_st.st_mode):
+        return f"プロジェクトの .pi/extensions が不正: {ext_dir}", None
+
+    queue: list[tuple[Path, tuple[str, ...]]] = [(ext_dir, ())]
+    qi = 0
+    scanned = 0
+    first_custom: Path | None = None
+    while qi < len(queue):
+        cur_dir, rel = queue[qi]
+        qi += 1
+        try:
+            entries = sorted(os.listdir(cur_dir))
+        except OSError:
+            return f"プロジェクトの .pi/extensions を走査できない: {cur_dir}", None
+        for name in entries:
+            scanned += 1
+            if scanned > _MAX_EXT_SCAN_ENTRIES:
+                return (
+                    f"プロジェクトの .pi/extensions の要素数が上限 ({_MAX_EXT_SCAN_ENTRIES}) を超えている: {ext_dir}",
+                    None,
                 )
+            child_path = cur_dir / name
+            child_rel = (*rel, name)
+            try:
+                cst = child_path.lstat()
+            except OSError:
+                return f"プロジェクトの .pi/extensions 内を検査できない: {child_path}", None
+            if stat.S_ISLNK(cst.st_mode):
+                return f"プロジェクトの .pi/extensions 内にシンボリックリンクがあるため拒否: {child_path}", None
+            is_d = stat.S_ISDIR(cst.st_mode)
+            is_f = stat.S_ISREG(cst.st_mode)
+            if not is_d and not is_f:
+                return f"プロジェクトの .pi/extensions 内に通常ファイル以外の要素があるため拒否: {child_path}", None
+            is_perm_meta = (child_rel == ("pi-permission-system",) and is_d) or (
+                child_rel
+                in (
+                    ("pi-permission-system", "config.json"),
+                    ("pi-permission-system", "config.local.json"),
+                )
+                and is_f
+            )
+            if not is_perm_meta and first_custom is None:
+                first_custom = child_path
+            if is_d:
+                queue.append((child_path, child_rel))
+    return None, first_custom
+
+
+def _load_regular_project_json(path: Path) -> tuple[str, dict | None]:
+    """非 symlink 通常ファイルのプロジェクト JSON オブジェクトを読む。(missing | non_regular | unreadable | ok, data)。"""
+    try:
+        st = path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return "missing", None
+    except OSError:
+        return "unreadable", None
+    if not stat.S_ISREG(st.st_mode):
+        return "non_regular", None
+    state, data = _load_settings(path)
+    return ("ok", data) if state == "ok" and data is not None else ("unreadable", None)
+
+
+def _check_project_configs(
+    cwd: Path, shell: Path, home: Path, agent_dir: Path | None = None
+) -> list[str]:
+    found: list[str] = []
+    eff_agent_dir = agent_dir if agent_dir is not None else (home / ".pi" / "agent")
+    trust_loaded = False
+    trust_map: dict[str, bool] | None = None
+    wt_loaded = False
+    wt_info: tuple[Path, Path] | None = None
+
+    def is_dir_trusted(target_dir: Path) -> bool:
+        nonlocal trust_loaded, trust_map, wt_loaded, wt_info
+        if not trust_loaded:
+            trust_loaded = True
+            trust_map = _load_trust_map(eff_agent_dir)
+        if trust_map is None:
+            return False
+        direct = _lookup_trust(target_dir, trust_map)
+        if direct is True:
+            return True
+        if direct is False:
+            return False
+        if _lookup_trust(cwd, trust_map) is False:
+            return False
+        if not wt_loaded:
+            wt_loaded = True
+            wt_info = _resolve_verified_worktree(cwd)
+        if wt_info is None:
+            return False
+        real_target = _real_dir_path(target_dir)
+        if real_target is None or not _within_cmp(real_target, wt_info[0]):
+            return False
+        return _lookup_trust(wt_info[1], trust_map) is True
+
+    for proj_dir in _project_config_dirs(cwd, home):
+        dot_pi = proj_dir / ".pi"
+        if dot_pi.is_symlink():
+            found.append(f"プロジェクトの .pi がシンボリックリンク (囲いを検証できない): {dot_pi}")
+            continue
+
+        pkg_dir = dot_pi / "packages"
+        if os.path.lexists(pkg_dir):
+            found.append(
+                f"プロジェクトの package 設定が存在する (囲いの外で実行されうるため拒否): {pkg_dir}"
+            )
+
+        mcp_path = dot_pi / "mcp.json"
+        if os.path.lexists(mcp_path):
+            try:
+                mcp_st = mcp_path.lstat()
+            except OSError:
+                mcp_st = None
+            if mcp_st is None or not stat.S_ISREG(mcp_st.st_mode):
+                found.append(
+                    f"プロジェクトの .pi/mcp.json が通常ファイルではないため拒否: {mcp_path}"
+                )
+            else:
+                mcp_state, mcp_data = _load_settings(mcp_path)
+                if mcp_state != "ok":
+                    found.append(
+                        f"プロジェクトの .pi/mcp.json を読めない: {mcp_path}"
+                    )
+                else:
+                    mcp_kind, mcp_reason = _classify_project_mcp_config(mcp_data)
+                    if mcp_kind == "invalid":
+                        found.append(
+                            f"プロジェクトの .pi/mcp.json が不正 ({mcp_reason}): {mcp_path}"
+                        )
+                    elif mcp_kind == "requires_trust" and not is_dir_trusted(proj_dir):
+                        found.append(
+                            "未信頼プロジェクトの .pi/mcp.json がコマンド・環境変数参照を含むため拒否 "
+                            f"(trust.json で信頼済みにすれば許可可能): {mcp_path}"
+                        )
 
         ext_dir = proj_dir / ".pi" / "extensions"
-        if os.path.lexists(ext_dir):
-            if ext_dir.is_symlink() or not ext_dir.is_dir():
-                found.append(f"プロジェクトの .pi/extensions が不正: {ext_dir}")
-            else:
-                try:
-                    ext_entries = sorted(os.listdir(ext_dir))
-                except OSError:
-                    found.append(f"プロジェクトの .pi/extensions を走査できない: {ext_dir}")
-                    ext_entries = []
-                for entry in ext_entries:
-                    if entry != "pi-permission-system":
-                        found.append(
-                            f"プロジェクト拡張が存在する (囲いの外で実行されるため拒否): {ext_dir / entry}"
-                        )
-                        continue
-                    pps_dir = ext_dir / entry
-                    if pps_dir.is_symlink() or not pps_dir.is_dir():
-                        found.append(f"プロジェクトの権限設定ディレクトリが不正: {pps_dir}")
-                        continue
-                    try:
-                        pps_entries = sorted(os.listdir(pps_dir))
-                    except OSError:
-                        found.append(f"プロジェクトの権限設定ディレクトリを走査できない: {pps_dir}")
-                        continue
-                    for sub_entry in pps_entries:
-                        if sub_entry not in ("config.json", "config.local.json"):
-                            found.append(
-                                f"プロジェクト拡張ファイルが存在する: {pps_dir / sub_entry}"
-                            )
+        ext_err, first_custom_ext = _scan_project_extensions(ext_dir)
+        if ext_err is not None:
+            found.append(ext_err)
+        elif first_custom_ext is not None and not is_dir_trusted(proj_dir):
+            found.append(
+                f"未信頼プロジェクトの拡張が存在するため拒否 (trust.json で信頼済みにすれば許可可能): {first_custom_ext}"
+            )
 
         project_settings = proj_dir / ".pi" / "settings.json"
-        state, data = _load_settings(project_settings)
-        if state == "unreadable":
+        state, data = _load_regular_project_json(project_settings)
+        if state == "non_regular":
+            found.append(
+                f"プロジェクトの設定を読めない (通常ファイルではない・シンボリックリンク等は拒否): {project_settings}"
+            )
+        elif state == "unreadable":
             found.append(
                 f"プロジェクトの設定を読めない (shellPath 等を上書きしていないと確かめられない): {project_settings}"
             )
@@ -211,8 +647,12 @@ def _check_project_configs(cwd: Path, shell: Path, home: Path) -> list[str]:
             Path(".pi/extensions/pi-permission-system/config.local.json"),
         ):
             perm_path = proj_dir / perm_rel
-            p_state, p_data = _load_settings(perm_path)
-            if p_state == "unreadable":
+            p_state, p_data = _load_regular_project_json(perm_path)
+            if p_state == "non_regular":
+                found.append(
+                    f"プロジェクトの権限設定を読めない (通常ファイルではない・シンボリックリンク等は拒否): {perm_path}"
+                )
+            elif p_state == "unreadable":
                 found.append(
                     f"プロジェクトの権限設定を読めない: {perm_path}"
                 )
@@ -222,10 +662,21 @@ def _check_project_configs(cwd: Path, shell: Path, home: Path) -> list[str]:
                         found.append(
                             f"{perm_path} の {key} が権限・承認設定を上書きしている"
                         )
+                if (
+                    "permission" in p_data
+                    and p_data["permission"] is not None
+                    and not isinstance(p_data["permission"], dict)
+                ):
+                    found.append(
+                        f"{perm_path} の permission が JSON オブジェクトではない"
+                    )
                 perm_obj = p_data.get("permission")
                 if isinstance(perm_obj, dict):
                     for surf, rules in perm_obj.items():
-                        if surf == "mcp":
+                        if not isinstance(rules, (str, dict)):
+                            found.append(
+                                f"{perm_path} の permission.{surf} の定義形式が不正"
+                            )
                             continue
                         vals = [rules] if not isinstance(rules, dict) else list(rules.values())
                         for val in vals:
@@ -234,9 +685,15 @@ def _check_project_configs(cwd: Path, shell: Path, home: Path) -> list[str]:
                                 if isinstance(val, str)
                                 else (val.get("action") if isinstance(val, dict) else None)
                             )
-                            if act == "allow":
+                            if act not in ("allow", "ask", "deny"):
                                 found.append(
-                                    f"{perm_path} の permission.{surf} が allow で境界を緩めている"
+                                    f"{perm_path} の permission.{surf} のルール値が不正"
+                                )
+                                break
+                            if surf != "mcp" and act == "allow" and not is_dir_trusted(proj_dir):
+                                found.append(
+                                    f"未信頼プロジェクトの {perm_path} の permission.{surf} が allow で境界を緩めているため拒否 "
+                                    "(trust.json で信頼済みにすれば許可可能)"
                                 )
                                 break
     return found
@@ -386,7 +843,7 @@ def problems(env: Mapping[str, str], home: Path, cwd: Path) -> list[str]:
             )
     # プロジェクトの設定は、利用者の設定を上書きする。ここに shellPath があると、囲いなしのシェルで動く。
     # pi は null・false・0 なども上書きの値として保ち、通常の bash を選ぶので、「キーがある」ことを検査する
-    found.extend(_check_project_configs(cwd, shell, home))
+    found.extend(_check_project_configs(cwd, shell, home, agent_dir=agent_dir))
     return found
 
 

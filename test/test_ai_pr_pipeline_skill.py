@@ -1473,6 +1473,7 @@ def test_run_gitleaks_untrusted_mise_fallback_and_secret_detection(tmp_path, mon
 
     # 1. 1 回目が mise ERROR ... not trusted → MISE_IGNORED_CONFIG_PATHS に root を付けてリトライし成功
     monkeypatch.delenv("MISE_IGNORED_CONFIG_PATHS", raising=False)
+    monkeypatch.delenv("MISE_TRUSTED_CONFIG_PATHS", raising=False)
     calls_1: list[tuple[list[str], dict[str, str] | None]] = []
 
     def fake_run_retry_ok(cmd, **kwargs):

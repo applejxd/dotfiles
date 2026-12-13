@@ -14,19 +14,19 @@ esac
 # shellcheck source=/dev/null
 [ -r "$_f" ] && . "$_f" >&2 </dev/null
 
-# PIB_SANDBOX の正規化: 未指定(空)は既定で 1 (ON)、0/off は off、offline は維持、未知の値は fail-closed。
+# PIB_SANDBOX の正規化: 未指定(空)・0・off は既定で off (opt-in 運用)、1/on は 1、offline は offline、未知の値は fail-closed。
 _raw_pib_sandbox="${_caller_pib_sandbox:-${PIB_SANDBOX-}}"
 case "$_raw_pib_sandbox" in
-  ""|1|[Oo][Nn])
+  ""|0|[Oo][Ff][Ff])
+    PIB_SANDBOX=off
+    export PIB_SANDBOX
+    ;;
+  1|[Oo][Nn])
     PIB_SANDBOX=1
     export PIB_SANDBOX
     ;;
   [Oo][Ff][Ff][Ll][Ii][Nn][Ee])
     PIB_SANDBOX=offline
-    export PIB_SANDBOX
-    ;;
-  0|[Oo][Ff][Ff])
-    PIB_SANDBOX=off
     export PIB_SANDBOX
     ;;
   *)
@@ -66,7 +66,8 @@ _check_project_pi_configs() {
           "$_dir/"*) break ;;
         esac
       fi
-      if [ -e "$_dir/.pi/settings.json" ] || [ -L "$_dir/.pi/settings.json" ] \
+      if [ -L "$_dir/.pi" ] \
+        || [ -e "$_dir/.pi/settings.json" ] || [ -L "$_dir/.pi/settings.json" ] \
         || [ -e "$_dir/.pi/mcp.json" ] || [ -L "$_dir/.pi/mcp.json" ] \
         || [ -e "$_dir/.pi/packages" ] || [ -L "$_dir/.pi/packages" ] \
         || [ -e "$_dir/.pi/extensions" ] || [ -L "$_dir/.pi/extensions" ]; then
@@ -84,10 +85,12 @@ _check_project_pi_configs() {
     printf 'pi-t3: python3 not found to validate project .pi config\n' >&2
     return 1
   fi
+  # shellcheck disable=SC2016
   "$_py" -I -S -c '
-import json, os, posixpath, stat, sys
-home_raw, cwd_lex, cwd_real = sys.argv[1], sys.argv[2], sys.argv[3]
+import json, os, posixpath, re, stat, sys, urllib.parse
+home_raw, cwd_lex, cwd_real, agent_raw = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 homes = set()
+hn = ""
 if home_raw.startswith("/"):
     hn = posixpath.normpath(home_raw)
     hr = os.path.realpath(hn)
@@ -98,6 +101,314 @@ FORBIDDEN_SETTINGS = {
     "authorizerChain", "defaultProjectTrust", "npmCommand", "selfUpdateCommand",
 }
 FORBIDDEN_PERM = {"authorizerChain", "shellTools"}
+MAX_EXT_SCAN = 4096
+SERVER_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
+TOP_KEYS = {"$schema", "mcpServers", "autoEnableCodemode"}
+OVERRIDE_KEYS = {"enabled", "exposure", "toolExposure"}
+SHARED_ENTRY_KEYS = {"enabled", "description", "timeout", "protocol", "exposure", "toolExposure"}
+HTTP_KEYS = {"type", "url", "headers", "oauth"} | SHARED_ENTRY_KEYS
+STDIO_KEYS = {"type", "command", "args", "env", "cwd"} | SHARED_ENTRY_KEYS
+OAUTH_KEYS = {
+    "clientId", "clientSecret", "callbackPort", "callbackUrl",
+    "scope", "clientName", "clientRegistration", "authServerMetadataUrl",
+}
+BAD_URL_CHARS = re.compile(r"[\s\x00-\x1f\x7f]")
+
+def resolve_agent_dir() -> str:
+    if not agent_raw:
+        return f"{hn}/.pi/agent" if hn else ""
+    if agent_raw == "~":
+        return hn
+    if agent_raw.startswith("~/"):
+        return f"{hn}/{agent_raw[2:]}" if hn else ""
+    return posixpath.normpath(agent_raw) if agent_raw.startswith("/") else ""
+
+def valid_http_url(u: str) -> bool:
+    if not u or BAD_URL_CHARS.search(u) or u.startswith("!"):
+        return False
+    if not u.lower().startswith(("http://", "https://")):
+        return False
+    try:
+        sp = urllib.parse.urlsplit(u)
+        _ = sp.port
+    except ValueError:
+        return False
+    return sp.scheme in ("http", "https") and bool(sp.hostname)
+
+def classify_mcp(data):
+    if not isinstance(data, dict):
+        return ("invalid", "not a JSON object")
+    if not set(data.keys()).issubset(TOP_KEYS):
+        return ("invalid", "unknown top-level key")
+    if "$schema" in data and not isinstance(data["$schema"], str):
+        return ("invalid", "$schema must be string")
+    if "autoEnableCodemode" in data and not isinstance(data["autoEnableCodemode"], bool):
+        return ("invalid", "autoEnableCodemode must be boolean")
+    if "mcpServers" in data and not isinstance(data["mcpServers"], dict):
+        return ("invalid", "mcpServers must be object")
+    req_trust = False
+    for name, entry in (data.get("mcpServers") or {}).items():
+        if not isinstance(name, str) or not SERVER_NAME_RE.fullmatch(name) or not isinstance(entry, dict):
+            return ("invalid", f"invalid server {name!r}")
+        if "auth" in entry:
+            return ("invalid", f"server {name!r} uses forbidden project auth")
+        if "enabled" in entry and not isinstance(entry["enabled"], bool):
+            return ("invalid", f"server {name!r} enabled must be boolean")
+        keys = set(entry.keys())
+        has_cmd = "command" in entry
+        has_url = "url" in entry
+        has_type = "type" in entry
+        if not has_cmd and not has_url and not has_type:
+            if not keys.issubset(OVERRIDE_KEYS):
+                return ("invalid", f"server {name!r} missing command/url")
+            continue
+        if has_url and not has_cmd:
+            if not keys.issubset(HTTP_KEYS):
+                return ("invalid", f"server {name!r} has unknown/disallowed http key")
+            u = entry["url"]
+            if not isinstance(u, str) or not valid_http_url(u):
+                return ("invalid", f"server {name!r} invalid http/https url")
+            if has_type and entry["type"] not in ("http", "streamable-http"):
+                return ("invalid", f"server {name!r} invalid http type")
+            if "headers" in entry:
+                hdrs = entry["headers"]
+                if not isinstance(hdrs, dict):
+                    return ("invalid", f"server {name!r} headers must be object")
+                for hv in hdrs.values():
+                    if not isinstance(hv, str):
+                        return ("invalid", f"server {name!r} header value must be string")
+                    if hv.startswith("!") or "$" in hv:
+                        req_trust = True
+            if "oauth" in entry:
+                oa = entry["oauth"]
+                if not isinstance(oa, dict) or not set(oa.keys()).issubset(OAUTH_KEYS):
+                    return ("invalid", f"server {name!r} invalid oauth")
+                if "clientSecret" in oa and not isinstance(oa["clientSecret"], str):
+                    return ("invalid", f"server {name!r} oauth.clientSecret must be string")
+                for ov in oa.values():
+                    if isinstance(ov, str) and (ov.startswith("!") or "$" in ov):
+                        req_trust = True
+            continue
+        if has_cmd and not has_url:
+            if not keys.issubset(STDIO_KEYS):
+                return ("invalid", f"server {name!r} has unknown/disallowed stdio key")
+            cmd = entry["command"]
+            if not isinstance(cmd, str) or not cmd.strip():
+                return ("invalid", f"server {name!r} invalid command")
+            if has_type and entry["type"] != "stdio":
+                return ("invalid", f"server {name!r} invalid stdio type")
+            if "args" in entry and (not isinstance(entry["args"], list) or not all(isinstance(a, str) for a in entry["args"])):
+                return ("invalid", f"server {name!r} invalid args")
+            if "env" in entry and (not isinstance(entry["env"], dict) or not all(isinstance(ev, str) for ev in entry["env"].values())):
+                return ("invalid", f"server {name!r} invalid env")
+            if "cwd" in entry and not isinstance(entry["cwd"], str):
+                return ("invalid", f"server {name!r} invalid cwd")
+            req_trust = True
+            continue
+        return ("invalid", f"server {name!r} ambiguous transport")
+    return ("requires_trust", "") if req_trust else ("safe_non_exec", "")
+
+def read_single_line_small_reg(p: str):
+    try:
+        st = os.lstat(p)
+        if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > 8192:
+            return None
+        with open(p, "r", encoding="utf-8") as f:
+            txt = f.read(8193)
+    except Exception:
+        return None
+    if not txt or len(txt) > 8192 or "\0" in txt:
+        return None
+    lines = txt.splitlines()
+    while lines and lines[-1] == "":
+        lines.pop()
+    return lines[0] if len(lines) == 1 else None
+
+def real_dir(p: str):
+    try:
+        rp = os.path.realpath(p)
+        return rp if os.path.isdir(rp) else None
+    except OSError:
+        return None
+
+def within_dir(target: str, root: str) -> bool:
+    nr = "/" if root == "/" else root.rstrip("/")
+    nt = "/" if target == "/" else target.rstrip("/")
+    return nt.startswith("/") if nr == "/" else (nt == nr or nt.startswith(nr + "/"))
+
+def load_trust_map():
+    adir = resolve_agent_dir()
+    if not adir:
+        return {}
+    tp = f"{os.path.realpath(adir).rstrip(chr(47))}/trust.json"
+    try:
+        st = os.lstat(tp)
+    except (FileNotFoundError, NotADirectoryError):
+        return {}
+    except OSError:
+        return None
+    if stat.S_ISDIR(st.st_mode):
+        return None
+    try:
+        with open(tp, "r", encoding="utf-8-sig") as f:
+            raw = json.load(f)
+    except Exception:
+        return None
+    if not isinstance(raw, dict):
+        return None
+    tmap = {}
+    def put(k: str, val: bool):
+        prev = tmap.get(k)
+        tmap[k] = False if prev is False else val
+    for k, val in raw.items():
+        if val is not True and val is not False and val is not None:
+            return None
+        if val is None or not isinstance(k, str) or not k.startswith("/"):
+            continue
+        nk = posixpath.normpath(k)
+        put(nk, val)
+        try:
+            put(os.path.realpath(nk), val)
+        except OSError:
+            pass
+    return tmap
+
+def lookup_trust(d: str, tmap):
+    nd = posixpath.normpath(d)
+    try:
+        rd = os.path.realpath(nd)
+    except OSError:
+        rd = nd
+    starts = [rd, nd] if rd != nd else [rd]
+    saw_true = False
+    for s in starts:
+        c = s
+        while True:
+            if c in tmap:
+                if tmap[c] is False:
+                    return False
+                saw_true = True
+                break
+            p = posixpath.dirname(c)
+            if p == c:
+                break
+            c = p
+    return True if saw_true else None
+
+def resolve_worktree(base_cwd: str):
+    rc = real_dir(base_cwd)
+    if not rc:
+        return None
+    cur = rc
+    wt_root = dot_git = None
+    for _ in range(256):
+        cand = "/.git" if cur == "/" else f"{cur}/.git"
+        try:
+            st = os.lstat(cand)
+            if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > 8192:
+                return None
+            wt_root, dot_git = cur, cand
+            break
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return None
+        p = posixpath.dirname(cur)
+        if p == cur:
+            return None
+        cur = p
+    if not wt_root or not dot_git:
+        return None
+    line = read_single_line_small_reg(dot_git)
+    m = re.fullmatch(r"gitdir:[ \t]+(.+?)[ \t]*", line or "")
+    if not m:
+        return None
+    g_raw = m.group(1)
+    if "\\" in g_raw and not re.match(r"^(?:[A-Za-z]:[\\/]|\\\\)", g_raw):
+        g_raw = g_raw.replace("\\", "/")
+    gitdir_real = real_dir(posixpath.normpath(posixpath.join(wt_root, g_raw)))
+    if not gitdir_real or within_dir(gitdir_real, wt_root):
+        return None
+    c_line = read_single_line_small_reg(f"{gitdir_real}/commondir")
+    c_raw = (c_line or "").strip()
+    if not c_raw:
+        return None
+    if "\\" in c_raw and not re.match(r"^(?:[A-Za-z]:[\\/]|\\\\)", c_raw):
+        c_raw = c_raw.replace("\\", "/")
+    common_real = real_dir(posixpath.normpath(posixpath.join(gitdir_real, c_raw)))
+    if not common_real or posixpath.basename(common_real) != ".git":
+        return None
+    wts_dir = f"{common_real}/worktrees"
+    try:
+        wts_st = os.lstat(wts_dir)
+    except OSError:
+        return None
+    if stat.S_ISLNK(wts_st.st_mode) or not stat.S_ISDIR(wts_st.st_mode):
+        return None
+    wts_real = real_dir(wts_dir)
+    entry_name = posixpath.basename(gitdir_real)
+    if not wts_real or wts_real != wts_dir or entry_name in ("", ".", "..") or posixpath.dirname(gitdir_real) != wts_real:
+        return None
+    back_path = f"{gitdir_real}/gitdir"
+    has_back = False
+    try:
+        os.lstat(back_path)
+        has_back = True
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return None
+    if has_back:
+        b_raw = (read_single_line_small_reg(back_path) or "").strip()
+        if not b_raw:
+            return None
+        if "\\" in b_raw and not re.match(r"^(?:[A-Za-z]:[\\/]|\\\\)", b_raw):
+            b_raw = b_raw.replace("\\", "/")
+        b_cand = posixpath.normpath(posixpath.join(gitdir_real, b_raw))
+        try:
+            b_st = os.lstat(b_cand)
+        except OSError:
+            return None
+        if not stat.S_ISREG(b_st.st_mode) or posixpath.basename(b_cand) != ".git":
+            return None
+        b_root = real_dir(posixpath.dirname(b_cand))
+        if not b_root or b_root != wt_root:
+            return None
+    main_cand = posixpath.dirname(common_real)
+    if not main_cand or main_cand in ("/", common_real):
+        return None
+    main_repo = real_dir(main_cand)
+    if not main_repo or main_repo == wt_root:
+        return None
+    return (wt_root, main_repo)
+
+trust_cache = [False, None]
+wt_cache = [False, None]
+eff_cwd = cwd_real if cwd_real.startswith("/") else cwd_lex
+
+def is_dir_trusted(d: str) -> bool:
+    if not trust_cache[0]:
+        trust_cache[0], trust_cache[1] = True, load_trust_map()
+    tmap = trust_cache[1]
+    if tmap is None:
+        return False
+    direct = lookup_trust(d, tmap)
+    if direct is True:
+        return True
+    if direct is False:
+        return False
+    for c in (cwd_lex, cwd_real):
+        if c and c.startswith("/") and lookup_trust(c, tmap) is False:
+            return False
+    if not wt_cache[0]:
+        wt_cache[0], wt_cache[1] = True, (resolve_worktree(eff_cwd) if eff_cwd.startswith("/") else None)
+    wt = wt_cache[1]
+    if not wt:
+        return False
+    rd = real_dir(d)
+    if not rd or not within_dir(rd, wt[0]):
+        return False
+    return lookup_trust(wt[1], tmap) is True
 
 def stop_at(d: str) -> bool:
     if not d or d == "/":
@@ -107,6 +418,53 @@ def stop_at(d: str) -> bool:
             return True
     return False
 
+def scan_extensions(ext_dir: str):
+    """(hard_err, first_custom_path) を返す。ツリー全体を走査し symlink・特殊ファイルは常に hard_err にする。"""
+    try:
+        root_st = os.lstat(ext_dir)
+    except (FileNotFoundError, NotADirectoryError):
+        return (None, None)
+    except OSError as exc:
+        return (f"pi-t3: cannot stat {ext_dir}: {exc}", None)
+    if stat.S_ISLNK(root_st.st_mode) or not stat.S_ISDIR(root_st.st_mode):
+        return (f"pi-t3: invalid project .pi/extensions rejected: {ext_dir}", None)
+    queue = [(ext_dir, ())]
+    qi = 0
+    scanned = 0
+    first_custom = None
+    while qi < len(queue):
+        cdir, rel = queue[qi]
+        qi += 1
+        try:
+            entries = sorted(os.listdir(cdir))
+        except OSError as exc:
+            return (f"pi-t3: cannot scan {cdir}: {exc}", None)
+        for name in entries:
+            scanned += 1
+            if scanned > MAX_EXT_SCAN:
+                return (f"pi-t3: project .pi/extensions exceeds scan limit ({MAX_EXT_SCAN}): {ext_dir}", None)
+            cpath = f"{cdir}/{name}"
+            crel = (*rel, name)
+            try:
+                cst = os.lstat(cpath)
+            except OSError as exc:
+                return (f"pi-t3: cannot stat {cpath}: {exc}", None)
+            if stat.S_ISLNK(cst.st_mode):
+                return (f"pi-t3: symlink in project .pi/extensions rejected: {cpath}", None)
+            is_d = stat.S_ISDIR(cst.st_mode)
+            is_f = stat.S_ISREG(cst.st_mode)
+            if not is_d and not is_f:
+                return (f"pi-t3: non-regular entry in project .pi/extensions rejected: {cpath}", None)
+            is_perm_meta = (
+                (crel == ("pi-permission-system",) and is_d)
+                or (crel in (("pi-permission-system", "config.json"), ("pi-permission-system", "config.local.json")) and is_f)
+            )
+            if not is_perm_meta and first_custom is None:
+                first_custom = cpath
+            if is_d:
+                queue.append((cpath, crel))
+    return (None, first_custom)
+
 checked = set()
 for start in (cwd_lex, cwd_real):
     if not start or not start.startswith("/"):
@@ -115,37 +473,50 @@ for start in (cwd_lex, cwd_real):
     while not stop_at(cur):
         if cur not in checked:
             checked.add(cur)
-            for standalone in (f"{cur}/.pi/mcp.json", f"{cur}/.pi/packages"):
-                if os.path.lexists(standalone):
-                    sys.stderr.write(f"pi-t3: project MCP/package config rejected: {standalone}\n")
-                    sys.exit(2)
-            ext_dir = f"{cur}/.pi/extensions"
-            if os.path.lexists(ext_dir):
-                if os.path.islink(ext_dir) or not os.path.isdir(ext_dir):
-                    sys.stderr.write(f"pi-t3: invalid project .pi/extensions rejected: {ext_dir}\n")
+            dot_pi = f"{cur}/.pi"
+            if os.path.islink(dot_pi):
+                sys.stderr.write(f"pi-t3: symlinked project .pi rejected: {dot_pi}\n")
+                sys.exit(2)
+            pkg_dir = f"{cur}/.pi/packages"
+            if os.path.lexists(pkg_dir):
+                sys.stderr.write(f"pi-t3: project package config rejected: {pkg_dir}\n")
+                sys.exit(2)
+            mcp_p = f"{cur}/.pi/mcp.json"
+            try:
+                mcp_st = os.lstat(mcp_p)
+            except (FileNotFoundError, NotADirectoryError):
+                mcp_st = None
+            except OSError as exc:
+                sys.stderr.write(f"pi-t3: cannot stat project .pi/mcp.json {mcp_p}: {exc}\n")
+                sys.exit(2)
+            if mcp_st is not None:
+                if not stat.S_ISREG(mcp_st.st_mode):
+                    sys.stderr.write(f"pi-t3: non-regular project .pi/mcp.json rejected: {mcp_p}\n")
                     sys.exit(2)
                 try:
-                    ext_entries = sorted(os.listdir(ext_dir))
-                except OSError as exc:
-                    sys.stderr.write(f"pi-t3: cannot scan {ext_dir}: {exc}\n")
+                    with open(mcp_p, "r", encoding="utf-8-sig") as f:
+                        mcp_data = json.load(f)
+                except Exception as exc:
+                    sys.stderr.write(f"pi-t3: unreadable project .pi/mcp.json {mcp_p}: {exc}\n")
                     sys.exit(2)
-                for entry in ext_entries:
-                    if entry != "pi-permission-system":
-                        sys.stderr.write(f"pi-t3: project extension rejected: {ext_dir}/{entry}\n")
-                        sys.exit(2)
-                    pps_dir = f"{ext_dir}/{entry}"
-                    if os.path.islink(pps_dir) or not os.path.isdir(pps_dir):
-                        sys.stderr.write(f"pi-t3: invalid permission config dir rejected: {pps_dir}\n")
-                        sys.exit(2)
-                    try:
-                        pps_entries = sorted(os.listdir(pps_dir))
-                    except OSError as exc:
-                        sys.stderr.write(f"pi-t3: cannot scan {pps_dir}: {exc}\n")
-                        sys.exit(2)
-                    for sub_entry in pps_entries:
-                        if sub_entry not in ("config.json", "config.local.json"):
-                            sys.stderr.write(f"pi-t3: project extension file rejected: {pps_dir}/{sub_entry}\n")
-                            sys.exit(2)
+                m_kind, m_reason = classify_mcp(mcp_data)
+                if m_kind == "invalid":
+                    sys.stderr.write(f"pi-t3: invalid project .pi/mcp.json ({m_reason}): {mcp_p}\n")
+                    sys.exit(2)
+                if m_kind == "requires_trust" and not is_dir_trusted(cur):
+                    sys.stderr.write(
+                        f"pi-t3: untrusted project .pi/mcp.json with command/env execution rejected (allowable via trust.json): {mcp_p}\n"
+                    )
+                    sys.exit(2)
+            ext_err, first_custom_ext = scan_extensions(f"{cur}/.pi/extensions")
+            if ext_err is not None:
+                sys.stderr.write(f"{ext_err}\n")
+                sys.exit(2)
+            if first_custom_ext is not None and not is_dir_trusted(cur):
+                sys.stderr.write(
+                    f"pi-t3: untrusted project extension rejected (allowable via trust.json): {first_custom_ext}\n"
+                )
+                sys.exit(2)
             targets = [
                 (f"{cur}/.pi/settings.json", "settings"),
                 (f"{cur}/.pi/extensions/pi-permission-system/config.json", "perm"),
@@ -159,8 +530,8 @@ for start in (cwd_lex, cwd_real):
                 except OSError as exc:
                     sys.stderr.write(f"pi-t3: cannot stat project config {p}: {exc}\n")
                     sys.exit(2)
-                if stat.S_ISDIR(st.st_mode):
-                    sys.stderr.write(f"pi-t3: project config is a directory: {p}\n")
+                if not stat.S_ISREG(st.st_mode):
+                    sys.stderr.write(f"pi-t3: non-regular or symlinked project config rejected: {p}\n")
                     sys.exit(2)
                 try:
                     with open(p, "r", encoding="utf-8-sig") as f:
@@ -181,22 +552,31 @@ for start in (cwd_lex, cwd_real):
                     for k in sorted(FORBIDDEN_PERM & set(data)):
                         sys.stderr.write(f"pi-t3: project {p} overrides forbidden permission key: {k}\n")
                         sys.exit(2)
+                    if "permission" in data and data["permission"] is not None and not isinstance(data["permission"], dict):
+                        sys.stderr.write(f"pi-t3: project {p} permission field must be a JSON object\n")
+                        sys.exit(2)
                     perm_obj = data.get("permission")
                     if isinstance(perm_obj, dict):
                         for surf, rules in perm_obj.items():
-                            if surf == "mcp":
-                                continue
+                            if not isinstance(rules, (str, dict)):
+                                sys.stderr.write(f"pi-t3: project {p} permission.{surf} has invalid rule structure\n")
+                                sys.exit(2)
                             vals = [rules] if not isinstance(rules, dict) else list(rules.values())
                             for v in vals:
                                 act = v if isinstance(v, str) else (v.get("action") if isinstance(v, dict) else None)
-                                if act == "allow":
-                                    sys.stderr.write(f"pi-t3: project {p} loosens {surf} with allow\n")
+                                if act not in ("allow", "ask", "deny"):
+                                    sys.stderr.write(f"pi-t3: project {p} permission.{surf} has invalid rule value\n")
+                                    sys.exit(2)
+                                if surf != "mcp" and act == "allow" and not is_dir_trusted(cur):
+                                    sys.stderr.write(
+                                        f"pi-t3: untrusted project {p} loosens {surf} with allow (allowable via trust.json)\n"
+                                    )
                                     sys.exit(2)
         parent = posixpath.dirname(cur)
         if parent == cur:
             break
         cur = parent
-' "${HOME:-}" "$_cwd_lex" "$_cwd_real" </dev/null >&2
+' "${HOME:-}" "$_cwd_lex" "$_cwd_real" "${PI_CODING_AGENT_DIR:-${PI_AGENT_DIR:-}}" </dev/null >&2
 }
 
 if [ "$PIB_SANDBOX" != "off" ]; then

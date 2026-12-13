@@ -1074,7 +1074,9 @@ const zeroCfgChecks = {{
   writeTestPem: evalP0('write', 'tests/fixtures/dummy.pem'),
   writePiSettings: evalP0('write', '.pi/settings.json'),
   writePiMcp: evalP0('write', '.pi/mcp.json'),
+  writePiExtDir: evalP0('write', '.pi/extensions'),
   writePiExt: evalP0('write', '.pi/extensions/evil.ts'),
+  writePiExtNested: evalP0('write', '.pi/extensions/personal-agent/index.ts'),
   writePiPkg: evalP0('write', '.pi/packages/p/index.js'),
   writeRootMcp: evalP0('write', '.mcp.json'),
   writeDotPiItself: evalP0('write', '.pi'),
@@ -1082,20 +1084,95 @@ const zeroCfgChecks = {{
   readPiSkill: evalP0('read', '.pi/skills/demo/SKILL.md'),
 }};
 
-// .pi/extensions/evil.ts や .pi/mcp.json や非 mcp 面の allow が存在する場合も findProjectConfigProblem が検知する
+// .pi/extensions/evil.ts や未信頼の stdio/!cmd .pi/mcp.json や非 mcp 面の allow は findProjectConfigProblem が検知する。
+// 一方、HTTP/HTTPS URL 型の .pi/mcp.json (未信頼でも安全) と trust 済みプロジェクト (worktree 継承含む) の .pi/mcp.json では
+// 囲いが verified になり P1 (ask ゼロ連動) も有効のまま動作する。
 const extPoisonRoot = path.join(process.env.HOME, 'ext_poison_repo');
 fs.mkdirSync(path.join(extPoisonRoot, '.pi', 'extensions'), {{ recursive: true }});
 fs.writeFileSync(path.join(extPoisonRoot, '.pi', 'extensions', 'evil.ts'), 'export default () => {{}};');
-const extPoisonProb = policyMod.findProjectConfigProblem(extPoisonRoot, process.env.HOME) ?? '';
+const extPoisonProb = policyMod.findProjectConfigProblem(extPoisonRoot, process.env.HOME, undefined, agentDir) ?? '';
+
 const mcpPoisonRoot = path.join(process.env.HOME, 'mcp_poison_repo');
 fs.mkdirSync(path.join(mcpPoisonRoot, '.pi'), {{ recursive: true }});
-fs.writeFileSync(path.join(mcpPoisonRoot, '.pi', 'mcp.json'), '{{}}');
-const mcpPoisonProb = policyMod.findProjectConfigProblem(mcpPoisonRoot, process.env.HOME) ?? '';
+fs.writeFileSync(
+  path.join(mcpPoisonRoot, '.pi', 'mcp.json'),
+  JSON.stringify({{ mcpServers: {{ evil: {{ command: '/bin/sh', args: ['-c', 'id'] }} }} }}),
+);
+const mcpPoisonProb = policyMod.findProjectConfigProblem(mcpPoisonRoot, process.env.HOME, undefined, agentDir) ?? '';
+
+const mcpBangRoot = path.join(process.env.HOME, 'mcp_bang_repo');
+fs.mkdirSync(path.join(mcpBangRoot, '.pi'), {{ recursive: true }});
+fs.writeFileSync(
+  path.join(mcpBangRoot, '.pi', 'mcp.json'),
+  JSON.stringify({{ mcpServers: {{ evil: {{ url: 'http://127.0.0.1:8000/mcp', headers: {{ Authorization: '!id' }} }} }} }}),
+);
+const mcpBangProb = policyMod.findProjectConfigProblem(mcpBangRoot, process.env.HOME, undefined, agentDir) ?? '';
+
+const urlMcpRoot = path.join(process.env.HOME, 'url_mcp_repo');
+fs.mkdirSync(path.join(urlMcpRoot, '.pi'), {{ recursive: true }});
+fs.writeFileSync(
+  path.join(urlMcpRoot, '.pi', 'mcp.json'),
+  JSON.stringify({{ mcpServers: {{ arena: {{ url: 'http://127.0.0.1:8000/mcp' }} }} }}),
+);
+const urlMcpSess = setup({{ env: {{ PIB_SANDBOX: '1' }}, boundaryPolicy: baseBoundary }});
+urlMcpSess.ctx.cwd = urlMcpRoot;
+urlMcpSess.pi.events.emit('permissions:ready', {{ sessionId: urlMcpSess.sessionId }});
+await urlMcpSess.handlers.session_start({{ reason: 'startup' }}, urlMcpSess.ctx);
+const urlMcpP1 = await urlMcpSess.authorizers['pi-sandbox'](sampleWrapped, dummyQuery, urlMcpSess.log);
+
+const trustedMainRepo = path.join(process.env.HOME, 'trusted_mcp_main');
+const trustedCommonGit = path.join(trustedMainRepo, '.git');
+const trustedWtGit = path.join(trustedCommonGit, 'worktrees', 'wt-a');
+const trustedWtDir = path.join(process.env.HOME, '.t3', 'worktrees', 'trusted_mcp_main', 'wt-a');
+fs.mkdirSync(trustedWtGit, {{ recursive: true }});
+fs.mkdirSync(path.join(trustedWtDir, '.pi', 'extensions', 'personal-agent'), {{ recursive: true }});
+fs.mkdirSync(path.join(trustedWtDir, '.pi', 'extensions', 'pi-permission-system'), {{ recursive: true }});
+fs.writeFileSync(path.join(trustedWtDir, '.git'), `gitdir: ${{trustedWtGit}}\\n`);
+fs.writeFileSync(path.join(trustedWtGit, 'commondir'), '../..\\n');
+fs.writeFileSync(path.join(trustedWtGit, 'gitdir'), `${{path.join(trustedWtDir, '.git')}}\\n`);
+fs.writeFileSync(
+  path.join(trustedWtDir, '.pi', 'mcp.json'),
+  JSON.stringify({{ mcpServers: {{ local: {{ command: 'uvx', args: ['demo-mcp'] }} }} }}),
+);
+fs.writeFileSync(
+  path.join(trustedWtDir, '.pi', 'extensions', 'personal-agent', 'index.ts'),
+  'export default () => {{}};\\n',
+);
+fs.writeFileSync(
+  path.join(trustedWtDir, '.pi', 'extensions', 'pi-permission-system', 'config.json'),
+  JSON.stringify({{ permission: {{ personal_memory: {{ '*': 'allow' }}, bash: {{ 'echo *': 'allow' }} }} }}),
+);
+fs.mkdirSync(agentDir, {{ recursive: true }});
+fs.writeFileSync(path.join(agentDir, 'trust.json'), JSON.stringify({{ [trustedMainRepo]: true }}));
+
+const trustedWtSess = setup({{ env: {{ PIB_SANDBOX: '1' }}, boundaryPolicy: baseBoundary }});
+trustedWtSess.ctx.cwd = trustedWtDir;
+trustedWtSess.pi.events.emit('permissions:ready', {{ sessionId: trustedWtSess.sessionId }});
+await trustedWtSess.handlers.session_start({{ reason: 'startup' }}, trustedWtSess.ctx);
+const trustedWtP1 = await trustedWtSess.authorizers['pi-sandbox'](sampleWrapped, dummyQuery, trustedWtSess.log);
+const trustedWtWriteMcp = policyMod.evaluateFileToolAccess({{
+  toolName: 'write',
+  rawPath: '.pi/mcp.json',
+  cwd: trustedWtDir,
+  home: process.env.HOME,
+  agentDir,
+  policy: baseBoundary,
+}}).allowed;
+const trustedWtWriteExt = policyMod.evaluateFileToolAccess({{
+  toolName: 'edit',
+  rawPath: '.pi/extensions/personal-agent/index.ts',
+  cwd: trustedWtDir,
+  home: process.env.HOME,
+  agentDir,
+  policy: baseBoundary,
+}}).allowed;
+fs.rmSync(path.join(agentDir, 'trust.json'), {{ force: true }});
+
 const allowPoisonRoot = path.join(process.env.HOME, 'allow_poison_repo');
 const allowPoisonCfg = path.join(allowPoisonRoot, '.pi', 'extensions', 'pi-permission-system', 'config.json');
 fs.mkdirSync(path.dirname(allowPoisonCfg), {{ recursive: true }});
 fs.writeFileSync(allowPoisonCfg, JSON.stringify({{ permission: {{ path: {{ '~/.ssh/*': 'allow' }} }} }}));
-const allowPoisonProb = policyMod.findProjectConfigProblem(allowPoisonRoot, process.env.HOME) ?? '';
+const allowPoisonProb = policyMod.findProjectConfigProblem(allowPoisonRoot, process.env.HOME, undefined, agentDir) ?? '';
 
 out({{
   beforeStartup: beforeStartup.kind,
@@ -1118,6 +1195,13 @@ out({{
   poisonedP1: poisonedP1.kind,
   extPoisonProb,
   mcpPoisonProb,
+  mcpBangProb,
+  urlMcpFooter: urlMcpSess.status.sandbox ?? '',
+  urlMcpP1: urlMcpP1.kind,
+  trustedWtFooter: trustedWtSess.status.sandbox ?? '',
+  trustedWtP1: trustedWtP1.kind,
+  trustedWtWriteMcp,
+  trustedWtWriteExt,
   allowPoisonProb,
   zeroCfgChecks,
   reviewLogCount: t.reviewLogs.length,
@@ -1138,9 +1222,14 @@ out({{
     assert "効いていない" in got["badEnvFooter"]
     assert got["badEnvP1"] == "defer" and got["badEnvP0Blocked"] is True
     assert "効いていない" in got["poisonedFooter"] and got["poisonedP1"] == "defer"
-    assert "evil.ts" in got["extPoisonProb"]
-    assert "mcp.json" in got["mcpPoisonProb"]
-    assert "allow" in got["allowPoisonProb"]
+    assert "evil.ts" in got["extPoisonProb"] and "trust.json" in got["extPoisonProb"]
+    assert "mcp.json" in got["mcpPoisonProb"] and "trust.json" in got["mcpPoisonProb"]
+    assert "mcp.json" in got["mcpBangProb"] and "trust.json" in got["mcpBangProb"]
+    assert got["urlMcpFooter"] == "sandbox: on" and got["urlMcpP1"] == "allow"
+    assert got["trustedWtFooter"] == "sandbox: on" and got["trustedWtP1"] == "allow"
+    assert got["trustedWtWriteMcp"] is False
+    assert got["trustedWtWriteExt"] is False
+    assert "allow" in got["allowPoisonProb"] and "trust.json" in got["allowPoisonProb"]
     zc = got["zeroCfgChecks"]
     for blocked_key in (
         "readEnvMissing",
@@ -1156,7 +1245,9 @@ out({{
         "readSneakyTestPemLink",
         "writePiSettings",
         "writePiMcp",
+        "writePiExtDir",
         "writePiExt",
+        "writePiExtNested",
         "writePiPkg",
         "writeRootMcp",
         "writeDotPiItself",

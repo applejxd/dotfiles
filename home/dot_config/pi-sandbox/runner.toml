@@ -23,6 +23,7 @@ read = [
   "~/.gitconfig",
   "~/.config/git/config",
   "~/.config/git/config.local",
+  "~/.config/git/user",
   "~/.config/git/ignore",
   "~/.config/git/attributes",
   "~/.config/git/hooks",

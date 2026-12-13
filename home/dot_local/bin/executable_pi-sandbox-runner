@@ -313,7 +313,8 @@ def _scan_workspace_guards(
                 if not is_d:
                     continue
 
-            is_ctrl = name == ".mcp.json" or (
+            is_dot_pi_dir = name == ".pi" and is_d and not is_link
+            is_ctrl = is_dot_pi_dir or name == ".mcp.json" or (
                 len(child_rel) >= 2
                 and child_rel[-2] == ".pi"
                 and name in WORKSPACE_PROTECTED_PI_SUBPATHS
@@ -759,10 +760,21 @@ def _build_extra_with_notes(cfg: Config, pre: Sequence[str], host: Host) -> tupl
                     if host.exists(target):  # 無いものは覆えない (docs の限界)
                         extra += ["--ro-bind", target, target]
 
-    # ワークスペース内の .pi/{settings.json,mcp.json,extensions,packages}・.mcp.json は git.protect の有無に依らず常に RO 保護
+    # ワークスペース内の実在 .pi 自体と .pi/{settings.json,mcp.json,extensions,packages}・.mcp.json は常に RO 保護
+    # (.pi 自体もマウントポイント化することで mv .pi .pi_bak 退避と直下新規作成を防ぎ、実在 .pi/skills のみ RW で戻す)
     for target in ws_ro:
         if not under_any_tmpfs(target) and target not in ws_devnull:
             extra += ["--ro-bind", target, target]
+    for target in ws_ro:
+        if posixpath.basename(target) == ".pi" and host.isdir(target):
+            skills_dir = f"{target}/skills"
+            if (
+                not host.islink(skills_dir)
+                and host.isdir(skills_dir)
+                and not under_any_tmpfs(skills_dir)
+                and skills_dir not in ws_devnull
+            ):
+                extra += ["--bind", skills_dir, skills_dir]
 
     for path in active_cfg_tmpfs:
         extra += ["--tmpfs", path]
@@ -944,6 +956,15 @@ def build_command(
         flags += ["--unsetenv", name]
     for name, value in COMPAT_ENV:
         flags += ["--setenv", name, value]
+    # bwrap 内では ~/.local/state/mise/trusted-configs が見えないため、作業ディレクトリの mise.toml で
+    # PATH 先頭の mise shim が exit 1 しないよう、内側にだけ MISE_TRUSTED_CONFIG_PATHS を設定する
+    work = _norm(host.realpath(cwd))
+    if "MISE_TRUSTED_CONFIG_PATHS" not in unset_names:
+        trusted_parts = [p for p in env.get("MISE_TRUSTED_CONFIG_PATHS", "").split(":") if p]
+        if ":" not in work and work not in trusted_parts:
+            trusted_parts.append(work)
+        if trusted_parts:
+            flags += ["--setenv", "MISE_TRUSTED_CONFIG_PATHS", ":".join(trusted_parts)]
     # pib が、囲いの外の PATH から作業ツリーの中を除いた (元の PATH はここ)。中のコマンドには元の PATH を渡す
     if ORIG_PATH_ENV in env:  # 運び役の変数は、空でも中へ渡さない
         if (

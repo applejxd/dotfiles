@@ -132,6 +132,7 @@
     "Edit(~/.gitconfig)",
     "Edit(~/.config/git/config)",
     "Edit(~/.config/git/config.local)",
+    "Edit(~/.config/git/user)",
     "Edit(~/.config/git/ignore)",
     "Edit(~/.config/git/attributes)",
     "Edit(~/.cargo/**)",
@@ -140,7 +141,12 @@
     "Edit(//etc/systemd/system/**)",
     "Edit(~/.claude/settings.json)",
     "Edit(~/.claude/CLAUDE.md)",
-    "Edit(~/.claude/commands/**)"
+    "Edit(~/.claude/commands/**)",
+    "Edit(**/.pi/settings.json)",
+    "Edit(**/.pi/mcp.json)",
+    "Edit(**/.pi/extensions/**)",
+    "Edit(**/.pi/packages/**)",
+    "Edit(**/.mcp.json)"
   ],
   "ask": [
     "Bash(rg *--pre*)",
