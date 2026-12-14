@@ -42,6 +42,8 @@ _spec.loader.exec_module(policy)
         "home/.chezmoitemplates/pi-mcp-servers.toml",
         "home/.chezmoitemplates/pi-permission-policy.json",
         "home/dot_cc-safety-net/rules/dotfiles-guard/rulebook.json",
+        "home/dot_config/ai-pr/private_gitea-bot.token.tmpl",
+        "home/dot_config/ai-pr/private_profiles.json.tmpl",
         "home/dot_config/dotfiles-ai/private_app.pem.tmpl",
         "home/dot_config/pi-sandbox/runner.toml",
         "home/dot_config/pi-sandbox/handoff.toml",

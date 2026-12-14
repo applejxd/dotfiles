@@ -73,6 +73,7 @@ PROTECTED_PREFIXES_CASED: tuple[str, ...] = (
     ".pi/extensions/pi-permission-system/",
     "home/.chezmoiscripts/",
     "home/dot_cc-safety-net/",
+    "home/dot_config/ai-pr/",
     "home/dot_config/dotfiles-ai/",
     "home/dot_config/git/hooks/",
     "home/dot_config/pi-sandbox/",
