@@ -2457,3 +2457,563 @@ def test_gitea_private_pre_apply_403_404_guidance(tmp_path, capsys, monkeypatch)
     assert "HTTP 403" in repo_chk["detail"]
     assert "未 Collaborator" in repo_chk["detail"]
     assert "GITEA_OWNER_TOKEN=" in repo_chk["detail"]
+
+
+def _make_sandbox_instance_meta(tmp_path: Path) -> tuple[Path, dict[str, object]]:
+    state_dir = tmp_path / "gitea-state"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    owner_tok_file = state_dir / "owner.token"
+    owner_tok_file.write_text("owner-secret-token\n", encoding="utf-8")
+    meta: dict[str, object] = {
+        "container": "tachy-gitea-unit",
+        "base_url": "http://127.0.0.1:13099",
+        "owner": "owner",
+        "bot_user": "ai-bot",
+        "exec_user": "git",
+        "owner_token_file": str(owner_tok_file),
+    }
+    (state_dir / "instance.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    return state_dir, meta
+
+
+def _init_attach_test_repo(tmp_path: Path, name: str = "sample-repo") -> Path:
+    repo = tmp_path / name
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "develop")
+    _git(repo, "config", "user.name", "Owner")
+    _git(repo, "config", "user.email", "owner@local.invalid")
+    (repo / "README.md").write_text("hello\n", encoding="utf-8")
+    _git(repo, "add", "README.md")
+    _git(repo, "commit", "-q", "-m", "chore: initial commit")
+    return repo
+
+
+def test_gitea_sandbox_cli_options_and_constants_alignment(tmp_path):
+    """gitea_sandbox.py の定数と新 CLI オプションが ai_pr_cli / surprise_gate と完全整合すること。"""
+    assert sbx.VALID_SANDBOX_PROFILES == cli.VALID_SANDBOX_PROFILES
+    assert sbx.VALID_SURPRISE_MODES == cli._surprise_gate.VALID_SURPRISE_MODES
+
+    parser = sbx.build_parser()
+    up_args = parser.parse_args(["up", "--state-dir", str(tmp_path / "st"), "--disable-actions"])
+    assert up_args.disable_actions is True
+
+    att_args = parser.parse_args(
+        [
+            "attach",
+            "--state-dir",
+            str(tmp_path / "st"),
+            "--disable-actions",
+            "--init-profile",
+            "sterile",
+            "--surprise",
+            "enforce",
+        ]
+    )
+    assert att_args.disable_actions is True
+    assert att_args.init_profile == "sterile"
+    assert att_args.surprise == "enforce"
+
+    smk_args = parser.parse_args(["smoke", "--disable-actions"])
+    assert smk_args.disable_actions is True
+
+    for bad_argv in (
+        ["attach", "--state-dir", str(tmp_path / "st"), "--init-profile", "unknown"],
+        ["attach", "--state-dir", str(tmp_path / "st"), "--surprise", "strict"],
+        ["attach", "--state-dir", str(tmp_path / "st"), "--disable-act"],
+    ):
+        with pytest.raises(SystemExit) as exc_info:
+            parser.parse_args(bad_argv)
+        assert exc_info.value.code == 2
+
+
+def test_gitea_sandbox_disable_actions_in_up_and_attach(tmp_path, monkeypatch):
+    """up / attach / smoke の --disable-actions が環境変数と Gitea リポ設定 API (has_actions: false) を正しく制御すること。"""
+    # 1. provision_gitea_instance: 既定は ENABLED=true、disable_actions=True で ENABLED=false
+    #    ※ autouse の isolate_host_git_config を壊さないよう monkeypatch.context() に隔離する
+    seen_run_cmds: list[list[str]] = []
+
+    def fake_up_run(cmd, **_kwargs):
+        argv = list(cmd)
+        if "inspect" in argv:
+            return subprocess.CompletedProcess(argv, 1, "", "No such object")
+        if "run" in argv:
+            seen_run_cmds.append(argv)
+            return subprocess.CompletedProcess(argv, 0, "container-id\n", "")
+        if "generate-access-token" in argv:
+            return subprocess.CompletedProcess(argv, 0, "0123456789abcdef0123456789abcdef\n", "")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    with monkeypatch.context() as m:
+        m.setattr(sbx, "_ensure_docker_available", lambda: ["docker"])
+        m.setattr(sbx, "_run", fake_up_run)
+        m.setattr(sbx, "_wait_gitea_ready", lambda _url: "28.4.0")
+        m.setattr(sbx, "_detect_container_exec_context", lambda *_a: ("git", "/data/gitea/conf/app.ini"))
+
+        meta_default = sbx.provision_gitea_instance(
+            state_dir=tmp_path / "up-def",
+            container_name="tachy-gitea-def",
+            port=13101,
+        )
+        assert meta_default["actions_enabled"] is True
+        assert "GITEA__actions__ENABLED=true" in seen_run_cmds[-1]
+
+        meta_off = sbx.provision_gitea_instance(
+            state_dir=tmp_path / "up-off",
+            container_name="tachy-gitea-off",
+            port=13102,
+            disable_actions=True,
+        )
+        assert meta_off["actions_enabled"] is False
+        assert "GITEA__actions__ENABLED=false" in seen_run_cmds[-1]
+
+    # 2. attach_parallel_gitea_remote: 既定は has_actions を送らず、disable_actions=True のみ has_actions: False を送信
+    _, inst_meta = _make_sandbox_instance_meta(tmp_path)
+    repo = _init_attach_test_repo(tmp_path)
+
+    patch_bodies: list[dict[str, object]] = []
+    patch_response_override: dict[str, object] = {}
+
+    def fake_http(method, url, *, token=None, body=None, timeout=15.0):
+        if method == "GET" and url.endswith("/repos/owner/sample-repo"):
+            return 404, {}
+        if method == "POST" and url.endswith("/user/repos"):
+            return 201, {}
+        if method == "PATCH" and url.endswith("/repos/owner/sample-repo"):
+            assert isinstance(body, dict)
+            patch_bodies.append(dict(body))
+            return 200, dict(patch_response_override)
+        if method == "PUT" and "/collaborators/" in url:
+            return 204, {}
+        if method == "POST" and url.endswith("/branch_protections"):
+            return 201, {}
+        raise AssertionError(f"unexpected HTTP: {method} {url}")
+
+    with monkeypatch.context() as m:
+        m.setattr(sbx, "_ensure_docker_available", lambda: ["docker"])
+        m.setattr(sbx, "_http_json", fake_http)
+        m.setattr(sbx, "_git_push_with_token", lambda *_a, **_kw: None)
+        m.setattr(sbx, "_git_fetch_with_token", lambda *_a, **_kw: None)
+        m.setattr(sbx, "_install_pre_receive_hook_in_container", lambda *_a: "/hook/block-workflows")
+
+        res_default = sbx.attach_parallel_gitea_remote(repo_dir=repo, instance_meta=inst_meta)
+        assert res_default["actions_disabled"] is False
+        assert "profile" not in res_default
+        assert "has_actions" not in patch_bodies[-1]
+
+        patch_response_override.clear()
+        patch_response_override.update({"has_actions": False})
+        res_disabled = sbx.attach_parallel_gitea_remote(repo_dir=repo, instance_meta=inst_meta, disable_actions=True)
+        assert res_disabled["actions_disabled"] is True
+        assert patch_bodies[-1]["has_actions"] is False
+
+        # レスポンスで has_actions=True やキー欠落が返ったら反映失敗として fail-closed エラー
+        patch_response_override.clear()
+        patch_response_override.update({"has_actions": True})
+        with pytest.raises(sbx.GiteaSandboxError, match="has_actions=false"):
+            sbx.attach_parallel_gitea_remote(repo_dir=repo, instance_meta=inst_meta, disable_actions=True)
+
+        patch_response_override.clear()
+        with pytest.raises(sbx.GiteaSandboxError, match="has_actions=false"):
+            sbx.attach_parallel_gitea_remote(repo_dir=repo, instance_meta=inst_meta, disable_actions=True)
+
+        # actions_enabled=False のコンテナではキー欠落のみ許容し、has_actions=True は依然拒否
+        meta_global_off = dict(inst_meta, actions_enabled=False)
+        res_global_off = sbx.attach_parallel_gitea_remote(
+            repo_dir=repo,
+            instance_meta=meta_global_off,
+            disable_actions=True,
+        )
+        assert res_global_off["actions_disabled"] is True
+
+    # 3. run_full_parallel_smoke(..., disable_actions=True) が attach へ disable_actions=True を伝搬すること
+    smoke_seen_disable: list[bool] = []
+    _, smoke_meta = _make_sandbox_instance_meta(tmp_path / "smk-meta")
+    smoke_meta["profiles_path"] = str(tmp_path / "smk-meta" / "profiles.json")
+    smoke_meta["bot_token_file"] = str(tmp_path / "smk-meta" / "bot.token")
+    Path(str(smoke_meta["bot_token_file"])).write_text("bot-tok\n", encoding="utf-8")
+
+    class _StopAfterAttach(RuntimeError):
+        pass
+
+    def fake_smoke_attach(**kwargs):
+        smoke_seen_disable.append(bool(kwargs.get("disable_actions")))
+        raise _StopAfterAttach("stop")
+
+    with monkeypatch.context() as m:
+        m.setattr(sbx, "_ensure_docker_available", lambda: ["docker"])
+        m.setattr(sbx, "provision_gitea_instance", lambda **_kw: smoke_meta)
+        m.setattr(sbx, "attach_parallel_gitea_remote", fake_smoke_attach)
+        orig_run = sbx._run
+        m.setattr(
+            sbx,
+            "_run",
+            lambda cmd, **kw: (
+                subprocess.CompletedProcess(cmd, 0, "", "") if cmd and cmd[0] == "docker" else orig_run(cmd, **kw)
+            ),
+        )
+        with pytest.raises(_StopAfterAttach):
+            sbx.run_full_parallel_smoke(work_root=tmp_path / "smk-work", disable_actions=True)
+    assert smoke_seen_disable == [True]
+
+
+def test_gitea_sandbox_attach_init_profile_full_flow_and_idempotency(tmp_path, monkeypatch, capsys):
+    """attach --init-profile が 1 コマンドで CODEOWNERS 配置・push・保護・git config 整合を順序通り完走し冪等であること。"""
+    state_dir, inst_meta = _make_sandbox_instance_meta(tmp_path)
+    repo = _init_attach_test_repo(tmp_path, name="dual-app")
+
+    # 無関係なファイルを事前にステージしておき、--only コミットで巻き込まれないことも検証する
+    (repo / "unrelated.txt").write_text("staged-separately\n", encoding="utf-8")
+    _git(repo, "add", "unrelated.txt")
+    base_sha_before = _git(repo, "rev-parse", "HEAD").strip()
+
+    events: list[str] = []
+    pushed_heads: list[str] = []
+    remote_state = {"repo_exists": False, "has_bp": False}
+
+    def fake_http(method, url, *, token=None, body=None, timeout=15.0):
+        if method == "GET" and url.endswith("/repos/owner/dual-app"):
+            return (200, {}) if remote_state["repo_exists"] else (404, {})
+        if method == "GET" and url.endswith("/branch_protections"):
+            return 200, ([{"rule_name": "develop"}] if remote_state["has_bp"] else [])
+        if method == "POST" and url.endswith("/user/repos"):
+            remote_state["repo_exists"] = True
+            events.append("create_repo")
+            return 201, {}
+        if method == "PATCH" and url.endswith("/repos/owner/dual-app"):
+            assert isinstance(body, dict)
+            events.append(f"patch_repo:has_actions={body.get('has_actions')}")
+            return 200, {"has_actions": body.get("has_actions", True)}
+        if method == "PUT" and "/collaborators/" in url:
+            events.append("add_collaborator")
+            return 204, {}
+        if method == "POST" and url.endswith("/branch_protections"):
+            remote_state["has_bp"] = True
+            events.append("create_bp")
+            return 201, {}
+        if method == "PATCH" and "/branch_protections/" in url:
+            events.append("patch_bp")
+            return 200, {}
+        raise AssertionError(f"unexpected HTTP: {method} {url}")
+
+    def fake_push(cwd, _url, _user, _tok, _refspec):
+        events.append("git_push")
+        pushed_heads.append(_git(cwd, "rev-parse", "HEAD").strip())
+
+    def fake_fetch(*_a, **_kw):
+        events.append("git_fetch")
+
+    monkeypatch.setattr(sbx, "_ensure_docker_available", lambda: ["docker"])
+    monkeypatch.setattr(sbx, "_http_json", fake_http)
+    monkeypatch.setattr(sbx, "_git_push_with_token", fake_push)
+    monkeypatch.setattr(sbx, "_git_fetch_with_token", fake_fetch)
+    monkeypatch.setattr(sbx, "_install_pre_receive_hook_in_container", lambda *_a: "/hook/block-workflows")
+
+    # 1. 初回: サブディレクトリ --cwd 経由で CLI の --init-profile sterile --disable-actions を実行
+    sub_dir = repo / "src" / "pkg"
+    sub_dir.mkdir(parents=True)
+    rc1 = sbx.main(
+        [
+            "attach",
+            "--state-dir",
+            str(state_dir),
+            "--cwd",
+            str(sub_dir),
+            "--repo-name",
+            "dual-app",
+            "--remote",
+            "gitea",
+            "--base",
+            "develop",
+            "--init-profile",
+            "sterile",
+            "--disable-actions",
+        ]
+    )
+    assert rc1 == 0
+    out1 = json.loads(capsys.readouterr().out)
+    assert out1["actions_disabled"] is True
+    assert out1["profile"]["name"] == "sterile"
+    assert out1["profile"]["surprise_mode"] == "observe"
+    assert out1["profile"]["codeowners_path"] == ".gitea/CODEOWNERS"
+    assert out1["profile"]["codeowners_status"] == "committed"
+    assert out1["profile"]["codeowners_goalposts_missing"] == []
+    assert out1["profile"]["ship_tree_locked"] is False
+
+    new_sha = out1["profile"]["codeowners_commit"]
+    assert new_sha and new_sha != base_sha_before
+    # push 時点で既に .gitea/CODEOWNERS コミット済みで、その後に Branch Protection が作成されていること
+    assert pushed_heads == [new_sha]
+    assert events.index("git_push") < events.index("create_bp")
+    assert "patch_repo:has_actions=False" in events
+
+    # コミットされたのは .gitea/CODEOWNERS のみで unrelated.txt はステージに残っていること
+    committed_files = _git(repo, "show", "--pretty=format:", "--name-only", new_sha).strip().splitlines()
+    assert committed_files == [".gitea/CODEOWNERS"]
+    assert "A  unrelated.txt" in _git(repo, "status", "--porcelain")
+
+    # 配置された .gitea/CODEOWNERS がゴールポスト 4 種すべてを満たすこと
+    co_text = (repo / ".gitea" / "CODEOWNERS").read_text(encoding="utf-8")
+    gp_cov = cli.check_codeowners_goalposts_coverage(co_text)
+    assert gp_cov["covered_count"] == 4
+    assert gp_cov["missing"] == []
+    assert "@owner" in co_text
+
+    # ローカル git config に tachy.sandboxProfile / tachy.surpriseMode が記録されていること
+    assert _git(repo, "config", "--local", "--get", "tachy.sandboxProfile").strip() == "sterile"
+    assert _git(repo, "config", "--local", "--get", "tachy.surpriseMode").strip() == "observe"
+
+    # 2. linked worktree（別ブランチ ai/wt-check）からの再実行（--surprise enforce への昇格）:
+    #    .gitea/CODEOWNERS は既にベース枝にあるため skipped_existing で完走し、main_root に enforce が記録される
+    wt_dir = tmp_path / "wt-check"
+    _git(repo, "worktree", "add", "-q", "-b", "ai/wt-check", str(wt_dir), "develop")
+    events.clear()
+    pushed_heads.clear()
+    res2 = sbx.attach_parallel_gitea_remote(
+        repo_dir=wt_dir,
+        instance_meta=inst_meta,
+        remote_name="gitea",
+        repo_name="dual-app",
+        base_branch="develop",
+        init_profile="sterile",
+        surprise_mode="enforce",
+    )
+    assert res2["profile"]["codeowners_status"] == "skipped_existing"
+    assert res2["profile"]["codeowners_commit"] is None
+    assert res2["profile"]["codeowners_goalposts_missing"] == []
+    assert res2["profile"]["previous_surprise_mode"] == "observe"
+    assert res2["profile"]["surprise_mode"] == "enforce"
+    assert pushed_heads == []
+    assert "patch_bp" in events
+    assert _git(repo, "rev-parse", "HEAD").strip() == new_sha
+    assert _git(repo, "config", "--local", "--get", "tachy.surpriseMode").strip() == "enforce"
+
+    # 3. 既存の .gitea/CODEOWNERS がゴールポスト不足なら上書きせず warnings と missing を返すこと
+    repo_partial = _init_attach_test_repo(tmp_path, name="partial-co")
+    (repo_partial / ".gitea").mkdir(parents=True)
+    (repo_partial / ".gitea" / "CODEOWNERS").write_text("AGENTS\\.md @owner\n", encoding="utf-8")
+    _git(repo_partial, "add", ".gitea/CODEOWNERS")
+    _git(repo_partial, "commit", "-q", "-m", "chore: minimal codeowners")
+    _git(repo_partial, "checkout", "-q", "-b", "ai/other")
+
+    def fake_http_partial(method, url, *, token=None, body=None, timeout=15.0):
+        if method == "GET" and url.endswith("/repos/owner/partial-co"):
+            return 404, {}
+        if method == "POST" and url.endswith("/user/repos"):
+            return 201, {}
+        if method == "PATCH" and url.endswith("/repos/owner/partial-co"):
+            return 200, {}
+        if method == "PUT" and "/collaborators/" in url:
+            return 204, {}
+        if method == "POST" and url.endswith("/branch_protections"):
+            return 201, {}
+        raise AssertionError(f"unexpected HTTP: {method} {url}")
+
+    monkeypatch.setattr(sbx, "_http_json", fake_http_partial)
+    res_partial = sbx.attach_parallel_gitea_remote(
+        repo_dir=repo_partial,
+        instance_meta=inst_meta,
+        init_profile="sterile",
+    )
+    assert res_partial["profile"]["codeowners_status"] == "skipped_existing"
+    assert len(res_partial["profile"]["codeowners_goalposts_missing"]) >= 1
+    assert any("ゴールポスト不足" in w for w in res_partial.get("warnings", []))
+
+    # 4. raw-data プロファイルの初回設定と raw-data -> raw-data 冪等再実行
+    repo_raw = _init_attach_test_repo(tmp_path, name="raw-box")
+    remote_state_raw = {"repo_exists": False, "has_bp": False}
+
+    def fake_http_raw(method, url, *, token=None, body=None, timeout=15.0):
+        if method == "GET" and url.endswith("/repos/owner/raw-box"):
+            return (200, {}) if remote_state_raw["repo_exists"] else (404, {})
+        if method == "GET" and url.endswith("/branch_protections"):
+            return 200, ([{"rule_name": "develop"}] if remote_state_raw["has_bp"] else [])
+        if method == "POST" and url.endswith("/user/repos"):
+            remote_state_raw["repo_exists"] = True
+            return 201, {}
+        if method == "PATCH" and url.endswith("/repos/owner/raw-box"):
+            return 200, {}
+        if method == "PUT" and "/collaborators/" in url:
+            return 204, {}
+        if method == "POST" and url.endswith("/branch_protections"):
+            remote_state_raw["has_bp"] = True
+            return 201, {}
+        if method == "PATCH" and "/branch_protections/" in url:
+            return 200, {}
+        raise AssertionError(f"unexpected HTTP: {method} {url}")
+
+    monkeypatch.setattr(sbx, "_http_json", fake_http_raw)
+    res_raw = sbx.attach_parallel_gitea_remote(
+        repo_dir=repo_raw,
+        instance_meta=inst_meta,
+        init_profile="raw-data",
+    )
+    assert res_raw["profile"]["name"] == "raw-data"
+    assert res_raw["profile"]["ship_tree_locked"] is True
+    assert _git(repo_raw, "config", "--local", "--get", "tachy.sandboxProfile").strip() == "raw-data"
+
+    res_raw_again = sbx.attach_parallel_gitea_remote(
+        repo_dir=repo_raw,
+        instance_meta=inst_meta,
+        init_profile="raw-data",
+    )
+    assert res_raw_again["profile"]["codeowners_status"] == "skipped_existing"
+    assert res_raw_again["profile"]["ship_tree_locked"] is True
+
+
+def test_gitea_sandbox_attach_init_profile_monotonic_guards_and_rollback(tmp_path, monkeypatch):
+    """単調非弱体化・遮蔽 CODEOWNERS・別ブランチ・未コミット衝突・保護/API失敗・commit 失敗時ロールバックを検証する。"""
+    _, inst_meta = _make_sandbox_instance_meta(tmp_path)
+    repo = _init_attach_test_repo(tmp_path, name="guarded-repo")
+
+    side_effect_called: list[str] = []
+
+    def forbid_docker():
+        side_effect_called.append("docker")
+        raise AssertionError("fail-closed guard should fail before calling docker")
+
+    def forbid_http(method, url, **_kw):
+        side_effect_called.append(f"http:{method}:{url}")
+        raise AssertionError("fail-closed guard should fail before calling HTTP")
+
+    monkeypatch.setattr(sbx, "_ensure_docker_available", forbid_docker)
+    monkeypatch.setattr(sbx, "_http_json", forbid_http)
+
+    # 1. --init-profile 無しでの --surprise 単独指定と空文字 --init-profile="" は拒否
+    with pytest.raises(sbx.GiteaSandboxError, match="--init-profile と併用"):
+        sbx.attach_parallel_gitea_remote(repo_dir=repo, instance_meta=inst_meta, surprise_mode="enforce")
+    with pytest.raises(sbx.GiteaSandboxError, match="空文字"):
+        sbx.attach_parallel_gitea_remote(repo_dir=repo, instance_meta=inst_meta, init_profile="")
+
+    # 2. 既存 tachy.surpriseMode=enforce からの弱体化（暗黙 observe / 明示 observe / off）は副作用前に拒否
+    _git(repo, "config", "--local", "tachy.surpriseMode", "enforce")
+    for bad_surp in (None, "observe", "off"):
+        with pytest.raises(sbx.GiteaSandboxError, match="弱体化"):
+            sbx.attach_parallel_gitea_remote(
+                repo_dir=repo,
+                instance_meta=inst_meta,
+                init_profile="sterile",
+                surprise_mode=bad_surp,
+            )
+    _git(repo, "config", "--local", "--unset", "tachy.surpriseMode")
+
+    # 3. 既存 tachy.sandboxProfile=raw-data から sterile への変更は副作用前に拒否
+    _git(repo, "config", "--local", "tachy.sandboxProfile", "raw-data")
+    with pytest.raises(sbx.GiteaSandboxError, match="raw-data"):
+        sbx.attach_parallel_gitea_remote(repo_dir=repo, instance_meta=inst_meta, init_profile="sterile")
+    assert _git(repo, "config", "--local", "--get", "tachy.sandboxProfile").strip() == "raw-data"
+    _git(repo, "config", "--local", "--unset", "tachy.sandboxProfile")
+
+    # 4. 存在しないベースブランチは拒否
+    with pytest.raises(sbx.GiteaSandboxError, match="ローカルリポジトリに見つかりません"):
+        sbx.attach_parallel_gitea_remote(
+            repo_dir=repo,
+            instance_meta=inst_meta,
+            base_branch="nonexistent-base",
+            init_profile="sterile",
+        )
+
+    # 5. ベース枝以外をチェックアウト中で .gitea/CODEOWNERS 未配置なら拒否（linked worktree 時は --cwd ヒント付き）
+    _git(repo, "checkout", "-q", "-b", "ai/other-work")
+    with pytest.raises(sbx.GiteaSandboxError, match="チェックアウト"):
+        sbx.attach_parallel_gitea_remote(repo_dir=repo, instance_meta=inst_meta, init_profile="sterile")
+    _git(repo, "checkout", "-q", "develop")
+
+    wt_other = tmp_path / "wt-other"
+    _git(repo, "worktree", "add", "-q", "-b", "ai/wt-other", str(wt_other), "develop")
+    with pytest.raises(sbx.GiteaSandboxError, match="--cwd"):
+        sbx.attach_parallel_gitea_remote(
+            repo_dir=wt_other,
+            instance_meta=inst_meta,
+            repo_name="guarded-repo",
+            init_profile="sterile",
+        )
+
+    # 6. 作業ツリーに未コミットの .gitea/CODEOWNERS がある場合は上書きせず拒否
+    co_file = repo / ".gitea" / "CODEOWNERS"
+    co_file.parent.mkdir(parents=True, exist_ok=True)
+    co_file.write_text("# user draft\n", encoding="utf-8")
+    with pytest.raises(sbx.GiteaSandboxError, match=r"未コミットの \.gitea/CODEOWNERS"):
+        sbx.attach_parallel_gitea_remote(repo_dir=repo, instance_meta=inst_meta, init_profile="sterile")
+    assert co_file.read_text(encoding="utf-8") == "# user draft\n"
+    co_file.unlink()
+    co_file.parent.rmdir()
+
+    # 7. ベース枝にルート CODEOWNERS または docs/CODEOWNERS があると遮蔽エラーで拒否
+    for idx, shadow_rel in enumerate(("CODEOWNERS", "docs/CODEOWNERS")):
+        repo_shadow = _init_attach_test_repo(tmp_path, name=f"shadow-repo-{idx}")
+        sp = repo_shadow / shadow_rel
+        sp.parent.mkdir(parents=True, exist_ok=True)
+        sp.write_text("AGENTS\\.md @owner\n", encoding="utf-8")
+        _git(repo_shadow, "add", shadow_rel)
+        _git(repo_shadow, "commit", "-q", "-m", f"chore: add {shadow_rel}")
+        with pytest.raises(sbx.GiteaSandboxError, match="隠蔽"):
+            sbx.attach_parallel_gitea_remote(repo_dir=repo_shadow, instance_meta=inst_meta, init_profile="sterile")
+    assert side_effect_called == []
+
+    # 8. branch_protections GET が 403/500 を返したら fail-open せず即停止すること
+    monkeypatch.setattr(sbx, "_ensure_docker_available", lambda: ["docker"])
+
+    def fake_http_bp_error(method, url, **_kw):
+        if method == "GET" and url.endswith("/repos/owner/guarded-repo"):
+            return 200, {}
+        if method == "GET" and url.endswith("/branch_protections"):
+            return 403, {"message": "forbidden"}
+        raise AssertionError(f"unexpected HTTP: {method} {url}")
+
+    monkeypatch.setattr(sbx, "_http_json", fake_http_bp_error)
+    with pytest.raises(sbx.GiteaSandboxError, match="Branch Protection 確認に失敗"):
+        sbx.attach_parallel_gitea_remote(repo_dir=repo, instance_meta=inst_meta, init_profile="sterile")
+
+    # 9. Gitea 側に既に Branch Protection（glob ルール develop* 含む）があり未配置ならローカルコミットせず拒否
+    def fake_http_already_protected(method, url, **_kw):
+        if method == "GET" and url.endswith("/repos/owner/guarded-repo"):
+            return 200, {}
+        if method == "GET" and url.endswith("/branch_protections"):
+            return 200, [{"rule_name": "develop*"}]
+        raise AssertionError(f"unexpected HTTP: {method} {url}")
+
+    monkeypatch.setattr(sbx, "_http_json", fake_http_already_protected)
+    head_before = _git(repo, "rev-parse", "HEAD").strip()
+    with pytest.raises(sbx.GiteaSandboxError, match="Branch Protection"):
+        sbx.attach_parallel_gitea_remote(repo_dir=repo, instance_meta=inst_meta, init_profile="sterile")
+    assert _git(repo, "rev-parse", "HEAD").strip() == head_before
+    assert not (repo / ".gitea" / "CODEOWNERS").exists()
+
+    # 10. git commit 失敗時（block-protected-branch hook 拒否模擬）にロールバック＋専用案内＋push/BP 未呼出
+    def fake_http_before_commit(method, url, **_kw):
+        if method == "GET" and url.endswith("/repos/owner/guarded-repo"):
+            return 404, {}
+        if method == "POST" and url.endswith("/user/repos"):
+            return 201, {}
+        if method == "PATCH" and url.endswith("/repos/owner/guarded-repo"):
+            return 200, {}
+        if method == "PUT" and "/collaborators/" in url:
+            return 204, {}
+        raise AssertionError(f"must not call {method} {url} after commit failure")
+
+    monkeypatch.setattr(sbx, "_http_json", fake_http_before_commit)
+    monkeypatch.setattr(
+        sbx,
+        "_git_push_with_token",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("push must not run after commit failure")),
+    )
+    orig_run = sbx._run
+
+    def failing_commit_run(cmd, **kwargs):
+        if len(cmd) >= 2 and cmd[0] == "git" and cmd[1] == "commit":
+            raise sbx.GiteaSandboxError("[block-protected-branch] 'develop' ブランチへの直接コミットは禁止されています。")
+        return orig_run(cmd, **kwargs)
+
+    monkeypatch.setattr(sbx, "_run", failing_commit_run)
+    with pytest.raises(sbx.GiteaSandboxError, match="ロールバック済み"):
+        sbx.attach_parallel_gitea_remote(repo_dir=repo, instance_meta=inst_meta, init_profile="sterile")
+    assert not (repo / ".gitea" / "CODEOWNERS").exists()
+    assert not (repo / ".gitea").exists()
+    assert _git(repo, "status", "--porcelain").strip() == ""
+    chk_cfg = subprocess.run(
+        ["git", "config", "--local", "--get", "tachy.sandboxProfile"],
+        cwd=repo,
+        capture_output=True,
+        check=False,
+    )
+    assert chk_cfg.returncode != 0
