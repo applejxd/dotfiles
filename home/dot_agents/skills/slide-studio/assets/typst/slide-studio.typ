@@ -148,6 +148,7 @@
   let formal = theme.structure == "formal"
   let head = headers.map(cell => text(weight: "bold", fill: if formal { theme.base } else { theme.main }, cell))
   let end = 1 + calc.quo(cells.len(), headers.len())
+  let compact = end >= 6
   let lines = range(1, end + 1).map(y => table.hline(y: y, stroke: 0.55pt + theme.line))
   let cols = headers.len()
   let styled-cells = cells.enumerate().map(((idx, cell)) => {
@@ -163,10 +164,10 @@
     if caption != none {
       block(below: 10pt, text(13.5pt, weight: "semibold", fill: theme.muted, caption))
     }
-    set text(size: 15.5pt, number-width: "tabular")
+    set text(size: if compact { 15pt } else { 15.5pt }, number-width: "tabular")
     table(
       columns: (1fr,) * cols,
-      inset: (x: 10pt, y: 9pt),
+      inset: (x: 10pt, y: if compact { 6pt } else { 9pt }),
       align: (col, row) => if col in numeric { right } else { left },
       stroke: none,
       fill: (col, row) => {
@@ -183,6 +184,53 @@
   })
 }
 
+#let studio-compare-or-flow(theme, groups, caption, flow: false) = block(below: 24pt, {
+  let widths = ()
+  let parts = ()
+  for (i, group) in groups.enumerate() {
+    if i > 0 and flow {
+      widths.push(18pt)
+      parts.push(align(center, block(inset: (top: 12pt), text(17pt, fill: theme.muted, [→]))))
+    }
+    widths.push(1fr)
+    let color = if group.highlight { theme.accent } else { theme.main }
+    parts.push(block(
+      width: 100%,
+      stroke: (top: 2pt + if group.highlight { theme.accentFill } else { theme.main },
+        left: if i > 0 and not flow { 0.6pt + theme.line } else { none }),
+      inset: (top: 10pt, left: if i > 0 and not flow { 10pt } else { 0pt }),
+      {
+        if group.label != none {
+          block(below: 5pt, text(13pt, weight: "bold", fill: theme.muted, group.label))
+        }
+        block(below: 8pt, text(17pt, weight: "bold", fill: color, group.title))
+        set text(size: 15pt)
+        list(spacing: 5pt, ..group.items)
+      },
+    ))
+  }
+  grid(columns: widths, gutter: if flow { 4pt } else { 12pt }, align: top + left, ..parts)
+  studio-caption(theme, caption)
+})
+
+#let studio-stat-hero(theme, stats, items, summary, caption) = block(below: 24pt, {
+  grid(columns: (1fr,) * stats.len(), gutter: 12pt, align: top + left,
+    ..stats.enumerate().map(((i, stat)) => block(
+      width: 100%,
+      stroke: (top: 2pt + if stat.highlight { theme.accentFill } else { theme.main },
+        left: if i > 0 { 0.6pt + theme.line } else { none }),
+      inset: (top: 10pt, left: if i > 0 { 10pt } else { 0pt }),
+      {
+        block(below: 6pt, text(34pt, weight: "bold", fill: if stat.highlight { theme.accent } else { theme.main }, stat.value))
+        text(15pt, fill: theme.muted, stat.label)
+      },
+    )),
+  )
+  if items.len() > 0 { block(above: 13pt, list(spacing: 6pt, ..items)) }
+  if summary != none { block(above: 13pt, summary) }
+  studio-caption(theme, caption)
+})
+
 #let studio-panel(theme, body) = block(
   width: 100%, fill: theme.surface, stroke: 0.55pt + theme.line,
   radius: theme.radius, inset: (x: 16pt, y: 12pt), body,
@@ -191,10 +239,17 @@
 // Keep KPI/theorem headings in the theme's main color to match HTML mode (accent stays <= 5%).
 #let studio-panel-emphasis(theme) = theme.main
 
-#let studio-kpi(theme, label, value) = studio-panel(theme, [
-  #block(below: 10pt, text(13.5pt, weight: "bold", fill: theme.muted, label))
-  #text(26pt, weight: "bold", fill: studio-panel-emphasis(theme), value)
-])
+#let studio-kpi(theme, label, value, boxless: false) = {
+  let body = [
+    #block(below: 10pt, text(13.5pt, weight: "bold", fill: theme.muted, label))
+    #text(26pt, weight: "bold", fill: studio-panel-emphasis(theme), value)
+  ]
+  if boxless {
+    block(width: 100%, stroke: (top: 2pt + theme.main), inset: (top: 8pt), body)
+  } else {
+    studio-panel(theme, body)
+  }
+}
 
 #let studio-columns(theme, left-body, right-body) = block(
   below: 0pt,

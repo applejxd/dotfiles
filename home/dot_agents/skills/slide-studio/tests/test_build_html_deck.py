@@ -67,6 +67,70 @@ class BuildHtmlDeckTest(unittest.TestCase):
                 self.assertIn("/slides/0/blocks/0", result.stderr)
                 self.assertIsNone(html)
 
+    def test_build_html_deck_validates_compare_flow_and_stat_hero_entries(self):
+        entry = {"title": "小見出し", "items": ["要点"]}
+        stat = {"value": 0, "label": "全 10 件を検査"}
+        for block, field in (
+            ({"type": "compare", "columns": [entry]}, "/columns"),
+            ({"type": "compare", "columns": [entry, {**entry, "items": [" "]}]}, "/items/0"),
+            ({"type": "compare", "columns": [entry, {**entry, "label": None}]}, "/label"),
+            ({"type": "flow", "steps": [entry] * 6}, "/steps"),
+            ({"type": "flow", "steps": [entry, {**entry, "step": 2}]}, "/step"),
+            ({"type": "flow", "steps": [entry, {**entry, "items": ["one"] * 5}]}, "/items"),
+            ({"type": "compare", "columns": [{**entry, "highlight": True}] * 2}, "/columns"),
+            ({"type": "stat_hero", "stats": [stat] * 4}, "/stats"),
+            ({"type": "stat_hero", "stats": [{**stat, "value": False}]}, "/value"),
+            ({"type": "stat_hero", "stats": [{**stat, "label": " "}]}, "/label"),
+            ({"type": "stat_hero", "stats": [stat], "summary": "結論", "items": ["要点"]}, "both items and summary"),
+            ({"type": "stat_hero", "stats": [{**stat, "highlight": True}] * 2}, "/stats"),
+            ({"type": "two_column", "boxless": 1, "left": [], "right": []}, "/boxless"),
+        ):
+            with self.subTest(block=block):
+                data = deck()
+                data["slides"][0]["blocks"] = [block]
+                result, html = self.run_deck(data)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(field, result.stderr)
+                self.assertIsNone(html)
+
+    def test_build_html_deck_enforces_slide_wide_experience_budgets(self):
+        left = {"type": "bullets", "items": ["左の項目"] * 4}
+        right = {"type": "bullets", "items": ["右の項目"] * 4}
+        columns = {"type": "two_column", "left": [left], "right": [right]}
+        marks = {"type": "stat_hero", "stats": [{"value": 1, "label": "全件", "highlight": True}]}
+        chart = {"type": "bar_chart", "label": "記録", "items": [{"label": "実績", "value": 4, "highlight": True}]}
+        para = {"type": "paragraph", "text": "要点"}
+        comp_ok = {"type": "compare", "columns": [{"title": "A", "items": ["1"]}, {"title": "B", "items": ["2"]}]}
+        flow_ok = {"type": "flow", "steps": [{"title": "1", "items": ["a"]}, {"title": "2", "items": ["b"]}]}
+        bad = deck()
+        bad["slides"][0]["blocks"] = [marks, {**columns, "left": [chart], "right": [para]}]
+        result, html = self.run_deck(bad)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("at most one element per slide", result.stderr)
+        self.assertIsNone(html)
+        mixed_streak = deck()
+        orig0 = mixed_streak["slides"][0]
+        mixed_streak["slides"] = [
+            {**orig0, "id": "s1", "blocks": [comp_ok]},
+            {**orig0, "id": "s2", "blocks": [flow_ok]},
+            {**orig0, "id": "s3", "blocks": [comp_ok]},
+        ]
+        res_mix, _ = self.run_deck(mixed_streak)
+        self.assertEqual(res_mix.returncode, 0, res_mix.stderr)
+        self.assertIn("Warning: /slides/2/blocks repeats visual signature 'open_columns'", res_mix.stderr)
+        data = deck()
+        original = data["slides"][0]
+        data["slides"] = [{**original, "id": str(i), "blocks": [para] * i + [marks]} for i in range(3)]
+        result, html = self.run_deck(data)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Warning: /slides/2/blocks repeats visual signature 'stat_hero'", result.stderr)
+        data["slides"][1] = {"id": "cover", "kind": "title", "title": "扉"}
+        data["slides"][2].update(role="agenda", blocks=[columns])
+        result, html = self.run_deck(data)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Warning:", result.stderr)
+        self.assertIn('class="stat-hero"', html)
+
     def test_build_html_deck_renders_optional_section_and_technical_tabs(self):
         casual = deck()
         casual["meta"]["theme"] = "casual"

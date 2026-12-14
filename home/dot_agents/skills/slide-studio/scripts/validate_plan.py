@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 
 sys.dont_write_bytecode = True
+from experience_budget import experience_errors, experience_warnings
 from validate_themes import THEME_NAMES
 
 ASPECTS = {"16:9": (1280, 720), "4:3": (960, 720)}
@@ -73,7 +74,10 @@ def validate_plan(plan):
             seen_ids.add(slide_id)
         allowed(slide, "role", path, ROLES)
         required_text(slide, "title", path, 100)
-        required_text(slide, "claim", path, 220)
+        if "claim" not in slide and ("blocks" in slide or slide.get("kind") == "title"):
+            required_text({"claim": slide.get("title")}, "claim", path, 220)
+        else:
+            required_text(slide, "claim", path, 220)
         evidence = slide.get("evidence")
         if not isinstance(evidence, list) or not all(nonempty(item) for item in evidence):
             errors.append(f"{path}/evidence must be an array of non-empty strings")
@@ -94,24 +98,38 @@ def validate_plan(plan):
         previous_layout = layout
         required_text(slide, "speaker_goal", path)
         optional_positive(slide, "timing_seconds", path)
-    return errors
+    return errors + experience_errors(slides)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Validate a slide-studio deck plan.")
+    parser = argparse.ArgumentParser(description="Validate a slide-studio deck plan or unified deck.json.")
     parser.add_argument("plan", type=Path)
     parser.add_argument("--json", action="store_true", dest="as_json")
+    parser.add_argument("--strict", action="store_true", help="Treat rhythm warnings as errors")
     args = parser.parse_args()
+    warnings = []
     try:
-        errors = validate_plan(json.loads(args.plan.read_text(encoding="utf-8")))
+        plan = json.loads(args.plan.read_text(encoding="utf-8"))
+        errors = validate_plan(plan)
+        if isinstance(plan, dict):
+            warnings = experience_warnings(plan.get("slides"))
     except (OSError, ValueError) as error:
         errors = [str(error)]
+    if args.strict:
+        errors.extend(warnings)
+        warnings = []
     if args.as_json:
-        print(json.dumps({"valid": not errors, "errors": errors}, ensure_ascii=False))
-    elif errors:
-        print("\n".join(errors), file=sys.stderr)
+        report = {"valid": not errors, "errors": errors}
+        if warnings:
+            report["warnings"] = warnings
+        print(json.dumps(report, ensure_ascii=False))
     else:
-        print(f"Deck plan is valid: {args.plan}")
+        for warning in warnings:
+            print(f"Warning: {warning}", file=sys.stderr)
+        if errors:
+            print("\n".join(errors), file=sys.stderr)
+        else:
+            print(f"Deck plan is valid: {args.plan}")
     return int(bool(errors))
 
 

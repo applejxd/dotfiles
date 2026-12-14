@@ -264,7 +264,7 @@ class RenderTypstDeckTest(TypstDeckTestCase):
     def test_render_typst_deck_fails_overflow_without_splitting_the_slide(self):
         data = sample_deck()
         data["slides"] = [{"id": "overfull", "title": "過密なスライド", "blocks": [
-            {"type": "paragraph", "text": f"密度を検査する行 {i + 1}"} for i in range(40)
+            {"type": "paragraph", "text": "密度を検査する本文が段落の中で折り返す。" * 80}
         ]}]
         built = self.build(data)
         self.assertEqual(built.returncode, 0, built.stderr)
@@ -312,6 +312,37 @@ class RenderTypstDeckTest(TypstDeckTestCase):
         self.assertEqual(report["png_count"], 2)
         self.assertFalse((self.out / "deck.pdf").exists())
         self.assertAlmostEqual(int.from_bytes((self.out / "slide-01.png").read_bytes()[16:20], "big"), 841.89, delta=1)
+
+    def test_build_and_render_typst_open_blocks_and_compact_table_from_integrated_source(self):
+        data = sample_deck("technical")
+        entries = [{"title": "基準", "items": ["同じ窓口で測った"]},
+                   {"title": "観測", "items": ["午後の方が短かった"], "highlight": True}]
+        block_types = [
+            {"type": "compare", "columns": entries, "caption": "同じ条件で比較"},
+            {"type": "flow", "steps": [{**entries[0], "step": "準備"}, entries[1]]},
+            {"type": "stat_hero", "stats": [{"value": "12 分", "label": "午後 6 回の中央値", "highlight": True}],
+             "summary": "実測を使う。"},
+            {"type": "table", "headers": ["回数", "時刻"], "rows": [[i, i * 2] for i in range(6)]},
+            {"type": "two_column", "boxless": True,
+             "left": [{"type": "kpi", "label": "平均値", "value": 12}],
+             "right": [{"type": "paragraph", "text": "同じ場所"}]},
+        ]
+        data["slides"] = [{"id": f"open-{i}", "title": "測定結果", "role": "evidence", "claim": "観測",
+                          "pptx_overrides": {"title": "PPTX 専用"}, "notes": "話者用", "blocks": [block]}
+                         for i, block in enumerate(block_types)]
+        result = self.build(data)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        source = self.typ.read_text(encoding="utf-8")
+        self.assertIn('text("02")', source)
+        self.assertIn('boxless: true', source)
+        self.assertNotIn('PPTX 専用', source)
+        self.assertNotIn('話者用', source)
+        result = self.render()
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        report = self.read_report(result)
+        self.assertEqual(report['failures'], [])
+        self.assertEqual(report['pages'], 5)
+        self.assertTrue(report['vector_text'])
 
     def test_build_and_render_typst_bar_chart_and_svg_blocks(self):
         data = sample_deck("formal")

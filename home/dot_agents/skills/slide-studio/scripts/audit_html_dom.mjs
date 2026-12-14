@@ -91,11 +91,57 @@ export function auditHtmlDom({ width, height }) {
     });
   }
 
+  function auditSvg(svg, fail, pageScale) {
+    if (svg.matches('.chart svg[aria-hidden="true"]') || !visible(svg, getComputedStyle(svg))) return;
+    const drawing = el => el.closest('svg') === svg && !el.closest('defs, marker') && visible(el, getComputedStyle(el));
+    const painted = el => {
+      const s = getComputedStyle(el);
+      return (s.fill !== 'none' && Number(s.fillOpacity) > 0 && rgba(s.fill)[3] > 0) ||
+        (s.stroke !== 'none' && Number(s.strokeOpacity) > 0 && parseFloat(s.strokeWidth) > 0 && rgba(s.stroke)[3] > 0);
+    };
+    const boxes = [...svg.querySelectorAll('rect')].filter(el => drawing(el) && painted(el)).flatMap(el => {
+      const rect = el.getBoundingClientRect();
+      return rect.width >= 30 && rect.height >= 22 ? [rect] : [];
+    }).sort((a, b) => a.width * a.height - b.width * b.height);
+    for (const text of svg.querySelectorAll('text')) {
+      if (!drawing(text) || !text.textContent.trim() ||
+          !(painted(text) || [...text.querySelectorAll('tspan')].some(span => drawing(span) && painted(span)))) continue;
+      const rect = text.getBoundingClientRect();
+      if (!nonempty(rect)) continue;
+      const ctm = typeof text.getScreenCTM === 'function' ? text.getScreenCTM() : null;
+      const scale = ctm ? Math.hypot(ctm.a, ctm.b) / pageScale : 1;
+      const size = parseFloat(getComputedStyle(text).fontSize) * scale;
+      if (size < 15.5 && !text.closest('[data-role="caption"], [data-role="source"], [data-role="note"]')) {
+        fail('svg-small-text', text, `SVG text renders at ${size.toFixed(1)}px; use at least 15.5px`);
+      }
+      const x = (rect.left + rect.right) / 2;
+      const y = (rect.top + rect.bottom) / 2;
+      const box = boxes.find(candidate => x >= candidate.left && x <= candidate.right && y >= candidate.top && y <= candidate.bottom);
+      if (box && (rect.left < box.left - 6 || rect.right > box.right + 6 ||
+                  rect.top < box.top - 5 || rect.bottom > box.bottom + 5)) {
+        fail('svg-box-overflow', text, 'SVG text exceeds the smallest enclosing rect by more than 6px horizontally or 5px vertically');
+      }
+    }
+  }
+
   if (!slides.length) failures.push({ code: 'no-slides', detail: 'No .slide elements found' });
   for (const [index, slide] of slides.entries()) {
     const slideId = slide.id || null;
     const fail = (code, el, detail) => failures.push({ code, slide: index + 1, slideId, target: describe(el), detail });
     const bounds = slide.getBoundingClientRect();
+    const pageScale = bounds.width / width || 1;
+    for (const svg of slide.querySelectorAll('svg')) auditSvg(svg, fail, pageScale);
+    for (const bar of slide.querySelectorAll('.slide-tabbar')) {
+      if (!visible(bar, getComputedStyle(bar))) continue;
+      const tabs = [...bar.querySelectorAll(':scope > .slide-tab')].filter(tab => visible(tab, getComputedStyle(tab)));
+      const firstTop = tabs[0]?.getBoundingClientRect().top;
+      const wraps = tabs.some(tab => {
+        range.selectNodeContents(tab);
+        const lines = [...range.getClientRects()].filter(nonempty);
+        return tab.getBoundingClientRect().top > firstTop + 1 || lines.some(line => line.top > lines[0].top + 2);
+      });
+      if (wraps) fail('tabbar-wrap', bar, 'Keep the section tabs and their labels on one row');
+    }
     if (Math.abs(bounds.width - width) > 1 || Math.abs(bounds.height - height) > 1) {
       fail('slide-size', slide, `Expected ${width}×${height}px, got ${bounds.width}×${bounds.height}px`);
     }

@@ -8,6 +8,8 @@ import sys
 
 sys.dont_write_bytecode = True
 from build_html_deck import sanitize_svg
+from experience_budget import require_experience
+from structured_blocks import boolean_at, read_compare_or_flow, read_stat_hero
 from validate_themes import COLOR_TOKENS, LENGTH_TOKENS, ROOT, validate_themes
 
 ASPECT_RATIOS = {"16:9": "16-9", "4:3": "4-3", "16-9": "16-9", "4-3": "4-3"}
@@ -99,6 +101,23 @@ def render_table(block, path):
     return f"#studio-table(studio-tokens, {head}, {array_literal(cells)}, {numeric}, {highlight}, {caption})"
 
 
+def render_compare_or_flow(block, path):
+    groups, caption = read_compare_or_flow(block, path, text_at)
+    entries = array_literal(f"(label: {label or 'none'}, title: {title}, items: {array_literal(items)}, "
+                            f"highlight: {'true' if highlight else 'false'})"
+                            for label, title, items, highlight in groups)
+    return (f"#studio-compare-or-flow(studio-tokens, {entries}, {caption or 'none'}, "
+            f"flow: {'true' if block['type'] == 'flow' else 'false'})")
+
+
+def render_stat_hero(block, path):
+    stats, items, summary, caption = read_stat_hero(block, path, text_at, text_or_number)
+    cells = array_literal(f"(value: {value}, label: {label}, highlight: {'true' if highlight else 'false'})"
+                          for value, label, highlight in stats)
+    return (f"#studio-stat-hero(studio-tokens, {cells}, {array_literal(items)}, "
+            f"{summary or 'none'}, {caption or 'none'})")
+
+
 def render_math(block, path):
     body_path = f"{path}/body"
     body = string_at(block.get("body"), body_path).strip()
@@ -150,7 +169,7 @@ def resolve_svg_for_typst(raw_svg, path, theme):
     return resolved
 
 
-def render_blocks(blocks, path, *, in_column=False, theme=None):
+def render_blocks(blocks, path, *, in_column=False, boxless=False, theme=None):
     output = []
     for i, block in enumerate(array_at(blocks, path, allow_empty=not in_column)):
         at = f"{path}/{i}"
@@ -168,10 +187,16 @@ def render_blocks(blocks, path, *, in_column=False, theme=None):
             output.append(f"#list({content})")
         elif kind == "table":
             output.append(render_table(block, at))
+        elif kind in ("compare", "flow"):
+            output.append(render_compare_or_flow(block, at))
+        elif kind == "stat_hero":
+            output.append(render_stat_hero(block, at))
         elif kind == "kpi":
             label = text_at(block.get("label"), f"{at}/label")
             value = text_or_number(block.get("value"), f"{at}/value")
-            output.append(f"#studio-kpi(studio-tokens, {label}, {value})")
+            open_kpi = boolean_at(block, "boxless", at) or boxless
+            flag = ", boxless: true" if open_kpi else ""
+            output.append(f"#studio-kpi(studio-tokens, {label}, {value}{flag})")
         elif kind == "bar_chart":
             output.append(render_bar_chart(block, at))
         elif kind == "svg":
@@ -179,8 +204,9 @@ def render_blocks(blocks, path, *, in_column=False, theme=None):
             resolved = resolve_svg_for_typst(block.get("svg"), at, theme or {})
             output.append(f"#studio-svg(studio-tokens, {string_literal(resolved)}, {caption})")
         elif kind == "two_column" and not in_column:
-            left = render_blocks(block.get("left"), f"{at}/left", in_column=True, theme=theme)
-            right = render_blocks(block.get("right"), f"{at}/right", in_column=True, theme=theme)
+            open_columns = boolean_at(block, "boxless", at)
+            left = render_blocks(block.get("left"), f"{at}/left", in_column=True, boxless=open_columns, theme=theme)
+            right = render_blocks(block.get("right"), f"{at}/right", in_column=True, boxless=open_columns, theme=theme)
             output.append(f"#studio-columns(studio-tokens)[\n{left}\n][\n{right}\n]")
         elif kind == "math":
             output.append(render_math(block, at))
@@ -250,6 +276,7 @@ def build_deck(deck):
     tokens = ",\n  ".join([*colors, *lengths, f'structure: "{name}"'])
     info = ", ".join([f"title: {title}"] + [f"{key}: {optional_value(meta, key, '/meta')}" for key in ("subtitle", "author", "date")])
     slides = render_slides(deck.get("slides"), theme=theme)
+    require_experience(deck.get("slides"))
     template = (ROOT / "assets/typst/slide-studio.typ").read_text(encoding="utf-8")
     lang_parts = language.split("-")
     lang_code = lang_parts[0].lower()

@@ -14,6 +14,8 @@
     "home/dot_agents/skills/imozuru/references/theory.md",
     // conference-video は skill-lab (正本) からの複製。上流と無改変で保つため対象外 (docs/spec/conference-video.md)
     "home/dot_agents/skills/conference-video/**",
+    // slide-studio も skill-lab (正本) からの複製。上流と無改変で保つため対象外 (docs/spec/slide-studio.md)
+    "home/dot_agents/skills/slide-studio/**",
     // readme-writer の評価用リポジトリ。README の欠陥(言語指定の無いコードブロックなど)を意図して含む
     "home/dot_agents/skills/readme-writer/evals/files/**",
     // pi-subagents (MIT) の組み込みの agent の写し。prompt なので上流と同一に保つ (permission の行だけ足してある。試験が食い違いを見る)

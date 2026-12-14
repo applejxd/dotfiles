@@ -26,7 +26,7 @@ pptx_python "$skill/scripts/validate_pptx_deck.py" formal-deck.pptx --template "
 
 ## 入力とテーマ
 
-`deck.json` は構成・出典の正本 `deck-plan.json` から結論と根拠を移した描画専用 JSON。表示する短い主張を `slides[].title` に入れる。
+従来の描画用 `deck.json` に加え、計画項目を同居させた単一正本を直接読める。表示する短い主張は `slides[].title`。PPTX だけに必要な見出し等の短縮は `slides[].pptx_overrides`（`title`, `section`, `eyebrow`, `subtitle`, `meta_items` のみ。本文 `blocks` の分岐複製は不可）に指定する。計画の `role` や `claim` は描画されない。HTML/Typst とは別のテンプレートを使う場合、PPTX の `--template` で明示する。
 
 ```json
 {
@@ -43,18 +43,23 @@ pptx_python "$skill/scripts/validate_pptx_deck.py" formal-deck.pptx --template "
 }
 ```
 
-`id` は一意、`kind` は `content`（既定）または `title`。`title` スライドでは `blocks` の代わりに `eyebrow`, `subtitle`, `meta_items`（文字列配列）を任意で副題領域に入れる。本文には `section`、または `tabs`（文字列配列）と `active_tab`（0 起点）が指定でき、`technical` では Light UI 風タブとして示す。`notes` は話者ノートの文字列。レイアウトにスライド番号のプレースホルダーがあれば番号フィールドを充填する。
+`id` は一意、`kind` は `content`（既定）または `title`。`title` スライドでは `blocks` の代わりに `eyebrow`, `subtitle`, `meta_items`（文字列配列）を任意で副題領域に入れる。本文には `section`、または `tabs`（文字列配列）と `active_tab`（0 起点）が指定でき、`technical` では Light UI 風タブとして示す。単一正本で PPTX 用 `section` と共用の `tabs` を両方指定した場合、PPTX は `section` を使う。`notes` は話者ノートの文字列。レイアウトにスライド番号のプレースホルダーがあれば番号フィールドを充填する。
 
 | ブロック | フィールド |
 | --- | --- |
 | `paragraph` | `text`、任意の `role: "caption"`（指定時は 14pt・`muted` 色の出典/注記スタイル） |
 | `bullets` | `items`（文字列配列） |
-| `table` | `headers`, `rows`、任意の `caption`, `numeric_columns`, `highlight_row`。添字は 0 起点。縦罫線なし、文字左・数値列右、強調行の先頭セルは Accent 太字、行は淡面 |
-| `kpi` | `label`, `value`（文字列または数値）。ラベルは Main、数値は大きく |
+| `table` | `headers`, `rows`、任意の `caption`, `numeric_columns`, `highlight_row`。添字は 0 起点。縦罫線なし、文字左・数値列右。本文 5 行以上は上下マージンと行高を詰め、15pt にする |
+| `compare` | `columns` 2〜3 列（`title`、`items` 1〜5 件、任意の `label` / `highlight`）、任意の `caption` |
+| `flow` | `steps` 2〜5 段（`title`、`items` 1〜4 件、任意の `step`〔既定 `01`, `02`…〕 / `highlight`）、任意の `caption` |
+| `stat_hero` | `stats` 1〜3 件（`value`、分母や条件を示す `label`、任意の `highlight`）、任意の `items`（1〜4 件）または `summary`、任意の `caption`。数値は 36pt 太字 |
+| `kpi` | `label`, `value`（文字列または数値）、任意の `boxless: true` |
 | `bar_chart` | `label`, `items`（`label`, 非負の `value`, 任意の `highlight` は最大 1 件）。0 基点・直接値ラベル・強調のみ AccentFill |
 | `image` | `path`, `alt`（必須）、任意の `caption`, `max_height_in`（0.8〜5.0 in、既定 3.0）。PNG またはベースライン/プログレッシブ JPEG（64×64px 以上・EXIF 回転適用済み画像）を縦横比維持で中央配置し、`alt` を図形 `descr` に設定。`path` は `deck.json` 基準の相対または絶対パス（信頼できない入力には使わない） |
 | `svg` | `svg`（HTML・Typst と共通のホワイトリスト検証済みインライン SVG）、任意の `label` / `caption`, `alt`, `max_height_in`（0.8〜5.0 in、既定 3.6）。`var(--token)` を内蔵テーマまたは指定テンプレートの色へ自動解決し、ビルド時に高精細 PNG（192ppi・`BIZ UDPGothic`）へ変換して埋め込む（`typst==0.15.2` が必要） |
-| `two_column` | `left`, `right` のブロック配列（入れ子の `two_column` は不可） |
+| `two_column` | `left`, `right` のブロック配列（入れ子の `two_column` は不可）。任意の `boxless: true` で列内 KPI の面を除く |
+
+`compare` / `flow` / `stat_hero` は編集可能なネイティブテキストだけで描画する（外枠や空の装飾図形なし、強調列は文字色、矢印もテキスト）。章内の同型主構造は 2 枚続けるまで、スライド全体で強調は 1 箇所まで。
 
 一般的な数値と単位の間は NBSP に変換する（例 `6 min`）。未知の単位は入力で NBSP を入れる。絵文字と不正制御文字は入力時に拒否する。複合ブロックは本文プレースホルダーの領域を使い、収まらないときは情報を削るかスライドを分ける。プレーンテキスト（`paragraph`［`role: "caption"` を含む］ / `bullets` のみ）のスライドはテンプレート既定書体サイズを継承する（`caption` は明示 14pt）ため静的溢れ検査の対象外であり、PNG 目視で必ず確認する。XML によるフォント縮小はしない。
 

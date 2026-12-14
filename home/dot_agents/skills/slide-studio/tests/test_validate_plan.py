@@ -58,6 +58,39 @@ class ValidatePlanTest(unittest.TestCase):
         data["slides"] += [{**slide, "timing_seconds": 20}, {**slide, "id": "close", "evidence": [None]}]
         self.assert_errors(data, "/slides/1/id", "/slides/2/layout", "/slides/2/evidence")
 
+    def test_validate_plan_rejects_three_diagrams_with_distinct_layouts(self):
+        data = plan()
+        original = data["slides"][0]
+        diagrams = [{**original, "id": f"diagram-{i}", "layout": f"diagram-layout-{i}",
+                     "visual": {"type": "diagram", "purpose": "位置関係を示す"}} for i in range(3)]
+        data["slides"] = diagrams
+        result = self.run_plan(data, "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["warnings"],
+                         ["/slides/2/visual/type repeats visual signature 'diagram' for three consecutive slides"])
+        strict = self.run_plan(data, "--json", "--strict")
+        self.assertEqual(strict.returncode, 1, strict.stderr)
+        self.assertEqual(json.loads(strict.stdout)["errors"],
+                         ["/slides/2/visual/type repeats visual signature 'diagram' for three consecutive slides"])
+        data["slides"] = [*diagrams[:2], {**original, "layout": "compare"}, diagrams[2]]
+        result = self.run_plan(data, "--json", "--strict")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"valid": True, "errors": []})
+
+    def test_validate_plan_integrated_source_checks_visual_signature(self):
+        data = plan()
+        original = data["slides"][0]
+        del original["claim"]
+        original["title"] = "作業ツリーを観測する"
+        original["blocks"] = [{"type": "stat_hero", "stats": [{"value": 4, "label": "全 5 件中"}]}]
+        result = self.run_plan(data, "--json", "--strict")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"valid": True, "errors": []})
+        data["slides"] = [{**original, "id": str(i), "layout": str(i)} for i in range(3)]
+        result = self.run_plan(data, "--json", "--strict")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("repeats visual signature 'stat_hero'", json.loads(result.stdout)["errors"][0])
+
     def test_validate_plan_rejects_missing_slide_fields(self):
         data = plan()
         data["slides"] = [{}]
