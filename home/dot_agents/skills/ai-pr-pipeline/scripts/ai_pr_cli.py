@@ -67,6 +67,13 @@ SAFE_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
 SAFE_WORKFLOW_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.ya?ml$")
 DEFAULT_PROFILE_PATH = Path.home() / ".config" / "ai-pr" / "profiles.json"
 LEGACY_DOTFILES_APP_DIR = Path.home() / ".config" / "dotfiles-ai"
+GITHUB_INSTALLATIONS_URL = "https://github.com/settings/installations"
+_GITHUB_HTTP_403_RE = re.compile(
+    r"\bhttp\s+403\b|\b403\s+forbidden\b"
+    r"|resource not accessible by (?:personal access token|integration)"
+    r"|must have admin rights",
+    re.IGNORECASE,
+)
 
 VALID_SANDBOX_PROFILES = ("sterile", "raw-data", "daemon", "scheduled")
 _SANDBOX_OPT_IN_RELPATH = Path(".config") / "pi-sandbox" / "opt-in-repos.txt"
@@ -2695,6 +2702,46 @@ def cmd_detect(args: argparse.Namespace) -> int:
     return 0
 
 
+def _github_app_uninstalled_warning(repo_full_name: str) -> str:
+    return (
+        f"allow_squash_merge が未取得 (null) です。Public リポの読み取りのみで、"
+        f"専用 GitHub App が未インストール（インストール対象に {repo_full_name} が未追加）の可能性があります。"
+        f"{GITHUB_INSTALLATIONS_URL} で対象リポを追加してください。"
+    )
+
+
+def _github_browser_manual_checklist(target: RepoTarget, required_check: str, ruleset_name: str) -> str:
+    settings_url = f"{target.web_base}/{target.full_name}/settings"
+    rules_url = f"{target.web_base}/{target.full_name}/settings/rules"
+    return (
+        "ブラウザ手動設定（gh トークンに Administration 権限が無い場合）:\n"
+        f"  - General 3 項目 ({settings_url}): "
+        "Allow squash merging (Squash) / Allow auto-merge (Auto-Merge) / Automatically delete head branches (枝削除)\n"
+        f"  - Ruleset 5 項目 ({rules_url}):\n"
+        f"      1) Name: {ruleset_name}\n"
+        "      2) Enforcement status: Active\n"
+        f"      3) Target branches: Include default branch（または refs/heads/{target.base_branch}）\n"
+        "      4) Bypass list: Repository admin (Pull request only)\n"
+        "      5) Rules: Restrict deletions / Block force pushes / Pull request"
+        "（0 承認・CODEOWNERS・Dismiss stale・Squash のみ）"
+        f" / 必須チェック '{required_check}'"
+    )
+
+
+def _is_github_403_error(text: str) -> bool:
+    return bool(_GITHUB_HTTP_403_RE.search(text))
+
+
+def _gitea_private_pre_apply_hint(co_rel: str = "CODEOWNERS") -> str:
+    return (
+        "Private リポで `tachy init --apply` 前に ai-bot が未 Collaborator の場合は "
+        "HTTP 403/404 になるのが正常です（それ以外はリポ名・base_url・トークンの scope を確認）。導入 3 段階: "
+        f"(1) {co_rel} と .gitea/workflows/ci.yml を人間が push -> "
+        "(2) 初回 CI 緑と commit_status.context（'<workflow名> / <job名> (<event名>)'）を確認 -> "
+        "(3) `GITEA_OWNER_TOKEN=... tachy init --check '<workflow名> / <job名> (pull_request)' --apply` を実行してください。"
+    )
+
+
 def cmd_check_auth(args: argparse.Namespace) -> int:
     cwd = Path(args.cwd).resolve() if args.cwd else Path.cwd()
     target = detect_repo_target(
@@ -2705,16 +2752,29 @@ def cmd_check_auth(args: argparse.Namespace) -> int:
     target = apply_profile_base_url(target, profile)
     git_user, _token, auth_header = mint_auth(target, profile)
     accept = "application/vnd.github+json" if target.platform == "github" else "application/json"
-    repo_info = _http_json("GET", f"{target.api_base}/repos/{target.full_name}", auth_header=auth_header, accept=accept)
-    out = {
+    try:
+        repo_info = _http_json(
+            "GET", f"{target.api_base}/repos/{target.full_name}", auth_header=auth_header, accept=accept
+        )
+    except AiPrHttpError as exc:
+        if target.platform == "gitea" and exc.status_code in (403, 404):
+            raise AiPrHttpError(
+                exc.status_code, f"{exc}\n{_gitea_private_pre_apply_hint()}"
+            ) from None
+        raise
+    allow_squash = repo_info.get("allow_squash_merge") if isinstance(repo_info, dict) else None
+    out: dict[str, object] = {
         "ok": True,
         "platform": target.platform,
         "remote": target.remote_name,
         "repo": target.full_name,
         "git_user": git_user,
         "default_branch": repo_info.get("default_branch") if isinstance(repo_info, dict) else None,
-        "allow_squash_merge": repo_info.get("allow_squash_merge") if isinstance(repo_info, dict) else None,
+        "allow_squash_merge": allow_squash,
     }
+    if target.platform == "github" and isinstance(repo_info, dict) and allow_squash is None:
+        out["app_installed_suspected"] = False
+        out["warning"] = _github_app_uninstalled_warning(target.full_name)
     print(json.dumps(out, ensure_ascii=False))
     return 0
 
@@ -3075,7 +3135,12 @@ def _apply_github_remote(
         check=False,
     )
     if p_repo.returncode != 0:
-        raise AiPrCliError(f"gh api PATCH repos/{target.full_name} に失敗しました:\n{p_repo.stderr.strip()[:400]}")
+        err_tail = p_repo.stderr.strip()[:400]
+        msg = f"gh api PATCH repos/{target.full_name} に失敗しました:\n{err_tail}"
+        if _is_github_403_error(f"{p_repo.stderr}\n{p_repo.stdout}"):
+            guide = _github_browser_manual_checklist(target, required_check, str(ruleset_payload["name"]))
+            msg = f"{msg}\n\nHTTP 403（Administration 権限不足等）のため API 適用できませんでした。{guide}"
+        raise AiPrCliError(msg)
 
     # 2. 既存同名 Ruleset があれば更新、無ければ作成
     p_list = subprocess.run(
@@ -3108,7 +3173,12 @@ def _apply_github_remote(
         check=False,
     )
     if p_rs.returncode != 0:
-        raise AiPrCliError(f"Ruleset の{method}に失敗しました:\n{p_rs.stderr.strip()[:400]}")
+        err_tail = p_rs.stderr.strip()[:400]
+        msg = f"Ruleset の{method}に失敗しました:\n{err_tail}"
+        if _is_github_403_error(f"{p_rs.stderr}\n{p_rs.stdout}"):
+            guide = _github_browser_manual_checklist(target, required_check, str(ruleset_payload["name"]))
+            msg = f"{msg}\n\nHTTP 403（Administration 権限不足等）のため API 適用できませんでした。{guide}"
+        raise AiPrCliError(msg)
     rs_data = json.loads(p_rs.stdout) if p_rs.stdout.strip() else {}
     return {
         "repo_settings": "updated",
@@ -3281,10 +3351,20 @@ def cmd_init(args: argparse.Namespace) -> int:
         )
         remote_result["merge_queue"] = use_mq
         remote_result["ruleset_payload"] = payload
+        settings_url = f"{target.web_base}/{target.full_name}/settings"
+        rules_url = f"{target.web_base}/{target.full_name}/settings/rules"
         manual_steps = [
-            "1. GitHub App のインストール設定に対象リポジトリを追加する（Web UI）",
+            f"1. {GITHUB_INSTALLATIONS_URL} で専用 GitHub App のインストール対象に {target.full_name} を追加する",
             f"2. {co_rel} と CI ワークフロー（codeowners/errors 0件チェック含む）を人間がコミット・push する",
-            "3. まだ Ruleset 未適用なら、人間端末から `tachy init --apply`（または出力 payload を gh api へ投入）を実行する",
+            (
+                f"3. 人間端末から `tachy init --check '{required_check}' --apply` を実行する。"
+                "gh トークンに Administration 権限が無い場合はブラウザで手動設定: "
+                f"General 3 項目 ({settings_url}: Squash / Auto-Merge / 枝削除) + "
+                f"Ruleset 5 項目 ({rules_url}: Name={payload['name']} / Active / "
+                f"Include default branch (または refs/heads/{target.base_branch}) / "
+                "Repository admin (Pull request only) / "
+                f"0 承認・CODEOWNERS・Dismiss stale・Squash のみ・必須チェック '{required_check}')"
+            ),
         ]
         if use_mq:
             manual_steps.append(
@@ -3313,11 +3393,13 @@ def cmd_init(args: argparse.Namespace) -> int:
         if check_warning:
             remote_result["warnings"] = [check_warning]
         remote_result["manual_steps"] = [
-            "1. サーバ側へ pre-receive hook を配置: "
-            "~/.agents/skills/ai-pr-pipeline/assets/pre-receive-block-workflows.sh "
-            "-> <repo>.git/hooks/pre-receive.d/block-workflows (chmod 755)",
-            f"2. 先に {co_rel} と .gitea/workflows/（または中央 Scoped Workflows）を人間がコミット・push し、"
-            "初回 CI が緑になることと commit_status.context（'<workflow名> / <job名> (<event名>)' 形式）を確認する",
+            "前提: サーバ側へ pre-receive hook を配置 "
+            "(~/.agents/skills/ai-pr-pipeline/assets/pre-receive-block-workflows.sh "
+            "-> <repo>.git/hooks/pre-receive.d/block-workflows, chmod 755)。"
+            "なお Private リポでは `tachy init --apply` 前に ai-bot が未 Collaborator のため "
+            "`tachy check-auth` / `tachy doctor` が HTTP 403/404 になるのが正常です",
+            f"1. 先に {co_rel} と .gitea/workflows/ci.yml（または中央 Scoped Workflows）を人間がコミット・push する",
+            "2. 初回 CI が緑になることと commit_status.context（'<workflow名> / <job名> (<event名>)' 形式）を確認する",
             "3. 初回 CI 確認後に、人間端末から "
             "`GITEA_OWNER_TOKEN=... tachy init --check '<workflow名> / <job名> (pull_request)' --apply` を実行する",
         ]
@@ -4185,15 +4267,51 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         return 1
 
     accept = "application/vnd.github+json" if target.platform == "github" else "application/json"
-    repo_info = _http_json("GET", f"{target.api_base}/repos/{target.full_name}", auth_header=auth_header, accept=accept)
+    try:
+        repo_info = _http_json(
+            "GET", f"{target.api_base}/repos/{target.full_name}", auth_header=auth_header, accept=accept
+        )
+    except AiPrHttpError as exc:
+        if target.platform == "gitea" and exc.status_code in (403, 404):
+            checks.append(
+                {
+                    "name": "repo-access",
+                    "ok": False,
+                    "detail": f"HTTP {exc.status_code}: {_gitea_private_pre_apply_hint()}",
+                }
+            )
+            repo_info = None
+        else:
+            raise
     if isinstance(repo_info, dict):
-        squash_ok = bool(repo_info.get("allow_squash_merge"))
-        checks.append({"name": "allow-squash-merge", "ok": squash_ok, "detail": str(squash_ok)})
+        squash_raw = repo_info.get("allow_squash_merge")
+        app_uninstalled = target.platform == "github" and squash_raw is None
+        squash_ok = bool(squash_raw)
+        squash_detail = (
+            f"False ({_github_app_uninstalled_warning(target.full_name)})"
+            if app_uninstalled
+            else str(squash_ok)
+        )
+        checks.append({"name": "allow-squash-merge", "ok": squash_ok, "detail": squash_detail})
         if target.platform == "github":
-            am_ok = bool(repo_info.get("allow_auto_merge"))
-            del_ok = bool(repo_info.get("delete_branch_on_merge"))
-            checks.append({"name": "allow-auto-merge", "ok": am_ok, "detail": str(am_ok)})
-            checks.append({"name": "delete-branch-on-merge", "ok": del_ok, "detail": str(del_ok)})
+            am_raw = repo_info.get("allow_auto_merge")
+            del_raw = repo_info.get("delete_branch_on_merge")
+            am_ok = bool(am_raw)
+            del_ok = bool(del_raw)
+            am_detail = (
+                f"False (未取得: 専用 GitHub App が {target.full_name} に未インストールの可能性。"
+                f"{GITHUB_INSTALLATIONS_URL} を確認)"
+                if (app_uninstalled and am_raw is None)
+                else str(am_ok)
+            )
+            del_detail = (
+                f"False (未取得: 専用 GitHub App が {target.full_name} に未インストールの可能性。"
+                f"{GITHUB_INSTALLATIONS_URL} を確認)"
+                if (app_uninstalled and del_raw is None)
+                else str(del_ok)
+            )
+            checks.append({"name": "allow-auto-merge", "ok": am_ok, "detail": am_detail})
+            checks.append({"name": "delete-branch-on-merge", "ok": del_ok, "detail": del_detail})
             try:
                 co_err = _http_json(
                     "GET",

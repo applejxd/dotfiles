@@ -106,9 +106,11 @@ python3 "$SKILL_DIR/scripts/review_server.py" --workdir "$WORK" --summary --requ
 | `studio-light` | 明るいスタジオの立体感、ドリーと落ち影 |
 | `obsidian-cinema` | 暗室の光学映像。必要な理由を SPEC に記録して `--theme obsidian-cinema --allow-dark-theme` を明示 |
 
-- 1 ビート 1 視覚現象。演出は **発話開始＋固定の実時間（秒）＋静止ホールド** を原則とし、ビート総尺に対する割合（`segProgress` 等）で伸縮させない。HTML/JS 内に字幕を二重手書きしない（`lint_composition.mjs` が検出）。
-  視線を動き・色・位置で導き、そのいずれかを次の画に引き継いでマッチカット。
-  2 カラム、箱・カード、上部 HUD、箇条書き、長文説明、紫×シアン発光は禁止。ダーク opt-in でも禁止は解除しない。
+- **視覚の 3 原則**（詳細は [動画専用文法](references/composition-grammar.md)）:
+  1. **文は音声へ、画面は「無音 1 秒で動詞が伝わる」2 段だけ** — 文字は Hero（`>= 64px`）/ Label（`>= 40px`）のみ（出典・クレジット除外）。無音 1 秒で意味が通らない装飾点群や抽象波形・四隅メタ・軸注釈・長文スライドカード・2 カラム・上部 HUD は置かず、導入・コンセプト・状態変化ほど抽象映像を避けて **ピクトグラム的な具象シルエットの状態遷移**（機器・鍵・遮断→開錠・配信など）を積極的に選ぶ。表現は **実物素材・ピクトグラム的具象シルエット／トポロジー図・図ゼロの Hero 文字** の 3 択に絞る。
+  2. **文字は縮めない。一律の棚を作らず光学中心で組む** — 下部字幕帯（`y >= 900px`）だけを確保し、数式なし（`calm`）は `y = 60..890px`（光学中心 `y = 475px`）全面を使う。数式あり（`math`）のみ図 `y = 48..680px`＋式 `y = 700..880px` で合成重心を揃える。収まらなければ縮めず段組み変更かビート分割。図と重複する数式は出さない。
+  3. **紙・墨・声まで 1 系統（One Editorial Voice）** — 数式（KaTeX）以外は全テーマ共通の単一 OFL サンセリフ（`"Lato", "Noto Sans CJK JP", sans-serif`・ウェイト `500〜600`・数値揃え `tabular-nums`）で揃え、明朝・等幅・`800` 超の極太を混ぜない。`finish.py` の ASS 字幕も `--theme` 連動の `ink` 文字＋`bg` 紙色縁（`Bold=0`）＋文節優先折返しで一体化する。
+- **動きと字幕**: 演出は **発話開始＋固定の実時間（秒）＋静止ホールド** を原則とし、ビート総尺割合（`segProgress` 等）で伸縮させない。HTML/JS 内に字幕を二重手書きしない（`lint_composition.mjs` が検出）。紫×シアン発光は禁止（ダーク opt-in でも解除しない）。
 - Canvas 2D・SVG・HTML を使う。数式はローカル KaTeX で**枠なし・同時に 1 式**。待機スロットは `opacity: 0`。
   実動画は取得済みのローカルファイルを使い、映っている間は縮小しても読める出典を隣に出す。
 - 1920×1080 / 30fps。ルートに `data-composition-id`、`data-no-timeline`、`data-width` / `data-height`、
@@ -175,7 +177,7 @@ API のスタイル束縛とコンテナ内モデルのハッシュが一致し�
 
 ```bash
 python3 "$SKILL_DIR/scripts/isolation_guard.py" &&
-  python3 "$SKILL_DIR/scripts/finish.py" --workdir "$WORK" --final \
+  python3 "$SKILL_DIR/scripts/finish.py" --workdir "$WORK" --final --theme "${THEME:-editorial-paper}" \
   --credit "AivisSpeech: $SPEAKER_NAME (ACML-1.0)" --title "$TITLE" --assets assets.json --sfx sfx.wav
 python3 "$SKILL_DIR/scripts/release_check.py" --workdir "$WORK"
 ```

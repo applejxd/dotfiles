@@ -5,7 +5,8 @@
 
 - **配布の場所**: `home/dot_agents/skills/slide-studio/`（`chezmoi apply` で `~/.agents/skills/slide-studio/` へ）。pi など、`~/.agents/skills` を読む CLI から使える。
 - **正本は skill-lab**（個人のスキル開発用リポジトリの `skills/slide-studio/`）。ここへは**複製**（vendor）で、このリポジトリでは編集しない。直すときは skill-lab 側で直して、取り込み直す。
-- **取り込んだ版**: skill-lab のコミット `a13f79a`（2026-12-06）の追跡ファイル（37 件。`git archive` で取得）。
+- **取り込んだ版**: skill-lab のコミット `d2a84f0`（2026-12-14）の追跡ファイル（39 件。`git archive` で取得）。
+- **v2 の変更**: 単一正本 `deck.json` からの HTML / Typst / PPTX 一貫ビルド、枠に頼らない構造化ブロック（`compare` / `flow` / `stat_hero`、`scripts/structured_blocks.py`）、体験予算検証（`scripts/experience_budget.py`）、3 つの最小原則と実描画 DOM 監査強化を取り込んだ。
 
 ## 契約と依存
 
@@ -19,7 +20,7 @@
 
 - `home/.chezmoiignore.tmpl` で、実行時に作られるもの（`.venv`・`node_modules`・`.pytest_cache`・`.ruff_cache`・`.tmp`・`__pycache__`）を配布・取り込みの対象から外す。
 - 旧 `powerpoint-studio` はソースから削除し、`home/.chezmoiremove` に `.agents/skills/powerpoint-studio` を追記して、各端末の次回 `chezmoi apply` で配備済み残骸を片付ける。
-- Python の整形・lint は、上流（skill-lab）の書き方のまま保つため、このリポジトリの `ruff` の対象から外す（`pyproject.toml` の `extend-exclude`）。
+- Python の整形・lint と Markdown lint は、上流（skill-lab）の書き方のまま無改変で保つため、このリポジトリの対象から外す（`pyproject.toml` の `extend-exclude` と `.markdownlint-cli2.jsonc` の `ignores`）。
 - スキルの試験（`tests/`）はスキルの中に置いたまま配布する（このリポジトリの `mise run verify` の対象ではない）。
 - `SKILL.md` の frontmatter は上流（skill-lab）のまま無改変で保ち、自動選択の対象にする（`disable-model-invocation` なし）。理由は [スキルの frontmatter の方針](skill-frontmatter.md#手動起動disable-model-invocation)。
 

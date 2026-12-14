@@ -30,7 +30,9 @@ from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.util import Inches, Pt
 
 from build_html_deck import sanitize_svg
+from experience_budget import require_experience
 from inspect_pptx_template import NS, parse_xml, read_master_theme, tag, theme_color_scheme
+from structured_blocks import boolean_at, pptx_record, read_compare_or_flow, read_stat_hero
 from validate_themes import COLOR_TOKENS, ROOT, THEME_NAMES, contrast_ratio, validate_themes
 
 BUILTINS = ROOT / 'assets/pptx'
@@ -291,7 +293,7 @@ def svg_viewbox_aspect(sanitized_svg, path):
     return parts[2], parts[3]
 
 
-def read_blocks(blocks, path, *, in_column=False, base_dir=None):
+def read_blocks(blocks, path, *, in_column=False, boxless=False, base_dir=None):
     result = []
     for i, block in enumerate(array(blocks, path, empty=not in_column)):
         at = f'{path}/{i}'
@@ -304,7 +306,12 @@ def read_blocks(blocks, path, *, in_column=False, base_dir=None):
         elif kind == 'bullets':
             data = [text(item, f'{at}/items/{j}') for j, item in enumerate(array(block.get('items'), f'{at}/items'))]
         elif kind == 'kpi':
-            data = (text(block.get('label'), f'{at}/label'), text_or_number(block.get('value'), f'{at}/value'))
+            data = (text(block.get('label'), f'{at}/label'), text_or_number(block.get('value'), f'{at}/value'),
+                    boolean_at(block, 'boxless', at) or boxless)
+        elif kind in ('compare', 'flow'):
+            data = read_compare_or_flow(block, at, text)
+        elif kind == 'stat_hero':
+            data = read_stat_hero(block, at, text, text_or_number)
         elif kind == 'table':
             headers = [text(cell, f'{at}/headers/{j}') for j, cell in
                        enumerate(array(block.get('headers'), f'{at}/headers'))]
@@ -354,8 +361,9 @@ def read_blocks(blocks, path, *, in_column=False, base_dir=None):
                     'must be between 0.8 and 5.0 inches')
             data = (sanitized, vb_w, vb_h, alt, caption, float(max_h_in))
         elif kind == 'two_column' and not in_column:
-            data = tuple(read_blocks(block.get(side), f'{at}/{side}', in_column=True, base_dir=base_dir)
-                         for side in ('left', 'right'))
+            open_columns = boolean_at(block, 'boxless', at)
+            data = tuple(read_blocks(block.get(side), f'{at}/{side}', in_column=True, boxless=open_columns,
+                                     base_dir=base_dir) for side in ('left', 'right'))
         else:
             raise ValueError(f'{at}/type is unknown or not permitted in a column: {kind!r}')
         result.append((kind, data))
@@ -473,7 +481,7 @@ def px(length):
 
 
 def write_paragraph(para, text, *, bullets=False, size=None, color=None, bold=None, mono=False, right=False,
-                    retain_alignment=False):
+                    retain_alignment=False, bullet_spacing=10):
     if not retain_alignment:
         para.alignment = PP_ALIGN.RIGHT if right else PP_ALIGN.LEFT
         properties = para._p.get_or_add_pPr()
@@ -483,7 +491,7 @@ def write_paragraph(para, text, *, bullets=False, size=None, color=None, bold=No
             properties.set('marL', str(Pt(18)))
             properties.set('indent', str(-Pt(15)))
             para.line_spacing = 1.18
-            para.space_after = Pt(10)
+            para.space_after = Pt(bullet_spacing)
     for i, entry in enumerate(text.split('\n')):
         if i:
             para.add_line_break()
@@ -534,6 +542,32 @@ def text_height(content, width, size):
     return Pt(size * 1.4 * lines)
 
 
+def compare_or_flow_geometry(kind, data, width):
+    groups, caption = data
+    gutter = Pt(30 if kind == 'flow' else 28)
+    column_w = (width - gutter * (len(groups) - 1)) // len(groups)
+    require(column_w > Pt(36), 'Template', f'body region is too narrow for {kind}')
+    label_h = max((text_height(label, column_w, 14) + Pt(4) for label, *_ in groups if label), default=0)
+    title_h = max(text_height(title, column_w, 19) for _, title, _, _ in groups) + Pt(8)
+    items_h = max(sum(text_height(item, column_w - Pt(18), 16) + Pt(5) for item in items)
+                  for _, _, items, _ in groups)
+    caption_h = text_height(caption, width, 14) + Pt(8) if caption else 0
+    return column_w, gutter, label_h, title_h, items_h, caption_h
+
+
+def stat_hero_geometry(data, width):
+    stats, items, summary, caption = data
+    gutter = Pt(24)
+    column_w = (width - gutter * (len(stats) - 1)) // len(stats)
+    require(column_w > Pt(36), 'Template', 'body region is too narrow for stat_hero')
+    value_h = max(text_height(value, column_w, 36) for value, _, _ in stats) + Pt(3)
+    label_h = max(text_height(label, column_w, 16) for _, label, _ in stats)
+    conclusions_h = (sum(text_height(item, width - Pt(18), 17) + Pt(5) for item in items) if items else
+                     text_height(summary, width, 17) if summary else 0)
+    caption_h = text_height(caption, width, 14) + Pt(8) if caption else 0
+    return column_w, gutter, value_h, label_h, conclusions_h + Pt(12) if conclusions_h else 0, caption_h
+
+
 def block_height(kind, data, width, gap):
     if kind == 'paragraph':
         content, role = data
@@ -543,12 +577,19 @@ def block_height(kind, data, width, gap):
         extra = Pt(10) * max(0, len(data) - 1)
         return sum(text_height(line, width - Pt(18), 20) for line in data) + extra + Pt(3)
     if kind == 'kpi':
-        label_h = text_height(data[0], max(width - Pt(20), Pt(36)), 17) + Pt(6)
+        label, value, boxless = data
+        if boxless:
+            return text_height(label, width, 17) + Pt(6) + text_height(value, width, 29)
+        label_h = text_height(label, max(width - Pt(20), Pt(36)), 17) + Pt(6)
         return label_h + Pt(44) + Pt(20)
+    if kind in ('compare', 'flow'):
+        return sum(compare_or_flow_geometry(kind, data, width)[2:])
+    if kind == 'stat_hero':
+        return sum(stat_hero_geometry(data, width)[2:])
     if kind == 'table':
         headers, rows, _, _, caption = data
         cap_h = text_height(caption, width, 15) + Pt(6) if caption else 0
-        return sum(table_row_height(row, width) for row in [headers, *rows]) + cap_h
+        return sum(table_row_height(row, width, compact=len(rows) >= 5) for row in [headers, *rows]) + cap_h
     if kind == 'bar_chart':
         label_h = text_height(data[0], width, 15) + Pt(6)
         return Inches(max(1.45, 0.48 * len(data[1]) + 0.65)) + label_h
@@ -568,8 +609,47 @@ def sequence_height(blocks, width, gap):
     return sum(block_height(kind, data, width, gap) for kind, data in blocks) + max(0, len(blocks) - 1) * gap
 
 
-def table_row_height(row, width):
-    return max(text_height(cell, width // len(row) - Pt(12), 16) for cell in row) + Pt(9)
+def render_compare_or_flow(slide, box, kind, data, palette):
+    x, y, width, _ = box
+    groups, caption = data
+    column_w, gutter, label_h, title_h, items_h, caption_h = compare_or_flow_geometry(kind, data, width)
+    for i, (label, title, items, highlight) in enumerate(groups):
+        left = x + i * (column_w + gutter)
+        if label:
+            text_box(slide, (left, y, column_w, label_h), [label], size=14, color=palette['muted'], bold=True)
+        text_box(slide, (left, y + label_h, column_w, title_h), [title], size=19, bold=True,
+                 color=palette['accent' if highlight else 'main'])
+        text_box(slide, (left, y + label_h + title_h, column_w, items_h), items, size=16, color=palette['ink'],
+                 bullets=True, bullet_spacing=5)
+        if i and kind == 'flow':
+            text_box(slide, (left - gutter + Pt(4), y + label_h, gutter - Pt(10), Pt(26)), ['→'],
+                     size=17, color=palette['muted'])
+    if caption:
+        text_box(slide, (x, y + label_h + title_h + items_h + Pt(8), width, caption_h - Pt(8)),
+                 [caption], size=14, color=palette['muted'])
+
+
+def render_stat_hero(slide, box, data, palette):
+    x, y, width, _ = box
+    stats, items, summary, caption = data
+    column_w, gutter, value_h, label_h, conclusions_h, caption_h = stat_hero_geometry(data, width)
+    for i, (value, label, highlight) in enumerate(stats):
+        left = x + i * (column_w + gutter)
+        text_box(slide, (left, y, column_w, value_h), [value], size=36, bold=True,
+                 color=palette['accent' if highlight else 'main'])
+        text_box(slide, (left, y + value_h, column_w, label_h), [label], size=16, color=palette['muted'])
+    y += value_h + label_h
+    if conclusions_h:
+        text_box(slide, (x, y + Pt(12), width, conclusions_h - Pt(12)), items or [summary], size=17,
+                 color=palette['ink'], bullets=bool(items), bullet_spacing=5)
+    if caption:
+        text_box(slide, (x, y + conclusions_h + Pt(8), width, caption_h - Pt(8)), [caption], size=14,
+                 color=palette['muted'])
+
+
+def table_row_height(row, width, *, compact):
+    size = 15 if compact else 16
+    return max(text_height(cell, width // len(row) - Pt(14.4), size) for cell in row) + Pt(6 if compact else 9)
 
 
 def render_table(slide, box, data, palette):
@@ -580,22 +660,23 @@ def render_table(slide, box, data, palette):
         text_box(slide, (x, y, w, cap_h), [caption], size=15, color=palette['main'], bold=True)
         y += cap_h
         h -= cap_h
+    compact = len(rows) >= 5
     rows = [headers, *rows]
     table = slide.shapes.add_table(len(rows), len(headers), x, y, w, h).table
     table.first_row = table.horz_banding = False
     for i, values in enumerate(rows):
-        table.rows[i].height = table_row_height(values, w)
+        table.rows[i].height = table_row_height(values, w, compact=compact)
         marked = i > 0 and i - 1 == highlight
         for j, value in enumerate(values):
             cell = table.cell(i, j)
-            cell.margin_top = cell.margin_bottom = Pt(4)
+            cell.margin_top = cell.margin_bottom = Pt(2.5 if compact else 4)
             cell.fill.solid()
             header_color = palette['main'] if contrast_ratio(palette['base'], palette['main']) >= 4.5 else None
             cell.fill.fore_color.rgb = rgb((header_color or palette['base']) if i == 0 else
                                            palette['accentSoft'] if marked else palette['base'])
             color = (palette['base'] if header_color else palette['main']) if i == 0 else (
                 palette['accent'] if marked and j == 0 else palette['ink'])
-            write_text(cell.text_frame, [value], size=16, color=color, bold=i == 0 or (marked and j == 0),
+            write_text(cell.text_frame, [value], size=15 if compact else 16, color=color, bold=i == 0 or (marked and j == 0),
                        right=j in numeric, mono=i > 0 and j in numeric and palette['structure'] != 'custom')
             properties = cell._tc.get_or_add_tcPr()
             for side in ('L', 'R', 'T', 'B', 'TlToBr', 'BlToTr'):
@@ -727,6 +808,10 @@ def render_blocks(slide, box, blocks, palette, *, body=None):
                 text_box(slide, area, lines, size=size or 20, color=color, bullets=kind == 'bullets')
         elif kind == 'table':
             render_table(slide, area, data, palette)
+        elif kind in ('compare', 'flow'):
+            render_compare_or_flow(slide, area, kind, data, palette)
+        elif kind == 'stat_hero':
+            render_stat_hero(slide, area, data, palette)
         elif kind == 'bar_chart':
             render_chart(slide, area, data, palette)
         elif kind == 'image':
@@ -734,15 +819,16 @@ def render_blocks(slide, box, blocks, palette, *, body=None):
         elif kind == 'svg':
             render_svg_block(slide, area, data, palette)
         elif kind == 'kpi':
-            label, value = data
-            pad = Pt(10) if palette['structure'] in ('casual', 'technical', 'formal') else 0
+            label, value, boxless = data
+            pad = Pt(10) if not boxless and palette['structure'] in ('casual', 'technical', 'formal') else 0
             if pad:
                 panel(slide, area, palette)
             inner_w = max(width - 2 * pad, Pt(36))
             label_h = text_height(label, inner_w, 17) + Pt(6)
             text_box(slide, (x + pad, y + pad, inner_w, label_h), [label], size=17,
                      color=palette['main'], bold=True)
-            text_box(slide, (x + pad, y + pad + label_h, inner_w, Pt(40)), [value], size=29,
+            value_h = text_height(value, inner_w, 29) if boxless else Pt(40)
+            text_box(slide, (x + pad, y + pad + label_h, inner_w, value_h), [value], size=29,
                      color=palette['ink'], bold=True)
         elif kind == 'two_column':
             column_width = (width - gap) // 2
@@ -850,13 +936,14 @@ def build_deck(deck, output, template=None, *, base_dir=None):
     ppt.core_properties.comments = ''
     ppt.core_properties.keywords = ''
     ids = set()
-    for i, record in enumerate(array(deck.get('slides'), '/slides')):
+    records = [pptx_record(record, f'/slides/{i}') for i, record in enumerate(array(deck.get('slides'), '/slides'))]
+    for i, record in enumerate(records):
         path = f'/slides/{i}'
-        require(isinstance(record, dict), path, 'must be an object')
         slide_id = text(record.get('id'), f'{path}/id')
         require(slide_id not in ids, f'{path}/id', 'must be unique')
         ids.add(slide_id)
         fill_slide(ppt, record, i + 1, themes, path, base_dir=base_dir)
+    require_experience(records)
     save_pptx(ppt, output, language)
 
 

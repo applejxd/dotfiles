@@ -23,6 +23,7 @@
 /home/.chezmoiexternal.toml.tmpl @applejxd
 /home/.chezmoiignore.tmpl @applejxd
 /home/.chezmoiscripts/ @applejxd
+/home/dot_config/ai-pr/ @applejxd
 /home/dot_config/dotfiles-ai/ @applejxd
 /home/dot_config/git/hooks/ @applejxd
 

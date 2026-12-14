@@ -26,6 +26,11 @@
 # 専用 GitHub App（applejxd-dotfiles-ai）の設定と秘密鍵（Bitwarden 由来・初回のみ展開）
 # ディレクトリだけを戻す（/** で戻すと下の初回除外を打ち消す）
 !.config/dotfiles-ai/
+# 自宅 Gitea 用 tachy 認証設定とトークン（Bitwarden 由来・個人 PC のみ初回展開）
+# ディレクトリだけを戻す（/** で戻すと下の初回除外を打ち消す）
+{{- if and (regexMatch "(?i)(^|\\\\)applejxd$" .chezmoi.username) (ne (includeTemplate "is-work" .) "true") }}
+!.config/ai-pr/
+{{- end }}
 # Windows 向け mise 設定は gh / Herdr を宣言する (AI CLI は 314 が公式手段で導入)
 !.config/mise/
 !.config/mise/config.toml
@@ -140,6 +145,8 @@ Documents/**
 .config/sops/age/keys.txt
 .config/dotfiles-ai/
 .config/dotfiles-ai/**
+.config/ai-pr/
+.config/ai-pr/**
 # PowerShell の個人用の関数 (code-exam・audio-dl・video-dl) のモジュール
 .config/powershell/modules/PersonalShell/
 .config/powershell/modules/PersonalShell/**
@@ -153,6 +160,8 @@ Documents/**
 # 会社 PC は検索を AgentCore の MCP に一本化する。それに依存しない自作の検索の核と imozuru は個人用 (is-work でない機) だけに配る
 # see docs/spec/web-search.md#配る範囲、docs/spec/imozuru.md#配る範囲
 {{- if eq (includeTemplate "is-work" .) "true" }}
+.config/ai-pr/
+.config/ai-pr/**
 .config/agents/websearch/
 .config/agents/websearch/**
 .config/agents/xsearch/
@@ -204,6 +213,16 @@ Documents/**
 
 {{- if or (not $bwSession) (stat (joinPath .chezmoi.homeDir ".config/dotfiles-ai/app.pem")) }}
 .config/dotfiles-ai/app.pem
+{{- end }}
+
+{{- $isWork := eq (includeTemplate "is-work" .) "true" }}
+
+{{- if or $isWork (not $bwSession) (stat (joinPath .chezmoi.homeDir ".config/ai-pr/profiles.json")) }}
+.config/ai-pr/profiles.json
+{{- end }}
+
+{{- if or $isWork (not $bwSession) (stat (joinPath .chezmoi.homeDir ".config/ai-pr/gitea-bot.token")) }}
+.config/ai-pr/gitea-bot.token
 {{- end }}
 
 # Python bytecode (generated at runtime, not part of dotfiles)

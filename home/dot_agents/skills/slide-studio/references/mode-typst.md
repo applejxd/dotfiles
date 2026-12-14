@@ -31,7 +31,7 @@ uv run --no-project --with typst==0.15.2 python3 "$skill/scripts/render_typst_de
 
 ## 描画入力
 
-`deck.json` は構成検査済みの `deck-plan.json` から結論と根拠を移した描画専用の入力。`slides[].title` には原則として `claim` を入れる。
+従来の描画用 `deck.json` と計画情報を含む単一正本の両方を読める。正本は `validate_plan.py` で直接検査でき、Typst 出力は `notes` と `pptx_overrides` を含まない。`slides[].title` には原則として短い主張を入れる。
 
 ```json
 {
@@ -53,14 +53,19 @@ uv run --no-project --with typst==0.15.2 python3 "$skill/scripts/render_typst_de
 | --- | --- |
 | `paragraph` | `text`（文字列）、任意の `role: "caption"`（指定時は `#studio-caption` の 13.5pt・`muted` 色） |
 | `bullets` | `items`（文字列配列、3〜5 項目を目安） |
-| `table` | `headers`、列数を揃えた `rows`、任意の `caption`、`numeric_columns`（数値列添字配列）、`highlight_row`（行添字）。添字は 0 起点 |
-| `kpi` | `label`、`value`（文字列または数値） |
+| `table` | `headers`、列数を揃えた `rows`、任意の `caption`、`numeric_columns`（数値列添字配列）、`highlight_row`（行添字）。添字は 0 起点。本文が 5 行以上ならコンパクト表示 |
+| `compare` | `columns` 2〜3 列（`title`、`items` 1〜5 件、任意の `label` / `highlight`）、任意の `caption` |
+| `flow` | `steps` 2〜5 段（`title`、`items` 1〜4 件、任意の `step`〔既定 `01`, `02`…〕 / `highlight`）、任意の `caption` |
+| `stat_hero` | `stats` 1〜3 件（`value`、分母や条件を示す `label`、任意の `highlight`）、任意の `items`（1〜4 件）または `summary`、任意の `caption` |
+| `kpi` | `label`、`value`（文字列または数値）、任意の `boxless: true` |
 | `bar_chart` | `label`、任意の `unit`、`items[{label, value, highlight}]`（0 基点・強調は最大 1 本・ベクター横棒グラフ） |
 | `svg` | `svg`（ホワイトリスト検証済みインライン SVG。`var(--token)` は選択テーマ色へ自動解決）、任意の `label` / `caption` |
-| `two_column` | `left`、`right`（ブロック配列。列内の `two_column` は不可） |
+| `two_column` | `left`、`right`（ブロック配列。列内の `two_column` は不可）。任意の `boxless: true` で列内 KPI の面を除く |
 | `math` | `body`（Typst 数式の中身。純粋な数学記号・識別子のみで書き、日本語の条件や変数定義は `caption` や下の箇条書きへ出す）、任意の `label`（指定時は右端に式番号 `(1)` を自動付与） / `caption` |
 | `theorem` | `kind`（定理・補題など）、任意の `title`、`body`（文字列） |
 | `code` | `body`（改行を含む文字列）、任意の `lang`（表示する言語名） |
+
+`compare` / `flow` / `stat_hero` は塗り面のない横組み。スライド全体で強調は 1 箇所まで。
 
 `math.body` は `$` の外枠を付けずに書き、式中の和文や予約語（`std`・`pdf` 等）を文字として出すときは `"日本語"`・`"std"` のように引用する。埋め込みコード、バッククォート（raw）、コメント、ファイル読み込み、Unicode エスケープは不可。
 ほかの入力は文字列として扱い、生のマークアップを解釈しない。絵文字は使わない。数値の単位は表頭に置き、本文では `0.33 s` のように数値と単位を非分割にする。

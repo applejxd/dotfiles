@@ -13,7 +13,7 @@ from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE, PP_PLACEHOLDER
 from pptx.oxml.xmlchemy import OxmlElement
-from pptx.util import Inches
+from pptx.util import Inches, Pt
 
 SKILL = Path(__file__).resolve().parents[1]
 THEMES = json.loads((SKILL / 'assets/themes.json').read_text(encoding='utf-8'))['themes']
@@ -37,7 +37,7 @@ DECK = {
                  {'type': 'bullets', 'items': ['同じ窓口', '同じ測定方法']},
              ], 'right': [
                  {'type': 'bar_chart', 'label': '待ち時間 (min)', 'items': [
-                     {'label': '午前', 'value': 18}, {'label': '午後', 'value': 12, 'highlight': True}]}]},
+                     {'label': '午前', 'value': 18}, {'label': '午後', 'value': 12}]}]},
          ]},
         {'id': 'amount', 'title': '差は 6 min', 'blocks': [{'type': 'kpi', 'label': '時間差', 'value': '6 min'}]},
     ],
@@ -175,8 +175,56 @@ class PptxDeckTests(unittest.TestCase):
                 chart = next(s.chart for s in content.shapes if s.has_chart)
                 self.assertEqual(chart.value_axis.minimum_scale, 0)
                 self.assertTrue(chart.plots[0].data_labels.show_value)
-                self.assertEqual(str(chart.series[0].points[0].format.fill.fore_color.rgb), tokens['accentFill'][1:])
+                self.assertEqual(str(chart.series[0].points[0].format.fill.fore_color.rgb), tokens['muted'][1:])
                 self.assertEqual(str(chart.series[0].points[1].format.fill.fore_color.rgb), tokens['muted'][1:])
+
+    def test_build_pptx_deck_open_blocks_and_compact_native_table_from_integrated_source(self):
+        data = copy.deepcopy(DECK)
+        speaker = {'role': 'mechanism', 'claim': '測定の手順', 'evidence': [], 'layout': 'flow',
+                   'visual': {'type': 'native-shapes', 'purpose': '手順を示す'}, 'speaker_goal': '説明する'}
+        entries = [{'title': '午前', 'items': ['測る']}, {'title': '午後', 'items': ['確かめる'], 'highlight': True}]
+        tables = [{'type': 'table', 'headers': ['回', '記録'], 'rows': [[i, i * 2] for i in range(count)]}
+                  for count in (4, 6)]
+        blocks = [{'type': 'flow', 'steps': entries, 'caption': '手順の記録'},
+                  {'type': 'compare', 'columns': entries},
+                  {'type': 'stat_hero', 'stats': [{'value': '12 分', 'label': '午後 6 回の中央値', 'highlight': True}],
+                   'summary': '同じ窓口で測った。'},
+                  {'type': 'two_column', 'boxless': True,
+                   'left': [{'type': 'kpi', 'label': '午前の中央値', 'value': 18}],
+                   'right': [{'type': 'paragraph', 'text': '同じ窓口'}]}, *tables]
+        data['slides'] = [{**speaker, 'id': f'open-{i}', 'title': '元の見出し', 'blocks': [block]}
+                          for i, block in enumerate(blocks)]
+        data['slides'][0].update(pptx_overrides={'title': '発表用の見出し'}, notes='話者だけが見る説明。')
+        result, path = self.build(data)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.validate(path, '--template', BUILTINS / 'formal.pptx')
+        slides = list(Presentation(path).slides)
+        self.assertEqual(slides[0].shapes.title.text, '発表用の見出し')
+        self.assertIn('話者だけが見る説明。', slides[0].notes_slide.notes_text_frame.text)
+        for slide in slides[:4]:
+            self.assertTrue(all(shape.has_text_frame and shape.text.strip() for shape in slide.shapes))
+        self.assertTrue({'01', '02', '→', '手順の記録'} <= {shape.text for shape in slides[0].shapes})
+        highlighted = next(shape for shape in slides[1].shapes if shape.text == '午後')
+        self.assertEqual(str(highlighted.text_frame.paragraphs[0].runs[0].font.color.rgb), THEMES['formal']['accent'][1:])
+        value = next(shape for shape in slides[2].shapes if shape.text.startswith('12'))
+        self.assertEqual(value.text_frame.paragraphs[0].runs[0].font.size, Pt(36))
+        short, compact = (next(shape.table for shape in slide.shapes if shape.has_table) for slide in slides[-2:])
+        self.assertEqual(len(compact.rows), 7)
+        self.assertLess(compact.cell(0, 0).margin_top, short.cell(0, 0).margin_top)
+        self.assertLess(compact.rows[0].height, short.rows[0].height)
+
+        data['slides'][0]['pptx_overrides']['blocks'] = [blocks[0]]
+        result, invalid_ov = self.build(data, out='invalid-ov.pptx')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('pptx_overrides', result.stderr)
+        self.assertFalse(invalid_ov.exists())
+
+        del data['slides'][0]['pptx_overrides']['blocks']
+        data['slides'][0]['blocks'] = [blocks[0], blocks[1]]
+        result, invalid = self.build(data, out='invalid.pptx')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('at most one element per slide', result.stderr)
+        self.assertFalse(invalid.exists())
 
     def make_custom_template(self):
         template = self.work / 'custom-source.pptx'
