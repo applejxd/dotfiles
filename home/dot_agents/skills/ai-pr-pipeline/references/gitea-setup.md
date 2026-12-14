@@ -31,6 +31,9 @@
    - 管理者がいない・CLI を使えない環境では、Web 管理画面から非管理者ユーザー `ai-bot` を作成して同スコープの PAT を発行してもよい。
 2. **`gitea-runner`（v5.x、旧 `act_runner`）を稼働**:
    - テスト対象 OS に応じて `gitea-runner` を登録（Linux は Docker 実行、Windows/macOS は信頼済み自前リポ専用として `:host` 実行）。
+   - **注意（QNAP 等の古い Linux カーネル 5.10 系＋非 privileged コンテナ実測）**:
+     - QNAP NAS 等の 5.10 系カーネル上で非 privileged な `gitea-runner` コンテナを動かすと、`mise.run` 等の外部インストーラが実行する `tar` 展開が `Cannot change mode: Bad address` で失敗する場合がある。
+     - 回避策: CI ワークフロー内で `mise.run` のような外部 `tar` 展開インストーラに依存せず、コンテナに事前同梱されたツール・最小スタブ・`pip` フォールバック等を使うこと。
 3. **プロファイル設定 `~/.config/ai-pr/profiles.json` に Gitea 接続を登録**（mode 600）:
 
    ```json
@@ -54,6 +57,14 @@
    - 任意で Gitea v28+ の **Scoped Workflows** を使い、必須 CI ワークフロー自体を Bot に書込権限のない中央リポジトリへ隔離できる。
 
 ## 2. リポジトリ別設定（新規リポごと）
+
+> **導入 3 段階と Private リポの HTTP 403/404（正常挙動）**:
+> Private リポでは `tachy init --apply` で `ai-bot` を Write Collaborator に追加する前、`tachy check-auth` / `tachy doctor` が `HTTP 403` または `HTTP 404` を返すのが**正常**（Bot がまだリポを見えないため）。
+> サーバ側 `pre-receive` hook（2.2）を配置したうえで、必ず次の **3 段階**で導入すること:
+>
+> 1. **`CODEOWNERS` と `.gitea/workflows/ci.yml` を人間がコミット・push**（2.3）
+> 2. **初回 CI が緑になることと実発行の `commit_status.context` 名を確認**（2.3）
+> 3. **人間端末から `GITEA_OWNER_TOKEN=... tachy init --check '<workflow名> / <job名> (pull_request)' --apply` を実行**（2.1 の Collaborator 追加・リポ設定と 2.4 の Branch Protection を一括適用）
 
 ### 2.1 Collaborator 追加・リポジトリ設定
 
