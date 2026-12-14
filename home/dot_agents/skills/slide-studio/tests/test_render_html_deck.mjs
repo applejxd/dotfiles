@@ -219,6 +219,94 @@ test('render_html_deck renders safe inline svg diagrams cleanly through DOM and 
   assert.deepEqual(report.failures, []);
 });
 
+test('render_html_deck renders boxless compare, flow, stat_hero and compact tables', async t => {
+  const dir = await directory(t);
+  const entries = [{ label: '基準', title: '午前', items: ['同じ窓口で測った'] },
+    { label: '実測', title: '午後', items: ['待ち時間が短縮した'], highlight: true }];
+  const table = count => ({ type: 'table', headers: ['回', '時刻'], rows: Array.from({ length: count }, (_, i) => [i, 12]) });
+  const deck = {
+    meta: { title: '観測', language: 'ja', theme: 'technical', aspect_ratio: '4:3' },
+    slides: [
+      { id: 'compare', title: '同じ窓口を比較する', pptx_overrides: { title: 'PPTX 専用' },
+        blocks: [{ type: 'compare', columns: entries, caption: '図 1　測定条件' }] },
+      { id: 'flow', title: '測定の手順', blocks: [{ type: 'flow', steps: [
+        { title: '準備', items: ['窓口を開く'] }, { step: '観測', title: '測定', items: ['所要時間を記録'] },
+      ] }] },
+      { id: 'stat', title: '記録した時間', blocks: [{ type: 'stat_hero', stats: [
+        { value: '12 分', label: '午後の中央値', highlight: true }, { value: 18, label: '午前の中央値' },
+      ], items: ['同じ窓口で計測した'] }] },
+      { id: 'short-table', title: '通常の表', blocks: [table(4)] },
+      { id: 'compact-table', title: 'コンパクトな表', blocks: [table(6)] },
+    ],
+  };
+  const source = join(dir, 'open.json');
+  const html = join(dir, 'open.html');
+  await writeFile(source, JSON.stringify(deck));
+  const result = run('python3', [build, source, '--output', html]);
+  assert.equal(result.status, 0, result.stderr);
+  const report = await renderReport(html, join(dir, 'out-open'), ['--skip-pdf']);
+  assert.deepEqual(report.failures, []);
+  const { chromium } = await import('playwright-core');
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 960, height: 720 } });
+  await page.goto(pathToFileURL(html).href);
+  assert.equal(await page.locator('#compare h2').textContent(), '同じ窓口を比較する');
+  assert.equal(await page.locator('#compare h2').evaluate(el => getComputedStyle(el).textWrap), 'balance');
+  assert.equal(await page.locator('.flow-arrow[aria-hidden="true"]').textContent(), '→');
+  assert.deepEqual(await page.locator('.flow .group-label').allTextContents(), ['01', '観測']);
+  assert.equal(await page.locator('.hero-value').first().evaluate(el => getComputedStyle(el).fontSize), '50px');
+  assert.equal(await page.locator('#compact-table table').getAttribute('class'), 'compact-table');
+  const verticalPadding = el => parseFloat(getComputedStyle(el).paddingTop);
+  assert(await page.locator('#compact-table td').first().evaluate(verticalPadding) <
+         await page.locator('#short-table td').first().evaluate(verticalPadding));
+  for (const selector of ['.compare-group', '.flow-group', '.hero-stat']) {
+    const [main, second] = await page.locator(selector).evaluateAll(els => els.map(el => {
+      const s = getComputedStyle(el);
+      return [s.backgroundColor, s.borderTopWidth, s.borderRightWidth, s.borderBottomWidth, s.borderLeftWidth];
+    }));
+    assert.deepEqual(main, ['rgba(0, 0, 0, 0)', '3px', '0px', '0px', '0px']);
+    assert.deepEqual(second, ['rgba(0, 0, 0, 0)', '3px', '0px', '0px', selector === '.flow-group' ? '0px' : '1px']);
+  }
+});
+
+test('render_html_deck rejects wrapped tab rows and labels', async t => {
+  for (const css of ['.slide-tabbar { flex-wrap: wrap; width: 175px; padding-inline: 0; } .slide-tab { min-width: 90px; }',
+    '.slide-tab:first-child { width: 60px; padding-inline: 5px; }']) {
+    const dir = await directory(t);
+    const html = await buildDeck(dir, 'technical');
+    const source = (await readFile(html, 'utf8')).replace('受付時間</span>', '窓口の待ち時間</span>');
+    await writeFile(html, source.replace('</style>', css + '</style>'));
+    const report = await renderReport(html, join(dir, 'out-tabs'), ['--skip-pdf'], 1);
+    assert(report.failures.some(fail => fail.code === 'tabbar-wrap' && fail.slide === 1), JSON.stringify(report.failures));
+  }
+});
+
+test('render_html_deck reports visible small SVG labels and overflow against the smallest enclosing box', async t => {
+  const dir = await directory(t);
+  const html = await buildDeck(dir);
+  const svg = `<svg width="600" height="170" viewBox="0 0 600 170">
+    <rect x="0" y="0" width="600" height="164"/>
+    <rect x="32" y="22" width="88" height="48"/>
+    <text id="wide" x="76" y="51" text-anchor="middle" style="font-size:18px">An overlong label</text>
+    <text id="small" x="30" y="112" style="font-size:15px">Small label</text>
+    <text id="minimum" x="166" y="112" style="font-size:15.5px">At the threshold</text>
+    <g data-role="caption"><text x="30" y="142" style="font-size:12px">Source note</text></g>
+    <g opacity="0"><text x="4" y="44" style="font-size:10px">Invisible label</text></g>
+    <text x="4" y="44" font-size="10" fill="none">Unpainted label</text>
+  </svg><svg width="300" height="80" viewBox="0 0 600 160">
+    <text id="scaled-small" x="30" y="60" style="font-size:18px">Scaled down to 9px</text>
+  </svg><div class="chart"><svg width="120" height="20" aria-hidden="true">
+    <text y="15" style="font-size:12px">Decorative chart SVG</text></svg></div>`;
+  const source = (await readFile(html, 'utf8')).replace('id="比較">', `id="比較">${svg}`);
+  await writeFile(html, source);
+  const report = await renderReport(html, join(dir, 'out-svg-audit'), ['--skip-pdf'], 1);
+  assert.deepEqual(report.failures.filter(failure => failure.code.startsWith('svg-'))
+    .map(({ code, target }) => [code, target]).sort(), [
+    ['svg-box-overflow', 'text#wide'], ['svg-small-text', 'text#scaled-small'], ['svg-small-text', 'text#small'],
+  ]);
+});
+
 test('render_html_deck renders dedicated title slide across all three themes without DOM violations', async t => {
   for (const theme of ['formal', 'casual', 'technical']) {
     const dir = await directory(t);

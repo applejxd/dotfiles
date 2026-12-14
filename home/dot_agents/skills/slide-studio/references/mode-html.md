@@ -24,8 +24,7 @@ python3 "$skill/scripts/build_html_deck.py" deck.json --output deck.html
 node "$skill/scripts/render_html_deck.mjs" deck.html --out-dir rendered --aspect 16:9 --json
 ```
 
-`deck.json` は構成検査済みの `deck-plan.json` から結論と根拠を移した描画専用の JSON。
-`slides[].title` には原則として `deck-plan.json` の `claim` を入れる。HTML の出力ファイルは新規、`--out-dir` は新規または空のディレクトリにする。
+`deck.json` は描画用だけでも、計画項目を同居させた単一正本でもよい。単一正本は `validate_plan.py deck.json --json` で直接検査でき、HTML は `notes` と `pptx_overrides` を表示・埋め込みしない（`meta.show_page_numbers: true` 指定時は上端に `P01` 等の頁番号を表示）。`slides[].title` には原則として短い主張を入れる。出力 HTML は新規、`--out-dir` は新規または空のディレクトリにする。
 
 ```json
 {
@@ -46,11 +45,16 @@ node "$skill/scripts/render_html_deck.mjs" deck.html --out-dir rendered --aspect
 | --- | --- |
 | `paragraph` | `text`（文字列）、任意の `role: "caption"`（指定時は 16px・`muted` 色の出典/注記スタイル） |
 | `bullets` | `items`（文字列の配列。圧縮して 3〜5 項目を目安） |
-| `table` | `headers`、列数を揃えた `rows`、任意の `caption`、`numeric_columns`（数値列の添字配列）、`highlight_row`（行添字）。添字は 0 起点 |
+| `table` | `headers`、列数を揃えた `rows`、任意の `caption`、`numeric_columns`（数値列の添字配列）、`highlight_row`（行添字）。添字は 0 起点。本文が 5 行以上なら上下余白と文字を少し詰める |
+| `compare` | `columns` 2〜3 列。各列は `title`、`items`（1〜5 件）、任意の `label`、`highlight`。上端線と 1px の列間線のみ、外枠・背景面なし |
+| `flow` | `steps` 2〜5 段。各段は `title`、`items`（1〜4 件）、任意の `step`（既定 `01`, `02`…）、`highlight`。上端線と段間の矢印のみ |
+| `stat_hero` | `stats` 1〜3 件（`value`、分母や条件を示す `label`、任意の `highlight`）。任意の `items`（1〜4 件）または `summary`。外枠なしで数値を大きく示す |
 | `bar_chart` | `label` と `items`（`label`, `value` は非負数、任意の `highlight` は最大 1 件）。0 基点・値を直接表示 |
-| `svg` | インラインベクター図解。`svg`（`viewBox` 必須。許可要素は `svg, g, rect, circle, ellipse, line, polyline, polygon, path, text, tspan, defs, marker, title, desc`。コメント/CDATA/PI/DOCTYPE・`<script>`・`on*`・`href`・`filter`・グラデ・外部 `url(...)` を禁止し、検証済み XML を再直列化して埋め込む）と任意の `label`。色はテーマ CSS 変数（`var(--main)`, `var(--mainSoft)`, `var(--accentFill)` 等）を使う |
-| `kpi` | `label` と `value`（文字列または数値、数値と単位はまとめて記す） |
-| `two_column` | 上記ブロックを並べた `left`, `right` 配列（列内の `two_column` は不可） |
+| `svg` | インラインベクター図解（空間配置・包含・矢印遷移が本質である図のみ。棒グラフ・表・箇条書きの代替として箱 `svg` を使わない）。`svg`（`viewBox` 必須。許可要素は `svg, g, rect, circle, ellipse, line, polyline, polygon, path, text, tspan, defs, marker, title, desc`。コメント/CDATA/PI/DOCTYPE・`<script>`・`on*`・`href`・`filter`・グラデ・外部 `url(...)` を禁止し、検証済み XML を再直列化して埋め込む）と任意の `label`。色はテーマ CSS 変数（`var(--main)`, `var(--mainSoft)`, `var(--accentFill)` 等）を使い、引用・注記を除く `<text>` は実表示 `16px` 以上（`16:9` 基準）・箱 `<rect>` からの文字あふれ 0 件とする |
+| `kpi` | `label` と `value`（文字列または数値）、任意の `boxless: true` |
+| `two_column` | 上記ブロックを並べた `left`, `right` 配列（列内の `two_column` は不可）。任意の `boxless: true` で淡面・外枠と列内 KPI の面を除く |
+
+`compare` / `flow` / `stat_hero` は任意の `caption` を持てる。スライド全体で強調（`highlight` / `highlight_row`）は高々 1 箇所とし、同じ視覚署名（`compare`/`flow` の `open_columns`、`svg` の `diagram` 等）の 3 枚連続は既定でリズム警告（`validate_plan.py --strict` 指定時は FAIL）とする。物理的な収まりと実表示最小字級は DOM 検査と PDF/PNG 出力で検証する。
 
 各スライドの `id` は一意。`kind` は `"content"`（既定）または `"title"`（専用表紙レイアウト）。`kind: "title"` では `title` に加え任意の `eyebrow`、`subtitle`、`meta_items`（文字列配列）を指定でき、`blocks` は指定不可。
 `meta.theme` は [テーマ正本](../assets/themes.json) の 3 種のみ。`aspect_ratio` は `16:9` または `4:3`。`language` には `ja` などの言語タグを使う。
@@ -70,5 +74,8 @@ node "$skill/scripts/render_html_deck.mjs" deck.html --out-dir rendered --aspect
 - `pdf-pages` / `pdf-size`: `.slide` と PDF が 1 対 1 であること、`@page` 寸法・末尾の改ページが一致していることを確認する。
 - 空きの警告は FAIL ではない。文字を足さず、一覧のリズムや図表の大きさで調整する。
 
-DOM 検査はスクリーン描画を対象とする。テーマのテキスト色は静的検査で確認し、出典、最小サイズの妥当性、装飾の意味、最終印刷見えは目視で確認する。
-全ページ PNG の一覧と原寸を別チェックリストで最大 2〜3 周見直し、修正後は空の出力先で再実行する。
+- `svg-small-text`: SVG の可視 `<text>` の計算済み字級が 15.5px 未満。出典・注記には `data-role="caption"` / `source` / `note` を付ける。通常のラベルは 16px 以上を目安にする。
+- `svg-box-overflow`: SVG の可視 `<text>` が、その中心を含む最小の背景 `<rect>`（30×22px 以上）の左右 6px・上下 5px を超えてはみ出す。
+- `tabbar-wrap`: タブ帯の段落ち、またはタブラベルの折り返し。ラベルを短く保つ。
+
+見出しは `text-wrap: balance` で行長を揃える。1〜2 文字の孤立改行は機械検査に頼らず、全ページ PNG の一覧・原寸目視（最大 2〜3 周）で確認する。修正後は空の出力先で再実行する。

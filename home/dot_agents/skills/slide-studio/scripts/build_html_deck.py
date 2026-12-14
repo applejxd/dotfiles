@@ -9,6 +9,8 @@ import sys
 import xml.etree.ElementTree as ET
 
 sys.dont_write_bytecode = True
+from experience_budget import require_experience
+from structured_blocks import boolean_at, read_compare_or_flow, read_stat_hero
 from validate_plan import ASPECTS
 from validate_themes import COLOR_TOKENS, LENGTH_TOKENS, ROOT, validate_themes
 
@@ -91,7 +93,36 @@ def render_table(block, path):
         cells = "".join(cell("td", j, text_or_number(value, f"{row_path}/{j}")) for j, value in enumerate(row))
         cls = ' class="highlight-row"' if i == highlight_row else ""
         body.append(f"<tr{cls}>{cells}</tr>")
-    return f'<table>{caption}<thead><tr>{head}</tr></thead><tbody>{"".join(body)}</tbody></table>'
+    density = ' class="compact-table"' if len(rows) >= 5 else ''
+    return f'<table{density}>{caption}<thead><tr>{head}</tr></thead><tbody>{"".join(body)}</tbody></table>'
+
+
+def render_compare_or_flow(block, path):
+    members, caption = read_compare_or_flow(block, path, text_at)
+    kind = block["type"]
+    groups = []
+    for i, (label, title, items, highlight) in enumerate(members):
+        if kind == "flow" and i:
+            groups.append('<span class="flow-arrow" aria-hidden="true">→</span>')
+        label_html = f'<p class="group-label">{label}</p>' if label is not None else ''
+        bullets = "".join(f"<li>{item}</li>" for item in items)
+        cls = " is-highlighted" if highlight else ""
+        groups.append(f'<section class="{kind}-group{cls}">{label_html}<h3>{title}</h3><ul>{bullets}</ul></section>')
+    caption_html = f'<figcaption>{caption}</figcaption>' if caption is not None else ''
+    return f'<figure class="{kind}"><div class="{kind}-groups">{"".join(groups)}</div>{caption_html}</figure>'
+
+
+def render_stat_hero(block, path):
+    stats, items, summary, caption = read_stat_hero(block, path, text_at, text_or_number)
+    cells = []
+    for value, label, highlight in stats:
+        cls = ' is-highlighted' if highlight else ''
+        cells.append(f'<div class="hero-stat{cls}"><p class="hero-value">{value}</p><p class="hero-label">{label}</p></div>')
+    conclusions = f'<p>{summary}</p>' if summary is not None else ''
+    if items:
+        conclusions = '<ul>' + ''.join(f'<li>{item}</li>' for item in items) + '</ul>'
+    caption_html = f'<figcaption>{caption}</figcaption>' if caption is not None else ''
+    return f'<figure class="stat-hero"><div class="hero-stats">{"".join(cells)}</div>{conclusions}{caption_html}</figure>'
 
 
 def render_chart(block, path):
@@ -157,7 +188,7 @@ def render_svg_diagram(block, path):
     return f'<figure class="diagram">{label}{serialized}</figure>'
 
 
-def render_blocks(blocks, path, *, in_column=False):
+def render_blocks(blocks, path, *, in_column=False, boxless=False):
     output = []
     for index, block in enumerate(array_at(blocks, path, allow_empty=not in_column)):
         at = f"{path}/{index}"
@@ -174,6 +205,10 @@ def render_blocks(blocks, path, *, in_column=False):
             output.append(f'<p{cls}>{text_at(block.get("text"), f"{at}/text")}</p>')
         elif kind == "table":
             output.append(render_table(block, at))
+        elif kind in ("compare", "flow"):
+            output.append(render_compare_or_flow(block, at))
+        elif kind == "stat_hero":
+            output.append(render_stat_hero(block, at))
         elif kind == "bar_chart":
             output.append(render_chart(block, at))
         elif kind == "svg":
@@ -181,11 +216,15 @@ def render_blocks(blocks, path, *, in_column=False):
         elif kind == "kpi":
             label = text_at(block.get("label"), f"{at}/label")
             value = text_or_number(block.get("value"), f"{at}/value")
-            output.append(f'<div class="kpi"><p class="badge">{label}</p><p class="kpi-value">{value}</p></div>')
+            open_kpi = boolean_at(block, "boxless", at) or boxless
+            cls = ' is-boxless' if open_kpi else ''
+            output.append(f'<div class="kpi{cls}"><p class="badge">{label}</p><p class="kpi-value">{value}</p></div>')
         elif kind == "two_column" and not in_column:
-            left = render_blocks(block.get("left"), f"{at}/left", in_column=True)
-            right = render_blocks(block.get("right"), f"{at}/right", in_column=True)
-            output.append(f'<div class="two-column"><div class="column">{left}</div><div class="column">{right}</div></div>')
+            open_columns = boolean_at(block, "boxless", at)
+            left = render_blocks(block.get("left"), f"{at}/left", in_column=True, boxless=open_columns)
+            right = render_blocks(block.get("right"), f"{at}/right", in_column=True, boxless=open_columns)
+            cls = ' is-boxless' if open_columns else ''
+            output.append(f'<div class="two-column{cls}"><div class="column">{left}</div><div class="column">{right}</div></div>')
         else:
             raise ValueError(f"{at}/type is unknown or not permitted in a column: {kind!r}")
     return "\n".join(output)
@@ -211,9 +250,12 @@ def build_deck(deck):
     theme = themes[theme_name]
     declarations = "\n".join(f"  --{key}: {theme[key]};" for key in (*COLOR_TOKENS, *LENGTH_TOKENS))
     css = (ROOT / "assets/html/slide-base.css").read_text(encoding="utf-8")
+    show_page_numbers = boolean_at(meta, "show_page_numbers", "/meta")
+    raw_slides = array_at(deck.get("slides"), "/slides")
+    pad_width = 2 if len(raw_slides) >= 10 else 1
     slides = []
     seen_ids = set()
-    for index, slide in enumerate(array_at(deck.get("slides"), "/slides")):
+    for index, slide in enumerate(raw_slides):
         path = f"/slides/{index}"
         slide = object_at(slide, path)
         raw_id = slide.get("id")
@@ -224,9 +266,14 @@ def build_deck(deck):
         heading = text_at(slide.get("title"), f"{path}/title")
         kind = slide.get("kind", "content")
         require(kind in ("content", "title"), f"{path}/kind", "must be content or title")
+        page_badge = f'<span class="slide-page" aria-hidden="true">P{index + 1:0{pad_width}d}</span>' if show_page_numbers else ""
         if kind == "title":
             require("blocks" not in slide, f"{path}/blocks", "is not supported on title slides")
-            eyebrow_html = f'<div class="title-top"><p class="title-eyebrow">{text_at(slide["eyebrow"], f"{path}/eyebrow")}</p></div>' if "eyebrow" in slide else '<div class="title-top is-empty"></div>'
+            if "eyebrow" in slide or page_badge:
+                eyebrow_part = f'<p class="title-eyebrow">{text_at(slide["eyebrow"], f"{path}/eyebrow")}</p>' if "eyebrow" in slide else '<span></span>'
+                eyebrow_html = f'<div class="title-top">{eyebrow_part}{page_badge}</div>'
+            else:
+                eyebrow_html = '<div class="title-top is-empty"></div>'
             subtitle = f'<p class="title-subtitle">{text_at(slide["subtitle"], f"{path}/subtitle")}</p>' if "subtitle" in slide else ""
             meta_items = array_at(slide.get("meta_items", []), f"{path}/meta_items", allow_empty=True)
             meta_html = ""
@@ -251,15 +298,16 @@ def build_deck(deck):
                 f'{text_at(label, f"{path}/tabs/{i}")}</span>'
                 for i, label in enumerate(tabs)
             )
-            prefix = f'<div class="slide-tabbar">{tab_html}</div>\n'
+            prefix = f'<div class="slide-tabbar">{tab_html}{page_badge}</div>\n'
         elif "section" in slide:
             section = text_at(slide.get("section"), f"{path}/section")
             if theme["structure"] == "technical":
-                prefix = f'<div class="slide-tabbar"><span class="slide-tab is-active">{section}</span></div>\n'
+                prefix = f'<div class="slide-tabbar"><span class="slide-tab is-active">{section}</span>{page_badge}</div>\n'
             else:
                 prefix = f'<p class="slide-kicker">{section}</p>\n'
         blocks = render_blocks(slide.get("blocks"), f"{path}/blocks")
         slides.append(f'<section class="slide" id="{slide_id}">{prefix}<h2>{heading}</h2>\n<div class="slide-body">{blocks}</div></section>')
+    require_experience(deck.get("slides"))
     return f'''<!doctype html>
 <html lang="{language}" data-theme="{theme['structure']}" data-aspect="{aspect}">
 <head>
