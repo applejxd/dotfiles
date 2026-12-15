@@ -2838,6 +2838,162 @@ class TestAllowOrigin(unittest.TestCase):
         self.assertEqual(req("box.example.ts.net:10443", "http://box.example.ts.net:10443"), 403)
 
 
+class TestHandoffAutoResume(unittest.TestCase):
+    """handoff 確定時の REVIEW_HANDOFF 出力と --webhook-url-file POST 通知を検証する。"""
+
+    def test_handoff_prints_wake_line_and_posts_webhook(self):
+        td = tempfile.TemporaryDirectory(prefix="cv-rev-wake-")
+        self.addCleanup(td.cleanup)
+        d = Path(td.name)
+        (d / "narration.txt").write_text("subtitles:\n- テスト。\n", encoding="utf-8")
+
+        received = []
+
+        class HookHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                received.append(json.loads(self.rfile.read(length).decode("utf-8")))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"ok":true}')
+
+        hook_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), HookHandler)
+        ht = threading.Thread(target=hook_srv.serve_forever, daemon=True)
+        ht.start()
+        self.addCleanup(lambda: (hook_srv.shutdown(), hook_srv.server_close(), ht.join(5)))
+        hook_url = f"http://127.0.0.1:{hook_srv.server_address[1]}/hook"
+
+        url_file = d / "webhook.url"
+        url_file.write_text(hook_url + "\n", encoding="utf-8")
+        self.assertEqual(review_server._load_webhook_url(url_file), hook_url)
+
+        bad_file = d / "bad.url"
+        bad_file.write_text("http://example.com/hook\n", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            review_server._load_webhook_url(bad_file)
+
+        callbacks = []
+        srv = review_server.make_server(
+            d,
+            port=0,
+            webhook_url=hook_url,
+            on_handoff=lambda entry, path: callbacks.append((entry["seq"], path)),
+        )
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close(), t.join(5)))
+        port = srv.server_address[1]
+
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            c.request("GET", "/api/state")
+            state = json.loads(c.getresponse().read())
+            payload = json.dumps(
+                {"hash": state["hashes"]["script"], "expected": state["handoff_entry"]}
+            ).encode("utf-8")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                c.request(
+                    "POST",
+                    "/api/handoff",
+                    body=payload,
+                    headers={
+                        "Content-Type": "application/json",
+                        "Origin": f"http://127.0.0.1:{port}",
+                    },
+                )
+                r = c.getresponse()
+                resp = json.loads(r.read())
+        finally:
+            c.close()
+
+        self.assertEqual(r.status, 200, resp)
+        self.assertTrue(resp["webhook"]["sent"])
+        self.assertEqual(resp["webhook"]["status"], 200)
+        self.assertNotIn("hook", json.dumps(resp["webhook"]))
+        self.assertIn("REVIEW_HANDOFF #1 ", buf.getvalue())
+        self.assertEqual(len(callbacks), 1)
+        self.assertEqual(callbacks[0][0], 1)
+        self.assertEqual(len(received), 1)
+        self.assertEqual(received[0]["event"], "review_handoff")
+        self.assertEqual(received[0]["seq"], 1)
+
+    def test_handoff_survives_malformed_webhook_and_blocks_redirect(self):
+        td = tempfile.TemporaryDirectory(prefix="cv-rev-badhook-")
+        self.addCleanup(td.cleanup)
+        d = Path(td.name)
+        (d / "narration.txt").write_text("subtitles:\n- テスト。\n", encoding="utf-8")
+
+        # 1) 非 HTTP ゴミを返すソケット（BadStatusLine を誘発）
+        raw_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        raw_sock.bind(("127.0.0.1", 0))
+        raw_sock.listen(4)
+        bad_port = raw_sock.getsockname()[1]
+
+        def serve_garbage():
+            try:
+                conn, _ = raw_sock.accept()
+                try:
+                    conn.recv(1024)
+                    conn.sendall(b"NOT_HTTP\r\n\r\n")
+                finally:
+                    conn.close()
+            except OSError:
+                pass
+
+        gt = threading.Thread(target=serve_garbage, daemon=True)
+        gt.start()
+        self.addCleanup(lambda: (raw_sock.close(), gt.join(2)))
+
+        srv = review_server.make_server(d, port=0, webhook_url=f"http://127.0.0.1:{bad_port}/bad")
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close(), t.join(5)))
+        port = srv.server_address[1]
+
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            c.request("GET", "/api/state")
+            state = json.loads(c.getresponse().read())
+            payload = json.dumps(
+                {"hash": state["hashes"]["script"], "expected": state["handoff_entry"]}
+            ).encode("utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                c.request(
+                    "POST",
+                    "/api/handoff",
+                    body=payload,
+                    headers={"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{port}"},
+                )
+                r = c.getresponse()
+                resp = json.loads(r.read())
+        finally:
+            c.close()
+        self.assertEqual(r.status, 200, resp)
+        self.assertFalse(resp["webhook"]["sent"])
+
+        # 2) 302 リダイレクトは追従せず失敗扱い
+        class RedirectHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                self.send_response(302)
+                self.send_header("Location", "http://example.com/evil")
+                self.end_headers()
+
+        r_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler)
+        rt = threading.Thread(target=r_srv.serve_forever, daemon=True)
+        rt.start()
+        self.addCleanup(lambda: (r_srv.shutdown(), r_srv.server_close(), rt.join(5)))
+        res = review_server._post_webhook(f"http://127.0.0.1:{r_srv.server_address[1]}/redir", {"event": "x"})
+        self.assertFalse(res["sent"])
+        self.assertEqual(res["status"], 302)
+
+
 class TestPageShowsErrors(unittest.TestCase):
     """R2-3: 画面は errors を表示し、承認記録が壊れている間は承認ボタンを無効にする。
     (実際の表示は目視で確かめる。ここではページが errors を扱うことだけを粗く押さえる)"""

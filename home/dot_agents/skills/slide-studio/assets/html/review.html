@@ -1,0 +1,1135 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>slide-studio レビュー画面</title>
+<style>
+  :root {
+    --bg: #f4f6f9;
+    --card: #ffffff;
+    --ink: #1e293b;
+    --muted: #5e6d82;
+    --main: #234b7a;
+    --main-soft: #eef4fa;
+    --accent: #b85d19;
+    --accent-soft: #fdf4ec;
+    --ok: #1f7a4c;
+    --ok-soft: #eaf7f0;
+    --line: #d6dee8;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    max-width: 100%;
+    overflow-x: clip;
+    font-family: "BIZ UDPGothic", "Noto Sans CJK JP", "Hiragino Sans", system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    line-height: 1.45;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  /* コンパクト 1 行トップバー（プレゼンタイトルは <title> のみ、繰り返しを排除） */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    background: var(--card);
+    border-bottom: 1px solid var(--line);
+    min-width: 0;
+  }
+  .round-chip {
+    flex: 0 0 auto;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: var(--main-soft);
+    color: var(--main);
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .counters {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    gap: 6px;
+    scrollbar-width: none;
+  }
+  .counters::-webkit-scrollbar { display: none; }
+  .pill {
+    flex: 0 0 auto;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--muted);
+    font-weight: 700;
+    cursor: pointer;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .pill.active { background: var(--main); color: #fff; border-color: var(--main); }
+  .pill.ok { color: var(--ok); border-color: #b7e2cb; background: var(--ok-soft); }
+  .pill.pending { color: #1d4ed8; border-color: #bfdbfe; background: #e8f1ff; }
+  .pill.fix { color: var(--accent); border-color: #f1c7a5; background: var(--accent-soft); }
+  .pill.ok.active { background: var(--ok); color: #fff; border-color: var(--ok); }
+  .pill.pending.active { background: #1d4ed8; color: #fff; border-color: #1d4ed8; }
+  .pill.fix.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+  .btn {
+    padding: 6px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--ink);
+    font-weight: 700;
+    font-size: 13px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .btn:hover { background: var(--main-soft); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn.primary { background: var(--main); color: #fff; border-color: var(--main); }
+  .btn.primary:hover { filter: brightness(1.08); }
+  .btn.ok-btn.selected { background: var(--ok); color: #fff; border-color: var(--ok); }
+  .btn.fix-btn.selected { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .btn.small { padding: 4px 9px; font-size: 12px; }
+  #handoff-btn { flex: 0 0 auto; }
+
+  /* PC: 左にスライド、右上に承認・右下にコメント / スマホ: スライド→承認→ナビ→コメント */
+  .workspace {
+    display: grid;
+    grid-template-columns: minmax(0, 1.7fr) minmax(320px, 1fr);
+    grid-template-areas:
+      "stage verdict"
+      "stage comments";
+    grid-template-rows: auto 1fr;
+    gap: 10px 12px;
+    padding: 10px 14px 24px;
+    max-width: 1720px;
+    margin: 0 auto;
+    align-items: start;
+  }
+  .stage-card { grid-area: stage; }
+  .verdict-card { grid-area: verdict; }
+  .comments-card { grid-area: comments; }
+
+  .stage-card, .verdict-card, .comments-card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 10px 12px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  /* 1 行極薄メタ帯（スライドタイトルは画像で読めるため繰り返さない） */
+  .meta-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 6px;
+    min-width: 0;
+  }
+  .meta-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+  .slide-pos { font-size: 14px; font-weight: 700; color: var(--main); white-space: nowrap; }
+  .metrics { display: flex; flex-wrap: wrap; gap: 4px; font-size: 11px; }
+  .metric {
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: var(--main-soft);
+    color: var(--main);
+    font-weight: 700;
+  }
+  .metric.warn { background: var(--accent-soft); color: var(--accent); }
+  .metric.changed { background: #e8f1ff; color: #1d4ed8; }
+
+  .compare-toggle {
+    display: inline-flex;
+    flex: 0 0 auto;
+    gap: 2px;
+    background: var(--bg);
+    padding: 2px;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+  }
+  .compare-toggle .btn {
+    border: none;
+    background: transparent;
+    padding: 3px 8px;
+    font-size: 11px;
+    border-radius: 5px;
+  }
+  .compare-toggle .btn.primary {
+    background: var(--main);
+    color: #fff;
+  }
+
+  .image-wrap {
+    position: relative;
+    background: #e9eef5;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    overflow: hidden;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+    padding: 6px;
+    min-width: 0;
+    max-width: 100%;
+    touch-action: pan-y pinch-zoom;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .tap-zone-hint {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 28px;
+    height: 44px;
+    border-radius: 999px;
+    background: rgba(30, 41, 59, 0.22);
+    color: #fff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 18px;
+    font-weight: 700;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.18s;
+  }
+  .tap-zone-hint.left { left: 8px; }
+  .tap-zone-hint.right { right: 8px; }
+  .image-wrap:hover .tap-zone-hint,
+  .tap-zone-hint.flash { opacity: 1; }
+  .image-wrap.side-by-side { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .img-slot { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .img-label { font-size: 11px; font-weight: 700; color: var(--muted); }
+  .slide-img {
+    width: 100%;
+    max-width: 100%;
+    height: auto;
+    display: block;
+    border-radius: 4px;
+    background: #fff;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+  }
+
+  /* 1 行に統合した前後ボタン＋サムネ帯 */
+  .nav-strip {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 8px;
+    min-width: 0;
+  }
+  .nav-arrow {
+    flex: 0 0 auto;
+    min-width: 36px;
+    padding: 6px 10px;
+  }
+  .filmstrip {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    gap: 5px;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    padding: 2px 1px;
+    scrollbar-width: none;
+  }
+  .filmstrip::-webkit-scrollbar { display: none; }
+  .thumb {
+    flex: 0 0 auto;
+    min-width: 46px;
+    padding: 4px 6px;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    cursor: pointer;
+    text-align: center;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--ink);
+    line-height: 1.25;
+  }
+  .thumb.current { border-color: var(--main); box-shadow: 0 0 0 2px rgba(35, 75, 122, 0.22); }
+  .thumb.st-ok { background: var(--ok-soft); color: var(--ok); border-color: #b7e2cb; }
+  .thumb.st-pending_verify { background: #e8f1ff; color: #1d4ed8; border-color: #bfdbfe; }
+  .thumb.st-needs_fix { background: var(--accent-soft); color: var(--accent); border-color: #f1c7a5; }
+  .thumb .dot { display: block; font-size: 9px; font-weight: 400; color: var(--muted); }
+  .key-hint { margin-top: 6px; font-size: 11px; color: var(--muted); text-align: right; }
+
+  .verdict-row { display: grid; grid-template-columns: 1.2fr 1fr 0.85fr; gap: 8px; }
+  .verdict-row .btn { min-height: 40px; font-size: 14px; }
+
+  .panel-section { margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+  .panel-section:last-child { margin-bottom: 0; padding-bottom: 0; border-bottom: none; }
+  .section-title { margin: 0 0 8px; font-size: 12px; color: var(--muted); font-weight: 700; }
+
+  .tag-grid { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .tag-chip {
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    font-size: 12px;
+    cursor: pointer;
+    color: var(--ink);
+  }
+  .tag-chip.selected {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 700;
+  }
+  textarea {
+    width: 100%;
+    min-height: 70px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    font: inherit;
+    font-size: 14px;
+    resize: vertical;
+  }
+  .note-card {
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #fbfcfe;
+    margin-bottom: 8px;
+  }
+  .note-card.proposed { background: #f4f8ff; border-color: #bfdbfe; }
+  .note-card.verified { opacity: 0.72; background: var(--ok-soft); border-color: #b7e2cb; }
+  .note-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 4px;
+    font-size: 11px;
+    font-weight: 700;
+  }
+  .state-badge {
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .state-badge.proposed { background: #dbeafe; color: #1d4ed8; }
+  .state-badge.verified { background: var(--ok-soft); color: var(--ok); }
+  .round-badge { color: var(--muted); }
+  .note-resolution {
+    margin: 5px 0;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: #ffffff;
+    border: 1px solid #cfe0fc;
+    font-size: 13px;
+    color: #1e3a8a;
+  }
+  .verified-archive {
+    margin-top: 8px;
+    padding: 6px 8px;
+    border: 1px dashed var(--line);
+    border-radius: 8px;
+    background: #fafcfd;
+  }
+  .verified-archive summary { font-size: 12px; color: var(--muted); }
+  .verified-archive .note-card:first-of-type { margin-top: 8px; }
+  .note-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 4px; }
+  .note-tag { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+  .note-body { font-size: 14px; white-space: pre-wrap; margin: 4px 0 6px; }
+  .note-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+
+  details summary { cursor: pointer; font-size: 12px; font-weight: 700; color: var(--main); }
+  .speaker-notes {
+    margin-top: 8px;
+    padding: 10px;
+    background: #f8fafc;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    font-size: 13px;
+    white-space: pre-wrap;
+    max-height: 220px;
+    overflow-y: auto;
+  }
+  .aux-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .handoff-box {
+    margin-top: 8px;
+    padding: 8px 10px;
+    background: var(--main-soft);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    font-size: 12px;
+    word-break: break-all;
+  }
+  .toast {
+    position: fixed;
+    right: 16px;
+    bottom: 16px;
+    padding: 10px 14px;
+    border-radius: 8px;
+    background: #1e293b;
+    color: #fff;
+    font-size: 13px;
+    font-weight: 700;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s;
+    z-index: 50;
+  }
+  .toast.show { opacity: 1; }
+
+  @media (max-width: 1024px) {
+    .workspace {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas:
+        "stage"
+        "verdict"
+        "comments";
+      grid-template-rows: auto auto auto;
+    }
+  }
+
+  @media (max-width: 720px) {
+    .topbar {
+      position: static;
+      padding: 6px 8px;
+      gap: 6px;
+    }
+    .pill {
+      min-height: 32px;
+      padding: 4px 10px;
+      font-size: 12px;
+    }
+    #handoff-btn {
+      min-height: 32px;
+      padding: 4px 10px;
+      font-size: 12px;
+    }
+    .workspace {
+      gap: 8px;
+      padding: 6px 6px calc(24px + env(safe-area-inset-bottom));
+    }
+    .stage-card, .verdict-card, .comments-card {
+      padding: 8px;
+      border-radius: 8px;
+    }
+    .image-wrap { padding: 3px; }
+    .image-wrap.side-by-side { grid-template-columns: minmax(0, 1fr); }
+    .nav-arrow {
+      min-width: 40px;
+      min-height: 40px;
+      padding: 6px 8px;
+      font-size: 15px;
+    }
+    .thumb {
+      min-width: 48px;
+      min-height: 40px;
+      padding: 4px 6px;
+      font-size: 12px;
+    }
+    .key-hint { display: none; }
+    .verdict-row .btn {
+      min-height: 44px;
+      font-size: 14px;
+      padding: 8px 6px;
+    }
+    .tag-chip {
+      min-height: 34px;
+      padding: 5px 11px;
+      font-size: 13px;
+    }
+    textarea {
+      font-size: 16px;
+      min-height: 80px;
+    }
+    #add-note-btn {
+      width: 100%;
+      min-height: 44px;
+      font-size: 14px;
+    }
+    .note-actions .btn {
+      min-height: 36px;
+      padding: 6px 11px;
+      font-size: 13px;
+    }
+    .toast {
+      left: 10px;
+      right: 10px;
+      bottom: max(12px, env(safe-area-inset-bottom));
+      text-align: center;
+    }
+  }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <span class="round-chip" id="round-chip">R1</span>
+  <div class="counters" id="filter-bar"></div>
+  <button class="btn primary" id="handoff-btn">確定</button>
+</header>
+
+<main class="workspace">
+  <section class="stage-card">
+    <div class="meta-strip">
+      <div class="meta-left">
+        <span class="slide-pos" id="slide-pos">P01 / 01</span>
+        <div class="metrics" id="slide-metrics"></div>
+      </div>
+      <div class="compare-toggle" id="compare-toggle"></div>
+    </div>
+    <div class="image-wrap" id="image-wrap"></div>
+    <div class="nav-strip">
+      <button class="btn nav-arrow" id="prev-btn" aria-label="前のスライド">←</button>
+      <div class="filmstrip" id="filmstrip"></div>
+      <button class="btn nav-arrow" id="next-btn" aria-label="次のスライド">→</button>
+    </div>
+    <div class="key-hint">キー: ←/→ 移動・o OK・f 要修正</div>
+  </section>
+
+  <section class="verdict-card">
+    <div class="verdict-row">
+      <button class="btn ok-btn" id="btn-ok">OK</button>
+      <button class="btn fix-btn" id="btn-fix">要修正</button>
+      <button class="btn" id="btn-unrev">未確認</button>
+    </div>
+  </section>
+
+  <aside class="comments-card">
+    <div class="panel-section">
+      <div class="section-title" id="notes-heading">このページの指摘</div>
+      <div id="notes-list"></div>
+    </div>
+
+    <div class="panel-section">
+      <div class="section-title">指摘を追加</div>
+      <div class="tag-grid" id="tag-grid"></div>
+      <textarea id="note-input" placeholder="メモを入力（Ctrl+Enter で追加）"></textarea>
+      <div style="display:flex;justify-content:flex-end;margin-top:6px;">
+        <button class="btn primary small" id="add-note-btn">指摘を追加</button>
+      </div>
+    </div>
+
+    <div class="panel-section">
+      <details>
+        <summary>話者ノート・出典・補助操作</summary>
+        <div class="speaker-notes" id="speaker-notes"></div>
+        <div class="aux-row">
+          <button class="btn small" id="snapshot-btn" title="現在の全画像を比較元(Before)として保存">比較元(Before)を保存</button>
+        </div>
+        <div id="handoff-area"></div>
+      </details>
+    </div>
+  </aside>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const QUICK_TAGS = ["数字の定義不明", "独自用語", "文字が細かい", "主張が曖昧", "文字量が多い", "レイアウト崩れ"];
+let state = null;
+let currentFilter = "all";
+let currentSlideId = null;
+let compareMode = "after"; // after | before | split
+let selectedTags = new Set();
+let editingNoteId = null;
+let editingTags = new Set();
+let isComposing = false;
+
+function showToast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => el.classList.remove("show"), 2600);
+}
+
+async function api(path, body = null) {
+  const opts = body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {};
+  const res = await fetch(path, opts);
+  let data = {};
+  try {
+    data = await res.json();
+  } catch {}
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+async function runAction(fn) {
+  try {
+    await fn();
+  } catch (err) {
+    showToast(`エラー: ${err?.message || "操作に失敗しました"}`);
+  }
+}
+
+function filteredSlides() {
+  if (!state) return [];
+  return state.slides.filter(s => {
+    if (currentFilter === "pending_verify") return s.status === "pending_verify";
+    if (currentFilter === "unreviewed") return s.status === "unreviewed";
+    if (currentFilter === "needs_fix") return s.status === "needs_fix";
+    if (currentFilter === "ok") return s.status === "ok";
+    if (currentFilter === "changed") return s.changed;
+    return true;
+  });
+}
+
+function getCurrentSlide() {
+  const list = filteredSlides();
+  if (!list.length) return null;
+  let found = list.find(s => s.id === currentSlideId);
+  if (!found) {
+    found = list[0];
+    currentSlideId = found.id;
+  }
+  return found;
+}
+
+function renderFilters() {
+  const c = state.meta.counts;
+  document.title = `${state.meta.title}（全 ${state.meta.slide_count} 枚）`;
+  const rc = document.getElementById("round-chip");
+  rc.textContent = `R${state.meta.current_round || 1}`;
+  rc.title = `${state.meta.title}（全 ${state.meta.slide_count} 枚・Round ${state.meta.current_round || 1}）`;
+
+  const bar = document.getElementById("filter-bar");
+  const defs = [
+    ["all", `すべて ${state.meta.slide_count}`, ""],
+    ["pending_verify", `確認待ち ${c.pending_verify || 0}`, "pending"],
+    ["needs_fix", `未対応 ${c.needs_fix}`, "fix"],
+    ["unreviewed", `未確認 ${c.unreviewed}`, ""],
+    ["ok", `OK ${c.ok}`, "ok"],
+    ["changed", `変更 ${c.changed}`, ""],
+  ];
+  bar.textContent = "";
+  for (const [key, label, cls] of defs) {
+    const btn = document.createElement("button");
+    btn.className = `pill ${cls} ${currentFilter === key ? "active" : ""}`;
+    btn.textContent = label;
+    btn.onclick = () => { currentFilter = key; renderAll(); };
+    bar.appendChild(btn);
+  }
+  const propNotes = state.meta.note_counts?.proposed || 0;
+  if (propNotes > 0 || (c.pending_verify || 0) > 0) {
+    const allOk = document.createElement("button");
+    allOk.className = "pill ok";
+    allOk.textContent = `全てOK (${c.pending_verify || 0})`;
+    allOk.onclick = () => runAction(async () => {
+      if (!window.confirm(`確認待ちの指摘 ${propNotes} 件（${c.pending_verify || 0} 頁）をすべて確認完了・OK にしますか？`)) {
+        return;
+      }
+      const res = await api("/api/notes/verify-all", {});
+      await loadState();
+      showToast(`${res.ok_slides} 頁・${res.verified_notes} 件を確認完了にしました`);
+    });
+    bar.appendChild(allOk);
+  }
+}
+
+function renderStage(slide) {
+  document.getElementById("slide-pos").textContent = `P${String(slide.num).padStart(2, "0")}/${state.meta.slide_count}`;
+
+  const metrics = document.getElementById("slide-metrics");
+  metrics.textContent = "";
+  const items = [
+    [`${slide.char_count}字`, slide.char_count > 290 ? "warn" : ""],
+    [`数${slide.number_count}`, slide.number_count > 10 ? "warn" : ""],
+  ];
+  if (slide.changed) items.push(["更新", "changed"]);
+  for (const [text, cls] of items) {
+    const span = document.createElement("span");
+    span.className = `metric ${cls}`;
+    span.textContent = text;
+    metrics.appendChild(span);
+  }
+
+  const toggle = document.getElementById("compare-toggle");
+  toggle.textContent = "";
+  if (slide.before_image_url) {
+    toggle.style.display = "inline-flex";
+    for (const [mode, label] of [["after", "最新"], ["before", "前"], ["split", "比較"]]) {
+      const btn = document.createElement("button");
+      btn.className = `btn small ${compareMode === mode ? "primary" : ""}`;
+      btn.textContent = label;
+      btn.onclick = () => { compareMode = mode; renderStage(slide); };
+      toggle.appendChild(btn);
+    }
+  } else {
+    toggle.style.display = "none";
+    compareMode = "after";
+  }
+
+  const wrap = document.getElementById("image-wrap");
+  wrap.className = `image-wrap ${compareMode === "split" && slide.before_image_url ? "side-by-side" : ""}`;
+  wrap.textContent = "";
+  const addSlot = (label, url) => {
+    const slot = document.createElement("div");
+    slot.className = "img-slot";
+    if (label) {
+      const l = document.createElement("div");
+      l.className = "img-label";
+      l.textContent = label;
+      slot.appendChild(l);
+    }
+    const img = document.createElement("img");
+    img.className = "slide-img";
+    img.src = url || "";
+    img.alt = `Slide ${slide.num}`;
+    slot.appendChild(img);
+    wrap.appendChild(slot);
+  };
+  if (compareMode === "split" && slide.before_image_url) {
+    addSlot("修正前 (Before)", slide.before_image_url);
+    addSlot("最新 (After)", slide.image_url);
+  } else if (compareMode === "before" && slide.before_image_url) {
+    addSlot("修正前 (Before)", slide.before_image_url);
+  } else {
+    addSlot("", slide.image_url);
+  }
+  for (const [side, ch] of [["left", "‹"], ["right", "›"]]) {
+    const hint = document.createElement("span");
+    hint.className = `tap-zone-hint ${side}`;
+    hint.setAttribute("aria-hidden", "true");
+    hint.textContent = ch;
+    wrap.appendChild(hint);
+  }
+
+  const strip = document.getElementById("filmstrip");
+  strip.textContent = "";
+  const list = filteredSlides();
+  for (const s of list) {
+    const b = document.createElement("button");
+    b.className = `thumb st-${s.status} ${s.id === slide.id ? "current" : ""}`;
+    const openCnt = s.open_note_count ?? state.notes.filter(n => n.slide_id === s.id && n.state === "open").length;
+    const propCnt = s.proposed_note_count ?? state.notes.filter(n => n.slide_id === s.id && n.state === "proposed").length;
+    b.appendChild(document.createTextNode(`P${String(s.num).padStart(2, "0")}`));
+    const dot = document.createElement("span");
+    dot.className = "dot";
+    dot.textContent = openCnt ? `未${openCnt}` : (propCnt ? `確${propCnt}` : (s.changed ? "更" : ""));
+    b.appendChild(dot);
+    b.onclick = () => { currentSlideId = s.id; renderAll(); };
+    strip.appendChild(b);
+    if (s.id === slide.id) {
+      requestAnimationFrame(() => b.scrollIntoView({ inline: "nearest", block: "nearest" }));
+    }
+  }
+}
+
+function renderEmptyStage() {
+  document.getElementById("slide-pos").textContent = "該当なし";
+  document.getElementById("slide-metrics").textContent = "";
+  const toggle = document.getElementById("compare-toggle");
+  toggle.textContent = "";
+  toggle.style.display = "none";
+  const wrap = document.getElementById("image-wrap");
+  wrap.className = "image-wrap";
+  wrap.textContent = "";
+  const msg = document.createElement("div");
+  msg.style.padding = "40px 16px";
+  msg.style.color = "var(--muted)";
+  msg.style.fontSize = "13px";
+  msg.textContent = "現在のフィルタに一致するスライドはありません。上の「すべて」へ戻してください。";
+  wrap.appendChild(msg);
+  document.getElementById("filmstrip").textContent = "";
+  for (const id of ["btn-ok", "btn-fix", "btn-unrev", "add-note-btn", "prev-btn", "next-btn"]) {
+    document.getElementById(id).disabled = true;
+  }
+  document.getElementById("notes-heading").textContent = "このページの指摘（0 件）";
+  document.getElementById("notes-list").textContent = "";
+  document.getElementById("speaker-notes").textContent = "";
+}
+
+function renderPanel(slide) {
+  for (const id of ["btn-ok", "btn-fix", "btn-unrev", "add-note-btn", "prev-btn", "next-btn"]) {
+    document.getElementById(id).disabled = false;
+  }
+  document.getElementById("btn-ok").classList.toggle("selected", slide.status === "ok");
+  document.getElementById("btn-fix").classList.toggle("selected", slide.status === "needs_fix");
+  document.getElementById("btn-unrev").classList.toggle("selected", slide.status === "unreviewed");
+
+  const grid = document.getElementById("tag-grid");
+  grid.textContent = "";
+  for (const tag of QUICK_TAGS) {
+    const chip = document.createElement("button");
+    chip.className = `tag-chip ${selectedTags.has(tag) ? "selected" : ""}`;
+    chip.textContent = tag;
+    chip.onclick = () => {
+      if (selectedTags.has(tag)) selectedTags.delete(tag); else selectedTags.add(tag);
+      renderPanel(slide);
+    };
+    grid.appendChild(chip);
+  }
+
+  const slideNotes = state.notes.filter(n => n.slide_id === slide.id);
+  const activeNotes = slideNotes.filter(n => n.state !== "verified");
+  const verifiedNotes = slideNotes.filter(n => n.state === "verified");
+  document.getElementById("notes-heading").textContent =
+    `指摘（残り ${activeNotes.length} 件${verifiedNotes.length ? ` / 完了 ${verifiedNotes.length} 件` : ""}）`;
+  const listEl = document.getElementById("notes-list");
+  listEl.textContent = "";
+  if (!activeNotes.length) {
+    const empty = document.createElement("div");
+    empty.style.fontSize = "13px";
+    empty.style.color = "var(--muted)";
+    empty.textContent = verifiedNotes.length ? "未対応・確認待ちの指摘はありません。" : "指摘はまだありません。";
+    listEl.appendChild(empty);
+  }
+
+  const buildNoteCard = note => {
+    const card = document.createElement("div");
+    card.className = `note-card ${note.state === "verified" ? "verified" : (note.state === "proposed" ? "proposed" : "")}`;
+    if (editingNoteId === note.id) {
+      const editTagGrid = document.createElement("div");
+      editTagGrid.className = "tag-grid";
+      for (const tag of QUICK_TAGS) {
+        const chip = document.createElement("button");
+        chip.className = `tag-chip ${editingTags.has(tag) ? "selected" : ""}`;
+        chip.textContent = tag;
+        chip.onclick = () => {
+          if (editingTags.has(tag)) editingTags.delete(tag); else editingTags.add(tag);
+          renderPanel(slide);
+        };
+        editTagGrid.appendChild(chip);
+      }
+      const ta = document.createElement("textarea");
+      ta.value = note.body || "";
+      ta.addEventListener("compositionstart", () => { isComposing = true; });
+      ta.addEventListener("compositionend", () => { isComposing = false; });
+      const acts = document.createElement("div");
+      acts.className = "note-actions";
+      acts.style.marginTop = "6px";
+      const saveBtn = document.createElement("button");
+      saveBtn.className = "btn primary small";
+      saveBtn.textContent = "保存";
+      saveBtn.onclick = () => runAction(async () => {
+        const nextTags = Array.from(editingTags);
+        const nextBody = ta.value.trim();
+        if (!nextTags.length && !nextBody) {
+          showToast("タグかメモを残してください");
+          return;
+        }
+        await api("/api/notes/update", { id: note.id, tags: nextTags, body: nextBody });
+        editingNoteId = null;
+        editingTags.clear();
+        await loadState();
+        showToast("指摘を更新しました");
+      });
+      const cancelBtn = document.createElement("button");
+      cancelBtn.className = "btn small";
+      cancelBtn.textContent = "キャンセル";
+      cancelBtn.onclick = () => { editingNoteId = null; editingTags.clear(); renderPanel(slide); };
+      acts.append(saveBtn, cancelBtn);
+      card.append(editTagGrid, ta, acts);
+      return card;
+    }
+
+    const meta = document.createElement("div");
+    meta.className = "note-meta";
+    const badge = document.createElement("span");
+    badge.className = `state-badge ${note.state}`;
+    badge.textContent =
+      note.state === "proposed" ? "AI対応済み・確認待ち" : (note.state === "verified" ? "確認完了" : "未対応");
+    const rBadge = document.createElement("span");
+    rBadge.className = "round-badge";
+    rBadge.textContent = `R${note.round || 1}`;
+    meta.append(badge, rBadge);
+    card.appendChild(meta);
+
+    if (note.tags?.length) {
+      const tg = document.createElement("div");
+      tg.className = "note-tags";
+      for (const t of note.tags) {
+        const sp = document.createElement("span");
+        sp.className = "note-tag";
+        sp.textContent = t;
+        tg.appendChild(sp);
+      }
+      card.appendChild(tg);
+    }
+    if (note.body) {
+      const bd = document.createElement("div");
+      bd.className = "note-body";
+      bd.textContent = note.body;
+      card.appendChild(bd);
+    }
+    if (note.resolution) {
+      const resBox = document.createElement("div");
+      resBox.className = "note-resolution";
+      resBox.textContent = `対応内容: ${note.resolution}`;
+      card.appendChild(resBox);
+    }
+    const acts = document.createElement("div");
+    acts.className = "note-actions";
+    if (note.state === "proposed") {
+      const btnConfirm = document.createElement("button");
+      btnConfirm.className = "btn primary small";
+      btnConfirm.textContent = "確認 OK ✓";
+      btnConfirm.onclick = () => runAction(async () => {
+        await api("/api/notes/update", { id: note.id, state: "verified" });
+        await loadState();
+        showToast("確認完了にしました");
+      });
+      const btnReopen = document.createElement("button");
+      btnReopen.className = "btn small";
+      btnReopen.textContent = "差し戻し";
+      btnReopen.onclick = () => runAction(async () => {
+        await api("/api/notes/update", { id: note.id, state: "open" });
+        await loadState();
+        showToast("未対応へ差し戻しました");
+      });
+      acts.append(btnConfirm, btnReopen);
+    } else if (note.state === "open") {
+      const btnOk = document.createElement("button");
+      btnOk.className = "btn small";
+      btnOk.textContent = "直った ✓";
+      btnOk.onclick = () => runAction(async () => {
+        await api("/api/notes/update", { id: note.id, state: "verified" });
+        await loadState();
+      });
+      acts.append(btnOk);
+    } else {
+      const btnReopen = document.createElement("button");
+      btnReopen.className = "btn small";
+      btnReopen.textContent = "未対応に戻す";
+      btnReopen.onclick = () => runAction(async () => {
+        await api("/api/notes/update", { id: note.id, state: "open" });
+        await loadState();
+      });
+      acts.append(btnReopen);
+    }
+    const btnEdit = document.createElement("button");
+    btnEdit.className = "btn small";
+    btnEdit.textContent = "編集";
+    btnEdit.onclick = () => {
+      editingNoteId = note.id;
+      editingTags = new Set(note.tags || []);
+      renderPanel(slide);
+    };
+    const btnDel = document.createElement("button");
+    btnDel.className = "btn small";
+    btnDel.textContent = "削除";
+    btnDel.onclick = () => runAction(async () => {
+      await api("/api/notes/delete", { id: note.id });
+      await loadState();
+    });
+    acts.append(btnEdit, btnDel);
+    card.appendChild(acts);
+    return card;
+  };
+
+  for (const note of activeNotes) {
+    listEl.appendChild(buildNoteCard(note));
+  }
+  if (verifiedNotes.length) {
+    const details = document.createElement("details");
+    details.className = "verified-archive";
+    const summary = document.createElement("summary");
+    summary.textContent = `完了済みの指摘（${verifiedNotes.length} 件を表示）`;
+    details.appendChild(summary);
+    for (const note of verifiedNotes) {
+      details.appendChild(buildNoteCard(note));
+    }
+    listEl.appendChild(details);
+  }
+
+  const sn = document.getElementById("speaker-notes");
+  const ev = (slide.evidence || []).length ? `\n\n【出典・根拠】\n- ${slide.evidence.join("\n- ")}` : "";
+  sn.textContent = `【主張】${slide.claim || slide.title}\n\n【話者ノート】\n${slide.notes || "（ノートなし）"}${ev}`;
+
+  const ha = document.getElementById("handoff-area");
+  ha.textContent = "";
+  if (state.last_handoff) {
+    const box = document.createElement("div");
+    box.className = "handoff-box";
+    const strong = document.createElement("strong");
+    const seqLabel = state.last_handoff.seq ? ` #${state.last_handoff.seq}` : "";
+    strong.textContent = `最新引き継ぎ${seqLabel}（${state.last_handoff.created_at || ""}）`;
+    box.appendChild(strong);
+    box.appendChild(document.createElement("br"));
+    box.appendChild(document.createTextNode(state.last_handoff.chat_prompt || ""));
+    ha.appendChild(box);
+  }
+}
+
+function renderAll() {
+  if (!state) return;
+  renderFilters();
+  const slide = getCurrentSlide();
+  if (!slide) {
+    renderEmptyStage();
+    return;
+  }
+  renderStage(slide);
+  renderPanel(slide);
+}
+
+async function loadState() {
+  state = await api("/api/state");
+  renderAll();
+}
+
+function stepSlide(delta) {
+  const list = filteredSlides();
+  if (!list.length) return;
+  const idx = list.findIndex(s => s.id === currentSlideId);
+  const next = list[(idx + delta + list.length) % list.length];
+  currentSlideId = next.id;
+  renderAll();
+}
+
+function setStatus(status) {
+  return runAction(async () => {
+    const slide = getCurrentSlide();
+    if (!slide) return;
+    const res = await api("/api/status", { slide_id: slide.id, status });
+    await loadState();
+    const label = status === "ok" ? "OK" : status === "needs_fix" ? "要修正" : "未確認";
+    const extra = res.record?.verified_notes ? `（確認待ち ${res.record.verified_notes} 件も完了）` : "";
+    showToast(`P${String(slide.num).padStart(2, "0")} を「${label}」にしました${extra}`);
+  });
+}
+
+function submitNote() {
+  return runAction(async () => {
+    const slide = getCurrentSlide();
+    if (!slide) return;
+    const input = document.getElementById("note-input");
+    const tags = Array.from(selectedTags);
+    const body = input.value.trim();
+    if (!tags.length && !body) {
+      showToast("タグかメモを入力してください");
+      return;
+    }
+    await api("/api/notes", { slide_id: slide.id, tags, body });
+    selectedTags.clear();
+    input.value = "";
+    await loadState();
+    showToast(`P${String(slide.num).padStart(2, "0")} に指摘を追加しました`);
+  });
+}
+
+document.getElementById("prev-btn").onclick = () => stepSlide(-1);
+document.getElementById("next-btn").onclick = () => stepSlide(1);
+document.getElementById("btn-ok").onclick = () => setStatus("ok");
+document.getElementById("btn-fix").onclick = () => setStatus("needs_fix");
+document.getElementById("btn-unrev").onclick = () => setStatus("unreviewed");
+document.getElementById("add-note-btn").onclick = submitNote;
+
+document.getElementById("snapshot-btn").onclick = () => runAction(async () => {
+  const res = await api("/api/snapshot-before", {});
+  await loadState();
+  showToast(`${res.count} 頁を比較元(Before)として保存しました`);
+});
+
+document.getElementById("handoff-btn").onclick = () => runAction(async () => {
+  const openCount = state ? state.notes.filter(n => n.state === "open").length : 0;
+  const fixCount = state ? state.meta.counts.needs_fix : 0;
+  let force = false;
+  if (openCount === 0 && fixCount === 0) {
+    if (!window.confirm("要修正・未解決の指摘が 0 件です。比較元を更新して引き継ぎを確定しますか？")) {
+      return;
+    }
+    force = true;
+  }
+  const res = await api("/api/handoff", { force });
+  await loadState();
+  const text = res.handoff.chat_prompt;
+  const wh = res.handoff.webhook;
+  const extra = wh?.sent ? "（自動再開トリガーも送信済み）" : "";
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast(`Round #${res.handoff.seq} を確定しました${extra}`);
+  } catch {
+    showToast(`Round #${res.handoff.seq} を確定しました${extra}`);
+  }
+});
+
+const noteInput = document.getElementById("note-input");
+noteInput.addEventListener("compositionstart", () => { isComposing = true; });
+noteInput.addEventListener("compositionend", () => { isComposing = false; });
+noteInput.addEventListener("keydown", e => {
+  if (!isComposing && (e.ctrlKey || e.metaKey) && e.key === "Enter") {
+    e.preventDefault();
+    submitNote();
+  }
+});
+
+document.addEventListener("keydown", e => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+  if (isComposing || ["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName)) return;
+  if (e.key === "ArrowLeft") { e.preventDefault(); stepSlide(-1); }
+  else if (e.key === "ArrowRight") { e.preventDefault(); stepSlide(1); }
+  else if (e.key === "o") { e.preventDefault(); setStatus("ok"); }
+  else if (e.key === "f") { e.preventDefault(); setStatus("needs_fix"); }
+});
+
+setInterval(async () => {
+  if (!state || editingNoteId) return;
+  try {
+    const r = await api("/api/rev");
+    if (r.rev !== state.rev) await loadState();
+  } catch {}
+}, 2500);
+
+// スマホでの左右スワイプ送り＋左右端 22% タップ送り
+let touchStartX = null;
+let touchStartY = null;
+let lastSwipeAt = 0;
+const imageWrapEl = document.getElementById("image-wrap");
+imageWrapEl.addEventListener("touchstart", e => {
+  if (e.touches.length !== 1) { touchStartX = null; return; }
+  touchStartX = e.touches[0].clientX;
+  touchStartY = e.touches[0].clientY;
+}, { passive: true });
+imageWrapEl.addEventListener("touchend", e => {
+  if (touchStartX === null || e.changedTouches.length !== 1) return;
+  const dx = e.changedTouches[0].clientX - touchStartX;
+  const dy = e.changedTouches[0].clientY - touchStartY;
+  touchStartX = null;
+  touchStartY = null;
+  if (Math.abs(dx) >= 56 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+    lastSwipeAt = Date.now();
+    stepSlide(dx < 0 ? 1 : -1);
+  }
+}, { passive: true });
+imageWrapEl.addEventListener("click", e => {
+  if (Date.now() - lastSwipeAt < 350) return;
+  if (!getCurrentSlide()) return;
+  const rect = imageWrapEl.getBoundingClientRect();
+  if (!rect.width) return;
+  const relX = (e.clientX - rect.left) / rect.width;
+  if (relX < 0.22) {
+    stepSlide(-1);
+  } else if (relX > 0.78) {
+    stepSlide(1);
+  }
+});
+
+runAction(loadState);
+</script>
+</body>
+</html>

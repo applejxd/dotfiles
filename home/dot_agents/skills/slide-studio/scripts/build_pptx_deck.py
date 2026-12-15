@@ -547,9 +547,9 @@ def compare_or_flow_geometry(kind, data, width):
     gutter = Pt(30 if kind == 'flow' else 28)
     column_w = (width - gutter * (len(groups) - 1)) // len(groups)
     require(column_w > Pt(36), 'Template', f'body region is too narrow for {kind}')
-    label_h = max((text_height(label, column_w, 14) + Pt(4) for label, *_ in groups if label), default=0)
-    title_h = max(text_height(title, column_w, 19) for _, title, _, _ in groups) + Pt(8)
-    items_h = max(sum(text_height(item, column_w - Pt(18), 16) + Pt(5) for item in items)
+    label_h = max((text_height(label, column_w, 15) + Pt(4) for label, *_ in groups if label), default=0)
+    title_h = max(text_height(title, column_w, 21) for _, title, _, _ in groups) + Pt(8)
+    items_h = max(sum(text_height(item, column_w - Pt(18), 18) + Pt(5) for item in items)
                   for _, _, items, _ in groups)
     caption_h = text_height(caption, width, 14) + Pt(8) if caption else 0
     return column_w, gutter, label_h, title_h, items_h, caption_h
@@ -560,10 +560,10 @@ def stat_hero_geometry(data, width):
     gutter = Pt(24)
     column_w = (width - gutter * (len(stats) - 1)) // len(stats)
     require(column_w > Pt(36), 'Template', 'body region is too narrow for stat_hero')
-    value_h = max(text_height(value, column_w, 36) for value, _, _ in stats) + Pt(3)
-    label_h = max(text_height(label, column_w, 16) for _, label, _ in stats)
-    conclusions_h = (sum(text_height(item, width - Pt(18), 17) + Pt(5) for item in items) if items else
-                     text_height(summary, width, 17) if summary else 0)
+    value_h = max(text_height(value, column_w, 40) for value, _, _ in stats) + Pt(3)
+    label_h = max(text_height(label, column_w, 17) for _, label, _ in stats)
+    conclusions_h = (sum(text_height(item, width - Pt(18), 19) + Pt(5) for item in items) if items else
+                     text_height(summary, width, 19) if summary else 0)
     caption_h = text_height(caption, width, 14) + Pt(8) if caption else 0
     return column_w, gutter, value_h, label_h, conclusions_h + Pt(12) if conclusions_h else 0, caption_h
 
@@ -616,14 +616,14 @@ def render_compare_or_flow(slide, box, kind, data, palette):
     for i, (label, title, items, highlight) in enumerate(groups):
         left = x + i * (column_w + gutter)
         if label:
-            text_box(slide, (left, y, column_w, label_h), [label], size=14, color=palette['muted'], bold=True)
-        text_box(slide, (left, y + label_h, column_w, title_h), [title], size=19, bold=True,
+            text_box(slide, (left, y, column_w, label_h), [label], size=15, color=palette['muted'], bold=True)
+        text_box(slide, (left, y + label_h, column_w, title_h), [title], size=21, bold=True,
                  color=palette['accent' if highlight else 'main'])
-        text_box(slide, (left, y + label_h + title_h, column_w, items_h), items, size=16, color=palette['ink'],
+        text_box(slide, (left, y + label_h + title_h, column_w, items_h), items, size=18, color=palette['ink'],
                  bullets=True, bullet_spacing=5)
         if i and kind == 'flow':
             text_box(slide, (left - gutter + Pt(4), y + label_h, gutter - Pt(10), Pt(26)), ['→'],
-                     size=17, color=palette['muted'])
+                     size=18, color=palette['muted'])
     if caption:
         text_box(slide, (x, y + label_h + title_h + items_h + Pt(8), width, caption_h - Pt(8)),
                  [caption], size=14, color=palette['muted'])
@@ -635,12 +635,12 @@ def render_stat_hero(slide, box, data, palette):
     column_w, gutter, value_h, label_h, conclusions_h, caption_h = stat_hero_geometry(data, width)
     for i, (value, label, highlight) in enumerate(stats):
         left = x + i * (column_w + gutter)
-        text_box(slide, (left, y, column_w, value_h), [value], size=36, bold=True,
+        text_box(slide, (left, y, column_w, value_h), [value], size=40, bold=True,
                  color=palette['accent' if highlight else 'main'])
-        text_box(slide, (left, y + value_h, column_w, label_h), [label], size=16, color=palette['muted'])
+        text_box(slide, (left, y + value_h, column_w, label_h), [label], size=17, color=palette['muted'])
     y += value_h + label_h
     if conclusions_h:
-        text_box(slide, (x, y + Pt(12), width, conclusions_h - Pt(12)), items or [summary], size=17,
+        text_box(slide, (x, y + Pt(12), width, conclusions_h - Pt(12)), items or [summary], size=19,
                  color=palette['ink'], bullets=bool(items), bullet_spacing=5)
     if caption:
         text_box(slide, (x, y + conclusions_h + Pt(8), width, caption_h - Pt(8)), [caption], size=14,
@@ -648,7 +648,7 @@ def render_stat_hero(slide, box, data, palette):
 
 
 def table_row_height(row, width, *, compact):
-    size = 15 if compact else 16
+    size = 15 if compact else 17
     return max(text_height(cell, width // len(row) - Pt(14.4), size) for cell in row) + Pt(6 if compact else 9)
 
 
@@ -676,7 +676,7 @@ def render_table(slide, box, data, palette):
                                            palette['accentSoft'] if marked else palette['base'])
             color = (palette['base'] if header_color else palette['main']) if i == 0 else (
                 palette['accent'] if marked and j == 0 else palette['ink'])
-            write_text(cell.text_frame, [value], size=15 if compact else 16, color=color, bold=i == 0 or (marked and j == 0),
+            write_text(cell.text_frame, [value], size=15 if compact else 17, color=color, bold=i == 0 or (marked and j == 0),
                        right=j in numeric, mono=i > 0 and j in numeric and palette['structure'] != 'custom')
             properties = cell._tc.get_or_add_tcPr()
             for side in ('L', 'R', 'T', 'B', 'TlToBr', 'BlToTr'):

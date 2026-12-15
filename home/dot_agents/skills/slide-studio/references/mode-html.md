@@ -43,7 +43,7 @@ node "$skill/scripts/render_html_deck.mjs" deck.html --out-dir rendered --aspect
 
 | ブロックの `type` | フィールド |
 | --- | --- |
-| `paragraph` | `text`（文字列）、任意の `role: "caption"`（指定時は 16px・`muted` 色の出典/注記スタイル） |
+| `paragraph` | `text`（文字列）、任意の `role: "caption"`（指定時は 18px・`muted` 色の出典/注記スタイル） |
 | `bullets` | `items`（文字列の配列。圧縮して 3〜5 項目を目安） |
 | `table` | `headers`、列数を揃えた `rows`、任意の `caption`、`numeric_columns`（数値列の添字配列）、`highlight_row`（行添字）。添字は 0 起点。本文が 5 行以上なら上下余白と文字を少し詰める |
 | `compare` | `columns` 2〜3 列。各列は `title`、`items`（1〜5 件）、任意の `label`、`highlight`。上端線と 1px の列間線のみ、外枠・背景面なし |
@@ -76,6 +76,8 @@ node "$skill/scripts/render_html_deck.mjs" deck.html --out-dir rendered --aspect
 
 - `svg-small-text`: SVG の可視 `<text>` の計算済み字級が 15.5px 未満。出典・注記には `data-role="caption"` / `source` / `note` を付ける。通常のラベルは 16px 以上を目安にする。
 - `svg-box-overflow`: SVG の可視 `<text>` が、その中心を含む最小の背景 `<rect>`（30×22px 以上）の左右 6px・上下 5px を超えてはみ出す。
+- `svg-cramped-marker`: `marker-start` / `marker-end` を持つ `<line>` / `<path>` / `<polyline>` の実長がマーカー幅合計より短く矢印が潰れている。線長を広げるか `markerWidth` を調整する（`marker-mid` や図形マーカーは対象外）。
 - `tabbar-wrap`: タブ帯の段落ち、またはタブラベルの折り返し。ラベルを短く保つ。
 
-見出しは `text-wrap: balance` で行長を揃える。1〜2 文字の孤立改行は機械検査に頼らず、全ページ PNG の一覧・原寸目視（最大 2〜3 周）で確認する。修正後は空の出力先で再実行する。
+小見出し（`h1`, `h3`, `.title-sub`）は `text-wrap: balance` で揃え、本文スライド見出し（`h2`）は全幅で自然に折り返す。投影向けの基準字級（本文 26px・表/比較/手順 24px・注記 18px）を採用しているため、旧字級でギリギリ収まっていた過去デッキを再ビルドする場合は溢れの再確認を行う。1〜2 文字の孤立改行や内容の伝わり方は全ページ PNG の一覧・原寸目視および独立監査で確認し、修正後は空の出力先で再実行する。
+1 頁ずつ実寸・話者ノート・タグ付き指摘・Before/After 比較で確認する場合は `python3 "$skill/scripts/review_server.py" --deck deck.json --rendered rendered --state-dir .tmp/review` を使う（HTML だけでなく Typst / PPTX のレンダリング PNG ディレクトリにもそのまま使える）。`--summary` で指摘要約のみ取得、リバースプロキシ経由時は `--allow-origin https://host:port` を明示指定する。画面で引き継ぎを確定すると stdout に `REVIEW_HANDOFF #<seq> <path>` が出る（`bg_run` の `wake_on="REVIEW_READY|REVIEW_HANDOFF"` で自動再開可能。休止後の復帰には任意の `--webhook-url-file` で `https://` または loopback `http://` へ JSON 要約を POST できる）。

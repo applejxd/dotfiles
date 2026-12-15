@@ -207,7 +207,7 @@ class PptxDeckTests(unittest.TestCase):
         highlighted = next(shape for shape in slides[1].shapes if shape.text == '午後')
         self.assertEqual(str(highlighted.text_frame.paragraphs[0].runs[0].font.color.rgb), THEMES['formal']['accent'][1:])
         value = next(shape for shape in slides[2].shapes if shape.text.startswith('12'))
-        self.assertEqual(value.text_frame.paragraphs[0].runs[0].font.size, Pt(36))
+        self.assertEqual(value.text_frame.paragraphs[0].runs[0].font.size, Pt(40))
         short, compact = (next(shape.table for shape in slide.shapes if shape.has_table) for slide in slides[-2:])
         self.assertEqual(len(compact.rows), 7)
         self.assertLess(compact.cell(0, 0).margin_top, short.cell(0, 0).margin_top)

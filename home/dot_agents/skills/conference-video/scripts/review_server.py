@@ -5,8 +5,10 @@
 (narration.txt / yomi.json / assets.json / notes.json / approvals.json)。
 エージェントは、利用者が画面で操作した後、ファイルか `--summary` を読んで続ける。
 
-  review_server.py --workdir DIR [--port N] [--no-open]
+  review_server.py --workdir DIR [--port N] [--no-open] [--webhook-url-file FILE]
       127.0.0.1 だけで待ち受け、`REVIEW_READY <URL>` を出す(URL は作業フォルダのパスから決まる)。
+      `/api/handoff` 完了時に `REVIEW_HANDOFF #<seq> <handoff.json>` を stdout へ出し、
+      `--webhook-url-file` 指定時はその URL へ JSON を POST する。
   review_server.py --workdir DIR --summary
       サーバなしで、承認の状態(承認 / 要修正 / 未承認 / 古い)、指摘の件数、最新 handoff を出す。
 
@@ -39,6 +41,7 @@ from difflib import SequenceMatcher
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -1210,7 +1213,64 @@ def _parse_allowed_origin(raw: str) -> tuple[str, str]:
     return f"{u.scheme}://{u.netloc}", u.netloc
 
 
-def make_server(workdir, port: int = 0, host="127.0.0.1", allow_origins: tuple[str, ...] = ()):
+def _load_webhook_url(path: str | Path) -> str:
+    """`--webhook-url-file` から通知先 URL を読み込み、https または loopback http のみ許可する。"""
+    p = Path(path)
+    if not p.is_file():
+        raise ValueError(f"--webhook-url-file が見つからない: {p}")
+    url = p.read_text(encoding="utf-8").strip()
+    u = urlparse(url)
+    is_loopback = u.hostname in ("127.0.0.1", "localhost", "::1")
+    if not url or any(c.isspace() for c in url) or not u.netloc:
+        raise ValueError("--webhook-url-file の URL が不正")
+    if u.scheme == "https" or (u.scheme == "http" and is_loopback):
+        return url
+    raise ValueError("--webhook-url-file は https:// または loopback の http:// のみ許可")
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_NO_REDIRECT_OPENER = build_opener(_NoRedirect())
+
+
+def _post_webhook(url: str, payload: dict) -> dict:
+    """handoff 完了を外部 webhook へ POST する(リダイレクト追従せず、URL・トークンは返さない)。"""
+    body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    req = Request(
+        url,
+        data=body,
+        headers={"Content-Type": "application/json; charset=utf-8"},
+        method="POST",
+    )
+    try:
+        with _NO_REDIRECT_OPENER.open(req, timeout=5.0) as resp:
+            code = getattr(resp, "status", None) or resp.getcode()
+            return {"sent": 200 <= int(code) < 300, "status": int(code)}
+    except Exception as e:
+        code = getattr(e, "code", None)
+        if hasattr(e, "close"):
+            try:
+                e.close()
+            except Exception:
+                pass
+        return {
+            "sent": False,
+            "status": int(code) if isinstance(code, int) else None,
+            "error": type(e).__name__,
+        }
+
+
+def make_server(
+    workdir,
+    port: int = 0,
+    host="127.0.0.1",
+    allow_origins: tuple[str, ...] = (),
+    webhook_url: str | None = None,
+    on_handoff=None,
+):
     ws = Workspace(workdir)
     parsed = [_parse_allowed_origin(o) for o in allow_origins]
     extra_origins = tuple(o for o, _ in parsed)
@@ -1422,7 +1482,38 @@ def make_server(workdir, port: int = 0, host="127.0.0.1", allow_origins: tuple[s
                 body = json.loads(raw or b"{}")
                 if not isinstance(body, dict):
                     raise ApiError(400, "JSON のオブジェクトが要る")
-                self._json(200, fn(body))
+                result = fn(body)
+                if u.path == "/api/handoff" and isinstance(result, dict) and result.get("ok"):
+                    entry = result.get("handoff") or {}
+                    handoff_path = str((ws.dir / "handoff.json").resolve())
+                    seq = entry.get("seq", "?")
+                    try:
+                        print(f"REVIEW_HANDOFF #{seq} {handoff_path}", flush=True)
+                    except Exception:
+                        pass
+                    if callable(on_handoff):
+                        try:
+                            on_handoff(entry, handoff_path)
+                        except Exception:
+                            pass
+                    if webhook_url:
+                        try:
+                            wh_res = _post_webhook(
+                                webhook_url,
+                                {
+                                    "event": "review_handoff",
+                                    "seq": entry.get("seq"),
+                                    "workspace": ws.dir.resolve().name,
+                                    "handoff_file": "handoff.json",
+                                    "target_note_ids": entry.get("target_note_ids", []),
+                                    "open_note_count": len(entry.get("open_notes", [])),
+                                    "proposed_note_count": len(entry.get("proposed_notes", [])),
+                                },
+                            )
+                        except Exception as e:
+                            wh_res = {"sent": False, "status": None, "error": type(e).__name__}
+                        result = {**result, "webhook": wh_res}
+                self._json(200, result)
             except ApiError as e:
                 self._json(
                     e.status,
@@ -1457,6 +1548,12 @@ def main(argv=None) -> int:
         default=[],
         metavar="ORIGIN",
         help="Tailscale Serve 等の明示リバースプロキシ用オリジン(例: https://host.ts.net:10443)",
+    )
+    ap.add_argument(
+        "--webhook-url-file",
+        default=None,
+        metavar="FILE",
+        help="handoff 確定時に JSON を POST する webhook URL を書いたローカルファイル(任意)",
     )
     ap.add_argument("--no-open", action="store_true", help="ブラウザを自動で開かない")
     ap.add_argument(
@@ -1515,11 +1612,12 @@ def main(argv=None) -> int:
         return 2
     try:
         allow_origins = tuple(_parse_allowed_origin(o)[0] for o in a.allow_origin)
+        webhook_url = _load_webhook_url(a.webhook_url_file) if a.webhook_url_file else None
     except ValueError as e:
         print(f"エラー: {e}")
         return 2
     try:
-        httpd = make_server(w, port, allow_origins=allow_origins)
+        httpd = make_server(w, port, allow_origins=allow_origins, webhook_url=webhook_url)
     except OSError as e:
         in_use = {errno.EADDRINUSE, 10048} | ({10013} if os.name == "nt" else set())
         if e.errno not in in_use:
