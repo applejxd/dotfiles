@@ -71,6 +71,7 @@ python3 "$SKILL_DIR/scripts/review_server.py" --workdir "$WORK" --summary --requ
 
 - サーバは 127.0.0.1 だけで待ち受け、`REVIEW_READY <URL>` を出す。この URL と作業先の絶対パスを伝える。
   同じフォルダは同じ URL。`--summary` が停止中なら起動し直す。別プロセスとポートがぶつかる場合は `--port`。
+- 画面で handoff を確定すると stdout に `REVIEW_HANDOFF #<seq> <handoff.json>` が出る（`bg_run` の `wake_on="REVIEW_READY|REVIEW_HANDOFF"` で自動再開できる。休止後の復帰には任意の `--webhook-url-file` で外部 webhook 通知も可能）。
 - 台本・読み・素材・動画・指摘のタブを使う。ファイル版と一緒に承認が記録されるため、`approvals.json` を
   直接書いたり `status` だけを見たりしない。構成案変更は「承認後に変更あり」、最終動画変更は「古い」。
 - `--require plan` の終了コード 0 で着手。未承認・要修正・読めないときは理由を示して待つ。最終報告は

@@ -122,6 +122,50 @@ export function auditHtmlDom({ width, height }) {
         fail('svg-box-overflow', text, 'SVG text exceeds the smallest enclosing rect by more than 6px horizontally or 5px vertically');
       }
     }
+    const markerSpan = (computedValue, attrValue, strokeWidth) => {
+      const value = computedValue && computedValue !== 'none' ? computedValue : attrValue;
+      if (!value || value === 'none') return 0;
+      const match = /url\(\s*["']?#([^"')]+)["']?\s*\)/u.exec(value);
+      if (!match) return 0;
+      const marker = svg.querySelector(`marker[id="${CSS.escape(match[1])}"]`) || document.getElementById(match[1]);
+      if (!marker || marker.localName !== 'marker') return 0;
+      const rawWidth = parseFloat(marker.getAttribute('markerWidth') || '3');
+      if (!Number.isFinite(rawWidth) || rawWidth <= 0) return 0;
+      const units = marker.getAttribute('markerUnits') || 'strokeWidth';
+      let effectiveWidth = rawWidth;
+      const vbAttr = marker.getAttribute('viewBox');
+      if (vbAttr) {
+        const vb = vbAttr.trim().split(/[\s,]+/u).map(Number);
+        if (vb.length === 4 && vb[2] > 0) {
+          let shapeWidth = 0;
+          for (const child of marker.querySelectorAll('path, polygon, polyline, rect, circle, ellipse, line')) {
+            if (typeof child.getBBox === 'function') {
+              try {
+                const bb = child.getBBox();
+                if (bb.width > shapeWidth) shapeWidth = bb.width;
+              } catch {}
+            }
+          }
+          if (shapeWidth > 0 && shapeWidth < vb[2]) {
+            effectiveWidth = rawWidth * (shapeWidth / vb[2]);
+          }
+        }
+      }
+      return units === 'userSpaceOnUse' ? effectiveWidth : effectiveWidth * (strokeWidth || 1);
+    };
+    for (const geom of svg.querySelectorAll('line, path, polyline')) {
+      if (!drawing(geom) || !painted(geom) || typeof geom.getTotalLength !== 'function') continue;
+      const style = getComputedStyle(geom);
+      const sw = parseFloat(style.strokeWidth) || 1;
+      const mStart = markerSpan(style.markerStart, geom.getAttribute('marker-start'), sw);
+      const mEnd = markerSpan(style.markerEnd, geom.getAttribute('marker-end'), sw);
+      const totalMarker = mStart + mEnd;
+      if (totalMarker <= 0) continue;
+      const length = geom.getTotalLength();
+      if (length < totalMarker + Math.max(sw * 2, 4)) {
+        fail('svg-cramped-marker', geom, `SVG connector length ${length.toFixed(1)} is too short for marker span ${totalMarker.toFixed(1)}`);
+      }
+    }
   }
 
   if (!slides.length) failures.push({ code: 'no-slides', detail: 'No .slide elements found' });
@@ -258,7 +302,7 @@ export function auditHtmlDom({ width, height }) {
       }
     }
     const lastContent = boxes.reduce((bottom, { box }) => Math.max(bottom, box.bottom), bounds.top);
-    if (bounds.bottom - lastContent > 0.4 * height) {
+    if (!slide.classList.contains('slide-title') && bounds.bottom - lastContent > 0.4 * height) {
       warnings.push({ code: 'large-empty-area', slide: index + 1, slideId, detail: 'More than 40% of the height below content is empty' });
     }
   }

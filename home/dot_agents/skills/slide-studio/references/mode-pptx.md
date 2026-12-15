@@ -52,7 +52,7 @@ pptx_python "$skill/scripts/validate_pptx_deck.py" formal-deck.pptx --template "
 | `table` | `headers`, `rows`、任意の `caption`, `numeric_columns`, `highlight_row`。添字は 0 起点。縦罫線なし、文字左・数値列右。本文 5 行以上は上下マージンと行高を詰め、15pt にする |
 | `compare` | `columns` 2〜3 列（`title`、`items` 1〜5 件、任意の `label` / `highlight`）、任意の `caption` |
 | `flow` | `steps` 2〜5 段（`title`、`items` 1〜4 件、任意の `step`〔既定 `01`, `02`…〕 / `highlight`）、任意の `caption` |
-| `stat_hero` | `stats` 1〜3 件（`value`、分母や条件を示す `label`、任意の `highlight`）、任意の `items`（1〜4 件）または `summary`、任意の `caption`。数値は 36pt 太字 |
+| `stat_hero` | `stats` 1〜3 件（`value`、分母や条件を示す `label`、任意の `highlight`）、任意の `items`（1〜4 件）または `summary`、任意の `caption`。数値は 40pt 太字 |
 | `kpi` | `label`, `value`（文字列または数値）、任意の `boxless: true` |
 | `bar_chart` | `label`, `items`（`label`, 非負の `value`, 任意の `highlight` は最大 1 件）。0 基点・直接値ラベル・強調のみ AccentFill |
 | `image` | `path`, `alt`（必須）、任意の `caption`, `max_height_in`（0.8〜5.0 in、既定 3.0）。PNG またはベースライン/プログレッシブ JPEG（64×64px 以上・EXIF 回転適用済み画像）を縦横比維持で中央配置し、`alt` を図形 `descr` に設定。`path` は `deck.json` 基準の相対または絶対パス（信頼できない入力には使わない） |

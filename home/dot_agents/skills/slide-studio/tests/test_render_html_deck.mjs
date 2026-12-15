@@ -252,10 +252,10 @@ test('render_html_deck renders boxless compare, flow, stat_hero and compact tabl
   const page = await browser.newPage({ viewport: { width: 960, height: 720 } });
   await page.goto(pathToFileURL(html).href);
   assert.equal(await page.locator('#compare h2').textContent(), '同じ窓口を比較する');
-  assert.equal(await page.locator('#compare h2').evaluate(el => getComputedStyle(el).textWrap), 'balance');
+  assert.equal(await page.locator('#compare .compare-group h3').first().evaluate(el => getComputedStyle(el).textWrap), 'balance');
   assert.equal(await page.locator('.flow-arrow[aria-hidden="true"]').textContent(), '→');
   assert.deepEqual(await page.locator('.flow .group-label').allTextContents(), ['01', '観測']);
-  assert.equal(await page.locator('.hero-value').first().evaluate(el => getComputedStyle(el).fontSize), '50px');
+  assert.equal(await page.locator('.hero-value').first().evaluate(el => getComputedStyle(el).fontSize), '56px');
   assert.equal(await page.locator('#compact-table table').getAttribute('class'), 'compact-table');
   const verticalPadding = el => parseFloat(getComputedStyle(el).paddingTop);
   assert(await page.locator('#compact-table td').first().evaluate(verticalPadding) <
@@ -304,6 +304,25 @@ test('render_html_deck reports visible small SVG labels and overflow against the
   assert.deepEqual(report.failures.filter(failure => failure.code.startsWith('svg-'))
     .map(({ code, target }) => [code, target]).sort(), [
     ['svg-box-overflow', 'text#wide'], ['svg-small-text', 'text#scaled-small'], ['svg-small-text', 'text#small'],
+  ]);
+});
+
+test('render_html_deck reports cramped SVG marker arrows and accepts spaced arrows', async t => {
+  const dir = await directory(t);
+  const html = await buildDeck(dir);
+  const svg = [
+    '<svg viewBox="0 0 400 120" style="width:400px;height:120px">',
+    '<defs><marker id="arr" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#1b365d"/></marker></defs>',
+    '<line id="cramped" x1="20" y1="40" x2="48" y2="40" stroke="#1b365d" stroke-width="2" marker-start="url(#arr)" marker-end="url(#arr)"/>',
+    '<line id="spaced" x1="20" y1="80" x2="140" y2="80" stroke="#1b365d" stroke-width="2" marker-start="url(#arr)" marker-end="url(#arr)"/>',
+    '</svg>',
+  ].join('');
+  const source = (await readFile(html, 'utf8')).replace('id="比較">', `id="比較">${svg}`);
+  await writeFile(html, source);
+  const report = await renderReport(html, join(dir, 'out-svg-marker'), ['--skip-pdf'], 1);
+  assert.deepEqual(report.failures.filter(failure => failure.code.startsWith('svg-'))
+    .map(({ code, target }) => [code, target]), [
+    ['svg-cramped-marker', 'line#cramped'],
   ]);
 });
 

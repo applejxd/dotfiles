@@ -5,7 +5,7 @@
 
 - **配布の場所**: `home/dot_agents/skills/slide-studio/`（`chezmoi apply` で `~/.agents/skills/slide-studio/` へ）。pi など、`~/.agents/skills` を読む CLI から使える。
 - **正本は skill-lab**（個人のスキル開発用リポジトリの `skills/slide-studio/`）。ここへは**複製**（vendor）で、このリポジトリでは編集しない。直すときは skill-lab 側で直して、取り込み直す。
-- **取り込んだ版**: skill-lab のコミット `d2a84f0`（2026-12-14）の追跡ファイル（39 件。`git archive` で取得）。
+- **取り込んだ版**: skill-lab のコミット `6cb0b42`（2026-12-15）の追跡ファイル（42 件。`git archive` で取得）。
 - **v2 の変更**: 単一正本 `deck.json` からの HTML / Typst / PPTX 一貫ビルド、枠に頼らない構造化ブロック（`compare` / `flow` / `stat_hero`、`scripts/structured_blocks.py`）、体験予算検証（`scripts/experience_budget.py`）、3 つの最小原則と実描画 DOM 監査強化を取り込んだ。
 
 ## 契約と依存
