@@ -127,6 +127,30 @@ def test_admin_setup_rdp_never_opens_public_profile():
     assert "Add-LocalGroupMember" not in script
 
 
+def test_admin_setup_rdp_locks_japanese_keyboard_layout():
+    script = ADMIN_SCRIPT.read_text(encoding="utf-8-sig")
+
+    assert "Test-RdpKeyboardLayoutConfigured" in script
+    assert "IgnoreRemoteKeyboardLayout" in script
+    assert "KBD106.DLL" in script
+    # 日本語キーボード定義 (00000411 + kbd106.dll) が無い環境を壊さない
+    assert r"Keyboard Layouts\00000411" in script
+    assert "'kbd106.dll'" in script
+    assert "Test-Path -LiteralPath $kbd106Path -PathType Leaf" in script
+
+
+def test_keyboard_toggle_disables_alt_shift_in_hkcu_only():
+    script = (
+        ROOT
+        / "home/.chezmoiscripts/300_windows/320_regkey/run_after_325_keyboard_toggle.ps1"
+    ).read_text(encoding="utf-8-sig")
+
+    assert r"HKCU:\Keyboard Layout\Toggle" in script
+    assert "'Hotkey', 'Language Hotkey'" in script
+    assert "-Value '3'" in script
+    assert "HKLM:" not in script
+
+
 def test_admin_setup_explains_winscp_recovery():
     script = ADMIN_SCRIPT.read_text(encoding="utf-8-sig")
 

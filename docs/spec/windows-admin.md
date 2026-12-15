@@ -99,6 +99,9 @@ winget の既定は user scope なので、user 版があるものは UAC なし
 - **RDP**: `applejxd` かつ Pro / Enterprise / Education 系の SKU のときだけ。`fDenyTSConnections=0`、NLA（`UserAuthentication=1`）、
   `RemoteDesktop-UserMode-In-TCP` / `-UDP` を有効にして Profile を Domain・Private に限る（既定は Any で Public を含む）。
   判定は `Get-NetFirewallRule -PolicyStore ActiveStore`（ポリシー適用後）。Shadow 規則・`Remote Desktop Users`・`TermService` は触らない。
+  あわせて、iPhone 等の RDP クライアントから接続・切断したあとにローカルセッションのキーボード種別が US（101/102、`GetKeyboardType(0) = 4`）や英語レイアウト（`0x04090409`）へ上書きされたまま残る事象を防ぐため、
+  `HKLM\SYSTEM\CurrentControlSet\Control\Keyboard Layout\IgnoreRemoteKeyboardLayout = 1`（DWORD）と、日本語キーボード定義（`HKLM\SYSTEM\CurrentControlSet\Control\Keyboard Layouts\00000411` と `System32\kbd106.dll`）がある機では `Layout File = KBD106.DLL`（既定 `KBDJPN.DLL` から固定。出典: [Microsoft Japan Windows Technology Support Blog (2025-05-19)](https://jpwinsup.github.io/blog/2025/05/19/Windows365/W365KeyboardRedirection/)）を設定する。
+  RDP 接続中も JIS (106/109) 固定となり、初回適用時はサインアウトまたは再起動で反映する（機能更新等で `KBDJPN.DLL` に戻った場合は上の `scriptState` 削除による 309 再実行で再適用できる）。
   設定後に実効状態が合わなければ失敗にする
 - **OpenSSH Server**: `applejxd` のときだけ（SKU は問わない）。Windows 機能 `OpenSSH.Server~~~~0.0.1.0` を追加し、`sshd` を自動起動にして起動する。
   組み込みの規則 `OpenSSH-Server-In-TCP`（既定は Profile=Any で Public を含む）を Domain・Private に絞って有効にする。

@@ -1,6 +1,6 @@
 # Windows の設定
 
-`chezmoi apply` が整える Windows の設定: 電源・Tailscale・7-Zip の関連付け・広告と推奨の抑止・シェルの既定値・Windows Terminal。管理者権限が要るものは [Windows の管理者権限の集約](windows-admin.md)。全体の構成は [プロジェクト構造](structure.md)。
+`chezmoi apply` が整える Windows の設定: 電源・Tailscale・7-Zip の関連付け・広告と推奨の抑止・シェルの既定値・入力言語の切替ホットキー・Windows Terminal。管理者権限が要るものは [Windows の管理者権限の集約](windows-admin.md)。全体の構成は [プロジェクト構造](structure.md)。
 
 ## 電源設定
 
@@ -90,6 +90,13 @@ Windows 11 の広告・推奨・おすすめ表示を止める。HKCU の値は 
 - `Set-ExecutionPolicy` は使わず、レジストリへ直接書く（モジュールの読み込みに依存しないため）
 - 既定のターミナルは、Windows Terminal（`wt.exe`）がある機械だけ設定する
 - 検証の記録は [記録](../research/chezmoi/structure-windows-notes.md)
+
+## 入力言語の切替ホットキー
+
+`300_windows/320_regkey/run_after_325_keyboard_toggle.ps1` が、**毎回の `chezmoi apply`** で `HKCU\Keyboard Layout\Toggle` の `Hotkey` と `Language Hotkey` を `'3'`（割り当てなし）に設定する（値が `'3'` のものは書かない。管理者権限は要らない）。
+
+- `Alt + Shift` を含む操作（Emacs キーマップの `M-<` / `M->` 等）で、RDP 等から一時混入した US 配列（`0x04090409`）へ意図せず切り替わる誤爆を防ぐ（`Layout Hotkey` は触らない。変更の反映は次回サインイン以降）
+- RDP 切断後の US (101/102) 配列化そのものの恒久対策（`KBD106.DLL` 固定・`IgnoreRemoteKeyboardLayout = 1`）は [Windows の管理者権限の集約（RDP）](windows-admin.md#個別の判断) が担う
 
 ## Windows Terminal
 
