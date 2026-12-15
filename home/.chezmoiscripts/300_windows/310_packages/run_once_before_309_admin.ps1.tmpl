@@ -148,6 +148,19 @@ function Test-RdpHostSupported {
   return $RdpSkus -contains $sku
 }
 
+function Test-RdpKeyboardLayoutConfigured {
+  # see docs/spec/windows-admin.md#個別の判断
+  $kbdItem = Get-Item -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Keyboard Layout' -ErrorAction Ignore
+  if ($null -eq $kbdItem -or $kbdItem.GetValue('IgnoreRemoteKeyboardLayout', $null) -ne 1) { return $false }
+  $jpLayoutKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Keyboard Layouts\00000411'
+  $kbd106Path = Join-Path ([Environment]::GetFolderPath('System')) 'kbd106.dll'
+  if ((Test-Path -LiteralPath $jpLayoutKey) -and (Test-Path -LiteralPath $kbd106Path -PathType Leaf)) {
+    $jpItem = Get-Item -LiteralPath $jpLayoutKey -ErrorAction Ignore
+    if ($null -eq $jpItem -or "$($jpItem.GetValue('Layout File', ''))" -ne 'KBD106.DLL') { return $false }
+  }
+  return $true
+}
+
 function Test-RdpConfigured {
   $ts = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server'
   if ((Get-ItemPropertyValue -LiteralPath $ts -Name fDenyTSConnections -ErrorAction Ignore) -ne 0) { return $false }
@@ -160,6 +173,7 @@ function Test-RdpConfigured {
     $profileBits = [int]$rule.Profile
     if ("$($rule.Enabled)" -ne 'True' -or $profileBits -eq 0 -or ($profileBits -band 4) -ne 0) { return $false }
   }
+  if (-not (Test-RdpKeyboardLayoutConfigured)) { return $false }
   return $true
 }
 
@@ -429,8 +443,26 @@ function Enable-Rdp {
   foreach ($name in $RdpRules) {
     Set-NetFirewallRule -Name $name -Profile Domain, Private -Enabled True
   }
+  $kbdUpdated = $false
+  $kbdLayoutKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Keyboard Layout'
+  if (-not (Test-Path -LiteralPath $kbdLayoutKey)) { New-Item -Path $kbdLayoutKey -Force | Out-Null }
+  $kbdItem = Get-Item -LiteralPath $kbdLayoutKey -ErrorAction Ignore
+  if ($null -eq $kbdItem -or $kbdItem.GetValue('IgnoreRemoteKeyboardLayout', $null) -ne 1) {
+    New-ItemProperty -LiteralPath $kbdLayoutKey -Name IgnoreRemoteKeyboardLayout -PropertyType DWord -Value 1 -Force | Out-Null
+    $kbdUpdated = $true
+  }
+  $jpLayoutKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Keyboard Layouts\00000411'
+  $kbd106Path = Join-Path ([Environment]::GetFolderPath('System')) 'kbd106.dll'
+  if ((Test-Path -LiteralPath $jpLayoutKey) -and (Test-Path -LiteralPath $kbd106Path -PathType Leaf)) {
+    $jpItem = Get-Item -LiteralPath $jpLayoutKey -ErrorAction Ignore
+    if ($null -eq $jpItem -or "$($jpItem.GetValue('Layout File', ''))" -ne 'KBD106.DLL') {
+      Set-ItemProperty -LiteralPath $jpLayoutKey -Name 'Layout File' -Value 'KBD106.DLL' -Type String
+      $kbdUpdated = $true
+    }
+  }
+  if ($kbdUpdated) { Write-Step 'RDP keyboard layout updated; sign out or restart to apply.' }
   if (-not (Test-RdpConfigured)) {
-    throw 'RDP effective state (ActiveStore) does not match; it may be overridden by policy or similar'
+    throw 'RDP effective state (ActiveStore / keyboard layout) does not match; it may be overridden by policy or similar'
   }
 }
 
