@@ -6,7 +6,7 @@
 **子は専用 worktree が作業ツリー**（`cwd` に指定する）。以下の「作業ツリー」は、親では本体、子では worktree を指す。
 子の確認は親の画面へ転送されるが、離席中は誰も答えず、同じく 5 分で拒否される。
 
-出典は、方針 `home/.chezmoitemplates/pi-permission-policy.json`（2026-11-10 時点）。仕組みは、このリポジトリの
+出典は、chezmoi dotfiles リポジトリの方針 `home/.chezmoitemplates/pi-permission-policy.json`（2026-11-10 時点）。仕組みは、同リポジトリの
 `docs/spec/agent-config-generation.md` の「permission-system の設定（stock）」。方針は変わるので、**迷ったら配備済みの設定を読む**
 （`~/.pi/agent/extensions/pi-permission-system/config.json` の `permission.bash`。読み取りは許可リストにあり、確認が出ない）。
 
@@ -28,7 +28,7 @@
 | --- | --- |
 | 外部への投稿・変更 | `gh` の `pr`・`issue`・`workflow`・`variable`・`gist` の変更系、`gh repo fork\|rename\|archive\|create\|edit\|delete`、`gh api` の書き込み（`-X`・`-f`・`--method` など）、`chezmoi apply\|update` |
 | 公開・配布 | `gh release create\|edit\|delete\|upload`、`npm\|yarn\|pnpm\|uv\|cargo publish`、`twine upload`、`gem push`、`docker push` |
-| 履歴・設定の改変 | `git rebase`・`git filter-branch`・`git update-ref -d`・`git reflog expire`・`git worktree remove`（`.tmp/worktrees/` の下で `--force`・`-f`・`..` が無いときだけ確認なし。`feature/allow-worktree-remove` の統合後）・`git remote add\|set-url` |
+| 履歴・設定の改変 | `git rebase`・`git filter-branch`・`git update-ref -d`・`git reflog expire`・`git worktree remove`（`.tmp/worktrees/` の下で `--force`・`-f`・`..` が無いときだけ確認なし）・`git remote add\|set-url` |
 | 外部送信・永続化 | `scp`・`sftp`・`ssh`・`rsync`・`socat`・`ncat`・`nc`・`telnet`、`aws s3 cp\|sync`、`gsutil cp`、`crontab`・`at`・`batch`、`systemctl` の変更系、`systemd-run` |
 
 読み取り系の `gh`（`gh pr view`・`gh issue list`・`gh api` の GET など）は確認が出ない。
@@ -69,5 +69,5 @@ worktree 内の `rm -rf`（外・ホーム・`.git` を対象にする形だけ�
 
 **親が本体でやってはいけない**（停止時の `audit` で確かめる）: 本体での `git commit`・`git add`・ファイルの書き換え・`rm -rf`。親が書くのは `.tmp/away-shift/` と worktree 内の引き継ぎファイルだけ。
 
-**グローバルな環境変更は拒否される**（`feature/deny-global-installs` の統合後。統合前は通る）: `pip install`・`pipx`・`uv tool install`・`npm install -g`・`mise use -g`・`brew install`・
+**グローバルな環境変更は拒否される**: `pip install`・`pipx`・`uv tool install`・`npm install -g`・`mise use -g`・`brew install`・
 `cargo`・`go`・`gem` の `install`。拒否の理由に、代わりの手段（uv・mise）が出る。限界: `npm install foo -g` のようにフラグが後ろにある形は拾えない。子の指示（`brief-common.md`）でも禁じている。

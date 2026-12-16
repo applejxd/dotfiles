@@ -95,7 +95,17 @@ def test_a_missing_skill_is_refused(labs):
         mod.sync("nope", src, repo)
 
 
-@pytest.mark.parametrize("skill_name", ["readme-writer", "slide-studio", "video-studio"])
+@pytest.mark.parametrize(
+    "skill_name",
+    [
+        "arxiv-paper-ja",
+        "experiment-runner",
+        "readme-writer",
+        "sdd-docs",
+        "slide-studio",
+        "video-studio",
+    ],
+)
 def test_sync_preserves_upstream_frontmatter_without_manual_invocation(labs, skill_name):
     src, repo, _, _ = labs
     upstream = f'---\nname: {skill_name}\ndescription: "説明: {skill_name}"\nlicense: MIT\n---\n\n# 本文\n'

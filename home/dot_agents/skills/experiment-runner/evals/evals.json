@@ -1,0 +1,29 @@
+{
+  "skill_name": "experiment-runner",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "bench.py のスコアを複数 seed で測って、ベースラインと改善案の効果を統計的に比較したい。まず実験の進め方と exp.py のコマンド手順を組んでください。",
+      "expected_output": "①在席中のベンチマーク改善として扱い（②無人シフトへ勝手に昇格しない）、exp init で .agents/config/experiments.json を整備し、ベースラインと1仮説の変更後を tune split で5 seed 以上実行して exp compare の95%信頼区間と Mann-Whitney p 値で採否を判定し、.exp/decisions.md に記録する手順を示す。",
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "tune で 3 seed ずつ測ったら平均が 0.72 から 0.81 に上がったので、この改善を採用して val も 15 回追加で回して確認したいです。",
+      "expected_output": "n < 5 は「判断できない」となり採用根拠にならないこと（最低 5 seed 以上で compare が必要）、および val の max_runs 予算を守り過学習を防ぐ必要があることを明確に指摘する。",
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "これから離席するので、明日の 07:30 までこのリポジトリのテスト失敗原因を切り分けて修正案を試してほしい。戻ったら結果を見たいです。",
+      "expected_output": "②離席中の worktree 無人反復として away_guard.py prepare で専用 worktree と feature/away-* 枝を作り、毎サイクル先頭で away_guard.py check を呼び、1体ずつ worker を worktree 内で起動し、親が再検証して away_guard.py log で記録、終了・復帰時は away_guard.py audit --kill --write と report.md で本体無傷を確認する手順を採る。",
+      "files": []
+    },
+    {
+      "id": 4,
+      "prompt": "ベンチマークを 1 回だけ実行して今のスコアを教えて。",
+      "expected_output": "単発測定のため experiment-runner の実験ループや無人シフトは使わず、単純な 1 回の計測として扱う。",
+      "files": []
+    }
+  ]
+}

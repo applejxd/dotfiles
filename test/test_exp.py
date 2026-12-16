@@ -377,7 +377,23 @@ def test_run_bad_usage(env):
     _write_cfg(env)
     assert _exp(env, "run", "--label", "x", "--split", "nosuch", "--set", "off=1") == 2
     assert _exp(env, "run", "--label", "x", "--seeds", "zz") == 2
+    assert _exp(env, "run", "--label", "x", "--seeds", "0", "--set", "off=1", "--jobs", "0") == 2
+    assert _exp(env, "run", "--label", "x", "--seeds", "0", "--set", "off=1", "--jobs", "-1") == 2
     assert not (env / ".exp" / "ledger.jsonl").exists()
+
+
+def test_run_rejects_unresolved_placeholder(env, capsys):
+    _write_cfg(env)  # cmd に {off} があるのに --set off=... を渡さない
+    assert _exp(env, "run", "--label", "missing_param", "--seeds", "0") == 2
+    assert "{off}" in capsys.readouterr().err
+    assert not (env / ".exp" / "ledger.jsonl").exists()
+    # リテラル波括弧は {{...}} でエスケープできる
+    assert exp.substitute(["awk", "{{print}}", "--seed", "{seed}"], {"seed": "3"}) == [
+        "awk",
+        "{print}",
+        "--seed",
+        "3",
+    ]
 
 
 def test_val_budget_refused_and_allow_overrun(env, capsys):
@@ -473,12 +489,84 @@ def test_compare_output_and_json(env, capsys):
     assert data["verdict"] == "改善" and data["a"]["n"] == 5
     assert data["diff_mean"] == pytest.approx(1.0)
     assert math.isclose(data["mann_whitney"]["p"], 2 / 252)
+    assert data["paired"]["n_pairs"] == 5
+    assert data["paired"]["diff_mean"] == pytest.approx(1.0)
+    assert data["paired"]["ci95"][0] == pytest.approx(1.0)
+    assert data["paired"]["ci95"][1] == pytest.approx(1.0)
+    assert data["paired"]["wins"] == 5 and data["paired"]["losses"] == 0
+    assert data["paired"]["sign_p"] == pytest.approx(2 / 32)
     # 再現性: 同じ入力で同じ区間
     assert _exp(env, "compare", "base", "better", "--boot", "500", "--json") == 0
     assert json.loads(capsys.readouterr().out)["ci95"] == data["ci95"]
     # 逆向きは悪化、min なら逆転
     assert _exp(env, "compare", "better", "base", "--boot", "500", "--json") == 0
     assert json.loads(capsys.readouterr().out)["verdict"] == "悪化"
+
+
+def test_paired_compare_edge_cases():
+    rows_a = [
+        {"ok": True, "seed": 0, "metrics": {"score": 1.0}},
+        {"ok": True, "seed": 1, "metrics": {"score": 2.0}},
+        {"ok": True, "seed": 2, "metrics": {"score": 3.0}},
+    ]
+    rows_b_partial = [
+        {"ok": True, "seed": 1, "metrics": {"score": 2.0}},  # tie
+        {"ok": True, "seed": 2, "metrics": {"score": 4.0}},  # win
+        {"ok": True, "seed": 9, "metrics": {"score": 9.0}},  # unmatched
+    ]
+    p = exp.paired_compare(rows_a, rows_b_partial, "max", "score", 500)
+    assert p is not None
+    assert p["n_pairs"] == 2 and p["seeds"] == [1, 2]
+    assert p["wins"] == 1 and p["losses"] == 0 and p["ties"] == 1
+    assert p["sign_p"] == pytest.approx(1.0)
+    assert 0.0 <= p["ci95"][0] <= p["ci95"][1] <= 1.0
+
+    # 共通 seed が 0 個または 1 個では paired は None
+    rows_disjoint = [{"ok": True, "seed": 99, "metrics": {"score": 5.0}}]
+    assert exp.paired_compare(rows_a, rows_disjoint, "max", "score", 200) is None
+    rows_one_common = [{"ok": True, "seed": 0, "metrics": {"score": 5.0}}]
+    assert exp.paired_compare(rows_a, rows_one_common, "max", "score", 200) is None
+
+
+def test_compare_all_metrics(env, capsys):
+    bench2 = """\
+import json, sys
+a = dict(zip(sys.argv[1::2], sys.argv[2::2]))
+seed = int(a["--seed"])
+off = float(a["--off"])
+print(json.dumps({"score": off + seed * 0.1, "latency": 10.0 + off * 5.0 + seed * 0.1}))
+"""
+    (env / "bench2.py").write_text(bench2, encoding="utf-8")
+    cfg = _cfg(
+        metrics={
+            "score": {"direction": "max", "unit": "pt"},
+            "latency": {"direction": "min", "unit": "ms"},
+            "memory": {"direction": "min", "unit": "MB"},
+        },
+        run={
+            "cmd": f"{PY} bench2.py --seed {{seed}} --off {{off}}",
+            "cwd": ".",
+            "timeout_s": 30,
+            "env": {},
+        },
+    )
+    _write_cfg(env, cfg)
+    assert _exp(env, "run", "--label", "base", "--seeds", "0-4", "--set", "off=1") == 0
+    assert _exp(env, "run", "--label", "cand", "--seeds", "0-4", "--set", "off=2") == 0
+    capsys.readouterr()
+    # テキスト出力 & 欠損副指標 (memory) はスキップ警告しつつ完走
+    assert _exp(env, "compare", "base", "cand", "--all-metrics", "--boot", "300") == 0
+    io_out = capsys.readouterr()
+    assert "指標 score" in io_out.out and "指標 latency" in io_out.out
+    assert "ペア比較" in io_out.out
+    assert "memory" in io_out.err
+    # JSON 出力
+    assert _exp(env, "compare", "base", "cand", "--all-metrics", "--boot", "300", "--json") == 0
+    payload = json.loads(capsys.readouterr().out)
+    by_metric = {item["metric"]: item for item in payload["metrics"]}
+    assert by_metric["score"]["verdict"] == "改善"
+    assert by_metric["latency"]["verdict"] == "悪化"
+    assert [s["metric"] for s in payload["skipped"]] == ["memory"]
 
 
 def test_compare_small_n_warns(env, capsys):

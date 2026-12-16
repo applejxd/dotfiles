@@ -1,0 +1,11 @@
+[
+  {"query": "https://arxiv.org/abs/2208.11970 を全文和訳して日本語 PDF にしてください", "should_trigger": true},
+  {"query": "arXiv:1706.03762 の TeX ソースを取って数式と図表を保ったまま和訳 PDF を作って", "should_trigger": true},
+  {"query": "https://arxiv.org/pdf/2305.14314.pdf を日本語版として LuaLaTeX でタイプセットしてほしい", "should_trigger": true},
+  {"query": "この arXiv 論文 (1807.02582) を私的利用で全文翻訳して再ビルド可能な TeX と PDF を残して", "should_trigger": true},
+  {"query": "https://arxiv.org/abs/2208.11970 の要旨だけ 3 行で要約して", "should_trigger": false},
+  {"query": "この段落だけ英語から日本語に訳してほしい", "should_trigger": false},
+  {"query": "手元にある日本語の TeX ファイル (thesis.tex) のフォント設定と組版エラーを直して", "should_trigger": false},
+  {"query": "arXiv で拡散モデルの先行研究を芋づる式に調べて原典リストを作って", "should_trigger": false},
+  {"query": "この arXiv 論文を紹介する 3 分の学会発表スライドを作って", "should_trigger": false}
+]

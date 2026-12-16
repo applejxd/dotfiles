@@ -970,9 +970,12 @@ def cmd_audit(args: argparse.Namespace) -> int:
     lines += [f"  {row}" for row in commits[:AUDIT_LOG_MAX_LINES]]
     lines.append(f"差分: {shortstat or 'なし'}")
 
-    wt_status = git_text(["-C", worktree, "status", "--short"]).splitlines()
-    lines.append(f"worktree の未コミット: {len(wt_status)} 件 (違反ではない)")
-    lines += [f"  {row}" for row in wt_status[:AUDIT_STATUS_MAX_LINES]]
+    if Path(worktree).is_dir():
+        wt_status = git_text(["-C", worktree, "status", "--short"]).splitlines()
+        lines.append(f"worktree の未コミット: {len(wt_status)} 件 (違反ではない)")
+        lines += [f"  {row}" for row in wt_status[:AUDIT_STATUS_MAX_LINES]]
+    else:
+        lines.append("worktree の未コミット: 確認不可 (worktree ディレクトリは既に削除済み)")
 
     if not os.path.isdir("/proc/self"):
         lines.append("残っているプロセス: プロセスの確認は Linux だけ (この環境では飛ばした)")
@@ -1016,6 +1019,16 @@ def _wake_minutes(value: str) -> int:
     return minutes
 
 
+def _non_negative_int(value: str) -> int:
+    try:
+        n = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"整数ではありません: {value!r}") from None
+    if n < 0:
+        raise argparse.ArgumentTypeError(f"0 以上の整数を指定してください: {n}")
+    return n
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1028,20 +1041,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="停止時刻。HH:MM / YYYY-MM-DD HH:MM / 8h / 90m",
     )
     p_init.add_argument("--run-id", help="省略時は開始時刻から作る")
-    p_init.add_argument("--max-cycles", type=int, default=20)
+    p_init.add_argument("--max-cycles", type=_non_negative_int, default=20)
     p_init.set_defaults(func=cmd_init)
 
     p_prepare = sub.add_parser("prepare", help="専用 worktree と run と子への指示を作る")
     p_prepare.add_argument("--goal", required=True, help="達成したいこと (1 行)")
     p_prepare.add_argument("--deadline", required=True, help="停止時刻。HH:MM / YYYY-MM-DD HH:MM / 8h / 90m")
-    p_prepare.add_argument("--max-cycles", type=int, default=20)
+    p_prepare.add_argument("--max-cycles", type=_non_negative_int, default=20)
     p_prepare.set_defaults(func=cmd_prepare)
 
     p_check = sub.add_parser("check", help="停止条件を判定する (継続 0 / 停止 3)")
     p_check.add_argument("run_id")
     p_check.add_argument(
         "--reserve-minutes",
-        type=int,
+        type=_non_negative_int,
         default=15,
         help="レポート作成用に残す時間。既定 15 分",
     )
