@@ -29,8 +29,8 @@ extend-exclude = [
   "home/dot_agents/skills/imozuru/scripts/fetch.py",
   "home/dot_agents/skills/imozuru/scripts/report.py",
   "home/dot_agents/skills/imozuru/scripts/watch.py",
-  # conference-video は skill-lab (正本) からの複製。上流との差分を小さく保つため、整形・lint しない (docs/spec/conference-video.md)
-  "home/dot_agents/skills/conference-video",
+  # video-studio は skill-lab (正本) からの複製。上流との差分を小さく保つため、整形・lint しない (docs/spec/video-studio.md)
+  "home/dot_agents/skills/video-studio",
   # readme-writer も skill-lab (正本) からの複製。同じ理由で整形・lint しない (docs/spec/readme-writer.md)
   "home/dot_agents/skills/readme-writer",
   # slide-studio も skill-lab (正本) からの複製。同じ理由で整形・lint しない (docs/spec/slide-studio.md)

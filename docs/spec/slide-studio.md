@@ -36,4 +36,4 @@ python3 scripts/sync_skill_lab.py slide-studio --commit "$commit"
 ```
 
 実行時に生える `.venv` や `node_modules` は消さない。置き換えたら feature ブランチでコミットする。
-シンボリックリンクにしない理由は [conference-video](conference-video.md) の同名の節と同じ。
+シンボリックリンクにしない理由は [video-studio](video-studio.md) の同名の節と同じ。

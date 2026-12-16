@@ -5,11 +5,11 @@
 **コミット済みの版**だけ (作業中の変更は取り込まない)。既定は HEAD。
 確認と取り込みには `--commit` で同じ完全ハッシュを渡す。
 
-    python3 scripts/sync_skill_lab.py conference-video --check   # 差分を見るだけ
-    python3 scripts/sync_skill_lab.py conference-video           # 置き換える
+    python3 scripts/sync_skill_lab.py video-studio --check   # 差分を見るだけ
+    python3 scripts/sync_skill_lab.py video-studio           # 置き換える
 
 置き換えたら ``docs/spec/<名前>.md`` の「取り込んだ版」(コミット・日付・件数) も更新する。
-手順の全体は docs/spec/conference-video.md の「更新の手順」。
+手順の全体は docs/spec/video-studio.md の「更新の手順」。
 """
 
 from __future__ import annotations

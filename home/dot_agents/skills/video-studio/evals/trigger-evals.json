@@ -1,0 +1,46 @@
+[
+  {
+    "query": "この研究のリポジトリと論文から、CVPR で発表するときのような 4 分くらいの紹介動画を作って。動機と理論は HyperFrames で動く映像にして、結果は実録画を入れて、オフラインの日本語ナレーションでお願い。",
+    "should_trigger": true
+  },
+  {
+    "query": "arXiv の論文を日本語の解説動画にしたい。手法の図を動かして、ローカル音声合成でナレーションを付け、字幕付きの mp4 にして。",
+    "should_trigger": true
+  },
+  {
+    "query": "学会動画風に、うちの SLAM の論文の概要を 3 分で。公式の発表動画の一部を結果のところに使っていい。",
+    "should_trigger": true
+  },
+  {
+    "query": "実際のチャット画面と README から、参照元を開く機能のプロダクトデモ動画にして。文字が読めるようにフォーカスして。",
+    "should_trigger": true
+  },
+  {
+    "query": "設計書から 2 分の日本語コンセプトムービーを作って。音を消しても機能の意図が伝わる映像に。",
+    "should_trigger": true
+  },
+  {
+    "query": "コンセプトムービーの資料を元に、動かない PowerPoint を 10 枚作って。動画は不要。",
+    "should_trigger": false
+  },
+  {
+    "query": "90 秒のローンチ動画を作って。ローカル素材と日本語字幕で、機能の使い方が無音でも分かるように。",
+    "should_trigger": true
+  },
+  {
+    "query": "この論文の発表用スライドを pptx で作って。図は貼らずに箇条書きでいい。",
+    "should_trigger": false
+  },
+  {
+    "query": "arXiv の論文を全文日本語に翻訳して PDF にして。数式と図表も保って。",
+    "should_trigger": false
+  },
+  {
+    "query": "できあがった動画を YouTube にアップロードして、説明欄とチャプターも投稿して。",
+    "should_trigger": false
+  },
+  {
+    "query": "Make a 3-minute English explainer video of this paper with a voiceover.",
+    "should_trigger": false
+  }
+]

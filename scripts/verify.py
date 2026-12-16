@@ -226,9 +226,9 @@ RULES: tuple[Rule, ...] = (
         ("test_slide_studio_skill", "test_chezmoi_templates"),
     ),
     Rule(
-        "conference-video",
-        ("home/dot_agents/skills/conference-video/**",),
-        ("test_conference_video_skill", "test_chezmoi_templates"),
+        "video-studio",
+        ("home/dot_agents/skills/video-studio/**",),
+        ("test_video_studio_skill", "test_chezmoi_templates"),
     ),
     Rule(
         "github-operations",

@@ -50,4 +50,4 @@ python3 scripts/sync_skill_lab.py readme-writer --commit "$commit"
 ```
 
 置き換えたら feature でコミットする。以前の版へ戻すときは、配布コミットを revert する。
-ホームへの適用は同期と別に行う。シンボリックリンクにしない理由は [conference-video](conference-video.md) の同名の節と同じ。
+ホームへの適用は同期と別に行う。シンボリックリンクにしない理由は [video-studio](video-studio.md) の同名の節と同じ。

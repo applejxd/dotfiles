@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Blueprint — 状態遷移フロー</title>
+  <link rel="stylesheet" href="./tokens.css">
+  <style>
+    body { margin: 0; background: var(--bg); }
+    canvas { display: block; width: 100%; height: auto; }
+    #stage { width: 1920px; max-width: 100vw; }
+  </style>
+</head>
+<body>
+  <main id="stage" data-composition-id="blueprint" data-no-timeline data-start="0"
+        data-width="1920" data-height="1080" data-fps="30" data-duration="4">
+    <canvas width="1920" height="1080" aria-label="主役ノードが INPUT → TRANSFORM → OUTPUT の順に移動"></canvas>
+  </main>
+  <script type="module">
+    import { createReferenceStage } from '../theme-runtime.js';
+    import { motion } from './motion.js';
+
+    const renderAt = createReferenceStage(document.querySelector('canvas'), 'blueprint', motion);
+    window.addEventListener('hf-seek', (event) => renderAt(event.detail.time));
+    renderAt(0);
+  </script>
+</body>
+</html>
