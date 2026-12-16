@@ -254,10 +254,16 @@ def test_instruction_ops_proposes_by_default():
 def test_review_loop_description_states_the_real_stop_condition():
     data, body = load_skill("review-loop")
     rounds = re.search(r"上限: (\d+) ラウンド", body).group(1)
-    assert "BLOCKER" in data["description"] and "MAJOR" in data["description"]
+    assert "P0" in data["description"] and "P1" in data["description"]
     assert f"{rounds} ラウンド" in data["description"]
     # トリガーの言い回しは残す
     assert "「指摘が無くなるまで直して」" in data["description"]
+    # 入口バンドラー構成に統一され、旧 converge.py / references/ は撤去済み
+    skill_dir = DISTRIBUTED_SKILLS / "review-loop"
+    assert (skill_dir / "scripts" / "bundle.py").is_file()
+    assert not (skill_dir / "scripts" / "converge.py").exists()
+    assert not (skill_dir / "references").exists()
+    assert "bundle.py pack" in body and "bundle.py verify-seal" in body
 
 
 def test_python_migration_routes_dependency_and_toolkit_migrations():

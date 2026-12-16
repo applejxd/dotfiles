@@ -1,4 +1,9 @@
-"""home/dot_agents/skills/review-loop/scripts/converge.py: 収束・step back 判定（表駆動）。"""
+"""home/dot_agents/skills/review-loop/scripts/bundle.py: 入口バンドラーと版封印照合の試験。
+
+NOTE: 3 OS CI（.github/workflows/ci.yml）および scripts/verify.py の選択実行規則は
+本ファイル名（test_review_converge.py）を参照しているため、ワークフロー非変更のまま
+全 OS で継続検証できるようファイル名を維持している。
+"""
 
 from __future__ import annotations
 
@@ -11,543 +16,542 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "home" / "dot_agents" / "skills" / "review-loop" / "scripts" / "converge.py"
+SCRIPT = ROOT / "home" / "dot_agents" / "skills" / "review-loop" / "scripts" / "bundle.py"
 
-_spec = importlib.util.spec_from_file_location("converge_under_test", SCRIPT)
+_spec = importlib.util.spec_from_file_location("review_bundle_under_test", SCRIPT)
 assert _spec and _spec.loader
-cv = importlib.util.module_from_spec(_spec)
-sys.modules["converge_under_test"] = cv
-_spec.loader.exec_module(cv)
+bd = importlib.util.module_from_spec(_spec)
+sys.modules["review_bundle_under_test"] = bd
+_spec.loader.exec_module(bd)
 
 
-def F(id_, sev="BLOCKER", cls="impl", fp=None, status="open", fix=False):
-    """指摘 1 件。"""
-    return {
-        "id": id_,
-        "severity": sev,
-        "cause_class": cls,
-        "fingerprint": fp or f"fp-{id_}",
-        "status": status,
-        "introduced_by_fix": fix,
+def _git(repo: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", "-c", "core.quotepath=false", *args],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    return proc.stdout.strip()
+
+
+def _init_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.name", "Test User")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "commit.gpgsign", "false")
+    _git(repo, "config", "core.excludesFile", str(tmp_path / "empty_excludes"))
+    (tmp_path / "empty_excludes").write_text("", encoding="utf-8")
+    (repo / "src").mkdir()
+    (repo / "src" / "app.py").write_text("def greet():\n    return 'hi'\n", encoding="utf-8")
+    (repo / "src" / "other.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (repo / "README.md").write_text("# demo\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "init")
+    return repo
+
+
+def _run_cli(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), *args],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+
+
+def test_pack_round1_collects_diff_untracked_and_preserves_real_index(tmp_path: Path):
+    repo = _init_repo(tmp_path)
+    # tracked の staged 変更・unstaged 変更・untracked 新規ファイル・.gitignore 対象を混ぜる
+    (repo / ".gitignore").write_text("*.ignored\n", encoding="utf-8")
+    (repo / "skip.ignored").write_text("ignore me\n", encoding="utf-8")
+    (repo / "src" / "app.py").write_text("def greet():\n    return 'hello'\n", encoding="utf-8")
+    _git(repo, "add", "src/app.py")
+    (repo / "src" / "other.py").write_text("VALUE = 2\n", encoding="utf-8")
+    (repo / "src" / "new_mod.py").write_text("NEW = True\n", encoding="utf-8")
+
+    staged_before = _git(repo, "diff", "--cached", "--name-only")
+    vlog = tmp_path / "verify_raw.log"
+    vlog.write_text("line1\n2 passed\n", encoding="utf-8")
+
+    run_dir = repo / ".tmp" / "review-loop" / "run-01"
+    manifest = bd.pack(
+        repo=repo,
+        run_dir=run_dir,
+        round_num=1,
+        base="HEAD",
+        scope=None,
+        verify_cmd="pytest -q",
+        verify_exit=0,
+        verify_log=vlog,
+    )
+
+    # 本物の .git/index が変わっていないこと
+    assert _git(repo, "diff", "--cached", "--name-only") == staged_before
+
+    assert manifest["round"] == 1
+    assert manifest["prev_tree_hash"] is None
+    assert manifest["files"]["delta_patch"] is None
+    assert manifest["changed_files"] == ["src/app.py", "src/other.py"]
+    assert manifest["untracked_files"] == [".gitignore", "src/new_mod.py"]
+    assert "skip.ignored" not in manifest["untracked_files"]
+    # .gitignore に .tmp が無くても run_dir 自身は untracked に入らない
+    assert not any(p.startswith(".tmp/") for p in manifest["untracked_files"])
+    assert manifest["verify"] == {
+        "cmd": "pytest -q",
+        "exit_code": 0,
+        "passed": True,
+        "log": "r1/verify.log",
     }
 
-
-def R(n, *findings, cost=0.5):
-    return {"round": n, "cost_usd": cost, "findings": list(findings)}
-
-
-STEP = {"stepback": {"decision": "x"}}
-
-
-def jsonl(*records):
-    return "\n".join(json.dumps(r, ensure_ascii=False) for r in records) + "\n"
-
-
-def run(*records, **cfg):
-    rounds, steps = cv.parse_records(jsonl(*records))
-    return cv.evaluate(rounds, steps, cv.Config(**cfg))
-
-
-def blocker_rounds(*classes, earlier="verified", last="open"):
-    """ラウンドごとに新しい BLOCKER を 1 件ずつ出す。前の指摘は既定で verified にして T6 を避ける。"""
-    n = len(classes)
-    return [
-        R(i + 1, F(f"B{i + 1}", cls=c, status=last if i == n - 1 else earlier))
-        for i, c in enumerate(classes)
-    ]
-
-
-# ---- 収束 ----
-
-
-def test_converged_when_all_verified():
-    res = run(R(1, F("a", status="verified"), F("b", "MAJOR", status="verified")))
-    assert res["verdict"] == "converged"
-    assert res["triggers"] == []
-
-
-def test_converged_with_only_minor_and_nit_open():
-    res = run(R(1, F("a", status="verified"), F("m", "MINOR"), F("n", "NIT")))
-    assert res["verdict"] == "converged"
-
-
-def test_clean_first_round_is_converged():
-    assert run(R(1))["verdict"] == "converged"
-
-
-def test_fixed_but_not_verified_is_not_converged():
-    res = run(R(1, F("a", status="fixed")))
-    assert res["verdict"] == "continue"
-    assert res["metrics"]["unresolved_blocker"] == 1
-
-
-def test_last_round_with_fixed_minor_not_converged():
-    res = run(R(1, F("a", status="verified"), F("m", "MINOR", status="fixed")))
-    assert res["verdict"] == "continue"
-
-
-def test_empty_last_round_does_not_verify_fixed_blocker():
-    res = run(R(1, F("a", status="fixed")), R(2))
-    assert res["verdict"] == "continue"
-
-
-def test_later_verified_overrides_earlier_open():
-    res = run(R(1, F("a")), R(2, F("a", status="verified")))
-    assert res["verdict"] == "converged"
-
-
-def test_accepted_risk_is_stop_not_converged():
-    res = run(R(1, F("a", status="accepted")))
-    assert res["verdict"] == "stop"
-    assert res["metrics"]["accepted_bm"] == 1
-
-
-def test_converged_overrides_triggers():
-    res = run(
-        *blocker_rounds("spec", "impl", "scope", last="verified"),
-        R(4, F("B4", status="verified", cls="impl")),
+    base_patch = (run_dir / "r1" / "base.patch").read_text(encoding="utf-8")
+    assert "return 'hello'" in base_patch
+    assert "VALUE = 2" in base_patch
+    assert (run_dir / "r1" / "untracked.txt").read_text(encoding="utf-8") == (
+        ".gitignore\nsrc/new_mod.py\n"
     )
-    assert res["verdict"] == "converged"
-    assert "T2" in res["triggers"]  # 収束していても triggers は参考情報として残る
+    assert (run_dir / "r1" / "verify.log").read_text(encoding="utf-8") == "line1\n2 passed\n"
+
+    # run_dir に追加ファイル（state.md 等）が増えても tree_hash が揺れない
+    (run_dir / "state.md").write_text("- [ ] P1 R1-1 src/app.py:1\n", encoding="utf-8")
+    seal = bd.verify_seal(repo=repo, run_dir=run_dir)
+    assert seal["ok"] is True
+    assert seal["tree_matches"] is True
+    assert seal["verify_passed"] is True
 
 
-def test_no_records_continue():
-    assert run()["verdict"] == "continue"
+def test_pack_round2_generates_delta_for_tracked_and_untracked_and_inherits_meta(tmp_path: Path):
+    repo = _init_repo(tmp_path)
+    (repo / "src" / "app.py").write_text("def greet():\n    return 'v1'\n", encoding="utf-8")
+    (repo / "src" / "untracked.py").write_text("X = 1\n", encoding="utf-8")
+    run_dir = repo / ".tmp" / "review-loop" / "run-02"
 
-
-# ---- T1 ----
-
-
-def test_t1_fires_on_two_recurrences():
-    res = run(*blocker_rounds("impl", "scope", "impl", "spec", "impl"))
-    assert "T1" in res["triggers"]
-
-
-def test_t1_not_on_one_recurrence():
-    res = run(R(1, F("a", cls="impl", status="verified")), R(2, F("b", cls="impl")))
-    assert "T1" not in res["triggers"]
-
-
-def test_t1_counts_rounds_not_findings():
-    res = run(R(1, F("a", cls="impl"), F("b", cls="impl"), F("c", cls="impl")))
-    assert "T1" not in res["triggers"]
-
-
-def test_t1_ignores_major():
-    res = run(*[R(i, F(f"m{i}", "MAJOR", cls="impl", status="verified")) for i in (1, 2, 3)])
-    assert "T1" not in res["triggers"]
-
-
-def test_t1_same_id_reported_again_is_not_recurrence():
-    res = run(R(1, F("a")), R(2, F("a")), R(3, F("a")))
-    assert "T1" not in res["triggers"]
-
-
-def test_t1_threshold_is_configurable():
-    recs = [R(1, F("a", status="verified")), R(2, F("b", status="verified"))]
-    assert "T1" not in run(*recs)["triggers"]
-    assert "T1" in run(*recs, recur=1)["triggers"]
-
-
-# ---- T2 ----
-
-
-def test_t2_fires_at_third_round_with_different_classes():
-    res = run(*blocker_rounds("spec", "scope", "principle"))
-    assert "T2" in res["triggers"]
-    assert res["verdict"] == "stepback"
-
-
-def test_t2_not_at_two_rounds():
-    assert "T2" not in run(*blocker_rounds("spec", "scope"))["triggers"]
-
-
-def test_t2_not_when_streak_broken():
-    recs = [
-        R(1, F("a", cls="spec", status="verified")),
-        R(2, F("b", cls="scope", status="verified")),
-        R(3, F("m", "MAJOR", status="verified")),
-        R(4, F("c", cls="impl", status="verified")),
-        R(5, F("d", cls="premise", status="verified")),
-    ]
-    assert "T2" not in run(*recs)["triggers"]
-
-
-def test_t2_not_when_all_same_class():
-    res = run(*blocker_rounds("impl", "impl", "impl"))
-    assert "T2" not in res["triggers"]
-    assert "T1" in res["triggers"]
-
-
-def test_t2_needs_new_blockers_not_reappearing():
-    res = run(R(1, F("a", cls="spec")), R(2, F("a", cls="spec")), R(3, F("a", cls="spec")))
-    assert "T2" not in res["triggers"]
-
-
-def test_t2_streak_configurable():
-    assert "T2" in run(*blocker_rounds("spec", "scope"), streak=2)["triggers"]
-
-
-# ---- T3 ----
-
-
-def test_t3_fires_on_two_consecutive_fix_induced():
-    res = run(
-        R(1, F("a", status="verified")),
-        R(2, F("b", fix=True, status="verified")),
-        R(3, F("c", fix=True, status="verified")),
+    m1 = bd.pack(
+        repo=repo,
+        run_dir=run_dir,
+        round_num=1,
+        base="HEAD",
+        scope=None,
+        verify_cmd="pytest",
+        verify_exit=0,
+        verify_log=None,
     )
-    assert "T3" in res["triggers"]
 
+    # R1 の後に tracked と untracked の両方を修正
+    (repo / "src" / "app.py").write_text("def greet():\n    return 'v2'\n", encoding="utf-8")
+    (repo / "src" / "untracked.py").write_text("X = 2\n", encoding="utf-8")
 
-def test_t3_not_when_not_consecutive():
-    res = run(
-        R(1, F("a", fix=True, status="verified")),
-        R(2, F("b", status="verified")),
-        R(3, F("c", fix=True, status="verified")),
+    # R2 は --base 省略で meta.json から継承される
+    m2 = bd.pack(
+        repo=repo,
+        run_dir=run_dir,
+        round_num=2,
+        base=None,
+        scope=None,
+        verify_cmd="pytest",
+        verify_exit=0,
+        verify_log=None,
     )
-    assert "T3" not in res["triggers"]
+
+    assert m2["base_sha"] == m1["base_sha"]
+    assert m2["prev_tree_hash"] == m1["tree_hash"]
+    assert m2["tree_hash"] != m1["tree_hash"]
+    assert m2["files"]["delta_patch"] == "r2/delta.patch"
+
+    delta = (run_dir / "r2" / "delta.patch").read_text(encoding="utf-8")
+    assert "-    return 'v1'" in delta and "+    return 'v2'" in delta
+    assert "-X = 1" in delta and "+X = 2" in delta
 
 
-def test_t3_ignores_non_blocker():
-    res = run(
-        R(1, F("a", "MAJOR", fix=True, status="verified")),
-        R(2, F("b", "MAJOR", fix=True, status="verified")),
+def test_verify_seal_detects_post_seal_edits_and_failed_verify(tmp_path: Path):
+    repo = _init_repo(tmp_path)
+    run_dir = repo / ".tmp" / "review-loop" / "run-03"
+    (repo / "src" / "app.py").write_text("def greet():\n    return 'fixed'\n", encoding="utf-8")
+
+    bd.pack(
+        repo=repo,
+        run_dir=run_dir,
+        round_num=1,
+        base="HEAD",
+        scope=None,
+        verify_cmd="pytest",
+        verify_exit=0,
+        verify_log=None,
     )
-    assert "T3" not in res["triggers"]
+    assert bd.verify_seal(repo=repo, run_dir=run_dir)["ok"] is True
 
+    # 封印後に編集が入ると不一致
+    (repo / "src" / "app.py").write_text("def greet():\n    return 'tampered'\n", encoding="utf-8")
+    res = bd.verify_seal(repo=repo, run_dir=run_dir)
+    assert res["ok"] is False
+    assert res["tree_matches"] is False
+    assert res["verify_passed"] is True
+    assert any("変化しています" in r for r in res["reasons"])
 
-def test_t3_single_is_not_enough():
-    assert "T3" not in run(R(1, F("a", fix=True)))["triggers"]
+    # 元に戻せば再び一致
+    (repo / "src" / "app.py").write_text("def greet():\n    return 'fixed'\n", encoding="utf-8")
+    assert bd.verify_seal(repo=repo, run_dir=run_dir)["ok"] is True
 
-
-# ---- T4 ----
-
-
-def test_t4_same_fingerprint_open_twice():
-    res = run(R(1, F("a", fp="x")), R(2, F("b", fp="x")))
-    assert "T4" in res["triggers"]
-
-
-def test_t4_not_when_fixed_in_between():
-    res = run(R(1, F("a", fp="x")), R(2, F("a", fp="x", status="fixed")), R(3, F("b", fp="x")))
-    assert "T4" not in res["triggers"]
-
-
-def test_t4_ignores_minor():
-    res = run(R(1, F("a", "MINOR", fp="x")), R(2, F("b", "MINOR", fp="x")))
-    assert "T4" not in res["triggers"]
-
-
-def test_t4_different_fingerprints_do_not_fire():
-    res = run(R(1, F("a", fp="x")), R(2, F("b", fp="y")))
-    assert "T4" not in res["triggers"]
-
-
-# ---- T5 ----
-
-
-def test_t5_count_fires_at_threshold():
-    findings = [F(f"m{i}", "MAJOR", status="verified") for i in range(15)]
-    assert "T5" in run(R(1, *findings))["triggers"]
-    res = run(R(1, *findings, F("last", "MAJOR")))
-    assert "T5" in res["triggers"]
-    assert res["verdict"] == "stepback"
-
-
-def test_t5_count_below_threshold():
-    res = run(R(1, *[F(f"m{i}", "MAJOR") for i in range(14)]))
-    assert "T5" not in res["triggers"]
-
-
-def test_t5_count_across_rounds():
-    res = run(
-        R(1, *[F(f"a{i}", "MAJOR", status="verified") for i in range(8)]),
-        R(2, *[F(f"b{i}", "MAJOR") for i in range(7)]),
+    # 検証失敗（exit_code=1）のラウンドは ok=False
+    bd.pack(
+        repo=repo,
+        run_dir=run_dir,
+        round_num=2,
+        base=None,
+        scope=None,
+        verify_cmd="pytest",
+        verify_exit=1,
+        verify_log=None,
     )
-    assert "T5" in res["triggers"]
+    res2 = bd.verify_seal(repo=repo, run_dir=run_dir, round_num=2)
+    assert res2["ok"] is False
+    assert res2["tree_matches"] is True
+    assert res2["verify_passed"] is False
+    assert any("失敗しています" in r for r in res2["reasons"])
 
-
-def test_t5_cost_over_threshold():
-    res = run(R(1, F("a", "MAJOR"), cost=3.0), R(2, F("a", "MAJOR"), cost=3.5))
-    assert "T5" in res["triggers"]
-    assert res["metrics"]["cost_usd"] == 6.5
-
-
-def test_t5_cost_equal_threshold_not_fire():
-    res = run(R(1, F("a", "MAJOR"), cost=3.0), R(2, F("a", "MAJOR"), cost=3.0))
-    assert "T5" not in res["triggers"]
-
-
-def test_t5_cost_configurable():
-    res = run(R(1, F("a", "MAJOR"), cost=3.0), cost=2.0)
-    assert "T5" in res["triggers"]
-
-
-def test_t5_minor_not_counted():
-    res = run(R(1, *[F(f"m{i}", "MINOR") for i in range(20)]))
-    assert "T5" not in res["triggers"]
-
-
-# ---- T6 ----
-
-
-def test_t6_two_blockers_at_round_three():
-    res = run(R(1), R(2), R(3, F("a"), F("b")))
-    assert "T6" in res["triggers"]
-
-
-def test_t6_not_before_round_three():
-    res = run(R(1), R(2, F("a"), F("b")))
-    assert "T6" not in res["triggers"]
-
-
-def test_t6_one_blocker_not_enough():
-    res = run(R(1), R(2), R(3, F("a")))
-    assert "T6" not in res["triggers"]
-
-
-def test_t6_resolved_blockers_not_counted():
-    res = run(
-        R(1, F("a", fp="p"), F("b", fp="q")),
-        R(2, F("a", status="verified", fp="p"), F("b", status="verified", fp="q")),
-        R(3),
+    # 検証結果未記録のラウンドも ok=False
+    bd.pack(
+        repo=repo,
+        run_dir=run_dir,
+        round_num=3,
+        base=None,
+        scope=None,
+        verify_cmd=None,
+        verify_exit=None,
+        verify_log=None,
     )
-    assert "T6" not in res["triggers"]
+    res3 = bd.verify_seal(repo=repo, run_dir=run_dir)
+    assert res3["round"] == 3
+    assert res3["ok"] is False
+    assert any("記録されていません" in r for r in res3["reasons"])
 
 
-def test_t6_fixed_unverified_still_counts():
-    res = run(R(1, F("a", status="fixed"), F("b", status="fixed")), R(2), R(3))
-    assert "T6" in res["triggers"]
+def test_scope_isolates_outside_edits_and_handles_deleted_tracked_file(tmp_path: Path):
+    repo = _init_repo(tmp_path)
+    run_dir = repo / ".tmp" / "review-loop" / "run-scope"
+    (repo / "src" / "app.py").write_text("def greet():\n    return 'scoped'\n", encoding="utf-8")
 
-
-# ---- T7 ----
-
-
-def test_t7_single_surface_open():
-    res = run(R(1, F("a", "MAJOR", cls="surface-open")))
-    assert res["triggers"] == ["T7"]
-    assert res["verdict"] == "stepback"
-
-
-def test_t7_without_surface_open():
-    assert "T7" not in run(R(1, F("a", cls="scope")))["triggers"]
-
-
-# ---- 複数同時・上限・stop ----
-
-
-def test_multiple_triggers_reported_together():
-    res = run(*blocker_rounds("spec", "scope", "impl", "impl", "impl", earlier="open"))
-    assert {"T1", "T2", "T6"} <= set(res["triggers"])
-    assert res["verdict"] == "stepback"
-
-
-def test_round_limit_stop_without_triggers():
-    recs = [R(i, F(f"m{i}", "MAJOR", fp=f"p{i}", status="verified")) for i in range(1, 6)] + []
-    recs[-1] = R(5, F("m5", "MAJOR", fp="p5"))
-    res = run(*recs)
-    assert res["verdict"] == "stop"
-    assert "上限" in " ".join(res["reasons"])
-
-
-def test_below_round_limit_continue():
-    res = run(R(1, F("m1", "MAJOR")))
-    assert res["verdict"] == "continue"
-
-
-def test_limit_with_triggers_prefers_stepback():
-    res = run(*blocker_rounds("spec", "scope", "principle", "impl", "premise", earlier="open"))
-    assert res["verdict"] == "stepback"
-
-
-def test_stepback_twice_then_stop():
-    recs = [STEP, STEP, *blocker_rounds("spec", "scope", "principle")]
-    res = run(*recs)
-    assert res["verdict"] == "stop"
-    assert res["metrics"]["stepbacks"] == 2
-
-
-def test_stepback_once_still_stepback():
-    res = run(STEP, *blocker_rounds("spec", "scope", "principle"))
-    assert res["verdict"] == "stepback"
-
-
-def test_stepback_resets_segment():
-    res = run(*blocker_rounds("spec", "scope", "principle"), STEP, R(1, F("n", cls="impl")))
-    assert res["verdict"] == "continue"
-    assert res["metrics"]["rounds"] == 1
-    assert res["metrics"]["stepbacks"] == 1
-
-
-def test_stepback_then_converged_after_two():
-    res = run(STEP, STEP, R(1, F("a", status="verified")))
-    assert res["verdict"] == "converged"
-
-
-def test_max_stepbacks_configurable():
-    res = run(STEP, *blocker_rounds("spec", "scope", "principle"), max_stepbacks=1)
-    assert res["verdict"] == "stop"
-
-
-# ---- 実例の再現 ----
-
-
-def test_case_git_push_five_reviews_t2_at_third():
-    """git_push: 5 回の review で毎回別分類の BLOCKER。3 回目で T2 が発火する。"""
-    classes = ["spec", "principle", "surface-open", "premise", "scope"]
-    seen = []
-    for n in range(1, 6):
-        recs = [
-            R(i + 1, F(f"R{i + 1}", cls=classes[i], status="fixed"), cost=1.68) for i in range(n)
-        ]
-        seen.append(run(*recs)["triggers"])
-    assert "T2" not in seen[0] and "T2" not in seen[1]
-    assert "T2" in seen[2]
-    assert "T7" in seen[2]  # 面が開いていた（外部プログラム起動）
-
-
-def test_case_git_push_cost_reaches_t5_by_round_four():
-    recs = [
-        R(i, F(f"R{i}", cls=c, status="fixed"), cost=1.68)
-        for i, c in enumerate(["spec", "principle", "scope", "premise"], 1)
-    ]
-    assert "T5" in run(*recs)["triggers"]  # 4 × 1.68 = 6.72 > 6
-
-
-def test_case_full_guard_redesign_relaxation_class_three_times():
-    """フルガード再設計: 『緩和』クラス（ここでは premise）が #5・#21・#32 の 3 回。BLOCKER 計 12 件。"""
-    recs = [
-        R(1, F("5-1", cls="premise"), F("5-2", cls="principle", status="verified"), cost=2.1),
-        R(
-            2,
-            F("21-1", cls="premise"),
-            F("21-2", cls="impl", status="verified"),
-            F("21-3", cls="scope", status="verified"),
-            cost=1.5,
-        ),
-        R(
-            3,
-            F("32-1", cls="premise"),
-            F("32-2", cls="impl", status="verified"),
-            F("32-3", cls="spec", status="verified"),
-            cost=0.9,
-        ),
-    ]
-    res = run(*recs)
-    assert "T1" in res["triggers"]
-    assert res["metrics"]["new_blocker_rounds_by_class"]["premise"] == 3
-    assert res["verdict"] == "stepback"
-
-
-def test_case_worktree_remove_narrowing_converges():
-    """worktree remove の例外: 範囲を狭めて 3〜4 手で収束（トリガーなし・最後は収束）。"""
-    res = run(
-        R(1, F("a", "MAJOR", cls="scope", status="fixed")),
-        R(2, F("a", "MAJOR", cls="scope", status="verified"), F("b", "MINOR")),
+    bd.pack(
+        repo=repo,
+        run_dir=run_dir,
+        round_num=1,
+        base="HEAD",
+        scope=["src/app.py", "src/other.py"],
+        verify_cmd="pytest",
+        verify_exit=0,
+        verify_log=None,
     )
-    assert res["verdict"] == "converged"
 
+    # スコープ外の README.md を編集しても版封印は壊れない
+    (repo / "README.md").write_text("# modified outside scope\n", encoding="utf-8")
+    assert bd.verify_seal(repo=repo, run_dir=run_dir)["ok"] is True
 
-# ---- 入力エラー・決定性・CLI ----
-
-
-@pytest.mark.parametrize(
-    "record",
-    [
-        {"round": 1},  # findings 欠落
-        {"findings": []},  # round 欠落
-        {"round": 0, "findings": []},
-        {"round": "1", "findings": []},
-        {"round": 1, "findings": [{"id": "a"}]},  # キー欠落
-        {"round": 1, "findings": [F("a", sev="CRITICAL")]},  # 未知の severity
-        {"round": 1, "findings": [F("a", cls="typo")]},
-        {"round": 1, "findings": [F("a", status="done")]},
-        {"round": 1, "findings": [F("a"), F("a")]},  # 重複 id
-        {"round": 1, "cost_usd": -1, "findings": []},
-        {"round": 1, "findings": [{**F("a"), "introduced_by_fix": "yes"}]},
-        {"stepback": "x"},
-    ],
-)
-def test_invalid_input_raises(record):
-    with pytest.raises(cv.InputError):
-        cv.parse_records(jsonl(record))
-
-
-def test_invalid_json_raises():
-    with pytest.raises(cv.InputError):
-        cv.parse_records("{not json\n")
-
-
-def test_non_increasing_round_raises():
-    with pytest.raises(cv.InputError):
-        cv.parse_records(jsonl(R(2), R(2)))
-
-
-def test_blank_lines_are_skipped():
-    rounds, steps = cv.parse_records("\n" + jsonl(R(1)) + "\n\n")
-    assert len(rounds) == 1 and steps == 0
-
-
-def test_deterministic():
-    recs = blocker_rounds("spec", "scope", "impl", "impl", earlier="open")
-    assert run(*recs) == run(*recs)
-
-
-def test_cli_check_outputs_json(tmp_path):
-    p = tmp_path / "rounds.jsonl"
-    p.write_text(jsonl(*blocker_rounds("spec", "scope", "principle")), encoding="utf-8")
-    proc = subprocess.run(
-        [sys.executable, str(SCRIPT), "check", str(p)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
+    # スコープ内の tracked ファイル削除も正常に pack・delta 出力できる
+    (repo / "src" / "other.py").unlink()
+    m2 = bd.pack(
+        repo=repo,
+        run_dir=run_dir,
+        round_num=2,
+        base=None,
+        scope=None,
+        verify_cmd="pytest",
+        verify_exit=0,
+        verify_log=None,
     )
-    assert proc.returncode == 0
-    out = json.loads(proc.stdout)
-    assert out["verdict"] == "stepback"
-    assert set(out) == {"verdict", "triggers", "reasons", "metrics"}
+    assert "src/other.py" in m2["changed_files"]
+    delta = (run_dir / "r2" / "delta.patch").read_text(encoding="utf-8")
+    assert "deleted file mode" in delta
+    assert bd.verify_seal(repo=repo, run_dir=run_dir)["ok"] is True
 
 
-def test_cli_invalid_input_exit_2(tmp_path):
-    p = tmp_path / "rounds.jsonl"
-    p.write_text('{"round": 1}\n', encoding="utf-8")
-    proc = subprocess.run(
-        [sys.executable, str(SCRIPT), "check", str(p)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
+def test_verify_log_tail_truncation_and_non_ascii_paths(tmp_path: Path):
+    repo = _init_repo(tmp_path)
+    jp = repo / "src" / "日本語メモ.txt"
+    jp.write_text("テスト\n", encoding="utf-8")
+    vlog = tmp_path / "big.log"
+    vlog.write_text("\n".join(f"line-{i}" for i in range(1, 21)) + "\n", encoding="utf-8")
+
+    run_dir = repo / ".tmp" / "review-loop" / "run-jp"
+    manifest = bd.pack(
+        repo=repo,
+        run_dir=run_dir,
+        round_num=1,
+        base="HEAD",
+        scope=None,
+        verify_cmd="pytest",
+        verify_exit=0,
+        verify_log=vlog,
+        max_tail_lines=5,
     )
+
+    assert "src/日本語メモ.txt" in manifest["untracked_files"]
+    tail = (run_dir / "r1" / "verify.log").read_text(encoding="utf-8").splitlines()
+    assert tail[0] == "... (15 lines omitted) ..."
+    assert tail[1:] == ["line-16", "line-17", "line-18", "line-19", "line-20"]
+
+
+def test_invariants_reject_base_or_scope_drift_and_invalid_inputs(tmp_path: Path):
+    repo = _init_repo(tmp_path)
+    first_sha = _git(repo, "rev-parse", "HEAD")
+    (repo / "README.md").write_text("# second\n", encoding="utf-8")
+    _git(repo, "add", "README.md")
+    _git(repo, "commit", "-q", "-m", "second")
+    second_sha = _git(repo, "rev-parse", "HEAD")
+
+    run_dir = repo / ".tmp" / "review-loop" / "run-inv"
+
+    # 初回で --base 省略はエラー
+    with pytest.raises(bd.InputError, match="--base"):
+        bd.pack(
+            repo=repo,
+            run_dir=run_dir,
+            round_num=1,
+            base=None,
+            scope=None,
+            verify_cmd=None,
+            verify_exit=None,
+            verify_log=None,
+        )
+
+    # --verify-log のみで --verify-exit 無しはエラー
+    vlog = tmp_path / "v.log"
+    vlog.write_text("ok\n", encoding="utf-8")
+    with pytest.raises(bd.InputError, match="--verify-exit"):
+        bd.pack(
+            repo=repo,
+            run_dir=run_dir,
+            round_num=1,
+            base=first_sha,
+            scope=None,
+            verify_cmd=None,
+            verify_exit=None,
+            verify_log=vlog,
+        )
+
+    # 不正な --scope（絶対パス / リポジトリ外 / 存在しないパス）
+    for bad_scope in ([str(tmp_path)], ["../outside"], ["no/such/file.py"], [""]):
+        with pytest.raises(bd.InputError):
+            bd.pack(
+                repo=repo,
+                run_dir=run_dir,
+                round_num=1,
+                base=first_sha,
+                scope=bad_scope,
+                verify_cmd=None,
+                verify_exit=None,
+                verify_log=None,
+            )
+
+    # 正常に R1 を作成
+    bd.pack(
+        repo=repo,
+        run_dir=run_dir,
+        round_num=1,
+        base=first_sha,
+        scope=["src"],
+        verify_cmd="pytest",
+        verify_exit=0,
+        verify_log=None,
+    )
+
+    # 同じラウンド番号の上書き拒否
+    with pytest.raises(bd.InputError, match="すでに存在します"):
+        bd.pack(
+            repo=repo,
+            run_dir=run_dir,
+            round_num=1,
+            base=first_sha,
+            scope=["src"],
+            verify_cmd="pytest",
+            verify_exit=0,
+            verify_log=None,
+        )
+
+    # 2 周目で --base を変更すると拒否
+    with pytest.raises(bd.InputError, match="変更できません"):
+        bd.pack(
+            repo=repo,
+            run_dir=run_dir,
+            round_num=2,
+            base=second_sha,
+            scope=None,
+            verify_cmd="pytest",
+            verify_exit=0,
+            verify_log=None,
+        )
+
+    # 2 周目で --scope を変更すると拒否
+    with pytest.raises(bd.InputError, match="--scope"):
+        bd.pack(
+            repo=repo,
+            run_dir=run_dir,
+            round_num=2,
+            base=None,
+            scope=["README.md"],
+            verify_cmd="pytest",
+            verify_exit=0,
+            verify_log=None,
+        )
+
+
+def test_cli_exit_codes_for_pack_verify_seal_and_error(tmp_path: Path):
+    repo = _init_repo(tmp_path)
+    run_rel = ".tmp/review-loop/cli-run"
+
+    p1 = _run_cli(
+        repo,
+        "pack",
+        "--run-dir",
+        run_rel,
+        "--round",
+        "1",
+        "--base",
+        "HEAD",
+        "--verify-cmd",
+        "pytest -q",
+        "--verify-exit",
+        "0",
+    )
+    assert p1.returncode == 0, p1.stderr
+    out1 = json.loads(p1.stdout)
+    assert out1["round"] == 1
+    assert out1["verify"]["passed"] is True
+
+    # 封印一致 → exit 0
+    v1 = _run_cli(repo, "verify-seal", "--run-dir", run_rel)
+    assert v1.returncode == 0
+    assert json.loads(v1.stdout)["ok"] is True
+
+    # 編集後 → exit 1
+    (repo / "src" / "app.py").write_text("changed\n", encoding="utf-8")
+    v2 = _run_cli(repo, "verify-seal", "--run-dir", run_rel)
+    assert v2.returncode == 1
+    assert json.loads(v2.stdout)["ok"] is False
+
+    # 入力エラー → exit 2 + JSON error
+    err = _run_cli(repo, "pack", "--run-dir", run_rel, "--round", "1", "--base", "HEAD")
+    assert err.returncode == 2
+    assert "error" in json.loads(err.stdout)
+
+
+def test_pack_and_verify_seal_work_when_tmp_is_gitignored(tmp_path: Path):
+    """リポジトリの .gitignore に .tmp/ が含まれる実運用環境でも失敗しない。"""
+    repo = _init_repo(tmp_path)
+    (repo / ".gitignore").write_text(".tmp/\n", encoding="utf-8")
+    _git(repo, "add", ".gitignore")
+    _git(repo, "commit", "-q", "-m", "ignore tmp")
+    (repo / "src" / "app.py").write_text("def greet():\n    return 'ok'\n", encoding="utf-8")
+
+    run_dir = repo / ".tmp" / "review-loop" / "run-ignored"
+    m1 = bd.pack(
+        repo=repo,
+        run_dir=run_dir,
+        round_num=1,
+        base="HEAD",
+        scope=None,
+        verify_cmd="pytest",
+        verify_exit=0,
+        verify_log=None,
+    )
+    assert bd.verify_seal(repo=repo, run_dir=run_dir)["ok"] is True
+
+    (repo / "src" / "app.py").write_text("def greet():\n    return 'ok2'\n", encoding="utf-8")
+    m2 = bd.pack(
+        repo=repo,
+        run_dir=run_dir,
+        round_num=2,
+        base=None,
+        scope=None,
+        verify_cmd="pytest",
+        verify_exit=0,
+        verify_log=None,
+    )
+    assert m2["prev_tree_hash"] == m1["tree_hash"]
+    assert bd.verify_seal(repo=repo, run_dir=run_dir)["ok"] is True
+
+
+def test_pack_preserves_crlf_and_tracks_gitignored_tracked_files_without_ext_diff(tmp_path: Path):
+    """CRLF 保持・強制 tracked な ignore ファイルの封印・外部 diff/textconv の非実行を確認。"""
+    repo = _init_repo(tmp_path)
+    # 外部 diff と色付けが設定されていても実行・混入されないこと
+    _git(repo, "config", "diff.external", "false")
+    _git(repo, "config", "color.diff", "always")
+
+    # .gitignore に一致するが git add -f で tracked 済みのファイル
+    (repo / ".gitignore").write_text("*.secret-tracked\n", encoding="utf-8")
+    forced = repo / "forced.secret-tracked"
+    forced.write_bytes(b"v1\r\n")
+    _git(repo, "add", ".gitignore")
+    _git(repo, "add", "-f", "forced.secret-tracked")
+    _git(repo, "commit", "-q", "-m", "add forced tracked crlf file")
+
+    # CRLF 変更と forced ファイル編集
+    forced.write_bytes(b"v2\r\n")
+    run_dir = repo / ".tmp" / "review-loop" / "run-edge"
+
+    # --verify-log 不在エラー時に meta.json を残さないこと
+    with pytest.raises(bd.InputError, match="--verify-log"):
+        bd.pack(
+            repo=repo,
+            run_dir=run_dir,
+            round_num=1,
+            base="HEAD",
+            scope=None,
+            verify_cmd="pytest",
+            verify_exit=0,
+            verify_log=tmp_path / "missing.log",
+        )
+    assert not (run_dir / "meta.json").exists()
+
+    m1 = bd.pack(
+        repo=repo,
+        run_dir=run_dir,
+        round_num=1,
+        base="HEAD",
+        scope=None,
+        verify_cmd="pytest",
+        verify_exit=0,
+        verify_log=None,
+    )
+    raw_patch = (run_dir / "r1" / "base.patch").read_bytes()
+    assert b"\r\n" in raw_patch
+    assert b"\x1b[" not in raw_patch  # ANSI カラー混入なし
+    assert bd.verify_seal(repo=repo, run_dir=run_dir)["ok"] is True
+
+    # forced (ignore 対象だが tracked) を封印後に変更 → verify-seal が不一致を検知する
+    forced.write_bytes(b"v3\r\n")
+    seal = bd.verify_seal(repo=repo, run_dir=run_dir)
+    assert seal["ok"] is False
+    assert seal["tree_matches"] is False
+
+    # R2 delta にも forced の変更が CRLF 付きで出る
+    m2 = bd.pack(
+        repo=repo,
+        run_dir=run_dir,
+        round_num=2,
+        base=None,
+        scope=None,
+        verify_cmd="pytest",
+        verify_exit=0,
+        verify_log=None,
+    )
+    assert m2["tree_hash"] != m1["tree_hash"]
+    delta_bytes = (run_dir / "r2" / "delta.patch").read_bytes()
+    assert b"-v2\r\n" in delta_bytes and b"+v3\r\n" in delta_bytes
+
+
+def test_corrupted_manifest_returns_exit_2_input_error(tmp_path: Path):
+    """必須キー欠落の manifest.json でトレースバックにならず exit 2 を返す。"""
+    repo = _init_repo(tmp_path)
+    run_dir = repo / ".tmp" / "review-loop" / "run-broken"
+    (run_dir / "r1").mkdir(parents=True)
+    (run_dir / "r1" / "manifest.json").write_text("{}\n", encoding="utf-8")
+
+    proc = _run_cli(repo, "verify-seal", "--run-dir", str(run_dir))
     assert proc.returncode == 2
     assert "error" in json.loads(proc.stdout)
-
-
-def test_cli_missing_file_exit_2(tmp_path):
-    proc = subprocess.run(
-        [sys.executable, str(SCRIPT), "check", str(tmp_path / "none.jsonl")],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-    )
-    assert proc.returncode == 2
-
-
-def test_cli_threshold_option(tmp_path):
-    p = tmp_path / "rounds.jsonl"
-    p.write_text(jsonl(R(1, F("a", "MAJOR"), cost=3.0)), encoding="utf-8")
-    proc = subprocess.run(
-        [sys.executable, str(SCRIPT), "check", str(p), "--cost", "2"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-    )
-    assert "T5" in json.loads(proc.stdout)["triggers"]
-
-
-def test_cli_explain_lists_all_triggers():
-    proc = subprocess.run(
-        [sys.executable, str(SCRIPT), "explain"], capture_output=True, text=True, encoding="utf-8"
-    )
-    assert proc.returncode == 0
-    for name in ("T1", "T2", "T3", "T4", "T5", "T6", "T7"):
-        assert f"{name}:" in proc.stdout

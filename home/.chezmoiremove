@@ -211,3 +211,8 @@
 .agents/skills/conference-video/references/scene-patterns.md
 .agents/skills/conference-video/tests/fake_manim.py
 .agents/skills/conference-video/tests/test_vendor.py
+
+# 2026-12: review-loop を入口バンドラー (bundle.py) + 単一 SKILL.md 構成へ刷新。
+# ソースから撤去した旧 references/ と scripts/converge.py の配備済み残骸を片付ける。
+.agents/skills/review-loop/references
+.agents/skills/review-loop/scripts/converge.py
