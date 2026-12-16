@@ -10,7 +10,7 @@ GitHub と Gitea（v28.0.0 以上、推奨 v28.4.0+）のリポジトリへ、**
 
 | パス | いつ読む・使うか |
 | --- | --- |
-| `scripts/ai_pr_cli.py` | GitHub / Gitea 両対応の汎用 CLI（`tachy` の本体：`detect` / `doctor` / `issues` / `list` / `status` / `init` / `start` / `submit` (`finish`) / `ship-tree` / `cleanup` / `promote`）。標準ライブラリのみ（Python 3.11+） |
+| `scripts/ai_pr_cli.py` | GitHub / Gitea 両対応の汎用 CLI（`tachy` の本体：`detect` / `doctor` / `issues` / `list` / `status` / `init` / `bootstrap` / `start` / `submit` (`finish`) / `ship-tree` / `cleanup` / `promote`）。標準ライブラリのみ（Python 3.11+） |
 | `scripts/surprise_gate.py` | Reasoning-blind「驚きカード」独立判定器（元依頼文＋`git diff --no-ext-diff` のみをランダムノンス隔離で別モデル判定・fail-closed・`off`/`observe`/`enforce`） |
 | `scripts/gitea_sandbox.py` | ローカル Docker 上で専用 Gitea を無人起動（`up`）・既存リポへ並列 remote 接続（`attach`）・全境界 E2E スモーク（`smoke`）・片付け（`down`）するハーネス CLI |
 | [`references/issue-driven-workflow.md`](issue-driven-workflow.md) | **「`ai:ready` を消化して」「Issue `#N` を進めて」と言われたときに読む**（3 レーン HOTL 指針・重複着手防止・Refusal 原則・サマリ報告） |
@@ -18,6 +18,7 @@ GitHub と Gitea（v28.0.0 以上、推奨 v28.4.0+）のリポジトリへ、**
 | [`references/github-setup.md`](github-setup.md) | 本番 GitHub 向けセットアップ（1 度きり App 準備・Ruleset JSON・`.github/CODEOWNERS`・`codeowners/errors` CI チェック・疎通確認） |
 | [`references/gitea-setup.md`](gitea-setup.md) | 本番 Gitea v28.4.0+ 向けセットアップ（既存共用サーバへの Bot 作成・`pre-receive` hook・Branch Protection・Scoped Workflows） |
 | `assets/pre-receive-block-workflows.sh` | Gitea サーバ側 `hooks/pre-receive.d/block-workflows` のテンプレート |
+| `assets/ci.python-uv.gitea.yml` | Gitea `wsl-latest` ランナー向け標準 Python/`uv` CI ワークフロー正本（`--emit-ci python-uv` で `.gitea/workflows/ci.yml` へ出力） |
 | `assets/codeowners.github.example` | GitHub 用 `.github/CODEOWNERS` テンプレート（最優先パス＋全候補パス保護） |
 | `assets/codeowners.gitea.example` | Gitea 用ルート `CODEOWNERS` テンプレート（Go 正規表現＋全候補パス保護） |
 | `assets/codeowners.goalposts.github.example` | GitHub 用「全リポ共通ゴールポスト 4 種」`CODEOWNERS` テンプレート（`tachy init --goalposts` 相当） |
@@ -57,11 +58,17 @@ GitHub と Gitea（v28.0.0 以上、推奨 v28.4.0+）のリポジトリへ、**
    `platform`（`github` / `gitea`）、`owner/repo`、既定ベースブランチ、認証・リポ設定・CODEOWNERS・保護ルールの有無を確認する。
 2. **1 度きり共通設定の確認**:
    - GitHub なら [`references/github-setup.md`](github-setup.md)、Gitea なら [`references/gitea-setup.md`](gitea-setup.md) を読み、専用 App / Bot の認証設定（`~/.config/ai-pr/profiles.json`）を整える。
-3. **リポジトリ別設定の適用（`tachy init` の 3 モード）**:
-   - **確認のみ**: `tachy init --dry-run`（何も書かず、生成予定の `CODEOWNERS` とリモート設定 payload を表示）
-   - **安全なローカル初期化（既定・AI 可）**: `tachy init [--owner <user>] [--protect <path>...]`（最優先パスへ `CODEOWNERS` を安全生成・既存は保護し、人間が実行する手順を出力）
-   - **リモート設定まで一括適用（人間端末 TTY 専用・AI は deny）**: `tachy init --apply`（人間の対話確認後にリポ基本設定と Ruleset / Branch Protection を API で適用。Gitea は `GITEA_OWNER_TOKEN` を実行時だけ渡す）
-   - CI ワークフロー（＋GitHub の `codeowners/errors` チェック）と Gitea サーバ側 `pre-receive` hook は人間が配置・push する。
+3. **リポジトリ別設定の適用（AI と人間の 0→1 境界分離）**:
+   - **新規リポ向け remote 非依存生成（AI 可・`ask` 0 回）**: `tachy init --emit-only --platform gitea --owner <user> [--goalposts] --emit-ci python-uv`
+     - `git remote` / `git config` / `profiles.json` に一切触れず `CODEOWNERS` と `.gitea/workflows/ci.yml` のみを生成（既存ファイルは `--force` 無しなら保護）。AI はこの出力とローカル `<base>` コミットまでを承認待ちゼロで完結できる。
+   - **新規 Gitea 0→1 一括開通（人間端末 TTY 専用・AI は deny）**: `tachy bootstrap [--yes]`
+     - `$GHQ_ROOT/<host>/<owner>/<repo>` ＋ `profiles.json` の `hosts` から `origin` URL を安全に推論・登録し、人間 TTY 確認（短縮 `y` または実制御端末付き `--yes`）を通過した場合のみ `GITEA_OWNER_TOKEN` 未指定時に `git credential fill` へフォールバック。空リポ作成（HTTP 404 時）→ **Branch Protection 適用前に** `<base>` 初回非強制 push → Actions/Squash 設定・Bot Collaborator 追加・Branch Protection 適用まで冪等に 1 コマンド完結する（`--dry-run` は資格情報・外部変更ゼロ）。
+   - **既存 remote 向けの確認・生成・適用**:
+     - `tachy init --dry-run`（確認のみ）
+     - `tachy init [--owner <user>] [--protect <path>...]`（既存 remote 向けローカル生成・AI 可）
+     - `tachy init --apply`（人間端末 TTY 専用・AI は deny。短縮 `y` 確認対応、Gitea は人間 TTY 通過後の `git credential fill` フォールバック対応）
+   - Gitea サーバ側 `pre-receive` hook はインスタンス側で配置する（GitHub の CI ワークフロー＋`codeowners/errors` チェックは人間が push）。
+   - **独立 `reviewer` 監査時のスキル仕様参照**: 読み取り専用サブエージェント（`reviewer` 等）は `external_directory: deny` により `~/.agents/skills/` を直接参照できない。権限設定を緩めず、監査に必要な仕様抜粋・差分は親が worktree 内の `.tmp/review/` へ書き出して渡す。
 4. **疎通スモーク（導入直後に 1 回だけ必須）**:
    - 通常パス PR（0 Approve で Auto-Merge）、保護パス編集 PR（ブロック → 人間 Approve で Auto-Merge）、保護パス削除 PR（ブロック）、workflow push 拒否の 4 点を確かめる。
    - **注意**: GitHub の `required_approving_review_count: 0` では GraphQL の `reviewDecision` が `null` になるが、実マージ判定（Ruleset）は確実にブロックする。`reviewDecision` でゲート判定しないこと。

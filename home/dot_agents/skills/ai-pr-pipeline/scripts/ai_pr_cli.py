@@ -65,6 +65,10 @@ SAFE_USER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 SAFE_REMOTE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 SAFE_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
 SAFE_WORKFLOW_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.ya?ml$")
+ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
+VALID_CI_TEMPLATES = ("python-uv",)
+DEFAULT_GITEA_REQUIRED_CHECK = "CI Gate / ci-gate (pull_request)"
+_CREDENTIAL_SAFE_HOST_RE = re.compile(r"^[A-Za-z0-9._-]+(?::[0-9]{1,5})?$")
 DEFAULT_PROFILE_PATH = Path.home() / ".config" / "ai-pr" / "profiles.json"
 LEGACY_DOTFILES_APP_DIR = Path.home() / ".config" / "dotfiles-ai"
 GITHUB_INSTALLATIONS_URL = "https://github.com/settings/installations"
@@ -3076,14 +3080,655 @@ def _gitea_branch_protection_payload(
     }
 
 
+class _HumanTtyGrant:
+    """`_require_human_tty` を通過した人間対話端末のみへ発行する証跡トークン。"""
+
+    def __init__(self, *, action_label: str) -> None:
+        self.action_label = action_label
+
+
+@dataclass(frozen=True)
+class BootstrapPreconditionState:
+    """`tachy bootstrap` の 0→1 実行可否と順序を決定する純粋入力状態。"""
+
+    is_linked_worktree: bool
+    has_local_base_commit: bool
+    working_tree_clean: bool
+    codeowners_state: str  # "ok" | "missing" | "ambiguous" | "shadowed"
+    has_workflow_or_explicit_check: bool
+    remote_repo_state: str  # "not_found_user" | "not_found_org" | "not_found_mismatch" | "exists"
+    remote_base_relation: str  # "missing" | "equal" | "ahead" | "behind" | "diverged"
+    existing_bp_blocks_push: bool
+
+
+@dataclass(frozen=True)
+class BootstrapExecutionPlan:
+    """`plan_bootstrap_execution` が返す純粋な実行計画。"""
+
+    allowed: bool
+    reason: str
+    create_repo_endpoint: str | None  # None | "user" | "org"
+    push_base: bool
+    apply_remote_settings: bool
+    steps: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class OwnerTokenAuthDecision:
+    """Gitea オーナー PAT 解決（環境変数 / `git credential fill`）の認可判定結果。"""
+
+    allowed: bool
+    source: str  # "none" | "env" | "credential_fill"
+    allow_credential_fill: bool
+    reason: str
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
+def _extract_host_only(host_with_opt_port: str) -> str:
+    raw = host_with_opt_port.strip().lower()
+    if "://" in raw:
+        parsed = urllib.parse.urlparse(raw)
+        return (parsed.hostname or "").lower()
+    parsed = urllib.parse.urlparse(f"https://{raw}")
+    return (parsed.hostname or "").lower()
+
+
+def _is_github_host(host_like: str) -> bool:
+    hostname = _extract_host_only(host_like)
+    return hostname == "github.com" or hostname.endswith(".github.com")
+
+
+def infer_ghq_repo_relpath(
+    repo_path: Path,
+    ghq_roots: Sequence[Path],
+    *,
+    raw_repo_path: str | None = None,
+) -> tuple[str, str, str] | None:
+    """`repo_path` が ghq ルート配下の厳密 3 階層 `<host>/<owner>/<repo>` であれば `(host, owner, repo)` を返す。
+
+    パストラバーサル（`..`）・制御文字・不正な owner/repo・3 階層以外の配置は fail-closed で拒否する。
+    """
+    raw_str = raw_repo_path if raw_repo_path is not None else str(repo_path)
+    if _has_control_chars(raw_str):
+        raise AiPrCliError("リポジトリパスに制御文字が含まれているため安全のため拒否しました。")
+    if ".." in Path(raw_str).parts:
+        raise AiPrCliError("リポジトリパスに '..' が含まれているため安全のため拒否しました。")
+
+    repo_real = repo_path.resolve()
+    for root in ghq_roots:
+        if _has_control_chars(str(root)):
+            continue
+        try:
+            root_real = root.expanduser().resolve()
+            rel = repo_real.relative_to(root_real)
+        except (OSError, ValueError):
+            continue
+        parts = rel.parts
+        if len(parts) != 3:
+            raise AiPrCliError(
+                f"ghq 配下のリポジトリは <host>/<owner>/<repo> の 3 階層である必要があります: {rel}"
+            )
+        host_dir, owner, repo = parts
+        if (
+            not host_dir
+            or not owner
+            or not repo
+            or any(_has_control_chars(p) or p in (".", "..") for p in parts)
+        ):
+            raise AiPrCliError(f"ghq 相対パスに不正な要素が含まれています: {parts!r}")
+        if not SAFE_USER_RE.match(owner) or owner.endswith(".git"):
+            raise AiPrCliError(f"ghq パスから推論された owner が不正です: {owner!r}")
+        if not SAFE_USER_RE.match(repo) or repo.endswith(".git"):
+            raise AiPrCliError(f"ghq パスから推論された repo 名が不正です: {repo!r}")
+        return host_dir, owner, repo
+    return None
+
+
+def _parse_host_profile_candidate(
+    key: str,
+    entry: dict[str, object],
+) -> tuple[str, str, str, str, str] | None:
+    """プロファイル項目から `(canonical_base_url, scheme, hostname, netloc, bot_user)` を正規化抽出する。"""
+    raw_base = str(entry.get("base_url") or "").strip()
+    if raw_base:
+        parsed = urllib.parse.urlparse(raw_base)
+    else:
+        raw_key = key.strip()
+        if not raw_key or raw_key in ("github", "gitea"):
+            return None
+        parsed = urllib.parse.urlparse(raw_key if "://" in raw_key else f"https://{raw_key}")
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return None
+    if parsed.path not in ("", "/"):
+        return None
+    hostname = parsed.hostname.lower()
+    if hostname == "github.com" or hostname.endswith(".github.com"):
+        return None
+    netloc = f"{hostname}:{parsed.port}" if parsed.port else hostname
+    canonical_base_url = f"{parsed.scheme}://{netloc}"
+    bot_user = str(entry.get("bot_user") or "ai-bot").strip() or "ai-bot"
+    return canonical_base_url, parsed.scheme, hostname, netloc, bot_user
+
+
+def resolve_bootstrap_host_profile(host_dir: str, profiles: dict[str, object]) -> dict[str, object]:
+    """`host_dir`（ポート有無両対応）を `profiles.json` から一意に解決する（未登録・曖昧時は fail-closed）。"""
+    cleaned = host_dir.strip()
+    if not cleaned or _has_control_chars(cleaned) or any(ch.isspace() for ch in cleaned) or "/" in cleaned:
+        raise AiPrCliError(f"ホスト名の形式が不正です: {host_dir!r}")
+    if _is_github_host(cleaned):
+        raise AiPrCliError(
+            "tachy bootstrap は Gitea 専用です（GitHub は `gh repo create` 後に `tachy init --apply` を使用してください）。"
+        )
+    if not _CREDENTIAL_SAFE_HOST_RE.match(cleaned):
+        raise AiPrCliError(f"ホスト名の形式が不正です: {host_dir!r}")
+
+    has_port = ":" in cleaned
+    target_key = cleaned.lower()
+    target_hostname = _extract_host_only(target_key)
+
+    # canonical_base_url ごとに重複統合（hosts エントリを優先）
+    matched_by_base: dict[str, dict[str, str]] = {}
+
+    def _consider(key: str, entry: object) -> None:
+        if not isinstance(entry, dict):
+            return
+        cand = _parse_host_profile_candidate(key, entry)
+        if cand is None:
+            return
+        canonical_base_url, scheme, hostname, netloc, bot_user = cand
+        is_match = (netloc == target_key) if has_port else (hostname == target_hostname)
+        if not is_match:
+            return
+        if canonical_base_url not in matched_by_base:
+            matched_by_base[canonical_base_url] = {
+                "base_url": canonical_base_url,
+                "scheme": scheme,
+                "hostname": hostname,
+                "host": netloc,
+                "bot_user": bot_user,
+            }
+
+    hosts = profiles.get("hosts")
+    if isinstance(hosts, dict):
+        for k, v in hosts.items():
+            if isinstance(k, str):
+                _consider(k, v)
+
+    gitea_section = profiles.get("gitea")
+    if isinstance(gitea_section, dict):
+        _consider("gitea", gitea_section)
+
+    if not matched_by_base:
+        raise AiPrCliError(
+            f"ホスト {host_dir!r} はプロファイル ({DEFAULT_PROFILE_PATH}) に未登録のため、"
+            "安全のため origin URL 推論および資格情報参照を中止しました。"
+        )
+    if len(matched_by_base) > 1:
+        urls = ", ".join(sorted(matched_by_base.keys()))
+        raise AiPrCliError(
+            f"ホスト {host_dir!r} に複数の Gitea プロファイル候補が一致しました ({urls})。"
+            " 曖昧な推論を防ぐため、対象リモートを明示登録してから再実行してください。"
+        )
+    return next(iter(matched_by_base.values()))
+
+
+def resolve_bootstrap_target(
+    ghq_rel_parts: tuple[str, str, str] | None,
+    existing_remote_parsed: tuple[str, str, str, str, str] | None,
+    host_profiles: dict[str, object],
+    *,
+    platform_hint: str | None = None,
+) -> dict[str, object]:
+    """ghq 相対 3 階層・既存 remote 解析結果・profiles から `tachy bootstrap` 対象を一意決定する純粋関数。"""
+    if platform_hint is not None and platform_hint.lower() != "gitea":
+        raise AiPrCliError(
+            "tachy bootstrap は Gitea 専用です（GitHub は `gh repo create` 後に `tachy init --apply` を使用してください）。"
+        )
+
+    ghq_resolved: dict[str, object] | None = None
+    if ghq_rel_parts is not None:
+        if len(ghq_rel_parts) != 3:
+            raise AiPrCliError(f"ghq 相対パスは 3 階層である必要があります: {ghq_rel_parts!r}")
+        host_dir, ghq_owner, ghq_repo = ghq_rel_parts
+        if (
+            not host_dir
+            or not ghq_owner
+            or not ghq_repo
+            or any(_has_control_chars(p) or p in (".", "..") or ".." in p for p in ghq_rel_parts)
+        ):
+            raise AiPrCliError(f"ghq 相対パスに不正な要素が含まれています: {ghq_rel_parts!r}")
+        if not SAFE_USER_RE.match(ghq_owner) or ghq_owner.endswith(".git"):
+            raise AiPrCliError(f"ghq パスから推論された owner が不正です: {ghq_owner!r}")
+        if not SAFE_USER_RE.match(ghq_repo) or ghq_repo.endswith(".git"):
+            raise AiPrCliError(f"ghq パスから推論された repo 名が不正です: {ghq_repo!r}")
+        prof = resolve_bootstrap_host_profile(host_dir, host_profiles)
+        ghq_resolved = {
+            "platform": "gitea",
+            "scheme": prof["scheme"],
+            "host": prof["host"],
+            "hostname": prof["hostname"],
+            "owner": ghq_owner,
+            "repo": ghq_repo,
+            "remote_url": f"{prof['base_url']}/{ghq_owner}/{ghq_repo}.git",
+            "bot_user": prof["bot_user"],
+        }
+
+    if existing_remote_parsed is not None:
+        ex_platform, _ex_scheme, ex_host, ex_owner, ex_repo = existing_remote_parsed
+        if ex_platform != "gitea" or _is_github_host(ex_host):
+            raise AiPrCliError(
+                "tachy bootstrap は Gitea 専用です（GitHub は `gh repo create` 後に `tachy init --apply` を使用してください）。"
+            )
+        if not SAFE_USER_RE.match(ex_owner) or not SAFE_USER_RE.match(ex_repo):
+            raise AiPrCliError(f"既存 remote の owner/repo 形式が不正です: {ex_owner}/{ex_repo}")
+        ex_hostname = _extract_host_only(ex_host)
+        if ghq_resolved is not None:
+            port_mismatch = (":" in ex_host) and (ex_host.lower() != str(ghq_resolved["host"]).lower())
+            if (
+                ex_hostname != str(ghq_resolved["hostname"]).lower()
+                or port_mismatch
+                or ex_owner != ghq_resolved["owner"]
+                or ex_repo != ghq_resolved["repo"]
+            ):
+                raise AiPrCliError(
+                    "既存 remote URL と ghq ディレクトリ構造が一致しません"
+                    f"（remote={ex_host}/{ex_owner}/{ex_repo}, "
+                    f"ghq={ghq_resolved['host']}/{ghq_resolved['owner']}/{ghq_resolved['repo']}）。"
+                )
+            return {
+                "platform": "gitea",
+                "scheme": ghq_resolved["scheme"],
+                "host": ghq_resolved["host"],
+                "owner": ex_owner,
+                "repo": ex_repo,
+                "remote_url": ghq_resolved["remote_url"],
+                "bot_user": ghq_resolved["bot_user"],
+                "needs_remote_add": False,
+            }
+        # ghq 外でも profiles.json 登録済みホストのみ許可（未登録ホストへ資格情報を送らない）
+        prof = resolve_bootstrap_host_profile(ex_host, host_profiles)
+        return {
+            "platform": "gitea",
+            "scheme": prof["scheme"],
+            "host": prof["host"],
+            "owner": ex_owner,
+            "repo": ex_repo,
+            "remote_url": f"{prof['base_url']}/{ex_owner}/{ex_repo}.git",
+            "bot_user": prof["bot_user"],
+            "needs_remote_add": False,
+        }
+
+    if ghq_resolved is None:
+        raise AiPrCliError(
+            "Git remote が未登録であり、かつ ghq 配下 ($GHQ_ROOT/<host>/<owner>/<repo>) でもないため対象リポを特定できません。"
+        )
+    return {
+        "platform": "gitea",
+        "scheme": ghq_resolved["scheme"],
+        "host": ghq_resolved["host"],
+        "owner": ghq_resolved["owner"],
+        "repo": ghq_resolved["repo"],
+        "remote_url": ghq_resolved["remote_url"],
+        "bot_user": ghq_resolved["bot_user"],
+        "needs_remote_add": True,
+    }
+
+
+def plan_bootstrap_execution(state: BootstrapPreconditionState) -> BootstrapExecutionPlan:
+    """`tachy bootstrap` の 0→1 状態遷移・順序制御（リポ作成→初回push→保護適用）・冪等性を決定する純粋関数。"""
+    if state.is_linked_worktree:
+        return BootstrapExecutionPlan(
+            allowed=False,
+            reason="linked worktree 内からは `tachy bootstrap` を実行できません。本体リポジトリルートで実行してください。",
+            create_repo_endpoint=None,
+            push_base=False,
+            apply_remote_settings=False,
+            steps=(),
+        )
+    if not state.has_local_base_commit:
+        return BootstrapExecutionPlan(
+            allowed=False,
+            reason=(
+                "ローカルのベースブランチにコミットがありません。"
+                "先に `tachy init --emit-only` で生成したファイルをコミットしてください。"
+            ),
+            create_repo_endpoint=None,
+            push_base=False,
+            apply_remote_settings=False,
+            steps=(),
+        )
+    if not state.working_tree_clean:
+        return BootstrapExecutionPlan(
+            allowed=False,
+            reason="作業ツリーに未コミットの変更があります。CODEOWNERS や CI のコミット忘れを防ぐためコミット後に実行してください。",
+            create_repo_endpoint=None,
+            push_base=False,
+            apply_remote_settings=False,
+            steps=(),
+        )
+    if state.codeowners_state != "ok":
+        msg_map = {
+            "missing": (
+                "ベースブランチに CODEOWNERS（または .gitea/CODEOWNERS）が追跡されていません。"
+                "先に `tachy init --emit-only` とコミットを行ってください。"
+            ),
+            "ambiguous": "CODEOWNERS と .gitea/CODEOWNERS の両方が追跡されています。片方のみに統一してください。",
+            "shadowed": "docs/CODEOWNERS が存在するため Gitea CODEOWNERS 評価が曖昧になります。docs/CODEOWNERS を削除してください。",
+        }
+        return BootstrapExecutionPlan(
+            allowed=False,
+            reason=msg_map.get(state.codeowners_state, f"CODEOWNERS の状態が不正です: {state.codeowners_state}"),
+            create_repo_endpoint=None,
+            push_base=False,
+            apply_remote_settings=False,
+            steps=(),
+        )
+    if not state.has_workflow_or_explicit_check:
+        return BootstrapExecutionPlan(
+            allowed=False,
+            reason=(
+                "ベースブランチに .gitea/workflows/*.yml が追跡されていません。"
+                "`tachy init --emit-only --emit-ci python-uv` で CI を生成・コミットするか、"
+                "中央 Scoped Workflows 利用時は `--check <context>` を明示してください。"
+            ),
+            create_repo_endpoint=None,
+            push_base=False,
+            apply_remote_settings=False,
+            steps=(),
+        )
+
+    if state.remote_repo_state == "not_found_mismatch":
+        return BootstrapExecutionPlan(
+            allowed=False,
+            reason="認証ユーザー名と対象 owner が一致せず、対象 Org の権限も確認できないため、誤った名前空間へのリポ作成を中止しました。",
+            create_repo_endpoint=None,
+            push_base=False,
+            apply_remote_settings=False,
+            steps=(),
+        )
+    if state.remote_repo_state == "not_found_user":
+        return BootstrapExecutionPlan(
+            allowed=True,
+            reason="ok",
+            create_repo_endpoint="user",
+            push_base=True,
+            apply_remote_settings=True,
+            steps=("create_user_repo", "push_base", "apply_remote_settings"),
+        )
+    if state.remote_repo_state == "not_found_org":
+        return BootstrapExecutionPlan(
+            allowed=True,
+            reason="ok",
+            create_repo_endpoint="org",
+            push_base=True,
+            apply_remote_settings=True,
+            steps=("create_org_repo", "push_base", "apply_remote_settings"),
+        )
+    if state.remote_repo_state != "exists":
+        return BootstrapExecutionPlan(
+            allowed=False,
+            reason=f"未知のリモートリポ状態です: {state.remote_repo_state}",
+            create_repo_endpoint=None,
+            push_base=False,
+            apply_remote_settings=False,
+            steps=(),
+        )
+
+    # remote_repo_state == "exists"
+    if state.remote_base_relation == "missing":
+        if state.existing_bp_blocks_push:
+            return BootstrapExecutionPlan(
+                allowed=False,
+                reason=(
+                    "リモートにベースブランチが存在しないのに push 禁止の Branch Protection が先に掛かっています。"
+                    "手動で保護を一時解除してから再実行してください。"
+                ),
+                create_repo_endpoint=None,
+                push_base=False,
+                apply_remote_settings=False,
+                steps=(),
+            )
+        return BootstrapExecutionPlan(
+            allowed=True,
+            reason="ok",
+            create_repo_endpoint=None,
+            push_base=True,
+            apply_remote_settings=True,
+            steps=("push_base", "apply_remote_settings"),
+        )
+    if state.remote_base_relation == "equal":
+        return BootstrapExecutionPlan(
+            allowed=True,
+            reason="ok",
+            create_repo_endpoint=None,
+            push_base=False,
+            apply_remote_settings=True,
+            steps=("apply_remote_settings",),
+        )
+    if state.remote_base_relation == "ahead":
+        if state.existing_bp_blocks_push:
+            return BootstrapExecutionPlan(
+                allowed=False,
+                reason=(
+                    "リモートベースブランチは既に push 禁止で保護されています。"
+                    "新しい変更は `tachy start` → `tachy finish` の PR 経由で反映してください。"
+                ),
+                create_repo_endpoint=None,
+                push_base=False,
+                apply_remote_settings=False,
+                steps=(),
+            )
+        return BootstrapExecutionPlan(
+            allowed=True,
+            reason="ok",
+            create_repo_endpoint=None,
+            push_base=True,
+            apply_remote_settings=True,
+            steps=("push_base", "apply_remote_settings"),
+        )
+    if state.remote_base_relation in ("behind", "diverged"):
+        return BootstrapExecutionPlan(
+            allowed=False,
+            reason=(
+                f"ローカルのベースブランチがリモートと {state.remote_base_relation} の関係にあるため、"
+                "非強制 push 原則により中止しました。手動で同期してから再実行してください。"
+            ),
+            create_repo_endpoint=None,
+            push_base=False,
+            apply_remote_settings=False,
+            steps=(),
+        )
+    return BootstrapExecutionPlan(
+        allowed=False,
+        reason=f"未知のリモートブランチ比較結果です: {state.remote_base_relation}",
+        create_repo_endpoint=None,
+        push_base=False,
+        apply_remote_settings=False,
+        steps=(),
+    )
+
+
+def authorize_owner_token_resolution(
+    *,
+    is_dry_run: bool,
+    stdin_tty: bool,
+    stdout_tty: bool,
+    ctrl_tty_ok: bool,
+    has_tty_grant: bool,
+    env_token_present: bool,
+    cred_user: str,
+    cred_pass: str,
+    bot_user: str,
+) -> OwnerTokenAuthDecision:
+    """Gitea オーナー PAT 解決の認可決定表（純粋関数）。
+
+    非 TTY・dry-run・`_HumanTtyGrant` 未保持・制御端末不在・Bot トークン混入・空パスワードを fail-closed 拒否する。
+    """
+    if is_dry_run:
+        return OwnerTokenAuthDecision(
+            allowed=False,
+            source="none",
+            allow_credential_fill=False,
+            reason="--dry-run 中はオーナー資格情報を参照しません。",
+        )
+    if not (stdin_tty and stdout_tty and has_tty_grant):
+        return OwnerTokenAuthDecision(
+            allowed=False,
+            source="none",
+            allow_credential_fill=False,
+            reason="オーナー資格情報の取得は人間の対話端末（TTY）確認を通過した実行のみ許可されます。",
+        )
+    if env_token_present:
+        return OwnerTokenAuthDecision(
+            allowed=True,
+            source="env",
+            allow_credential_fill=False,
+            reason="ok",
+        )
+    if not ctrl_tty_ok:
+        return OwnerTokenAuthDecision(
+            allowed=False,
+            source="none",
+            allow_credential_fill=False,
+            reason="制御端末（/dev/tty または CONIN$）が確認できないため `git credential fill` へのフォールバックを拒否しました。",
+        )
+    if _has_control_chars(cred_user) or _has_control_chars(cred_pass):
+        return OwnerTokenAuthDecision(
+            allowed=False,
+            source="none",
+            allow_credential_fill=True,
+            reason="git credential の応答に制御文字が含まれているため拒否しました。",
+        )
+    clean_user = cred_user.strip()
+    clean_pass = cred_pass.strip()
+    if not clean_user or not clean_pass:
+        return OwnerTokenAuthDecision(
+            allowed=False,
+            source="none",
+            allow_credential_fill=True,
+            reason=(
+                "GITEA_OWNER_TOKEN が未設定であり、`git credential fill` からも有効なオーナー資格情報を取得できませんでした。"
+                " 実行時だけ GITEA_OWNER_TOKEN を渡すか、`git credential` へオーナー PAT を登録してください。"
+            ),
+        )
+    clean_bot = bot_user.strip()
+    if clean_bot and clean_user.lower() == clean_bot.lower():
+        return OwnerTokenAuthDecision(
+            allowed=False,
+            source="none",
+            allow_credential_fill=True,
+            reason=(
+                f"`git credential fill` が Bot アカウント ({clean_user}) の資格情報を返しました。"
+                " オーナー権限の PAT を GITEA_OWNER_TOKEN で渡すか credential store をオーナーに修正してください。"
+            ),
+        )
+    return OwnerTokenAuthDecision(
+        allowed=True,
+        source="credential_fill",
+        allow_credential_fill=True,
+        reason="ok",
+    )
+
+
+def validate_init_mode_flags(
+    *,
+    emit_only: bool,
+    emit_ci: str | None,
+    platform: str | None,
+    owner: str | None,
+    apply: bool,
+    opt_in_sandbox: bool,
+    dry_run: bool,
+    profile: str | None,
+    surprise: str | None,
+    emit_templates: bool,
+    remote: str | None,
+    merge_queue: bool,
+    strict: bool,
+) -> None:
+    """`tachy init` の `--emit-only` / `--emit-ci` および既存フラグ間の排他制約を検証する純粋関数。"""
+    if emit_ci is not None:
+        if emit_ci not in VALID_CI_TEMPLATES:
+            raise AiPrCliError(f"未対応の --emit-ci テンプレートです: {emit_ci!r}")
+        if apply or opt_in_sandbox:
+            raise AiPrCliError("--emit-ci は --apply / --opt-in-sandbox と併用できません（ローカル生成専用）。")
+        if platform is not None and platform != "gitea":
+            raise AiPrCliError("--emit-ci python-uv は現在 --platform gitea 専用です。")
+
+    if emit_only:
+        if platform not in ("gitea", "github"):
+            raise AiPrCliError("--emit-only には --platform <gitea|github> の明示指定が必須です。")
+        if not (owner and owner.strip()):
+            raise AiPrCliError("--emit-only には --owner <user> の明示指定が必須です。")
+        conflicts: list[str] = []
+        if apply:
+            conflicts.append("--apply")
+        if opt_in_sandbox:
+            conflicts.append("--opt-in-sandbox")
+        if profile is not None:
+            conflicts.append("--profile")
+        if surprise is not None:
+            conflicts.append("--surprise")
+        if emit_templates:
+            conflicts.append("--emit-templates")
+        if remote is not None:
+            conflicts.append("--remote")
+        if merge_queue:
+            conflicts.append("--merge-queue")
+        if strict:
+            conflicts.append("--strict")
+        if conflicts:
+            raise AiPrCliError(f"--emit-only は {', '.join(conflicts)} と併用できません。")
+        return
+
+    if emit_templates and not profile:
+        raise AiPrCliError("--emit-templates は --profile と併用してください。")
+    if dry_run and apply:
+        raise AiPrCliError("--dry-run と --apply は同時に指定できません。")
+    if dry_run and opt_in_sandbox:
+        raise AiPrCliError("--dry-run と --opt-in-sandbox は同時に指定できません。")
+    if strict and merge_queue:
+        raise AiPrCliError("--strict と --merge-queue は併用できません（Merge Queue 利用時は strict=false にしてください）。")
+
+
+def _render_ci_workflow_content(template_name: str, platform: str) -> tuple[str, str]:
+    """`--emit-ci` 用の `(配置相対パス, YAML 本文)` を返す。"""
+    if template_name not in VALID_CI_TEMPLATES:
+        raise AiPrCliError(f"未対応の --emit-ci テンプレートです: {template_name!r}")
+    if platform != "gitea":
+        raise AiPrCliError(f"--emit-ci {template_name} は --platform gitea 専用です。")
+    asset_path = ASSETS_DIR / f"ci.{template_name}.gitea.yml"
+    if not asset_path.is_file():
+        raise AiPrCliError(f"CI 雛形アセットが見つかりません: {asset_path}")
+    return ".gitea/workflows/ci.yml", asset_path.read_text(encoding="utf-8")
+
+
+def _verify_controlling_tty() -> bool:
+    """プロセスに実制御端末（POSIX `/dev/tty` / Windows `CONIN$`）が接続されているか検証する。"""
+    tty_path = "CONIN$" if os.name == "nt" else "/dev/tty"
+    try:
+        fd = os.open(tty_path, os.O_RDONLY)
+    except OSError:
+        return False
+    else:
+        with suppress(OSError):
+            os.close(fd)
+        return True
+
+
 def _require_human_tty(
     target: RepoTarget,
     summary_lines: Sequence[str],
     *,
     action_label: str = "tachy init --apply",
     operation_desc: str = "リモート操作",
-) -> None:
-    """人間専用操作（init --apply / --opt-in-sandbox / promote）は対話端末（TTY）からの明示確認を必須とする。"""
+    allow_short_yes: bool = False,
+    auto_yes: bool = False,
+) -> _HumanTtyGrant:
+    """人間専用操作（bootstrap / init --apply / --opt-in-sandbox / promote）は対話端末（TTY）からの明示確認を必須とする。"""
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise AiPrCliError(
             f"{action_label} は人間の対話端末（TTY）からのみ実行できます（エージェントや非対話シェルからは実行禁止）。"
@@ -3094,12 +3739,122 @@ def _require_human_tty(
     )
     for ln in summary_lines:
         print(f"  - {ln}", flush=True)
+    if auto_yes:
+        if not _verify_controlling_tty():
+            raise AiPrCliError(
+                f"{action_label} --yes は実制御端末（/dev/tty または CONIN$）が接続された人間端末からのみ使用できます。"
+            )
+        return _HumanTtyGrant(action_label=action_label)
+    prompt = (
+        f"続行するには 'y' または '{target.full_name}' を入力してください: "
+        if allow_short_yes
+        else f"続行するには '{target.full_name}' を入力してください: "
+    )
     try:
-        answer = input(f"続行するには '{target.full_name}' を入力してください: ").strip()
+        answer = input(prompt).strip()
     except EOFError:
         answer = ""
-    if answer != target.full_name:
+    accepted = (answer == target.full_name) or (allow_short_yes and answer.lower() in ("y", "yes"))
+    if not accepted:
         raise AiPrCliError("確認入力が一致しないためキャンセルされました。")
+    return _HumanTtyGrant(action_label=action_label)
+
+
+def _git_credential_fill(scheme: str, host: str) -> tuple[str, str]:
+    """`git credential fill` から `(username, password)` を非対話で取得する（プロトコル注入防止付き）。"""
+    if scheme not in ("http", "https"):
+        raise AiPrCliError(f"git credential fill のスキームが不正です: {scheme!r}")
+    if not _CREDENTIAL_SAFE_HOST_RE.match(host) or _has_control_chars(host):
+        raise AiPrCliError(f"git credential fill のホスト名が不正です: {host!r}")
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GCM_INTERACTIVE"] = "never"
+    neutral_cwd = Path.home() if Path.home().is_dir() else None
+    proc = subprocess.run(
+        ["git", "credential", "fill"],
+        cwd=neutral_cwd,
+        input=f"protocol={scheme}\nhost={host}\n\n",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return "", ""
+    username = ""
+    password = ""
+    for ln in proc.stdout.splitlines():
+        if "=" not in ln:
+            continue
+        k, v = ln.split("=", 1)
+        if k == "username":
+            username = v
+        elif k == "password":
+            password = v
+    return username, password
+
+
+def _resolve_gitea_owner_token(
+    target: RepoTarget,
+    *,
+    bot_user: str,
+    tty_grant: _HumanTtyGrant,
+    is_dry_run: bool = False,
+) -> tuple[str, str, str]:
+    """人間 TTY 確認通過後に限り Gitea オーナー PAT を解決する。`(token, cred_user, source)` を返す。"""
+    env_token = os.environ.get("GITEA_OWNER_TOKEN", "").strip()
+    stdin_tty = bool(sys.stdin.isatty())
+    stdout_tty = bool(sys.stdout.isatty())
+    has_grant = isinstance(tty_grant, _HumanTtyGrant)
+
+    if env_token:
+        dec = authorize_owner_token_resolution(
+            is_dry_run=is_dry_run,
+            stdin_tty=stdin_tty,
+            stdout_tty=stdout_tty,
+            ctrl_tty_ok=True,
+            has_tty_grant=has_grant,
+            env_token_present=True,
+            cred_user="",
+            cred_pass="",
+            bot_user=bot_user,
+        )
+        if not dec.allowed:
+            raise AiPrCliError(dec.reason)
+        return env_token, "", dec.source
+
+    ctrl_tty_ok = _verify_controlling_tty() if (not is_dry_run and stdin_tty and stdout_tty and has_grant) else False
+    pre_dec = authorize_owner_token_resolution(
+        is_dry_run=is_dry_run,
+        stdin_tty=stdin_tty,
+        stdout_tty=stdout_tty,
+        ctrl_tty_ok=ctrl_tty_ok,
+        has_tty_grant=has_grant,
+        env_token_present=False,
+        cred_user="probe",
+        cred_pass="probe",
+        bot_user="",
+    )
+    if not pre_dec.allow_credential_fill:
+        raise AiPrCliError(pre_dec.reason)
+
+    cred_user, cred_pass = _git_credential_fill(target.scheme, target.host)
+    final_dec = authorize_owner_token_resolution(
+        is_dry_run=is_dry_run,
+        stdin_tty=stdin_tty,
+        stdout_tty=stdout_tty,
+        ctrl_tty_ok=ctrl_tty_ok,
+        has_tty_grant=has_grant,
+        env_token_present=False,
+        cred_user=cred_user,
+        cred_pass=cred_pass,
+        bot_user=bot_user,
+    )
+    if not final_dec.allowed:
+        raise AiPrCliError(final_dec.reason)
+    return cred_pass.strip(), cred_user.strip(), final_dec.source
 
 
 def _apply_github_remote(
@@ -3188,71 +3943,204 @@ def _apply_github_remote(
     }
 
 
-def _apply_gitea_remote(
-    target: RepoTarget, required_check: str, bot_user: str, *, strict_status_checks: bool = False
+def _mask_secret(text: str, secret: str) -> str:
+    """ログ・例外文字列に資格情報が露出しないようマスクする。"""
+    if not secret:
+        return text
+    return text.replace(secret, "***")
+
+
+def _apply_gitea_remote_with_token(
+    target: RepoTarget,
+    required_check: str,
+    bot_user: str,
+    *,
+    owner_token: str,
+    strict_status_checks: bool = False,
+    ensure_actions: bool = False,
 ) -> dict[str, object]:
-    owner_token = os.environ.get("GITEA_OWNER_TOKEN", "").strip()
-    if not owner_token:
-        raise AiPrCliError(
-            "Gitea の --apply にはリポジトリ所有者のトークンが必要です。実行時だけ GITEA_OWNER_TOKEN 環境変数を渡してください。"
-        )
+    """認証済みオーナー PAT を用いて Gitea のリポ設定・Collaborator・Branch Protection を冪等適用する。"""
     auth = f"token {owner_token}"
-    # 1. Squash のみ許可 + 自動ブランチ削除
-    _http_json(
-        "PATCH",
-        f"{target.api_base}/repos/{target.full_name}",
-        auth_header=auth,
-        body={
-            "allow_merge_commits": False,
-            "allow_rebase": False,
-            "allow_rebase_explicit": False,
-            "allow_fast_forward_only_merge": False,
-            "allow_squash_merge": True,
-            "default_merge_style": "squash",
-            "default_delete_branch_after_merge": True,
-        },
-    )
-    # 2. Bot を Write Collaborator に追加
-    _http_json(
-        "PUT",
-        f"{target.api_base}/repos/{target.full_name}/collaborators/{urllib.parse.quote(bot_user, safe='')}",
-        auth_header=auth,
-        body={"permission": "write"},
-    )
-    # 3. Branch Protection 作成または更新
-    bp_payload = _gitea_branch_protection_payload(
-        target.base_branch, required_check, strict_status_checks=strict_status_checks
-    )
-    existing = _http_json("GET", f"{target.api_base}/repos/{target.full_name}/branch_protections", auth_header=auth)
-    has_rule = isinstance(existing, list) and any(
-        isinstance(item, dict) and item.get("rule_name") == target.base_branch for item in existing
-    )
-    if has_rule:
-        _http_json(
+    repo_patch: dict[str, object] = {
+        "allow_merge_commits": False,
+        "allow_rebase": False,
+        "allow_rebase_explicit": False,
+        "allow_fast_forward_only_merge": False,
+        "allow_squash_merge": True,
+        "default_merge_style": "squash",
+        "default_delete_branch_after_merge": True,
+    }
+    if ensure_actions:
+        repo_patch["has_actions"] = True
+    try:
+        # 1. Squash のみ許可 + 自動ブランチ削除 (+ 必要時 Actions 有効化)
+        patched_repo = _http_json(
             "PATCH",
-            f"{target.api_base}/repos/{target.full_name}/branch_protections/{urllib.parse.quote(target.base_branch, safe='')}",
+            f"{target.api_base}/repos/{target.full_name}",
             auth_header=auth,
-            body=bp_payload,
+            body=repo_patch,
         )
-        bp_action = "updated"
-    else:
+        # 2. Bot を Write Collaborator に追加
         _http_json(
-            "POST",
-            f"{target.api_base}/repos/{target.full_name}/branch_protections",
+            "PUT",
+            f"{target.api_base}/repos/{target.full_name}/collaborators/{urllib.parse.quote(bot_user, safe='')}",
             auth_header=auth,
-            body=bp_payload,
+            body={"permission": "write"},
         )
-        bp_action = "created"
-    return {
+        # 3. Branch Protection 作成または更新
+        bp_payload = _gitea_branch_protection_payload(
+            target.base_branch, required_check, strict_status_checks=strict_status_checks
+        )
+        existing = _http_json("GET", f"{target.api_base}/repos/{target.full_name}/branch_protections", auth_header=auth)
+        has_rule = isinstance(existing, list) and any(
+            isinstance(item, dict) and item.get("rule_name") == target.base_branch for item in existing
+        )
+        if has_rule:
+            _http_json(
+                "PATCH",
+                f"{target.api_base}/repos/{target.full_name}/branch_protections/{urllib.parse.quote(target.base_branch, safe='')}",
+                auth_header=auth,
+                body=bp_payload,
+            )
+            bp_action = "updated"
+        else:
+            _http_json(
+                "POST",
+                f"{target.api_base}/repos/{target.full_name}/branch_protections",
+                auth_header=auth,
+                body=bp_payload,
+            )
+            bp_action = "created"
+    except AiPrCliError as exc:
+        raise AiPrCliError(_mask_secret(str(exc), owner_token)) from None
+
+    out: dict[str, object] = {
         "repo_settings": "updated",
         "bot_collaborator": bot_user,
         "branch_protection_action": bp_action,
         "branch_protection_rule": target.base_branch,
     }
+    if isinstance(patched_repo, dict) and "has_actions" in patched_repo:
+        out["has_actions"] = bool(patched_repo.get("has_actions"))
+        if ensure_actions and patched_repo.get("has_actions") is False:
+            out["warnings"] = [
+                "Gitea リポジトリの has_actions が False のままです。サーバ側で GITEA__actions__ENABLED=true を確認してください。"
+            ]
+    return out
+
+
+def _apply_gitea_remote(
+    target: RepoTarget,
+    required_check: str,
+    bot_user: str,
+    *,
+    strict_status_checks: bool = False,
+    tty_grant: _HumanTtyGrant | None = None,
+) -> dict[str, object]:
+    if tty_grant is not None:
+        owner_token, _cred_user, _src = _resolve_gitea_owner_token(
+            target, bot_user=bot_user, tty_grant=tty_grant, is_dry_run=False
+        )
+    else:
+        owner_token = os.environ.get("GITEA_OWNER_TOKEN", "").strip()
+        if not owner_token:
+            raise AiPrCliError(
+                "Gitea の --apply にはリポジトリ所有者のトークンが必要です。実行時だけ GITEA_OWNER_TOKEN 環境変数を渡してください。"
+            )
+    return _apply_gitea_remote_with_token(
+        target,
+        required_check,
+        bot_user,
+        owner_token=owner_token,
+        strict_status_checks=strict_status_checks,
+        ensure_actions=False,
+    )
+
+
+def _write_local_file_idempotent(path: Path, content: str, *, force: bool, dry_run: bool) -> str:
+    exists = path.exists()
+    if dry_run:
+        return "would_skip_existing" if (exists and not force) else "would_write"
+    if exists and not force:
+        return "skipped_existing"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8", newline="\n")
+    return "written"
 
 
 def cmd_init(args: argparse.Namespace) -> int:
     cwd = Path(args.cwd).resolve() if args.cwd else Path.cwd()
+    raw_profile = getattr(args, "profile", None)
+    raw_surprise = getattr(args, "surprise", None)
+    emit_templates = bool(getattr(args, "emit_templates", False))
+    opt_in_sandbox = bool(getattr(args, "opt_in_sandbox", False))
+    emit_only = bool(getattr(args, "emit_only", False))
+    emit_ci = getattr(args, "emit_ci", None)
+    use_strict = bool(getattr(args, "strict", False))
+    use_mq = bool(getattr(args, "merge_queue", False))
+
+    validate_init_mode_flags(
+        emit_only=emit_only,
+        emit_ci=emit_ci,
+        platform=args.platform,
+        owner=args.owner,
+        apply=bool(args.apply),
+        opt_in_sandbox=opt_in_sandbox,
+        dry_run=bool(args.dry_run),
+        profile=raw_profile,
+        surprise=raw_surprise,
+        emit_templates=emit_templates,
+        remote=args.remote,
+        merge_queue=use_mq,
+        strict=use_strict,
+    )
+
+    # 層 2: remote / git config / profiles 非依存の --emit-only モード（AI が ask 0 回で完結可能）
+    if emit_only:
+        assert args.platform in ("gitea", "github")
+        assert args.owner is not None
+        has_github_co = (cwd / ".github" / "CODEOWNERS").is_file() and not (cwd / "CODEOWNERS").is_file()
+        has_gitea_co_only = (cwd / ".gitea" / "CODEOWNERS").is_file() and not (cwd / "CODEOWNERS").is_file()
+        default_gitea_co = (
+            ".gitea/CODEOWNERS" if (args.platform == "gitea" and (has_github_co or has_gitea_co_only)) else "CODEOWNERS"
+        )
+        gitea_co_path = getattr(args, "codeowners_path", None) or default_gitea_co
+        co_rel, co_content = _render_codeowners_content(
+            args.platform,
+            args.owner,
+            protect_paths=args.protect or [],
+            include_agent_docs=not args.no_agent_docs,
+            gitea_path=gitea_co_path if args.platform == "gitea" else "CODEOWNERS",
+            goalposts=bool(getattr(args, "goalposts", False)),
+        )
+        ci_rel: str | None = None
+        ci_content: str | None = None
+        if emit_ci is not None:
+            ci_rel, ci_content = _render_ci_workflow_content(emit_ci, args.platform)
+
+        co_status = _write_local_file_idempotent(cwd / co_rel, co_content, force=bool(args.force), dry_run=bool(args.dry_run))
+        ci_status: str | None = None
+        if ci_rel is not None and ci_content is not None:
+            ci_status = _write_local_file_idempotent(
+                cwd / ci_rel, ci_content, force=bool(args.force), dry_run=bool(args.dry_run)
+            )
+
+        out_emit: dict[str, object] = {
+            "mode": "emit-only",
+            "platform": args.platform,
+            "owner": args.owner.lstrip("@").strip(),
+            "codeowners_path": co_rel,
+            "codeowners_status": co_status,
+            "codeowners_preview": co_content if args.dry_run else None,
+            "human_handoff": "tachy bootstrap" if args.platform == "gitea" else "tachy init --apply",
+        }
+        if ci_rel is not None:
+            out_emit["ci_workflow_path"] = ci_rel
+            out_emit["ci_workflow_status"] = ci_status
+            out_emit["ci_workflow_preview"] = ci_content if args.dry_run else None
+        print(json.dumps(out_emit, ensure_ascii=False, indent=2))
+        return 0
+
     target = detect_repo_target(
         cwd,
         platform_hint=args.platform,
@@ -3260,6 +4148,9 @@ def cmd_init(args: argparse.Namespace) -> int:
         remote_name=args.remote,
         use_branch_config=False,
     )
+    if emit_ci is not None and target.platform != "gitea":
+        raise AiPrCliError(f"--emit-ci {emit_ci} は --platform gitea 専用です（検出 platform={target.platform!r}）。")
+
     profiles = load_profiles(Path(args.profiles) if args.profiles else None)
     bot_user = "ai-bot"
     try:
@@ -3275,18 +4166,6 @@ def cmd_init(args: argparse.Namespace) -> int:
     main_root = _main_worktree_root(cwd)
     opt_in_root = _opt_in_repo_root(cwd)
     opt_in_root_real = _norm_ledger_path(str(opt_in_root))
-
-    raw_profile = getattr(args, "profile", None)
-    raw_surprise = getattr(args, "surprise", None)
-    emit_templates = bool(getattr(args, "emit_templates", False))
-    opt_in_sandbox = bool(getattr(args, "opt_in_sandbox", False))
-
-    if emit_templates and not raw_profile:
-        raise AiPrCliError("--emit-templates は --profile と併用してください。")
-    if args.dry_run and args.apply:
-        raise AiPrCliError("--dry-run と --apply は同時に指定できません。")
-    if args.dry_run and opt_in_sandbox:
-        raise AiPrCliError("--dry-run と --opt-in-sandbox は同時に指定できません。")
 
     # プロファイル・驚きモード指定時のみ単調非弱体化を検証（プレーン `tachy init` の既存互換を 100% 維持）
     profile_name: str | None = None
@@ -3320,12 +4199,11 @@ def cmd_init(args: argparse.Namespace) -> int:
         goalposts=effective_goalposts,
     )
     co_path = cwd / co_rel
-    co_exists = co_path.exists()
 
-    use_strict = bool(getattr(args, "strict", False))
-    use_mq = bool(getattr(args, "merge_queue", False))
-    if use_strict and use_mq:
-        raise AiPrCliError("--strict と --merge-queue は併用できません（Merge Queue 利用時は strict=false にしてください）。")
+    ci_rel_norm: str | None = None
+    ci_content_norm: str | None = None
+    if emit_ci is not None:
+        ci_rel_norm, ci_content_norm = _render_ci_workflow_content(emit_ci, target.platform)
 
     # --opt-in-sandbox は人間端末 TTY 専用（ローカルファイルや git config 変更より前に確認する）
     if opt_in_sandbox:
@@ -3340,6 +4218,7 @@ def cmd_init(args: argparse.Namespace) -> int:
             ],
             action_label="tachy init --opt-in-sandbox",
             operation_desc="ホスト設定操作",
+            allow_short_yes=True,
         )
 
     # --apply 時はローカルファイルへ書く前に人間の対話確認を行う（拒否時にゴミを残さない）
@@ -3382,6 +4261,7 @@ def cmd_init(args: argparse.Namespace) -> int:
                     f"Ruleset '{payload['name']}' を {target.base_branch} へ作成/更新"
                     f"（0承認 + CODEOWNERS + 必須チェック '{required_check}' / {strict_desc}{mq_desc}）",
                 ],
+                allow_short_yes=True,
             )
             remote_result["applied"] = _apply_github_remote(
                 target, required_check, merge_queue=use_mq, strict_status_checks=use_strict
@@ -3407,7 +4287,7 @@ def cmd_init(args: argparse.Namespace) -> int:
             strict_desc = "block_on_outdated_branch=true" if use_strict else "block_on_outdated_branch=false (Loose)"
             if check_warning:
                 print(f"WARNING: {check_warning}", file=sys.stderr, flush=True)
-            _require_human_tty(
+            tty_grant = _require_human_tty(
                 target,
                 [
                     "リポジトリ設定: Squash のみ許可 + default_delete_branch_after_merge=true",
@@ -3415,20 +4295,19 @@ def cmd_init(args: argparse.Namespace) -> int:
                     f"Branch Protection '{target.base_branch}' を作成/更新"
                     f"（0承認 + block_on_codeowner_reviews + 必須チェック '{required_check}' / {strict_desc}）",
                 ],
+                allow_short_yes=True,
             )
             remote_result["applied"] = _apply_gitea_remote(
-                target, required_check, bot_user, strict_status_checks=use_strict
+                target, required_check, bot_user, strict_status_checks=use_strict, tty_grant=tty_grant
             )
 
-    # CODEOWNERS の生成（--apply / --opt-in-sandbox が承認された後、または既定のローカル初期化時のみ書き込む）
-    if args.dry_run:
-        co_status = "would_skip_existing" if (co_exists and not args.force) else "would_write"
-    elif co_exists and not args.force:
-        co_status = "skipped_existing"
-    else:
-        co_path.parent.mkdir(parents=True, exist_ok=True)
-        co_path.write_text(co_content, encoding="utf-8", newline="\n")
-        co_status = "written"
+    # CODEOWNERS (+ 任意で CI 雛形) の生成（--apply / --opt-in-sandbox が承認された後、または既定のローカル初期化時のみ書き込む）
+    co_status = _write_local_file_idempotent(co_path, co_content, force=bool(args.force), dry_run=bool(args.dry_run))
+    ci_status_norm: str | None = None
+    if ci_rel_norm is not None and ci_content_norm is not None:
+        ci_status_norm = _write_local_file_idempotent(
+            cwd / ci_rel_norm, ci_content_norm, force=bool(args.force), dry_run=bool(args.dry_run)
+        )
 
     # プロファイル設定・雛形生成・ホスト Opt-In 台帳案内/登録
     profile_result: dict[str, object] | None = None
@@ -3506,9 +4385,511 @@ def cmd_init(args: argparse.Namespace) -> int:
         "codeowners_preview": co_content if args.dry_run else None,
         "remote": remote_result,
     }
+    if ci_rel_norm is not None:
+        out["ci_workflow_path"] = ci_rel_norm
+        out["ci_workflow_status"] = ci_status_norm
+        out["ci_workflow_preview"] = ci_content_norm if args.dry_run else None
     if profile_result is not None:
         out["profile"] = profile_result
     print(json.dumps(out, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _resolve_ghq_roots(cwd: Path) -> list[Path]:
+    """ghq ルート候補を `GHQ_ROOT` → `git config --get-all ghq.root` → `~/src` の順で収集する。"""
+    roots: list[Path] = []
+    seen: set[str] = set()
+
+    def _add(raw: str) -> None:
+        cleaned = raw.strip()
+        if not cleaned or _has_control_chars(cleaned):
+            return
+        p = Path(cleaned).expanduser()
+        key = str(p)
+        if key not in seen:
+            seen.add(key)
+            roots.append(p)
+
+    env_ghq = os.environ.get("GHQ_ROOT", "")
+    if env_ghq:
+        for item in env_ghq.split(os.pathsep):
+            _add(item)
+
+    cfg = _git(cwd, "config", "--get-all", "ghq.root", check=False)
+    if cfg.returncode == 0:
+        for ln in cfg.stdout.splitlines():
+            _add(ln)
+
+    _add(str(Path.home() / "src"))
+    return roots
+
+
+def _resolve_bootstrap_base_branch(main_root: Path, explicit: str | None = None) -> str:
+    """`tachy bootstrap` で対象とするローカルベースブランチを決定する。"""
+    if explicit is not None:
+        cleaned = explicit.strip()
+        if not SAFE_REF_RE.match(cleaned) or ".." in cleaned:
+            raise AiPrCliError(f"--base の形式が不正です: {explicit!r}")
+        if cleaned.startswith("ai/"):
+            raise AiPrCliError(f"ai/* 作業枝をベースブランチに指定することはできません: {cleaned!r}")
+        return cleaned
+
+    cur = _git(main_root, "branch", "--show-current", check=False).stdout.strip()
+    if cur:
+        if cur.startswith("ai/"):
+            raise AiPrCliError(
+                f"現在 ai/* 作業枝 ({cur}) 上にいるため `tachy bootstrap` を拒否しました。"
+                " ベースブランチ（main / develop）へ切り替えてから実行してください。"
+            )
+        if not SAFE_REF_RE.match(cur) or ".." in cur:
+            raise AiPrCliError(f"現在ブランチ名の形式が不正です: {cur!r}")
+        return cur
+
+    for cand in ("develop", "main", "master"):
+        if _git(main_root, "show-ref", "--verify", "--quiet", f"refs/heads/{cand}", check=False).returncode == 0:
+            return cand
+    return "main"
+
+
+def _is_linked_worktree(cwd: Path) -> bool:
+    """`cwd` が linked worktree 内かどうかを `--git-dir` と `--git-common-dir` の比較で厳密判定する。"""
+    git_dir_raw = _git(cwd, "rev-parse", "--git-dir").stdout.strip()
+    common_dir_raw = _git(cwd, "rev-parse", "--git-common-dir").stdout.strip()
+    git_dir = Path(git_dir_raw)
+    if not git_dir.is_absolute():
+        git_dir = (cwd / git_dir).resolve()
+    else:
+        git_dir = git_dir.resolve()
+    common_dir = Path(common_dir_raw)
+    if not common_dir.is_absolute():
+        common_dir = (cwd / common_dir).resolve()
+    else:
+        common_dir = common_dir.resolve()
+    return git_dir != common_dir
+
+
+def _inspect_local_base_tree(main_root: Path, base_branch: str) -> tuple[bool, str, bool]:
+    """`(has_local_base_commit, codeowners_state, has_default_ci_workflow)` を返す。
+
+    `has_default_ci_workflow` は `.gitea/workflows/*.yml|*.yaml` に既定チェック名
+    `CI Gate / ci-gate (pull_request)` に対応する `CI Gate` と `ci-gate` 定義が含まれるかで判定する。
+    """
+    has_commit = (
+        _git(main_root, "show-ref", "--verify", "--quiet", f"refs/heads/{base_branch}", check=False).returncode == 0
+    )
+    if not has_commit:
+        return False, "missing", False
+    ls_out = _git(main_root, "ls-tree", "-r", "--name-only", f"refs/heads/{base_branch}").stdout.splitlines()
+    files = {ln.strip() for ln in ls_out if ln.strip()}
+    has_root_co = "CODEOWNERS" in files
+    has_gitea_co = ".gitea/CODEOWNERS" in files
+    has_docs_co = "docs/CODEOWNERS" in files
+    if has_docs_co:
+        co_state = "shadowed"
+    elif has_root_co and has_gitea_co:
+        co_state = "ambiguous"
+    elif has_root_co or has_gitea_co:
+        co_state = "ok"
+    else:
+        co_state = "missing"
+    wf_files = sorted(
+        f for f in files if f.startswith(".gitea/workflows/") and f.endswith((".yml", ".yaml"))
+    )
+    has_default_ci_wf = False
+    for wf in wf_files:
+        blob = _git(main_root, "show", f"refs/heads/{base_branch}:{wf}", check=False)
+        if blob.returncode == 0 and "CI Gate" in blob.stdout and "ci-gate" in blob.stdout:
+            has_default_ci_wf = True
+            break
+    return True, co_state, has_default_ci_wf
+
+
+def _compare_local_and_remote_base(
+    main_root: Path,
+    target: RepoTarget,
+    base_branch: str,
+    remote_sha: str,
+    push_user: str,
+    owner_token: str,
+) -> str:
+    """ローカル `refs/heads/<base>` とリモート先端 `remote_sha` の関係を判定する。"""
+    local_sha = _git(main_root, "rev-parse", f"refs/heads/{base_branch}").stdout.strip()
+    if remote_sha == local_sha:
+        return "equal"
+    if _git(main_root, "cat-file", "-e", f"{remote_sha}^{{commit}}", check=False).returncode != 0:
+        fetch_url = f"{target.web_base}/{target.owner}/{target.repo}.git"
+        with _git_askpass_env(push_user, owner_token) as env:
+            proc = subprocess.run(
+                ["git", "-c", "credential.helper=", "fetch", "--no-tags", fetch_url, f"refs/heads/{base_branch}"],
+                cwd=main_root,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=env,
+                check=False,
+            )
+            if proc.returncode != 0:
+                err = _mask_secret(proc.stderr.strip()[:400], owner_token)
+                raise AiPrCliError(f"リモートベースブランチの比較用 fetch に失敗しました:\n{err}")
+    remote_anc_local = (
+        _git(main_root, "merge-base", "--is-ancestor", remote_sha, local_sha, check=False).returncode == 0
+    )
+    local_anc_remote = (
+        _git(main_root, "merge-base", "--is-ancestor", local_sha, remote_sha, check=False).returncode == 0
+    )
+    if remote_anc_local:
+        return "ahead"
+    if local_anc_remote:
+        return "behind"
+    return "diverged"
+
+
+def _push_base_with_askpass(
+    main_root: Path,
+    target: RepoTarget,
+    base_branch: str,
+    git_user: str,
+    token: str,
+) -> None:
+    """`tachy bootstrap` の初回ベースブランチ非強制 push。
+
+    既存の `remote.<name>.pushurl` / `url.*.insteadOf` / SSH URL へ資格情報が逸脱しないよう、
+    検証済み明示 URL (`target.web_base/<owner>/<repo>.git`) へ push し、成功後に tracking ref と upstream を設定する。
+    """
+    push_url = f"{target.web_base}/{target.owner}/{target.repo}.git"
+    refspec = f"refs/heads/{base_branch}:refs/heads/{base_branch}"
+    with _git_askpass_env(git_user, token) as env:
+        proc = subprocess.run(
+            ["git", "-c", "credential.helper=", "push", push_url, refspec],
+            cwd=main_root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            check=False,
+        )
+    if proc.returncode != 0:
+        err = _mask_secret(proc.stderr.strip()[:500], token)
+        raise AiPrCliError(f"初回ベースブランチ push ({target.remote_name}/{base_branch}) に失敗しました:\n{err}")
+    local_sha = _git(main_root, "rev-parse", f"refs/heads/{base_branch}").stdout.strip()
+    _git(main_root, "update-ref", f"refs/remotes/{target.remote_name}/{base_branch}", local_sha, check=False)
+    _git(
+        main_root,
+        "branch",
+        f"--set-upstream-to={target.remote_name}/{base_branch}",
+        base_branch,
+        check=False,
+    )
+
+
+def cmd_bootstrap(args: argparse.Namespace) -> int:
+    """【人間端末 TTY 専用】新規 Gitea リポの 0→1 開通を 1 コマンドで冪等完結する。
+
+    順序: remote 推論・登録 → 空リポ作成（HTTP 404 時） → Branch Protection 適用前に `<base>` 初回 push →
+          Actions/Squash 設定 + Bot Collaborator 追加 + Branch Protection 適用。
+    """
+    if args.dry_run and args.yes:
+        raise AiPrCliError("--dry-run と --yes は同時に指定できません。")
+
+    cwd = Path(args.cwd).resolve() if args.cwd else Path.cwd()
+    remote_name = validate_remote_name(args.remote or "origin")
+    main_root = _main_worktree_root(cwd)
+    is_linked_worktree = _is_linked_worktree(cwd)
+
+    ghq_roots = _resolve_ghq_roots(main_root)
+    ghq_rel_parts = infer_ghq_repo_relpath(main_root, ghq_roots, raw_repo_path=args.cwd or str(cwd))
+
+    existing_url = _git(main_root, "config", "--local", "--get", f"remote.{remote_name}.url", check=False).stdout.strip()
+    existing_parsed = parse_remote_url(existing_url, platform_hint=args.platform) if existing_url else None
+
+    profiles = load_profiles(Path(args.profiles) if args.profiles else None)
+    resolved = resolve_bootstrap_target(
+        ghq_rel_parts,
+        existing_parsed,
+        profiles,
+        platform_hint=args.platform,
+    )
+
+    base_branch = _resolve_bootstrap_base_branch(main_root, explicit=args.base)
+    has_commit, co_state, has_wf = _inspect_local_base_tree(main_root, base_branch)
+    working_tree_clean = not _git(main_root, "status", "--porcelain").stdout.strip()
+    explicit_check = args.check.strip() if args.check is not None else None
+    required_check = explicit_check or DEFAULT_GITEA_REQUIRED_CHECK
+    use_strict = bool(getattr(args, "strict", False))
+
+    # API 通信・TTY 確認の前にローカル事前条件を厳格検証（fail-closed）
+    local_check_plan = plan_bootstrap_execution(
+        BootstrapPreconditionState(
+            is_linked_worktree=is_linked_worktree,
+            has_local_base_commit=has_commit,
+            working_tree_clean=working_tree_clean,
+            codeowners_state=co_state,
+            has_workflow_or_explicit_check=(has_wf or explicit_check is not None),
+            remote_repo_state="not_found_user",
+            remote_base_relation="missing",
+            existing_bp_blocks_push=False,
+        )
+    )
+    if not local_check_plan.allowed:
+        raise AiPrCliError(local_check_plan.reason)
+
+    bot_user = str(resolved["bot_user"])
+    target = RepoTarget(
+        platform="gitea",
+        host=str(resolved["host"]),
+        scheme=str(resolved["scheme"]),
+        owner=str(resolved["owner"]),
+        repo=str(resolved["repo"]),
+        base_branch=base_branch,
+        remote_url=str(resolved["remote_url"]),
+        remote_name=remote_name,
+    )
+    needs_remote_add = bool(resolved["needs_remote_add"])
+    check_warning = _gitea_check_context_warning(required_check)
+
+    if args.dry_run:
+        planned_steps: list[str] = []
+        if needs_remote_add:
+            planned_steps.append(f"git remote add {remote_name} {target.remote_url}")
+        planned_steps.extend(
+            [
+                f"check remote repo (HTTP 404 -> create private repo {target.full_name})",
+                f"git push -u {remote_name} {base_branch} (before Branch Protection; skipped if already equal)",
+                f"PATCH repo settings (squash-only, delete_branch, has_actions=true) + add collaborator {bot_user}",
+                f"POST/PATCH Branch Protection for {base_branch} (required check: {required_check})",
+            ]
+        )
+        out_dry: dict[str, object] = {
+            "mode": "dry-run",
+            "platform": "gitea",
+            "repo": target.full_name,
+            "remote": remote_name,
+            "remote_url": target.remote_url,
+            "remote_status": "would_add" if needs_remote_add else "already_configured",
+            "base_branch": base_branch,
+            "required_check": required_check,
+            "strict_status_checks": use_strict,
+            "bot_user": bot_user,
+            "planned_steps": planned_steps,
+        }
+        if check_warning:
+            out_dry["warnings"] = [check_warning]
+        print(json.dumps(out_dry, ensure_ascii=False, indent=2))
+        return 0
+
+    if check_warning:
+        print(f"WARNING: {check_warning}", file=sys.stderr, flush=True)
+
+    strict_desc = "block_on_outdated_branch=true" if use_strict else "block_on_outdated_branch=false (Loose)"
+    remote_desc = (
+        f"新規登録 -> {target.remote_url}" if needs_remote_add else f"既存確認済み ({target.remote_url})"
+    )
+    summary_lines = [
+        f"Git remote '{remote_name}': {remote_desc}",
+        f"リモートリポ {target.full_name}: 未作成 (404) なら private: true で作成",
+        f"Branch Protection 適用前にベースブランチ '{base_branch}' を非強制 push（同一コミットならスキップ）",
+        f"リポジトリ設定: Squash のみ + 自動枝削除 + Actions 有効化 + Write Collaborator '{bot_user}' 追加",
+        f"Branch Protection '{base_branch}' 適用（0承認 + CODEOWNERS + 必須チェック '{required_check}' / {strict_desc}）",
+    ]
+    tty_grant = _require_human_tty(
+        target,
+        summary_lines,
+        action_label="tachy bootstrap",
+        operation_desc="0→1 リモート開通・初回 push・保護適用",
+        allow_short_yes=True,
+        auto_yes=bool(args.yes),
+    )
+
+    owner_token, cred_user, token_source = _resolve_gitea_owner_token(
+        target, bot_user=bot_user, tty_grant=tty_grant, is_dry_run=False
+    )
+    auth = f"token {owner_token}"
+
+    authed_login = ""
+    remote_repo_state = "exists"
+    remote_base_relation = "missing"
+    existing_bp_blocks_push = False
+
+    try:
+        try:
+            _http_json("GET", f"{target.api_base}/repos/{target.full_name}", auth_header=auth)
+        except AiPrHttpError as exc:
+            if exc.status_code != 404:
+                raise
+            user_info = _http_json("GET", f"{target.api_base}/user", auth_header=auth)
+            if isinstance(user_info, dict):
+                authed_login = str(user_info.get("login") or user_info.get("username") or "").strip()
+            if authed_login and authed_login.lower() == target.owner.lower():
+                remote_repo_state = "not_found_user"
+            else:
+                try:
+                    _http_json(
+                        "GET",
+                        f"{target.api_base}/orgs/{urllib.parse.quote(target.owner, safe='')}",
+                        auth_header=auth,
+                    )
+                    remote_repo_state = "not_found_org"
+                except AiPrHttpError as org_exc:
+                    if org_exc.status_code in (403, 404):
+                        remote_repo_state = "not_found_mismatch"
+                    else:
+                        raise
+
+        if not authed_login:
+            try:
+                user_info = _http_json("GET", f"{target.api_base}/user", auth_header=auth)
+                if isinstance(user_info, dict):
+                    authed_login = str(user_info.get("login") or user_info.get("username") or "").strip()
+            except AiPrCliError:
+                pass
+        push_user = authed_login or cred_user or target.owner
+        if not SAFE_USER_RE.match(push_user):
+            raise AiPrCliError(
+                f"Git push 用の認証ユーザー名 ({push_user!r}) が安全な形式ではありません。"
+                " Gitea のログイン名（メール形式不可）で認証トークンを確認してください。"
+            )
+
+        if remote_repo_state == "exists":
+            try:
+                br_info = _http_json(
+                    "GET",
+                    f"{target.api_base}/repos/{target.full_name}/branches/{urllib.parse.quote(base_branch, safe='')}",
+                    auth_header=auth,
+                )
+            except AiPrHttpError as br_exc:
+                if br_exc.status_code == 404:
+                    remote_base_relation = "missing"
+                else:
+                    raise
+            else:
+                commit_obj = br_info.get("commit") if isinstance(br_info, dict) else None
+                remote_sha = str(commit_obj.get("id") or "").strip() if isinstance(commit_obj, dict) else ""
+                if not remote_sha:
+                    remote_base_relation = "missing"
+                else:
+                    remote_base_relation = _compare_local_and_remote_base(
+                        main_root, target, base_branch, remote_sha, push_user, owner_token
+                    )
+
+            bps = _http_json("GET", f"{target.api_base}/repos/{target.full_name}/branch_protections", auth_header=auth)
+            if isinstance(bps, list):
+                for item in bps:
+                    if isinstance(item, dict) and item.get("rule_name") == base_branch:
+                        if item.get("enable_push") is False:
+                            existing_bp_blocks_push = True
+                        break
+
+        plan = plan_bootstrap_execution(
+            BootstrapPreconditionState(
+                is_linked_worktree=is_linked_worktree,
+                has_local_base_commit=has_commit,
+                working_tree_clean=working_tree_clean,
+                codeowners_state=co_state,
+                has_workflow_or_explicit_check=(has_wf or explicit_check is not None),
+                remote_repo_state=remote_repo_state,
+                remote_base_relation=remote_base_relation,
+                existing_bp_blocks_push=existing_bp_blocks_push,
+            )
+        )
+        if not plan.allowed:
+            raise AiPrCliError(plan.reason)
+
+        # Step 2: 空リポ作成（HTTP 404 時のみ）
+        repo_action = "existing"
+        if plan.create_repo_endpoint == "user":
+            _http_json(
+                "POST",
+                f"{target.api_base}/user/repos",
+                auth_header=auth,
+                body={
+                    "name": target.repo,
+                    "private": True,
+                    "auto_init": False,
+                    "default_branch": base_branch,
+                },
+            )
+            repo_action = "created_user_repo"
+        elif plan.create_repo_endpoint == "org":
+            _http_json(
+                "POST",
+                f"{target.api_base}/orgs/{urllib.parse.quote(target.owner, safe='')}/repos",
+                auth_header=auth,
+                body={
+                    "name": target.repo,
+                    "private": True,
+                    "auto_init": False,
+                    "default_branch": base_branch,
+                },
+            )
+            repo_action = "created_org_repo"
+
+        # Step 3: remote 登録（未登録時のみ）
+        remote_status = "already_configured"
+        if needs_remote_add:
+            _git(main_root, "remote", "add", remote_name, target.remote_url)
+            remote_status = "added"
+
+        # Step 4: Branch Protection 適用前に `<base>` 初回非強制 push（equal 時は冪等スキップ）
+        if plan.push_base:
+            _push_base_with_askpass(main_root, target, base_branch, push_user, owner_token)
+            push_status = "pushed"
+        else:
+            push_status = "skipped_up_to_date"
+            local_sha = _git(main_root, "rev-parse", f"refs/heads/{base_branch}").stdout.strip()
+            _git(main_root, "update-ref", f"refs/remotes/{remote_name}/{base_branch}", local_sha, check=False)
+            _git(
+                main_root,
+                "branch",
+                f"--set-upstream-to={remote_name}/{base_branch}",
+                base_branch,
+                check=False,
+            )
+
+        # Step 5: Actions/Squash 設定 + Collaborator + Branch Protection 適用
+        applied = _apply_gitea_remote_with_token(
+            target,
+            required_check,
+            bot_user,
+            owner_token=owner_token,
+            strict_status_checks=use_strict,
+            ensure_actions=True,
+        )
+    except AiPrCliError as exc:
+        raise AiPrCliError(_mask_secret(str(exc), owner_token)) from None
+
+    result: dict[str, object] = {
+        "mode": "bootstrap",
+        "platform": "gitea",
+        "repo": target.full_name,
+        "remote": remote_name,
+        "remote_url": target.remote_url,
+        "remote_status": remote_status,
+        "repo_action": repo_action,
+        "base_branch": base_branch,
+        "push_status": push_status,
+        "token_source": token_source,
+        "required_check": required_check,
+        "strict_status_checks": use_strict,
+        "steps_executed": list(plan.steps),
+        "applied": applied,
+        "post_steps": [
+            "サーバ側へ pre-receive hook を配置してください（未配置の場合）: "
+            "~/.agents/skills/ai-pr-pipeline/assets/pre-receive-block-workflows.sh -> "
+            "<repo>.git/hooks/pre-receive.d/block-workflows (chmod 755)",
+            f"初回 CI 実行と `tachy doctor --cwd {main_root}` の全 PASS を確認してください。",
+        ],
+    }
+    warnings_all: list[str] = []
+    if check_warning:
+        warnings_all.append(check_warning)
+    applied_warnings = applied.get("warnings")
+    if isinstance(applied_warnings, list):
+        warnings_all.extend(str(w) for w in applied_warnings)
+    if warnings_all:
+        result["warnings"] = warnings_all
+    print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -6049,8 +7430,10 @@ def build_parser() -> argparse.ArgumentParser:
         "                        tachy status              (現在枝の差分・PR・レビュー・CI 詳細)\n"
         "  3. PR 提出 (AI/人)  : tachy finish --cwd .tmp/worktrees/<slug> --title \"feat: ...\" --summary \"...\"\n"
         "  4. 後片付け (AI/人) : tachy cleanup --verify\n"
-        "  5. 新規リポ導入     : tachy init            (安全なローカル生成のみ)\n"
-        "                        tachy init --apply    (人間端末専用: Ruleset/BP も API 適用)\n"
+        "  5. 新規リポ導入     : tachy init --emit-only --platform gitea --owner <user> --emit-ci python-uv\n"
+        "                                                 (AI 可: remote 非依存で CODEOWNERS + CI をローカル生成)\n"
+        "                        tachy bootstrap          (人間 TTY 専用: Gitea 0→1 開通・初回 push・保護一括適用)\n"
+        "                        tachy init / --apply     (既存 remote 向けローカル生成 / 人間 TTY 専用 API 適用)\n"
         "  6. 環境診断         : tachy doctor\n"
         "  7. main 昇格 (人のみ): tachy promote        (3 OS 隔離スモーク → 承認 → main 更新)\n"
         "                        tachy promote --dry-run\n"
@@ -6222,10 +7605,50 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Gitea 用 CODEOWNERS の出力先（既定: .github/CODEOWNERS があれば .gitea/CODEOWNERS、無ければ CODEOWNERS）",
     )
-    p_init.add_argument("--force", action="store_true", help="既存の CODEOWNERS を上書きする")
+    p_init.add_argument(
+        "--emit-only",
+        action="store_true",
+        help="Git remote・git config に依存せず CODEOWNERS（および --emit-ci）のみをローカル生成する（--platform と --owner 必須）",
+    )
+    p_init.add_argument(
+        "--emit-ci",
+        choices=list(VALID_CI_TEMPLATES),
+        default=None,
+        help="監査済み標準 CI ワークフロー雛形を出力する（現在: python-uv → Gitea wsl-latest 向け .gitea/workflows/ci.yml）",
+    )
+    p_init.add_argument("--force", action="store_true", help="既存の CODEOWNERS / CI 雛形を上書きする")
     p_init.add_argument("--dry-run", action="store_true", help="ファイルを変更せず生成予定内容のみ表示する")
     p_init.add_argument("--apply", action="store_true", help="【人間 TTY 専用】リポ設定と Ruleset/BP も API で適用する")
     p_init.add_argument("--cwd", default=None, help="対象リポジトリのディレクトリ（既定: カレント）")
+
+    p_boot = sub.add_parser(
+        "bootstrap",
+        parents=[common],
+        help="【人間 TTY 専用】新規 Gitea リポの 0→1 開通（remote 推論→空リポ作成→初回 push→保護適用）を 1 コマンドで実行する",
+        allow_abbrev=False,
+    )
+    p_boot.add_argument(
+        "--check",
+        default=None,
+        help=f"必須ステータスチェック名（既定: {DEFAULT_GITEA_REQUIRED_CHECK!r}）",
+    )
+    p_boot.add_argument(
+        "--strict",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="マージ前に最新ベースブランチ追従を必須にする（既定: --no-strict / Loose）",
+    )
+    p_boot.add_argument(
+        "--yes",
+        action="store_true",
+        help="実制御端末（/dev/tty または CONIN$）接続時に限り対話確認プロンプトを省略する（非 TTY 偽装不可）",
+    )
+    p_boot.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="資格情報参照・remote 登録・API 通信・push を行わず推論結果と実行予定ステップのみ表示する",
+    )
+    p_boot.add_argument("--cwd", default=None, help="対象リポジトリのディレクトリ（既定: カレント）")
 
     p_st = sub.add_parser("start", parents=[common], help="ai/<slug> 枝と .tmp/worktrees/<slug> を作成する", allow_abbrev=False)
     p_st.add_argument("slug", nargs="?", default=None, help="作業名（英小文字・数字・._-。--issue 指定時は自動生成可）")
@@ -6360,6 +7783,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return cmd_status(args)
         if args.cmd == "init":
             return cmd_init(args)
+        if args.cmd == "bootstrap":
+            return cmd_bootstrap(args)
         if args.cmd == "start":
             return cmd_start(args)
         if args.cmd in ("submit", "finish"):

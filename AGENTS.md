@@ -15,7 +15,7 @@ chezmoi で Windows / Ubuntu / WSL / macOS の dotfiles を管理する個人用
 
 - 公開リポジトリ。私物の環境以外の具体（勤務先・組織の情報）と秘密は、コード・docs・コミットのどこにも書かない。
 - **会社プロファイルの機（`chezmoi execute-template '{{ includeTemplate "is-work" . }}'` が `true`、または `~/.pi/agent/AGENTS.md` に「自宅の機だけの指示」が無い環境）では、この `applejxd/dotfiles` に対する Issue・PR の作成・push（`tachy finish` / `submit`・`gh pr/issue create`・`pull_request_create`・`create_issue` 等）を行わない**（ローカルでの切り分けや変更案の提示までに留め、PR・Issue 化は個人環境で行う）。
-- `tachy promote`・`tachy init --apply`・`chezmoi apply` は人間専用。明示指示があるまで扱いも許可確認もせず「準備ができた」と報告する。
+- `tachy promote`・`tachy bootstrap`・`tachy init --apply`・`chezmoi apply` は人間専用。明示指示があるまで扱いも許可確認もせず「準備ができた」と報告する。
 - **`pi-t3` の `PIB_SANDBOX` 未指定時デフォルトは `off`（opt-in）を不変条件とする**: 利用者の明示承認なしに全スレッド既定 ON へ変更しない（`gh`・`ssh`・`systemctl --user`・Docker・`tachy finish` を使う定期ジョブ・既存スレッドを破壊するため）。
 - **PR 作成は `tachy finish`（ボット名義）のみ**: `mcp__t3-code__pull_request_create` は本人名義 PR になり `CODEOWNERS` 保護パスで自己 Approve 不可となるため使わない。
 - 生成先（`~/.pi/agent/mcp.json` 等）は触らず source state（MCP は `home/.chezmoitemplates/pi-mcp-servers.toml`）を編集する。
