@@ -6,6 +6,7 @@ import fnmatch
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -3017,3 +3018,566 @@ def test_gitea_sandbox_attach_init_profile_monotonic_guards_and_rollback(tmp_pat
         check=False,
     )
     assert chk_cfg.returncode != 0
+
+
+def test_init_emit_only_and_emit_ci_python_uv_without_remote(tmp_path, capsys):
+    """層 2・3a: remote/git config 非依存の tachy init --emit-only と --emit-ci python-uv を検証する。"""
+    # 1. 非 git ディレクトリでも --emit-only --dry-run が成功し、ファイルを一切作らない
+    plain_dir = tmp_path / "new-plain-repo"
+    plain_dir.mkdir()
+    rc_dry = cli.main(
+        [
+            "init",
+            "--cwd",
+            str(plain_dir),
+            "--emit-only",
+            "--platform",
+            "gitea",
+            "--owner",
+            "applejxd",
+            "--goalposts",
+            "--emit-ci",
+            "python-uv",
+            "--dry-run",
+        ]
+    )
+    assert rc_dry == 0
+    out_dry = json.loads(capsys.readouterr().out)
+    assert out_dry["mode"] == "emit-only"
+    assert out_dry["codeowners_path"] == "CODEOWNERS"
+    assert out_dry["codeowners_status"] == "would_write"
+    assert out_dry["ci_workflow_path"] == ".gitea/workflows/ci.yml"
+    assert out_dry["ci_workflow_status"] == "would_write"
+    assert out_dry["human_handoff"] == "tachy bootstrap"
+    assert "CI Gate" in out_dry["ci_workflow_preview"]
+    assert not (plain_dir / "CODEOWNERS").exists()
+    assert not (plain_dir / ".gitea" / "workflows" / "ci.yml").exists()
+
+    # 2. remote 無しの空 git リポへ書き出し → 2 回目は skipped_existing → --force で上書き
+    repo = tmp_path / "no-remote-git"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    rc_w = cli.main(
+        [
+            "init",
+            "--cwd",
+            str(repo),
+            "--emit-only",
+            "--platform",
+            "gitea",
+            "--owner",
+            "@applejxd",
+            "--emit-ci",
+            "python-uv",
+        ]
+    )
+    assert rc_w == 0
+    out_w = json.loads(capsys.readouterr().out)
+    assert out_w["owner"] == "applejxd"
+    assert out_w["codeowners_status"] == "written"
+    assert out_w["ci_workflow_status"] == "written"
+    assert (repo / "CODEOWNERS").is_file()
+    assert (repo / ".gitea" / "workflows" / "ci.yml").is_file()
+
+    rc_skip = cli.main(
+        [
+            "init",
+            "--cwd",
+            str(repo),
+            "--emit-only",
+            "--platform",
+            "gitea",
+            "--owner",
+            "applejxd",
+            "--emit-ci",
+            "python-uv",
+        ]
+    )
+    assert rc_skip == 0
+    out_skip = json.loads(capsys.readouterr().out)
+    assert out_skip["codeowners_status"] == "skipped_existing"
+    assert out_skip["ci_workflow_status"] == "skipped_existing"
+
+    rc_force = cli.main(
+        [
+            "init",
+            "--cwd",
+            str(repo),
+            "--emit-only",
+            "--platform",
+            "gitea",
+            "--owner",
+            "applejxd",
+            "--emit-ci",
+            "python-uv",
+            "--force",
+        ]
+    )
+    assert rc_force == 0
+    out_force = json.loads(capsys.readouterr().out)
+    assert out_force["codeowners_status"] == "written"
+    assert out_force["ci_workflow_status"] == "written"
+
+    # 3. 必須引数欠落と排他エラー（fail-closed）
+    bad_invocations = [
+        ["init", "--cwd", str(repo), "--emit-only", "--owner", "applejxd"],  # --platform 欠落
+        ["init", "--cwd", str(repo), "--emit-only", "--platform", "gitea"],  # --owner 欠落
+        ["init", "--cwd", str(repo), "--emit-only", "--platform", "gitea", "--owner", "a", "--apply"],
+        ["init", "--cwd", str(repo), "--emit-only", "--platform", "gitea", "--owner", "a", "--profile", "sterile"],
+        ["init", "--cwd", str(repo), "--emit-only", "--platform", "gitea", "--owner", "a", "--remote", "origin"],
+        ["init", "--cwd", str(repo), "--emit-only", "--platform", "github", "--owner", "a", "--emit-ci", "python-uv"],
+    ]
+    for argv in bad_invocations:
+        assert cli.main(argv) == 1, argv
+        assert "ERROR:" in capsys.readouterr().err
+
+
+def test_ci_python_uv_gitea_asset_structure_and_security(tmp_path):
+    """層 3a: assets/ci.python-uv.gitea.yml の構造・シェル構文・埋め込み CODEOWNERS 検査の実動作を検証する。"""
+    asset = SKILL_DIR / "assets" / "ci.python-uv.gitea.yml"
+    assert asset.is_file()
+    text = asset.read_text(encoding="utf-8")
+    assert "\r\n" not in text
+    assert "name: CI Gate" in text
+    assert "name: ci-gate" in text
+    assert "runs-on: wsl-latest" in text
+    non_comment_lines = [ln for ln in text.splitlines() if not ln.lstrip().startswith("#")]
+    assert not any(re.search(r"(?:^|\s)uses\s*:", ln) for ln in non_comment_lines)  # 外部 Action 非依存
+    assert "GIT_CONFIG_COUNT=1" in text
+    assert "uv sync --frozen" in text
+    assert "uv run --frozen ruff check ." in text
+    assert "uv run --frozen pytest" in text
+    assert "re.compile" in text
+
+    # PyYAML 利用可能時は YAML 実パース＋各 step の sh -n 構文検査
+    yaml_spec = importlib.util.find_spec("yaml")
+    if yaml_spec is not None:
+        import yaml
+
+        parsed = yaml.safe_load(text)
+        assert parsed["name"] == "CI Gate"
+        job = parsed["jobs"]["ci-gate"]
+        assert job["name"] == "ci-gate"
+        assert job["runs-on"] == "wsl-latest"
+        sh_bin = shutil.which("sh")
+        for step in job["steps"]:
+            assert "uses" not in step
+            if sh_bin:
+                chk = subprocess.run(
+                    [sh_bin, "-n"],
+                    input=step["run"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    check=False,
+                )
+                assert chk.returncode == 0, f"sh -n failed in step {step['name']}: {chk.stderr}"
+
+    # 埋め込み CODEOWNERS 検証 Python スクリプトを抽出し、実際の生成物（通常・goalposts・非 RE2）で実行検証
+    m_py = re.search(r"<<'PY'\n(.*?)\n[ \t]*PY", text, re.DOTALL)
+    assert m_py is not None
+    lines = m_py.group(1).splitlines()
+    non_empty = [ln for ln in lines if ln.strip()]
+    min_indent = min(len(ln) - len(ln.lstrip(" ")) for ln in non_empty)
+    embedded_py = "\n".join(ln[min_indent:] if len(ln) >= min_indent else "" for ln in lines) + "\n"
+
+    for goalposts in (False, True):
+        work = tmp_path / f"co-gp-{goalposts}"
+        work.mkdir()
+        co_rel, co_body = cli._render_codeowners_content("gitea", "applejxd", goalposts=goalposts)
+        (work / co_rel).write_text(co_body, encoding="utf-8", newline="\n")
+        proc = subprocess.run(
+            [sys.executable, "-c", embedded_py],
+            cwd=work,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        assert proc.returncode == 0, f"embedded validator failed for goalposts={goalposts}: {proc.stderr}"
+
+    # 非 RE2 構文（先読み）は埋め込み検査で拒否されること
+    bad_work = tmp_path / "co-non-re2"
+    bad_work.mkdir()
+    (bad_work / "CODEOWNERS").write_text("(?=foo).* @applejxd\n", encoding="utf-8")
+    proc_bad = subprocess.run(
+        [sys.executable, "-c", embedded_py],
+        cwd=bad_work,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert proc_bad.returncode != 0
+    assert "non-RE2" in proc_bad.stderr
+
+
+def test_layer4_reviewer_external_directory_deny_and_tmp_review_docs():
+    """層 4: reviewer.md の external_directory: deny を維持しつつスキル/仕様へ .tmp/review/ 運用が明記されていること。"""
+    reviewer_md = (ROOT / "home" / "dot_pi" / "agent" / "agents" / "reviewer.md").read_text(encoding="utf-8")
+    assert "external_directory: deny" in reviewer_md
+    for doc_path in (
+        SKILL_DIR / "SKILL.md",
+        SKILL_DIR / "references" / "cli-and-ops.md",
+        ROOT / "docs" / "spec" / "agent-config-generation.md",
+    ):
+        body = doc_path.read_text(encoding="utf-8")
+        assert ".tmp/review/" in body, str(doc_path)
+
+
+def _init_ghq_gitea_repo_ready_for_bootstrap(
+    tmp_path: Path,
+    *,
+    host_dir: str = "gitea.example.local",
+    owner: str = "applejxd",
+    repo_name: str = "sample-app",
+    with_codeowners: bool = True,
+    with_ci: bool = True,
+    ci_content: str = "name: CI Gate\njobs:\n  ci-gate:\n    name: ci-gate\n",
+    commit: bool = True,
+) -> tuple[Path, Path]:
+    ghq_root = tmp_path / "src"
+    repo = ghq_root / host_dir / owner / repo_name
+    repo.mkdir(parents=True)
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.name", "Test Owner")
+    _git(repo, "config", "user.email", "owner@example.invalid")
+    (repo / "README.md").write_text("# sample\n", encoding="utf-8")
+    if with_codeowners:
+        (repo / "CODEOWNERS").write_text("CODEOWNERS @applejxd\n", encoding="utf-8")
+    if with_ci:
+        wf = repo / ".gitea" / "workflows" / "ci.yml"
+        wf.parent.mkdir(parents=True, exist_ok=True)
+        wf.write_text(ci_content, encoding="utf-8")
+    if commit:
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "chore: initial setup")
+    return ghq_root, repo
+
+
+def test_bootstrap_dry_run_infers_ghq_port_host_and_rejects_bad_states(tmp_path, capsys, monkeypatch):
+    """層 1: ghq + ポート付き profiles.json からの推論、--dry-run 無副作用、各種 fail-closed を検証する。"""
+    ghq_root, repo = _init_ghq_gitea_repo_ready_for_bootstrap(tmp_path)
+    monkeypatch.setenv("GHQ_ROOT", str(ghq_root))
+    profiles_file = tmp_path / "profiles.json"
+    profiles_file.write_text(
+        json.dumps(
+            {
+                "hosts": {
+                    "gitea.example.local:3000": {
+                        "base_url": "https://gitea.example.local:3000",
+                        "bot_user": "ai-bot",
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # --dry-run は非 TTY でも成功し、credential / HTTP / remote 追加を一切行わない
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(
+        cli,
+        "_git_credential_fill",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("dry-run must not call git credential fill")),
+    )
+    monkeypatch.setattr(
+        cli,
+        "_http_json",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("dry-run must not call HTTP")),
+    )
+    rc = cli.main(["bootstrap", "--cwd", str(repo), "--profiles", str(profiles_file), "--dry-run"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["mode"] == "dry-run"
+    assert out["remote_url"] == "https://gitea.example.local:3000/applejxd/sample-app.git"
+    assert out["remote_status"] == "would_add"
+    assert out["required_check"] == "CI Gate / ci-gate (pull_request)"
+    assert _git(repo, "remote").strip() == ""
+
+    # 曖昧ホスト（複数ポート）は fail-closed
+    ambig_file = tmp_path / "ambig.json"
+    ambig_file.write_text(
+        json.dumps(
+            {
+                "hosts": {
+                    "gitea.example.local:3000": {"base_url": "https://gitea.example.local:3000"},
+                    "gitea.example.local:4000": {"base_url": "https://gitea.example.local:4000"},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert cli.main(["bootstrap", "--cwd", str(repo), "--profiles", str(ambig_file), "--dry-run"]) == 1
+    assert "複数" in capsys.readouterr().err
+
+    # 未登録ホストは fail-closed
+    empty_file = tmp_path / "empty.json"
+    empty_file.write_text(json.dumps({"hosts": {}}), encoding="utf-8")
+    assert cli.main(["bootstrap", "--cwd", str(repo), "--profiles", str(empty_file), "--dry-run"]) == 1
+    assert "未登録" in capsys.readouterr().err
+
+    # 未コミット変更ありは fail-closed
+    (repo / "dirty.txt").write_text("dirty\n", encoding="utf-8")
+    assert cli.main(["bootstrap", "--cwd", str(repo), "--profiles", str(profiles_file), "--dry-run"]) == 1
+    assert "未コミット" in capsys.readouterr().err
+    (repo / "dirty.txt").unlink()
+
+    # 既存 origin が別リポ名なら不一致で fail-closed
+    _git(repo, "remote", "add", "origin", "https://gitea.example.local:3000/applejxd/other-repo.git")
+    assert cli.main(["bootstrap", "--cwd", str(repo), "--profiles", str(profiles_file), "--dry-run"]) == 1
+    assert "一致しません" in capsys.readouterr().err
+    _git(repo, "remote", "remove", "origin")
+
+    # --dry-run と --yes の併用は拒否
+    assert cli.main(["bootstrap", "--cwd", str(repo), "--profiles", str(profiles_file), "--dry-run", "--yes"]) == 1
+    assert "同時" in capsys.readouterr().err
+
+    # 本体リポのサブディレクトリから実行しても linked worktree と誤判定しないこと
+    sub = repo / "pkg"
+    sub.mkdir()
+    (sub / "mod.py").write_text("x = 1\n", encoding="utf-8")
+    _git(repo, "add", "pkg/mod.py")
+    _git(repo, "commit", "-m", "chore: add subdir")
+    assert cli.main(["bootstrap", "--cwd", str(sub), "--profiles", str(profiles_file), "--dry-run"]) == 0
+    assert json.loads(capsys.readouterr().out)["mode"] == "dry-run"
+
+    # linked worktree からの実行は fail-closed で拒否されること
+    wt = tmp_path / "wt-linked"
+    _git(repo, "worktree", "add", "-b", "temp-wt", str(wt), "main")
+    assert cli.main(["bootstrap", "--cwd", str(wt), "--profiles", str(profiles_file), "--dry-run"]) == 1
+    assert "linked worktree" in capsys.readouterr().err
+
+    # カスタムワークフロー（CI Gate / ci-gate 非含有）は --check 未指定で拒否、--check 明示で通過
+    ghq2, custom_repo = _init_ghq_gitea_repo_ready_for_bootstrap(
+        tmp_path / "custom",
+        ci_content="name: Custom Workflow\njobs:\n  test:\n    runs-on: wsl-latest\n",
+    )
+    monkeypatch.setenv("GHQ_ROOT", str(ghq2))
+    assert cli.main(["bootstrap", "--cwd", str(custom_repo), "--profiles", str(profiles_file), "--dry-run"]) == 1
+    assert ".gitea/workflows" in capsys.readouterr().err
+    assert (
+        cli.main(
+            [
+                "bootstrap",
+                "--cwd",
+                str(custom_repo),
+                "--profiles",
+                str(profiles_file),
+                "--check",
+                "Custom Workflow / test (pull_request)",
+                "--dry-run",
+            ]
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["required_check"] == "Custom Workflow / test (pull_request)"
+
+
+def test_bootstrap_0_to_1_order_idempotency_and_tty_credential_boundary(tmp_path, capsys, monkeypatch):
+    """層 1: 404作成→BP前push→設定適用の厳密順序、冪等再実行、TTY/credential境界、トークン非露出を検証する。"""
+    ghq_root, repo = _init_ghq_gitea_repo_ready_for_bootstrap(tmp_path)
+    monkeypatch.setenv("GHQ_ROOT", str(ghq_root))
+    monkeypatch.delenv("GITEA_OWNER_TOKEN", raising=False)
+    profiles_file = tmp_path / "profiles.json"
+    profiles_file.write_text(
+        json.dumps(
+            {
+                "hosts": {
+                    "gitea.example.local:3000": {
+                        "base_url": "https://gitea.example.local:3000",
+                        "bot_user": "ai-bot",
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # 1. 非 TTY では --yes を付けても即拒否され、git credential fill を一切呼ばない
+    cred_calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
+    monkeypatch.setattr(
+        cli,
+        "_git_credential_fill",
+        lambda s, h: (cred_calls.append((s, h)) or ("applejxd", "secret-owner-pat-999")),
+    )
+    assert cli.main(["bootstrap", "--cwd", str(repo), "--profiles", str(profiles_file), "--yes"]) == 1
+    assert "対話端末（TTY）" in capsys.readouterr().err
+    assert cred_calls == []
+
+    # 2. TTY あり + 短縮 'y' 確認 + git credential fill フォールバックで 0→1 完走（厳密順序検証）
+    events: list[str] = []
+    local_sha = _git(repo, "rev-parse", "refs/heads/main").strip()
+    remote_state = {"exists": False, "base_sha": None, "bp": []}
+
+    def fake_http(method, url, *, auth_header, accept="application/json", body=None):
+        assert auth_header == "token secret-owner-pat-999"
+        if method == "GET" and url.endswith("/repos/applejxd/sample-app"):
+            if not remote_state["exists"]:
+                raise cli.AiPrHttpError(404, "Not Found")
+            return {"full_name": "applejxd/sample-app", "has_actions": True}
+        if method == "GET" and url.endswith("/api/v1/user"):
+            return {"login": "applejxd"}
+        if method == "POST" and url.endswith("/api/v1/user/repos"):
+            assert body["private"] is True and body["auto_init"] is False
+            remote_state["exists"] = True
+            events.append("create_user_repo")
+            return {"full_name": "applejxd/sample-app"}
+        if method == "GET" and url.endswith("/branches/main"):
+            if not remote_state["base_sha"]:
+                raise cli.AiPrHttpError(404, "Not Found")
+            return {"commit": {"id": remote_state["base_sha"]}}
+        if method == "PATCH" and url.endswith("/repos/applejxd/sample-app"):
+            assert body.get("has_actions") is True
+            events.append("patch_repo")
+            return {"has_actions": True}
+        if method == "PUT" and url.endswith("/collaborators/ai-bot"):
+            events.append("put_collab")
+            return {}
+        if method == "GET" and url.endswith("/branch_protections"):
+            return list(remote_state["bp"])
+        if method == "POST" and url.endswith("/branch_protections"):
+            remote_state["bp"].append({"rule_name": "main", "enable_push": False})
+            events.append("post_bp")
+            return {}
+        if method == "PATCH" and url.endswith("/branch_protections/main"):
+            events.append("patch_bp")
+            return {}
+        raise AssertionError(f"unexpected HTTP: {method} {url}")
+
+    def fake_push(main_root, target, base_branch, git_user, token):
+        assert git_user == "applejxd"
+        assert token == "secret-owner-pat-999"
+        remote_state["base_sha"] = local_sha
+        events.append("push_base")
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(cli, "_verify_controlling_tty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _p: "y")
+    monkeypatch.setattr(cli, "_http_json", fake_http)
+    monkeypatch.setattr(cli, "_push_base_with_askpass", fake_push)
+
+    rc_first = cli.main(["bootstrap", "--cwd", str(repo), "--profiles", str(profiles_file)])
+    assert rc_first == 0
+    raw_out = capsys.readouterr().out
+    assert "secret-owner-pat-999" not in raw_out  # トークン非露出
+    json_start = raw_out.index("{")
+    out_first = json.loads(raw_out[json_start:])
+    assert out_first["repo_action"] == "created_user_repo"
+    assert out_first["remote_status"] == "added"
+    assert out_first["push_status"] == "pushed"
+    assert out_first["token_source"] == "credential_fill"
+    assert events == ["create_user_repo", "push_base", "patch_repo", "put_collab", "post_bp"]
+    assert _git(repo, "remote", "get-url", "origin").strip() == "https://gitea.example.local:3000/applejxd/sample-app.git"
+
+    # 3. 2 回目（--yes で対話省略）: 既に remote == local & BP あり → push/fetch スキップで完全冪等完走
+    events.clear()
+    monkeypatch.setattr(
+        cli,
+        "_fetch_with_optional_auth",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("equal skip path must not fetch by remote name")),
+    )
+    rc_second = cli.main(["bootstrap", "--cwd", str(repo), "--profiles", str(profiles_file), "--yes"])
+    assert rc_second == 0
+    raw_out2 = capsys.readouterr().out
+    out_second = json.loads(raw_out2[raw_out2.index("{") :])
+    assert out_second["repo_action"] == "existing"
+    assert out_second["remote_status"] == "already_configured"
+    assert out_second["push_status"] == "skipped_up_to_date"
+    assert events == ["patch_repo", "put_collab", "patch_bp"]
+
+    # 4. Bot アカウントの資格情報が返された場合は fail-closed 拒否
+    monkeypatch.setattr(cli, "_git_credential_fill", lambda _s, _h: ("ai-bot", "bot-pat"))
+    assert cli.main(["bootstrap", "--cwd", str(repo), "--profiles", str(profiles_file), "--yes"]) == 1
+    assert "Bot アカウント" in capsys.readouterr().err
+
+    # 5. エラー時にオーナー PAT が stderr へ漏れない（*** マスク）
+    monkeypatch.setenv("GITEA_OWNER_TOKEN", "top-secret-leak-check-token")
+
+    def boom_http(*_a, **_kw):
+        raise cli.AiPrCliError("debug leak: top-secret-leak-check-token")
+
+    monkeypatch.setattr(cli, "_http_json", boom_http)
+    assert cli.main(["bootstrap", "--cwd", str(repo), "--profiles", str(profiles_file), "--yes"]) == 1
+    err_masked = capsys.readouterr().err
+    assert "top-secret-leak-check-token" not in err_masked
+    assert "***" in err_masked
+
+    # 6. promote は引き続き短縮 'y' を拒否し、owner/repo フルネーム入力のみ受理する
+    _git(repo, "remote", "set-url", "origin", "https://github.com/applejxd/dotfiles.git")
+    monkeypatch.setattr(cli, "_summarize_promote_diff", lambda *_a, **_kw: "diff")
+    monkeypatch.setattr("builtins.input", lambda _p: "y")
+    assert cli.main(["promote", "--cwd", str(repo), "--dry-run"]) == 1
+    assert "キャンセル" in capsys.readouterr().err
+
+
+def test_bootstrap_org_creation_mismatch_ctrl_tty_and_actions_warning(tmp_path, capsys, monkeypatch):
+    """層 1: Org 404 作成・User/Org 不一致 fail-closed・--yes 制御端末必須・has_actions=False 警告を検証する。"""
+    ghq_root, repo = _init_ghq_gitea_repo_ready_for_bootstrap(tmp_path, owner="my-org", repo_name="org-app")
+    monkeypatch.setenv("GHQ_ROOT", str(ghq_root))
+    monkeypatch.setenv("GITEA_OWNER_TOKEN", "org-owner-pat")
+    profiles_file = tmp_path / "profiles.json"
+    profiles_file.write_text(
+        json.dumps({"hosts": {"gitea.example.local:3000": {"base_url": "https://gitea.example.local:3000"}}}),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+
+    # 1. --yes は実制御端末が無いと拒否される
+    monkeypatch.setattr(cli, "_verify_controlling_tty", lambda: False)
+    assert cli.main(["bootstrap", "--cwd", str(repo), "--profiles", str(profiles_file), "--yes"]) == 1
+    assert "実制御端末" in capsys.readouterr().err
+
+    # 2. User/Org 不一致（GET /orgs/my-org が 404）は誤作成せず fail-closed
+    monkeypatch.setattr(cli, "_verify_controlling_tty", lambda: True)
+
+    def fake_http_mismatch(method, url, **_kw):
+        if method == "GET" and url.endswith("/repos/my-org/org-app"):
+            raise cli.AiPrHttpError(404, "Not Found")
+        if method == "GET" and url.endswith("/api/v1/user"):
+            return {"login": "applejxd"}
+        if method == "GET" and url.endswith("/orgs/my-org"):
+            raise cli.AiPrHttpError(404, "Not Found")
+        raise AssertionError(f"must not create repo on mismatch: {method} {url}")
+
+    monkeypatch.setattr(cli, "_http_json", fake_http_mismatch)
+    assert cli.main(["bootstrap", "--cwd", str(repo), "--profiles", str(profiles_file), "--yes"]) == 1
+    assert "一致せず" in capsys.readouterr().err
+
+    # 3. Org 存在確認 OK → POST /orgs/my-org/repos で作成 + has_actions=False なら警告を出す
+    created_endpoints: list[str] = []
+
+    def fake_http_org(method, url, **_kw):
+        if method == "GET" and url.endswith("/repos/my-org/org-app"):
+            raise cli.AiPrHttpError(404, "Not Found")
+        if method == "GET" and url.endswith("/api/v1/user"):
+            return {"login": "applejxd"}
+        if method == "GET" and url.endswith("/orgs/my-org"):
+            return {"username": "my-org"}
+        if method == "POST" and url.endswith("/orgs/my-org/repos"):
+            created_endpoints.append(url)
+            return {"full_name": "my-org/org-app"}
+        if method == "PATCH" and url.endswith("/repos/my-org/org-app"):
+            return {"has_actions": False}
+        if method == "PUT" and url.endswith("/collaborators/ai-bot"):
+            return {}
+        if method == "GET" and url.endswith("/branch_protections"):
+            return []
+        if method == "POST" and url.endswith("/branch_protections"):
+            return {}
+        raise AssertionError(f"unexpected HTTP: {method} {url}")
+
+    monkeypatch.setattr(cli, "_http_json", fake_http_org)
+    monkeypatch.setattr(cli, "_push_base_with_askpass", lambda *_a, **_kw: None)
+    assert cli.main(["bootstrap", "--cwd", str(repo), "--profiles", str(profiles_file), "--yes"]) == 0
+    raw = capsys.readouterr().out
+    out = json.loads(raw[raw.index("{") :])
+    assert out["repo_action"] == "created_org_repo"
+    assert len(created_endpoints) == 1
+    assert out["applied"]["has_actions"] is False
+    assert any("has_actions" in w for w in out.get("warnings", []))

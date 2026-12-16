@@ -10,7 +10,8 @@ GitHub / Gitea 向け。実行前に [`~/.agents/skills/ai-pr-pipeline/reference
 | `tachy` の入口 | 用途 |
 | --- | --- |
 | `detect` / `doctor` / `doctor --sandbox` | 対象リモートの判別・診断 / 隔離 Opt-In 前 5 点実機プローブ |
-| `init --dry-run` / `init` / `init --profile <...>` | 設定の確認 / ローカル初期化 / 標準プロファイル初期化（`sterile` / `raw-data` / `daemon` / `scheduled`） |
+| `init --emit-only` / `init` / `init --profile <...>` | remote 非依存の `CODEOWNERS`+CI 生成（AI 可・`ask` 0 回） / ローカル初期化 / 標準プロファイル初期化 |
+| `bootstrap` | 新規 Gitea 0→1 開通（remote 推論→空リポ作成→初回 push→保護適用・人間 TTY 専用） |
 | `issues --json` | `ai:ready` の未着手キュー |
 | `start <slug>` / `start --issue <N>` | `ai/<slug>` の worktree 作成 |
 | `list` / `status` / `status --metrics` | 進行中の枝・PR・CI の確認 / 驚きゲート影運用集計と `enforce` 昇格判定 |
@@ -23,7 +24,8 @@ GitHub / Gitea 向け。実行前に [`~/.agents/skills/ai-pr-pipeline/reference
 
 - 専用 App / Bot の最小権限を使い、人間の認証は渡さない。AI は `ai/*` PR のみ。保護枝への直 push・非 FF・削除はサーバで禁止する。
 - 必須 CI 通過で 0 承認 Squash Merge。ただし保護パスと全 `CODEOWNERS` 候補パスには人間の Approve が要る。古い承認は無効化し、GitHub の CI で `codeowners/errors` 0 件を確認する。
-- workflow push はサーバで AI を拒否。本番の `init --apply` と workflow push は人間に委ねる。専用 Docker Gitea は下の隔離手順で無人実行する。
+- workflow push はサーバで AI を拒否。本番の `bootstrap` / `init --apply` と workflow push は人間に委ねる（新規 Gitea は AI が `init --emit-only --emit-ci python-uv` 〜ローカル初回コミットまで `ask` 0 回で終え、人間が最後に `tachy bootstrap` 1 行を実行する）。専用 Docker Gitea は下の隔離手順で無人実行する。
+- 独立 `reviewer` は `external_directory: deny` で `~/.agents/skills/` を直接読めない。監査でスキル仕様を参照させる場合は権限を緩めず、必要な抜粋を worktree 内の `.tmp/review/` へ置いて渡す。
 
 ## 読む手順
 

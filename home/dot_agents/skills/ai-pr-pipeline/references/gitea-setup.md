@@ -58,13 +58,38 @@
 
 ## 2. リポジトリ別設定（新規リポごと）
 
-> **導入 3 段階と Private リポの HTTP 403/404（正常挙動）**:
-> Private リポでは `tachy init --apply` で `ai-bot` を Write Collaborator に追加する前、`tachy check-auth` / `tachy doctor` が `HTTP 403` または `HTTP 404` を返すのが**正常**（Bot がまだリポを見えないため）。
-> サーバ側 `pre-receive` hook（2.2）を配置したうえで、必ず次の **3 段階**で導入すること:
+### 2.0 推奨最短ルート（0→1 新規 Gitea リポ: AI ローカル完結 → 人間 `tachy bootstrap` 1 行）
+
+remote 未登録の新規 Gitea リポジトリ（`$GHQ_ROOT/<host>/<owner>/<repo>` 配置）では、以下の 2 段階で承認待ちを最小化できる:
+
+1. **AI がローカル準備を `ask` 0 回で完結**:
+
+   ```bash
+   tachy init --emit-only --platform gitea --owner <user> --goalposts --emit-ci python-uv
+   # 生成された CODEOWNERS と .gitea/workflows/ci.yml を確認・検証してローカル <base>（main 等）へコミット
+   ```
+
+   - `--emit-only` は `git remote` / `git config` / `profiles.json` を一切参照しない。
+   - `--emit-ci python-uv` は外部 Action（`uses:`）非依存の `wsl-latest` 向け標準 `.gitea/workflows/ci.yml`（`name: CI Gate` / ジョブ `ci-gate` → `commit_status.context` は `CI Gate / ci-gate (pull_request)`）を出力する。`uv sync --frozen`・Gitea `CODEOWNERS` 正規表現構文検査・`ruff check .`・`pytest`（0 件収集 exit 5 を偽成功させない）を実行する。
+   - **`systemd` ユニットを含むリポの扱い**: `systemd-analyze verify` は未配備 `ExecStart=` パス不在や環境差で偽陽性失敗するため標準 `ci.yml` には組み込まない。ユニット定義の静的整合テスト（書式・必須キー・相対パス整合等）はリポジトリ側の `pytest` スイートに含めて検証する。
+2. **人間が端末（TTY）から 1 行だけ実行**:
+
+   ```bash
+   tachy bootstrap          # 確認プロンプトで 'y' を入力（実制御端末なら --yes も可）
+   ```
+
+   - `$GHQ_ROOT/<host>/<owner>/<repo>` と `profiles.json` の `hosts`（ポート付きキー対応）から `origin` URL を安全に推論・登録する（未登録ホスト・同一ホスト複数ポートの曖昧候補・既存 `origin` 不一致は fail-closed で中止）。
+   - 人間 TTY 確認を通過した実行に厳格限定して、`GITEA_OWNER_TOKEN` 未指定時は `git credential fill` へ自動フォールバックする（Bot アカウント混入・非 TTY 経路は拒否）。
+   - リモート HTTP 404 なら `private: true` で空リポを作成 → **Branch Protection 適用前に** `<base>` を非強制 push → Actions 有効化・Squash のみ設定・`ai-bot` Write Collaborator 追加・Branch Protection 適用まで冪等に一括完結する（途中失敗時の再実行も安全）。
+   - 完了後、未配置であればサーバ側 `pre-receive` hook（2.2）を配置し、`tachy doctor` で全 PASS を確認する。
+
+> **既存 remote あり・手動 3 段階導入と Private リポの HTTP 403/404（正常挙動）**:
+> 既に remote が作成済みのリポジトリで `tachy init --apply` を使う場合、Private リポでは `ai-bot` を Write Collaborator に追加する前の `tachy check-auth` / `tachy doctor` が `HTTP 403` または `HTTP 404` を返すのが**正常**（Bot がまだリポを見えないため）。
+> サーバ側 `pre-receive` hook（2.2）を配置したうえで、次の **3 段階**で導入すること:
 >
 > 1. **`CODEOWNERS` と `.gitea/workflows/ci.yml` を人間がコミット・push**（2.3）
 > 2. **初回 CI が緑になることと実発行の `commit_status.context` 名を確認**（2.3）
-> 3. **人間端末から `GITEA_OWNER_TOKEN=... tachy init --check '<workflow名> / <job名> (pull_request)' --apply` を実行**（2.1 の Collaborator 追加・リポ設定と 2.4 の Branch Protection を一括適用）
+> 3. **人間端末から `tachy init --check '<workflow名> / <job名> (pull_request)' --apply` を実行**（2.1 の Collaborator 追加・リポ設定と 2.4 の Branch Protection を一括適用。`GITEA_OWNER_TOKEN` 未指定時は人間 TTY 確認後に `git credential fill` へフォールバック）
 
 ### 2.1 Collaborator 追加・リポジトリ設定
 

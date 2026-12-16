@@ -1,0 +1,156 @@
+# Gitea Actions 用標準 CI ワークフロー（python-uv / wsl-latest ランナー向け）
+# Gitea 発行 commit_status.context: "CI Gate / ci-gate (pull_request)"
+# 外部 Action (uses:) を使わず、トークンを .git/config に永続化せずに検証を実行する。
+name: CI Gate
+
+"on":
+  push:
+    branches:
+      - main
+      - develop
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - edited
+
+jobs:
+  ci-gate:
+    name: ci-gate
+    runs-on: wsl-latest
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: "1"
+      UV_NO_PROGRESS: "1"
+    steps:
+      - name: Clean checkout without external actions
+        env:
+          GITEA_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          ws="${GITHUB_WORKSPACE:-$(pwd)}"
+          case "${ws}" in
+            ""|"/"|"${HOME:-/nonexistent}")
+              echo "ERROR: unsafe workspace path: ${ws}" >&2
+              exit 1
+              ;;
+          esac
+          mkdir -p "${ws}"
+          cd "${ws}"
+          if ! command -v git >/dev/null 2>&1; then
+            echo "ERROR: git not found in PATH" >&2
+            exit 1
+          fi
+          repo_url="${GITHUB_SERVER_URL%/}/${GITHUB_REPOSITORY}.git"
+          git init -q
+          if git remote get-url origin >/dev/null 2>&1; then
+            git remote set-url origin "${repo_url}"
+          else
+            git remote add origin "${repo_url}"
+          fi
+          run_fetch() {
+            target_ref="$1"
+            if [ -n "${GITEA_TOKEN:-}" ]; then
+              auth_b64="$(printf 'x-access-token:%s' "${GITEA_TOKEN}" | base64 | tr -d '\r\n')"
+              GIT_TERMINAL_PROMPT=0 \
+              GCM_INTERACTIVE=never \
+              GIT_CONFIG_COUNT=1 \
+              GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL%/}/.extraheader" \
+              GIT_CONFIG_VALUE_0="Authorization: Basic ${auth_b64}" \
+                git -c credential.helper= fetch --no-tags --depth=1 origin "${target_ref}"
+            else
+              GIT_TERMINAL_PROMPT=0 \
+              GCM_INTERACTIVE=never \
+                git -c credential.helper= fetch --no-tags --depth=1 origin "${target_ref}"
+            fi
+          }
+          if [ -n "${GITHUB_SHA:-}" ] && run_fetch "+${GITHUB_SHA}"; then
+            :
+          elif [ -n "${GITHUB_REF:-}" ]; then
+            run_fetch "+${GITHUB_REF}"
+          else
+            echo "ERROR: neither GITHUB_SHA nor GITHUB_REF could be fetched" >&2
+            exit 1
+          fi
+          git checkout -f -q --detach FETCH_HEAD
+          git clean -ffdx
+
+      - name: Verify toolchain and sync locked dependencies
+        run: |
+          set -eu
+          for extra_bin in "${HOME}/.local/bin" "${HOME}/.cargo/bin" "${HOME}/.local/share/mise/shims"; do
+            if [ -d "${extra_bin}" ]; then
+              PATH="${extra_bin}:${PATH}"
+            fi
+          done
+          export PATH
+          command -v git >/dev/null 2>&1 || { echo "ERROR: git not found" >&2; exit 1; }
+          command -v uv >/dev/null 2>&1 || { echo "ERROR: uv not found" >&2; exit 1; }
+          test -f pyproject.toml || { echo "ERROR: pyproject.toml not found" >&2; exit 1; }
+          test -f uv.lock || { echo "ERROR: uv.lock not found (lockfile required for --frozen)" >&2; exit 1; }
+          uv sync --frozen
+
+      - name: Validate Gitea CODEOWNERS regex syntax
+        run: |
+          set -eu
+          for extra_bin in "${HOME}/.local/bin" "${HOME}/.cargo/bin" "${HOME}/.local/share/mise/shims"; do
+            if [ -d "${extra_bin}" ]; then
+              PATH="${extra_bin}:${PATH}"
+            fi
+          done
+          export PATH
+          uv run --frozen python - <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          root_co = pathlib.Path("CODEOWNERS")
+          gitea_co = pathlib.Path(".gitea/CODEOWNERS")
+          docs_co = pathlib.Path("docs/CODEOWNERS")
+          if root_co.is_file() and gitea_co.is_file():
+              sys.exit("ERROR: both CODEOWNERS and .gitea/CODEOWNERS exist")
+          if not root_co.is_file() and not gitea_co.is_file():
+              sys.exit("ERROR: neither CODEOWNERS nor .gitea/CODEOWNERS exists")
+          if docs_co.is_file():
+              sys.exit("ERROR: docs/CODEOWNERS must not exist alongside Gitea CODEOWNERS")
+          target = root_co if root_co.is_file() else gitea_co
+          # Note: Gitea uses Go RE2 regex. Python `re` validates syntax and rejects common non-RE2 lookaround/backref.
+          non_re2 = re.compile(r"\(\?[=!<>]|\\[1-9]")
+          errors = []
+          for idx, raw in enumerate(target.read_text(encoding="utf-8").splitlines(), start=1):
+              line = raw.strip()
+              if not line or line.startswith("#"):
+                  continue
+              parts = line.split()
+              if len(parts) < 2:
+                  errors.append(f"{target}:{idx}: missing owner entry: {raw!r}")
+                  continue
+              pattern, owners = parts[0], parts[1:]
+              if not all(o.startswith("@") and len(o) > 1 for o in owners):
+                  errors.append(f"{target}:{idx}: owners must start with '@': {owners!r}")
+              if non_re2.search(pattern):
+                  errors.append(f"{target}:{idx}: non-RE2 regex construct is not supported by Gitea: {pattern!r}")
+                  continue
+              try:
+                  re.compile(pattern)
+              except re.error as exc:
+                  errors.append(f"{target}:{idx}: invalid regex {pattern!r}: {exc}")
+          if errors:
+              for err in errors:
+                  print(f"ERROR: {err}", file=sys.stderr)
+              sys.exit(1)
+          print(f"OK: validated {target}")
+          PY
+
+      - name: Lint and test (fail on zero tests)
+        run: |
+          set -eu
+          for extra_bin in "${HOME}/.local/bin" "${HOME}/.cargo/bin" "${HOME}/.local/share/mise/shims"; do
+            if [ -d "${extra_bin}" ]; then
+              PATH="${extra_bin}:${PATH}"
+            fi
+          done
+          export PATH
+          uv run --frozen ruff check .
+          uv run --frozen pytest

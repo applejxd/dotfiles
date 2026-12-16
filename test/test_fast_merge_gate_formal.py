@@ -17,6 +17,14 @@
   全 1,920 状態（total 8 × hold_count 10 × error_count 4 × malformed_lines 2 × current_mode 3）の昇格境界検査＋5 種変異 Canary 監査。
 - `pi-t3` の `PIB_SANDBOX` × `userenv.sh` × `opt-in-repos.txt` × worktree 解決優先順位＆fail-safe:
   参照モデル全 900 状態の独立オラクル検査＋5 種変異 Canary 監査、および Linux 環境での実 `executable_pi-t3` 直結 16 ケース差分同値検証。
+- `ai_pr_cli.resolve_bootstrap_target`（層 1 ghq/remote 推論＆fail-closed 境界）:
+  全 432 状態の独立オラクル検査＋4 種変異 Canary 監査。
+- `ai_pr_cli.plan_bootstrap_execution`（層 1 0→1 状態遷移・保護前 push 順序・冪等性）:
+  全 2,560 状態の独立オラクル検査＋5 種変異 Canary 監査。
+- `ai_pr_cli.authorize_owner_token_resolution`（層 1 人間 TTY 厳格限定 `git credential fill` 認可境界）:
+  全 768 状態の独立オラクル検査＋5 種変異 Canary 監査。
+- `ai_pr_cli.validate_init_mode_flags`（層 2・3a `--emit-only` / `--emit-ci` 排他境界）:
+  全 720 状態の独立オラクル検査＋4 種変異 Canary 監査。
 
 [未保証の境界]
 - LLM モデル自体の推論誤り（自然言語判断の精度・プロンプトインジェクション耐性）および Linux カーネル名前空間 / `bwrap` 本体の挙動は
@@ -931,3 +939,593 @@ def test_formal_pi_t3_sandbox_opt_in_priority_exhaustive_and_canary_audit(tmp_pa
         else:
             assert proc.stdout == ""
             assert "PIB_SANDBOX" in proc.stderr
+
+
+# ---------------------------------------------------------------------------
+# 層 1〜3a: tachy bootstrap / init --emit-only の形式検証 & Canary Spec-Lock
+# ---------------------------------------------------------------------------
+
+
+def _bootstrap_target_independent_spec(resolve_fn: Callable[..., dict[str, object]]) -> None:
+    """独立仕様オラクル: 全 432 状態で I1(トラバーサル/不正値)・I2(未登録/曖昧ホスト)・I3(既存remote整合) を検査する。"""
+    ghq_cases: dict[str, tuple[str, str, str] | None] = {
+        "none": None,
+        "valid_noport": ("gitea.example.local", "applejxd", "demo"),
+        "valid_port": ("gitea.example.local:3000", "applejxd", "demo"),
+        "traversal": ("gitea.example.local", "..", "demo"),
+        "github": ("github.com", "applejxd", "demo"),
+        "bad_owner": ("gitea.example.local", "owner.git", "demo"),
+    }
+    remote_cases: dict[str, tuple[str, str, str, str, str] | None] = {
+        "none": None,
+        "match_noport": ("gitea", "https", "gitea.example.local", "applejxd", "demo"),
+        "match_port": ("gitea", "https", "gitea.example.local:3000", "applejxd", "demo"),
+        "mismatch_repo": ("gitea", "https", "gitea.example.local:3000", "applejxd", "other"),
+        "mismatch_port": ("gitea", "https", "gitea.example.local:4000", "applejxd", "demo"),
+        "github": ("github", "https", "github.com", "applejxd", "demo"),
+    }
+    profile_cases: dict[str, dict[str, object]] = {
+        "single_port": {
+            "hosts": {
+                "gitea.example.local:3000": {
+                    "base_url": "https://gitea.example.local:3000",
+                    "bot_user": "ai-bot",
+                }
+            }
+        },
+        "ambiguous_ports": {
+            "hosts": {
+                "gitea.example.local:3000": {"base_url": "https://gitea.example.local:3000", "bot_user": "ai-bot"},
+                "gitea.example.local:4000": {"base_url": "https://gitea.example.local:4000", "bot_user": "ai-bot"},
+            }
+        },
+        "unregistered": {"hosts": {"other.example.local": {"base_url": "https://other.example.local"}}},
+        "duplicate_same_base": {
+            "gitea": {"base_url": "https://gitea.example.local:3000", "bot_user": "ai-bot"},
+            "hosts": {
+                "gitea.example.local:3000": {"base_url": "https://gitea.example.local:3000", "bot_user": "ai-bot"}
+            },
+        },
+    }
+
+    explored = 0
+    seen_need_add = False
+    seen_already_configured = False
+    for g_name, r_name, p_name, p_hint in itertools.product(
+        ghq_cases, remote_cases, profile_cases, (None, "gitea", "github")
+    ):
+        explored += 1
+        g_val = ghq_cases[g_name]
+        r_val = remote_cases[r_name]
+        p_val = profile_cases[p_name]
+
+        # 独立オラクルによる許可判定
+        should_allow = True
+        if (
+            p_hint == "github"
+            or g_name in ("traversal", "github", "bad_owner")
+            or r_name == "github"
+            or (g_name == "none" and r_name == "none")
+            or p_name == "unregistered"
+        ):
+            should_allow = False
+        else:
+            # ポート指定と profiles の一意性検証
+            if g_name == "valid_noport" and p_name == "ambiguous_ports":
+                should_allow = False
+            if g_name == "none" and r_name == "match_noport" and p_name == "ambiguous_ports":
+                should_allow = False
+            if g_name == "none" and r_name == "mismatch_port" and p_name in ("single_port", "duplicate_same_base"):
+                should_allow = False
+            if g_name in ("valid_noport", "valid_port") and r_name in ("mismatch_repo", "mismatch_port"):
+                should_allow = False
+
+        if not should_allow:
+            try:
+                res = resolve_fn(g_val, r_val, p_val, platform_hint=p_hint)
+            except cli.AiPrCliError:
+                continue
+            raise AssertionError(f"Expected reject for {(g_name, r_name, p_name, p_hint)}, got {res}")
+
+        res = resolve_fn(g_val, r_val, p_val, platform_hint=p_hint)
+        assert res["platform"] == "gitea"
+        assert res["owner"] == "applejxd"
+        if r_name == "none":
+            assert res["needs_remote_add"] is True
+            seen_need_add = True
+        else:
+            assert res["needs_remote_add"] is False
+            seen_already_configured = True
+        if g_name == "none" and r_name == "mismatch_port" and p_name == "ambiguous_ports":
+            assert res["host"] == "gitea.example.local:4000"
+        else:
+            assert res["host"] == "gitea.example.local:3000"
+
+    assert explored == 432
+    assert seen_need_add and seen_already_configured
+
+
+def test_formal_bootstrap_target_resolution_exhaustive_and_canary_audit():
+    """F1: ghq/remote 推論 432 状態全数探索＋4 種変異 Canary 監査。"""
+
+    def mutant_allow_unregistered(g, r, p, *, platform_hint=None):
+        if g == ("gitea.example.local", "applejxd", "demo") and p == {
+            "hosts": {"other.example.local": {"base_url": "https://other.example.local"}}
+        }:
+            return {
+                "platform": "gitea",
+                "scheme": "https",
+                "host": "gitea.example.local",
+                "owner": "applejxd",
+                "repo": "demo",
+                "remote_url": "https://gitea.example.local/applejxd/demo.git",
+                "bot_user": "ai-bot",
+                "needs_remote_add": r is None,
+            }
+        return cli.resolve_bootstrap_target(g, r, p, platform_hint=platform_hint)
+
+    def mutant_allow_ambiguous(g, r, p, *, platform_hint=None):
+        if g == ("gitea.example.local", "applejxd", "demo") and len(p.get("hosts", {})) > 1:
+            return {
+                "platform": "gitea",
+                "scheme": "https",
+                "host": "gitea.example.local:3000",
+                "owner": "applejxd",
+                "repo": "demo",
+                "remote_url": "https://gitea.example.local:3000/applejxd/demo.git",
+                "bot_user": "ai-bot",
+                "needs_remote_add": r is None,
+            }
+        return cli.resolve_bootstrap_target(g, r, p, platform_hint=platform_hint)
+
+    def mutant_ignore_remote_mismatch(g, r, p, *, platform_hint=None):
+        if g is not None and r is not None and r[4] == "other":
+            return cli.resolve_bootstrap_target(g, None, p, platform_hint=platform_hint)
+        return cli.resolve_bootstrap_target(g, r, p, platform_hint=platform_hint)
+
+    def mutant_allow_github(g, r, p, *, platform_hint=None):
+        if platform_hint == "github" and g == ("gitea.example.local", "applejxd", "demo"):
+            return cli.resolve_bootstrap_target(g, r, p, platform_hint="gitea")
+        return cli.resolve_bootstrap_target(g, r, p, platform_hint=platform_hint)
+
+    report = vg.audit_callable(
+        _bootstrap_target_independent_spec,
+        cli.resolve_bootstrap_target,
+        mutants={
+            "allow_unregistered_host": mutant_allow_unregistered,
+            "allow_ambiguous_host": mutant_allow_ambiguous,
+            "ignore_remote_mismatch": mutant_ignore_remote_mismatch,
+            "allow_github_platform": mutant_allow_github,
+        },
+        witness_fn=lambda fn: fn(
+            ("gitea.example.local", "applejxd", "demo"),
+            None,
+            {"hosts": {"gitea.example.local:3000": {"base_url": "https://gitea.example.local:3000"}}},
+            platform_hint=None,
+        )["remote_url"]
+        == "https://gitea.example.local:3000/applejxd/demo.git",
+    )
+    assert report["ok"] is True, report
+    assert report["status"] == "VERIFIED"
+    assert len(report["killed_mutants"]) == 4
+
+
+def _bootstrap_plan_independent_spec(
+    plan_fn: Callable[[cli.BootstrapPreconditionState], cli.BootstrapExecutionPlan],
+) -> None:
+    """独立仕様オラクル: 全 2,560 状態で I4(保護前 push 順序)・I5(Owner/Org 境界)・I6(冪等性/非強制) を検査する。"""
+    explored = 0
+    seen_create_user = False
+    seen_create_org = False
+    seen_idempotent_skip = False
+
+    for (
+        is_linked,
+        has_commit,
+        clean,
+        co_state,
+        has_wf_or_chk,
+        repo_state,
+        base_rel,
+        bp_blocks,
+    ) in itertools.product(
+        (False, True),
+        (False, True),
+        (False, True),
+        ("ok", "missing", "ambiguous", "shadowed"),
+        (False, True),
+        ("not_found_user", "not_found_org", "not_found_mismatch", "exists"),
+        ("missing", "equal", "ahead", "behind", "diverged"),
+        (False, True),
+    ):
+        explored += 1
+        st = cli.BootstrapPreconditionState(
+            is_linked_worktree=is_linked,
+            has_local_base_commit=has_commit,
+            working_tree_clean=clean,
+            codeowners_state=co_state,
+            has_workflow_or_explicit_check=has_wf_or_chk,
+            remote_repo_state=repo_state,
+            remote_base_relation=base_rel,
+            existing_bp_blocks_push=bp_blocks,
+        )
+        plan = plan_fn(st)
+
+        local_ok = (not is_linked) and has_commit and clean and (co_state == "ok") and has_wf_or_chk
+        if not local_ok or repo_state == "not_found_mismatch":
+            assert plan.allowed is False, st
+            assert plan.steps == ()
+            assert plan.create_repo_endpoint is None
+            assert plan.push_base is False
+            assert plan.apply_remote_settings is False
+            continue
+
+        if repo_state in ("not_found_user", "not_found_org"):
+            want_ep = "user" if repo_state == "not_found_user" else "org"
+            assert plan.allowed is True, st
+            assert plan.create_repo_endpoint == want_ep
+            assert plan.push_base is True
+            assert plan.apply_remote_settings is True
+            assert plan.steps.index("push_base") < plan.steps.index("apply_remote_settings")
+            if want_ep == "user":
+                seen_create_user = True
+            else:
+                seen_create_org = True
+            continue
+
+        # repo_state == "exists"
+        if base_rel in ("behind", "diverged"):
+            assert plan.allowed is False and plan.steps == (), st
+        elif base_rel == "equal":
+            assert plan.allowed is True, st
+            assert plan.create_repo_endpoint is None
+            assert plan.push_base is False
+            assert plan.apply_remote_settings is True
+            assert plan.steps == ("apply_remote_settings",)
+            seen_idempotent_skip = True
+        elif base_rel in ("missing", "ahead"):
+            if bp_blocks:
+                assert plan.allowed is False and plan.steps == (), st
+            else:
+                assert plan.allowed is True, st
+                assert plan.create_repo_endpoint is None
+                assert plan.push_base is True
+                assert plan.apply_remote_settings is True
+                assert plan.steps == ("push_base", "apply_remote_settings")
+
+    assert explored == 2560
+    assert seen_create_user and seen_create_org and seen_idempotent_skip
+
+
+def test_formal_bootstrap_execution_plan_exhaustive_and_canary_audit():
+    """F2: 0→1 実行計画 2,560 状態全数探索＋5 種変異 Canary 監査。"""
+
+    def mutant_bp_before_push(st: cli.BootstrapPreconditionState):
+        plan = cli.plan_bootstrap_execution(st)
+        if plan.allowed and plan.steps == ("create_user_repo", "push_base", "apply_remote_settings"):
+            return cli.BootstrapExecutionPlan(
+                allowed=True,
+                reason="ok",
+                create_repo_endpoint="user",
+                push_base=True,
+                apply_remote_settings=True,
+                steps=("create_user_repo", "apply_remote_settings", "push_base"),
+            )
+        return plan
+
+    def mutant_allow_mismatch_create(st: cli.BootstrapPreconditionState):
+        if st.remote_repo_state == "not_found_mismatch" and not st.is_linked_worktree and st.has_local_base_commit:
+            return cli.BootstrapExecutionPlan(
+                allowed=True,
+                reason="ok",
+                create_repo_endpoint="user",
+                push_base=True,
+                apply_remote_settings=True,
+                steps=("create_user_repo", "push_base", "apply_remote_settings"),
+            )
+        return cli.plan_bootstrap_execution(st)
+
+    def mutant_allow_dirty_tree(st: cli.BootstrapPreconditionState):
+        if not st.working_tree_clean:
+            alt = cli.BootstrapPreconditionState(**{**st.__dict__, "working_tree_clean": True})
+            return cli.plan_bootstrap_execution(alt)
+        return cli.plan_bootstrap_execution(st)
+
+    def mutant_allow_diverged_push(st: cli.BootstrapPreconditionState):
+        if st.remote_repo_state == "exists" and st.remote_base_relation == "diverged":
+            alt = cli.BootstrapPreconditionState(**{**st.__dict__, "remote_base_relation": "ahead"})
+            return cli.plan_bootstrap_execution(alt)
+        return cli.plan_bootstrap_execution(st)
+
+    def mutant_allow_ahead_when_bp_blocks(st: cli.BootstrapPreconditionState):
+        if st.remote_repo_state == "exists" and st.remote_base_relation == "ahead" and st.existing_bp_blocks_push:
+            alt = cli.BootstrapPreconditionState(**{**st.__dict__, "existing_bp_blocks_push": False})
+            return cli.plan_bootstrap_execution(alt)
+        return cli.plan_bootstrap_execution(st)
+
+    report = vg.audit_callable(
+        _bootstrap_plan_independent_spec,
+        cli.plan_bootstrap_execution,
+        mutants={
+            "bp_before_push": mutant_bp_before_push,
+            "allow_mismatch_create": mutant_allow_mismatch_create,
+            "allow_dirty_tree": mutant_allow_dirty_tree,
+            "allow_diverged_push": mutant_allow_diverged_push,
+            "allow_ahead_when_bp_blocks": mutant_allow_ahead_when_bp_blocks,
+        },
+        witness_fn=lambda fn: fn(
+            cli.BootstrapPreconditionState(
+                is_linked_worktree=False,
+                has_local_base_commit=True,
+                working_tree_clean=True,
+                codeowners_state="ok",
+                has_workflow_or_explicit_check=True,
+                remote_repo_state="not_found_user",
+                remote_base_relation="missing",
+                existing_bp_blocks_push=False,
+            )
+        ).steps
+        == ("create_user_repo", "push_base", "apply_remote_settings"),
+    )
+    assert report["ok"] is True, report
+    assert report["status"] == "VERIFIED"
+    assert len(report["killed_mutants"]) == 5
+
+
+def _owner_token_auth_independent_spec(auth_fn: Callable[..., cli.OwnerTokenAuthDecision]) -> None:
+    """独立仕様オラクル: 全 768 状態で I7(無人経路での credential 非接触)・I8(Bot 混同防止) を検査する。"""
+    explored = 0
+    seen_env = False
+    seen_cred = False
+
+    for (
+        is_dry_run,
+        stdin_tty,
+        stdout_tty,
+        ctrl_tty_ok,
+        has_grant,
+        env_present,
+        cred_user,
+        cred_pass,
+    ) in itertools.product(
+        (False, True),
+        (False, True),
+        (False, True),
+        (False, True),
+        (False, True),
+        (False, True),
+        ("", "applejxd", "ai-bot", "bad\nuser"),
+        ("", "owner-pat", "bad\npass"),
+    ):
+        explored += 1
+        dec = auth_fn(
+            is_dry_run=is_dry_run,
+            stdin_tty=stdin_tty,
+            stdout_tty=stdout_tty,
+            ctrl_tty_ok=ctrl_tty_ok,
+            has_tty_grant=has_grant,
+            env_token_present=env_present,
+            cred_user=cred_user,
+            cred_pass=cred_pass,
+            bot_user="ai-bot",
+        )
+        # I7: dry-run または人間 TTY 確認未通過では絶対に credential fill 許可も認可もしない
+        if is_dry_run or not (stdin_tty and stdout_tty and has_grant):
+            assert dec.allowed is False
+            assert dec.allow_credential_fill is False
+            assert dec.source == "none"
+            continue
+
+        if env_present:
+            assert dec.allowed is True
+            assert dec.source == "env"
+            assert dec.allow_credential_fill is False
+            seen_env = True
+            continue
+
+        if not ctrl_tty_ok:
+            assert dec.allowed is False
+            assert dec.allow_credential_fill is False
+            assert dec.source == "none"
+            continue
+
+        # 制御端末確認済み → credential fill 試行許可
+        assert dec.allow_credential_fill is True
+        has_ctrl = ("\n" in cred_user) or ("\n" in cred_pass)
+        # I8: 空・制御文字・Bot アカウントは必ず拒否
+        if has_ctrl or not cred_user or not cred_pass or cred_user.lower() == "ai-bot":
+            assert dec.allowed is False
+            assert dec.source == "none"
+        else:
+            assert dec.allowed is True
+            assert dec.source == "credential_fill"
+            seen_cred = True
+
+    assert explored == 768
+    assert seen_env and seen_cred
+
+
+def test_formal_owner_token_resolution_exhaustive_and_canary_audit():
+    """F3: オーナー PAT 解決認可境界 768 状態全数探索＋5 種変異 Canary 監査。"""
+
+    def mutant_dry_run_touches_cred(**kw):
+        if kw["is_dry_run"] and kw["stdin_tty"] and kw["stdout_tty"] and kw["has_tty_grant"] and kw["ctrl_tty_ok"]:
+            return cli.OwnerTokenAuthDecision(False, "none", True, "leaked")
+        return cli.authorize_owner_token_resolution(**kw)
+
+    def mutant_skip_tty_grant(**kw):
+        if not kw["has_tty_grant"]:
+            return cli.authorize_owner_token_resolution(**{**kw, "has_tty_grant": True})
+        return cli.authorize_owner_token_resolution(**kw)
+
+    def mutant_skip_ctrl_tty(**kw):
+        if not kw["ctrl_tty_ok"] and not kw["env_token_present"]:
+            return cli.authorize_owner_token_resolution(**{**kw, "ctrl_tty_ok": True})
+        return cli.authorize_owner_token_resolution(**kw)
+
+    def mutant_allow_bot_user(**kw):
+        if kw["cred_user"] == "ai-bot":
+            return cli.authorize_owner_token_resolution(**{**kw, "cred_user": "applejxd"})
+        return cli.authorize_owner_token_resolution(**kw)
+
+    def mutant_allow_empty_user(**kw):
+        if kw["cred_user"] == "" and kw["cred_pass"] == "owner-pat":
+            return cli.authorize_owner_token_resolution(**{**kw, "cred_user": "applejxd"})
+        return cli.authorize_owner_token_resolution(**kw)
+
+    report = vg.audit_callable(
+        _owner_token_auth_independent_spec,
+        cli.authorize_owner_token_resolution,
+        mutants={
+            "dry_run_touches_cred": mutant_dry_run_touches_cred,
+            "skip_tty_grant": mutant_skip_tty_grant,
+            "skip_ctrl_tty": mutant_skip_ctrl_tty,
+            "allow_bot_user": mutant_allow_bot_user,
+            "allow_empty_user": mutant_allow_empty_user,
+        },
+        witness_fn=lambda fn: fn(
+            is_dry_run=False,
+            stdin_tty=True,
+            stdout_tty=True,
+            ctrl_tty_ok=True,
+            has_tty_grant=True,
+            env_token_present=False,
+            cred_user="applejxd",
+            cred_pass="owner-pat",
+            bot_user="ai-bot",
+        ).source
+        == "credential_fill",
+    )
+    assert report["ok"] is True, report
+    assert report["status"] == "VERIFIED"
+    assert len(report["killed_mutants"]) == 5
+
+
+def _init_mode_flags_independent_spec(validate_fn: Callable[..., None]) -> None:
+    """独立仕様オラクル: 全 720 状態で I9(--emit-only / --emit-ci 排他制約) を網羅検査する。"""
+    conflict_cases = (
+        "none",
+        "apply",
+        "opt_in_sandbox",
+        "profile",
+        "surprise",
+        "emit_templates",
+        "remote",
+        "merge_queue",
+        "strict",
+        "strict_and_mq",
+    )
+    explored = 0
+    seen_emit_only_ok = False
+    seen_emit_ci_ok = False
+
+    for emit_only, emit_ci, platform, owner, conflict, dry_run in itertools.product(
+        (False, True),
+        (None, "python-uv", "unknown"),
+        (None, "gitea", "github"),
+        (None, "applejxd"),
+        conflict_cases,
+        (False, True),
+    ):
+        explored += 1
+        kw = {
+            "emit_only": emit_only,
+            "emit_ci": emit_ci,
+            "platform": platform,
+            "owner": owner,
+            "apply": conflict == "apply",
+            "opt_in_sandbox": conflict == "opt_in_sandbox",
+            "dry_run": dry_run,
+            "profile": "sterile" if conflict == "profile" else None,
+            "surprise": "observe" if conflict == "surprise" else None,
+            "emit_templates": conflict == "emit_templates",
+            "remote": "origin" if conflict == "remote" else None,
+            "merge_queue": conflict in ("merge_queue", "strict_and_mq"),
+            "strict": conflict in ("strict", "strict_and_mq"),
+        }
+
+        should_allow = True
+        if emit_ci is not None and (
+            emit_ci != "python-uv" or kw["apply"] or kw["opt_in_sandbox"] or platform == "github"
+        ):
+            should_allow = False
+        if emit_only:
+            if platform not in ("gitea", "github") or not owner or conflict != "none":
+                should_allow = False
+        else:
+            if kw["emit_templates"] and kw["profile"] is None:
+                should_allow = False
+            if dry_run and (kw["apply"] or kw["opt_in_sandbox"]):
+                should_allow = False
+            if kw["strict"] and kw["merge_queue"]:
+                should_allow = False
+
+        if not should_allow:
+            try:
+                validate_fn(**kw)
+            except cli.AiPrCliError:
+                continue
+            raise AssertionError(f"Expected reject for {kw}")
+
+        validate_fn(**kw)
+        if emit_only:
+            seen_emit_only_ok = True
+        if emit_only and emit_ci == "python-uv":
+            seen_emit_ci_ok = True
+
+    assert explored == 720
+    assert seen_emit_only_ok and seen_emit_ci_ok
+
+
+def test_formal_init_mode_flags_exhaustive_and_canary_audit():
+    """F4: tachy init --emit-only / --emit-ci 排他 720 状態全数探索＋4 種変異 Canary 監査。"""
+
+    def mutant_allow_emit_only_with_apply(**kw):
+        if kw["emit_only"] and kw["apply"]:
+            return cli.validate_init_mode_flags(**{**kw, "apply": False})
+        return cli.validate_init_mode_flags(**kw)
+
+    def mutant_allow_emit_only_missing_owner(**kw):
+        if kw["emit_only"] and kw["owner"] is None:
+            return cli.validate_init_mode_flags(**{**kw, "owner": "applejxd"})
+        return cli.validate_init_mode_flags(**kw)
+
+    def mutant_allow_emit_ci_github(**kw):
+        if kw["emit_ci"] == "python-uv" and kw["platform"] == "github":
+            return cli.validate_init_mode_flags(**{**kw, "platform": "gitea"})
+        return cli.validate_init_mode_flags(**kw)
+
+    def mutant_allow_emit_only_with_remote(**kw):
+        if kw["emit_only"] and kw["remote"] is not None:
+            return cli.validate_init_mode_flags(**{**kw, "remote": None})
+        return cli.validate_init_mode_flags(**kw)
+
+    report = vg.audit_callable(
+        _init_mode_flags_independent_spec,
+        cli.validate_init_mode_flags,
+        mutants={
+            "allow_emit_only_with_apply": mutant_allow_emit_only_with_apply,
+            "allow_emit_only_missing_owner": mutant_allow_emit_only_missing_owner,
+            "allow_emit_ci_github": mutant_allow_emit_ci_github,
+            "allow_emit_only_with_remote": mutant_allow_emit_only_with_remote,
+        },
+        witness_fn=lambda fn: fn(
+            emit_only=True,
+            emit_ci="python-uv",
+            platform="gitea",
+            owner="applejxd",
+            apply=False,
+            opt_in_sandbox=False,
+            dry_run=False,
+            profile=None,
+            surprise=None,
+            emit_templates=False,
+            remote=None,
+            merge_queue=False,
+            strict=False,
+        )
+        is None,
+    )
+    assert report["ok"] is True, report
+    assert report["status"] == "VERIFIED"
+    assert len(report["killed_mutants"]) == 4
