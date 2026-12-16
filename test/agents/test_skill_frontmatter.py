@@ -369,7 +369,14 @@ RETIRED_SKILL_NAMES = (
     "reframe",
     "conference-video",
 )
-VENDOR_SKILLS = {"sdd-docs", "readme-writer", "slide-studio", "video-studio"}
+VENDOR_SKILLS = {
+    "arxiv-paper-ja",
+    "experiment-runner",
+    "readme-writer",
+    "sdd-docs",
+    "slide-studio",
+    "video-studio",
+}
 
 
 @pytest.mark.parametrize("path", SKILL_PATHS, ids=lambda p: p.parent.name)

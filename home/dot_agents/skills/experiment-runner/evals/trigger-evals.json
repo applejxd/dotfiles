@@ -1,0 +1,10 @@
+[
+  {"query": "複数 seed でベースラインと変更後のスコアを統計的に比較して改善を進めたい", "should_trigger": true},
+  {"query": "この推論パイプラインのベンチマークスコアを上げたい。exp.py で実験ループを回して", "should_trigger": true},
+  {"query": "これから離席するので 17:00 に戻るまで専用 worktree で修正案を反復検証してレポートを残して", "should_trigger": true},
+  {"query": "留守中に 6 時間かけて失敗テストの原因切り分けと実験を回しておいてほしい", "should_trigger": true},
+  {"query": "このスクリプトを 1 回だけ動かして実行時間を教えて", "should_trigger": false},
+  {"query": "本番サーバの CPU 使用率を 24 時間監視する仕組みを作って", "should_trigger": false},
+  {"query": "この PR の差分を指摘が無くなるまでレビューして直して", "should_trigger": false},
+  {"query": "environment.yml を uv と mise に移行して", "should_trigger": false}
+]

@@ -397,9 +397,30 @@ class RunLock:
 
 
 def substitute(argv: list[str], values: dict[str, str]) -> list[str]:
-    """分割済みの argv の各語の `{key}` を置換する。値は 1 語のまま (シェルを通さない)。"""
-    pat = re.compile(r"\{(\w+)\}")
-    return [pat.sub(lambda m: values.get(m.group(1), m.group(0)), a) for a in argv]
+    """分割済みの argv の各語の `{key}` を置換する。値は 1 語のまま (シェルを通さない)。
+
+    リテラルの波括弧は `{{` / `}}` でエスケープできる。未指定の `{key}` が残っている場合は ExpError で拒否する。
+    """
+    token_re = re.compile(r"\{\{|\}\}|\{([A-Za-z_][A-Za-z0-9_]*)\}")
+    missing: list[str] = []
+    for arg in argv:
+        for m in token_re.finditer(arg):
+            key = m.group(1)
+            if key is not None and key not in values and key not in missing:
+                missing.append(key)
+    if missing:
+        names = ", ".join(f"{{{k}}}" for k in missing)
+        raise ExpError(f"run.cmd に未指定のプレースホルダがある: {names} (--set で渡す)")
+
+    def _replace(m: re.Match[str]) -> str:
+        tok = m.group(0)
+        if tok == "{{":
+            return "{"
+        if tok == "}}":
+            return "}"
+        return values[m.group(1)]
+
+    return [token_re.sub(_replace, a) for a in argv]
 
 
 def extract_metrics(cfg: dict[str, Any], stdout: str) -> dict[str, float]:
@@ -496,11 +517,15 @@ def cmd_run(args: argparse.Namespace, repo: Path, cfg: dict[str, Any]) -> int:
     label = args.label
     if not label.strip():
         raise ExpError("--label が空")
+    if args.jobs < 1:
+        raise ExpError("--jobs は 1 以上")
     seeds = parse_seeds(args.seeds) if args.seeds else list(cfg["seeds"])
     params = parse_sets(args.set)
     split = args.split
     if cfg["splits"] and split not in cfg["splits"]:
         raise ExpError(f"未定義の split: {split} (定義済み: {', '.join(cfg['splits'])})")
+    # ロック取得や実行前にプレースホルダ漏れを検証する
+    substitute(shlex.split(cfg["run"]["cmd"]), {"seed": str(seeds[0]), "split": split, "label": label, **params})
     lpath = ledger_path(repo, cfg)
     existing = read_ledger(lpath)
     max_runs = cfg["splits"].get(split, {}).get("max_runs")
@@ -743,32 +768,102 @@ def metric_values(rows: list[dict[str, Any]], metric: str) -> tuple[list[float],
     return good, bad
 
 
+def _seed_means(rows: list[dict[str, Any]], metric: str) -> dict[int, float]:
+    buckets: dict[int, list[float]] = {}
+    for r in rows:
+        v = (r.get("metrics") or {}).get(metric)
+        seed = r.get("seed")
+        if r.get("ok") is True and _is_num(v) and isinstance(seed, int) and not isinstance(seed, bool):
+            buckets.setdefault(seed, []).append(float(v))
+    return {s: statistics.fmean(vs) for s, vs in buckets.items()}
+
+
+def paired_compare(
+    rows_a: list[dict[str, Any]],
+    rows_b: list[dict[str, Any]],
+    direction: str,
+    metric: str,
+    boot: int,
+) -> dict[str, Any] | None:
+    """共通 seed (2 組以上) ごとのペア差分 (B - A) の要約・ブートストラップ区間・両側符号検定を返す。"""
+    sa = _seed_means(rows_a, metric)
+    sb = _seed_means(rows_b, metric)
+    common = sorted(set(sa) & set(sb))
+    if len(common) < 2:
+        return None
+    diffs = [sb[s] - sa[s] for s in common]
+    n = len(diffs)
+    mean_diff = statistics.fmean(diffs)
+    key = json.dumps(["paired", metric, common, diffs, boot])
+    rng = random.Random(int(hashlib.sha256(key.encode("utf-8")).hexdigest()[:16], 16))
+    boot_means = sorted(sum(rng.choices(diffs, k=n)) / n for _ in range(boot))
+    lo = boot_means[int(0.025 * boot)]
+    hi = boot_means[min(boot - 1, int(0.975 * boot))]
+    wins = losses = ties = 0
+    for d in diffs:
+        if d == 0:
+            ties += 1
+        elif (d > 0 and direction == "max") or (d < 0 and direction == "min"):
+            wins += 1
+        else:
+            losses += 1
+    k = wins + losses
+    if k == 0:
+        sign_p = 1.0
+    else:
+        m = min(wins, losses)
+        tail = sum(math.comb(k, i) for i in range(m + 1))
+        sign_p = min(1.0, 2 * tail / (2**k))
+    return {
+        "n_pairs": n,
+        "seeds": common,
+        "diff_mean": mean_diff,
+        "ci95": [lo, hi],
+        "wins": wins,
+        "losses": losses,
+        "ties": ties,
+        "sign_p": sign_p,
+    }
+
+
 def _fmt(x: float | None, nd: int = 4) -> str:
     return "-" if x is None else f"{x:.{nd}g}"
 
 
-def cmd_compare(args: argparse.Namespace, repo: Path, cfg: dict[str, Any]) -> int:
-    metric = args.metric or cfg["primary"]
-    if metric not in cfg["metrics"]:
-        raise ExpError(f"未定義の指標: {metric}")
-    if args.boot < 100:
-        raise ExpError("--boot は 100 以上")
-    rows = read_ledger(ledger_path(repo, cfg))
-    groups = []
-    for sel in (args.a, args.b):
-        vals, bad = metric_values(select_rows(rows, sel, args.split), metric)
-        if not vals:
-            raise ExpError(
-                f"比較できる実行が無い: {sel} (split={args.split}、失敗・指標なしで除外 {bad} 件)"
-            )
-        groups.append((vals, bad))
-    (a, bad_a), (b, bad_b) = groups
-    res = compare_groups(a, b, cfg["metrics"][metric]["direction"], metric, args.boot)
-    res.update(A=args.a, B=args.b, split=args.split, excluded={"A": bad_a, "B": bad_b})
-    if args.json:
-        print(json.dumps(res, ensure_ascii=False, indent=2))
-        return 0
+def _compare_one_metric(
+    rows_a: list[dict[str, Any]],
+    rows_b: list[dict[str, Any]],
+    args: argparse.Namespace,
+    cfg: dict[str, Any],
+    metric: str,
+) -> dict[str, Any]:
+    vals_a, bad_a = metric_values(rows_a, metric)
+    if not vals_a:
+        raise ExpError(
+            f"比較できる実行が無い: {args.a} (metric={metric}, split={args.split}、失敗・指標なしで除外 {bad_a} 件)"
+        )
+    vals_b, bad_b = metric_values(rows_b, metric)
+    if not vals_b:
+        raise ExpError(
+            f"比較できる実行が無い: {args.b} (metric={metric}, split={args.split}、失敗・指標なしで除外 {bad_b} 件)"
+        )
+    direction = cfg["metrics"][metric]["direction"]
+    res = compare_groups(vals_a, vals_b, direction, metric, args.boot)
+    paired = paired_compare(rows_a, rows_b, direction, metric, args.boot)
+    res.update(
+        A=args.a,
+        B=args.b,
+        split=args.split,
+        excluded={"A": bad_a, "B": bad_b},
+        paired=paired,
+    )
+    return res
+
+
+def _print_compare_result(res: dict[str, Any], args: argparse.Namespace, cfg: dict[str, Any]) -> None:
+    metric = res["metric"]
     unit = cfg["metrics"][metric].get("unit", "")
+    bad_a, bad_b = res["excluded"]["A"], res["excluded"]["B"]
     print(f"指標 {metric} ({res['direction']}{', ' + unit if unit else ''}) split={args.split}")
     for name, sel, s, bad in (("A", args.a, res["a"], bad_a), ("B", args.b, res["b"], bad_b)):
         print(
@@ -787,9 +882,64 @@ def cmd_compare(args: argparse.Namespace, repo: Path, cfg: dict[str, Any]) -> in
     mw = res["mann_whitney"]
     how = "正確な分布" if mw["method"] == "exact" else "正規近似 (連続性補正)"
     print(f"  Mann-Whitney U={_fmt(mw['u'])} p={mw['p']:.4g} ({how})")
+    paired = res.get("paired")
+    if paired and paired["n_pairs"] >= 2:
+        plo, phi = paired["ci95"]
+        print(
+            f"  ペア比較 (共通 seed n={paired['n_pairs']}): 差の平均={_fmt(paired['diff_mean'])} "
+            f"95% 区間 [{_fmt(plo)}, {_fmt(phi)}] 勝/負/分={paired['wins']}/{paired['losses']}/{paired['ties']} "
+            f"符号検定 p={paired['sign_p']:.4g}"
+        )
     for w in res["warnings"]:
         print(f"  警告: {w}")
     print(f"  判定: {res['verdict']}")
+
+
+def cmd_compare(args: argparse.Namespace, repo: Path, cfg: dict[str, Any]) -> int:
+    if args.all_metrics and args.metric:
+        raise ExpError("--metric と --all-metrics は同時に指定できない")
+    if args.boot < 100:
+        raise ExpError("--boot は 100 以上")
+    rows = read_ledger(ledger_path(repo, cfg))
+    rows_a = select_rows(rows, args.a, args.split)
+    rows_b = select_rows(rows, args.b, args.split)
+    if args.all_metrics:
+        results: list[dict[str, Any]] = []
+        skipped: list[dict[str, str]] = []
+        primary = cfg["primary"]
+        for m in cfg["metrics"]:
+            try:
+                results.append(_compare_one_metric(rows_a, rows_b, args, cfg, m))
+            except ExpError as exc:
+                if m == primary:
+                    raise
+                skipped.append({"metric": m, "reason": str(exc)})
+        if args.json:
+            payload: dict[str, Any] = {
+                "A": args.a,
+                "B": args.b,
+                "split": args.split,
+                "metrics": results,
+            }
+            if skipped:
+                payload["skipped"] = skipped
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            return 0
+        for idx, res in enumerate(results):
+            if idx:
+                print()
+            _print_compare_result(res, args, cfg)
+        for item in skipped:
+            print(f"\n警告: 副指標 {item['metric']} をスキップした: {item['reason']}", file=sys.stderr)
+        return 0
+    metric = args.metric or cfg["primary"]
+    if metric not in cfg["metrics"]:
+        raise ExpError(f"未定義の指標: {metric}")
+    res = _compare_one_metric(rows_a, rows_b, args, cfg, metric)
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+    _print_compare_result(res, args, cfg)
     return 0
 
 
@@ -927,6 +1077,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("a", metavar="A")
     p.add_argument("b", metavar="B")
     p.add_argument("--metric")
+    p.add_argument("--all-metrics", action="store_true", help="設定の全指標を一括比較する")
     p.add_argument("--split", default="tune")
     p.add_argument("--boot", type=int, default=10000)
     p.add_argument("--json", action="store_true")

@@ -11,7 +11,7 @@ Windows では `python3` の代わりに `py -3` または `uv run --no-project 
 | --- | --- |
 | `exp init` | 設定の雛形 `.agents/config/experiments.json` を書く（[設定](config.md)） |
 | `exp run --label NAME --seeds 0-4 [--set k=v] [--note 理由]` | seed ごとに実行し、`.exp/ledger.jsonl` へ 1 回 1 行で記録 |
-| `exp compare A B` | B − A の差・95% 区間・効果量・p 値・判定（[計算と限界](stats.md)） |
+| `exp compare A B [--all-metrics]` | B − A の差・95% 区間・効果量・p 値・共通 seed ペア比較・判定（[計算と限界](stats.md)） |
 | `exp log` / `exp best` | 記録の一覧 / ラベルごとの順位（平均・n・標準偏差） |
 
 終了コード: 0=成功、2=使い方・設定の誤り、3=失敗した実行がある。

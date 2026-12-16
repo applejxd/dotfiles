@@ -46,8 +46,10 @@
 | [隔離 GPU サンドボックス（WSL2）](sandbox/wsl-sandbox.md) | 専用 WSL2 ディストロ + Docker + Tailscale SSH の手動構築スクリプト |
 | [スキルの frontmatter の方針](skill-frontmatter.md) | `allowed-tools`、`context: fork`、手動起動、Orca 除外、委譲の型 |
 | [imozuru（調べものスキル）](imozuru.md) | 原文保存型リサーチスキルの配布・書き込み制限・接続固定・上流パッチ管理 |
-| [experiment-runner（離席中の検証・実験）](away-shift.md) | 離席中に専用 worktree の子へ検証を反復させる運用と制約 |
+| [experiment-runner（離席中モードの設計・実測）](away-shift.md) | 離席中に専用 worktree の子へ検証を反復させる運用設計・実測リハーサル・制約 |
 | [formal-verify（予防的・形式的検証＆保証ラダー）](verification-skills.md) | 状態遷移・SMT・仕様モデル・コード検証・演繹証明へのルーティングと空虚証明防止ゲート |
+| [arxiv-paper-ja（arXiv 論文を日本語 PDF に全文和訳するスキル）](arxiv-paper-ja.md) | `skill-lab` 複製スキルの取得・ライセンス抽出・PDF/TeX 検証・配布除外 |
+| [experiment-runner（統計実験ループと離席中 worktree 監督スキル）](experiment-runner.md) | `skill-lab` 複製スキルの `exp.py`・`away_guard.py` 同期・配布除外・回帰試験 |
 | [sdd-docs（探索型 SDD の文書を整える）](sdd-docs.md) | `skill-lab` 正本からの配布手順と予備 Claude Code 版との区別 |
 | [video-studio（無音でも伝わる解説・デモ動画を作るスキル）](video-studio.md) | `skill-lab` 複製スキル（旧 `conference-video` 置換）の依存・成果物・配布除外 |
 | [readme-writer（README を作る・直す・点検する）](readme-writer.md) | `skill-lab` 複製スキルの事実抽出・実在検査・配布範囲 |

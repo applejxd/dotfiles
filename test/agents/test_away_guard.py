@@ -20,11 +20,12 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-GUARD_PATH = ROOT / "home/dot_agents/skills/experiment-runner/scripts/executable_away_guard.py"
+GUARD_PATH = ROOT / "home/dot_agents/skills/experiment-runner/scripts/away_guard.py"
 
 
 def load_guard():
     spec = importlib.util.spec_from_file_location("away_guard", GUARD_PATH)
+    assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     sys.modules["away_guard"] = module
     spec.loader.exec_module(module)
@@ -99,6 +100,18 @@ def test_init_rejects_a_deadline_in_the_past(workspace):
 
 def test_init_rejects_an_unparsable_deadline(workspace):
     assert init_run("bad", deadline="bogus") == guard.EXIT_USAGE
+
+
+def test_negative_max_cycles_and_reserve_minutes_are_rejected(workspace):
+    with pytest.raises(SystemExit) as exc:
+        init_run("neg", max_cycles=-1)
+    assert exc.value.code == guard.EXIT_USAGE
+    assert not (workspace / ".tmp" / "away-shift" / "neg").exists()
+
+    init_run("r1")
+    with pytest.raises(SystemExit) as exc2:
+        guard.main(["check", "r1", "--reserve-minutes", "-5"])
+    assert exc2.value.code == guard.EXIT_USAGE
 
 
 # ---------------------------------------------------------------------------
@@ -948,6 +961,17 @@ def test_audit_on_an_unknown_run_is_a_usage_error(workspace):
     assert audit_exit("missing") == guard.EXIT_USAGE
 
 
+def test_audit_tolerates_already_removed_worktree_directory(gitrepo, capsys):
+    run_id = prepare_run()
+    worktree = gitrepo / ".tmp" / "worktrees" / f"away-{run_id}"
+    _git(gitrepo, "worktree", "remove", str(worktree))
+    capsys.readouterr()
+    assert audit_exit(run_id) == guard.EXIT_CONTINUE
+    out = capsys.readouterr().out
+    assert "本体 git status: 0 件" in out
+    assert "削除" in out
+
+
 @pytest.fixture()
 def sleepers(gitrepo):
     """(worktree の run_id, 別ディレクトリの sleep を起動する関数)。終了時に残った sleep を片づける。"""
@@ -1020,4 +1044,23 @@ def test_audit_kill_spares_processes_started_before_the_run(gitrepo, sleepers, c
     assert audit_exit(run_id, "--kill") == guard.EXIT_CONTINUE
     out = capsys.readouterr().out
     assert f"{inside.pid} sleep 60 [止めない: run より前に起動]" in out
+    assert "止めた pid:" not in out
     assert inside.poll() is None
+
+
+def test_experiment_runner_legacy_executable_prefix_is_replaced_and_runtime_ignored():
+    from fnmatch import fnmatch
+
+    skill_dir = ROOT / "home/dot_agents/skills/experiment-runner"
+    assert not (skill_dir / "scripts/executable_away_guard.py").exists()
+    assert (skill_dir / "scripts/away_guard.py").is_file()
+    assert (skill_dir / "scripts/exp.py").is_file()
+    prefix = ".agents/skills/experiment-runner"
+    patterns = [
+        line.strip()
+        for line in (ROOT / "home/.chezmoiignore.tmpl").read_text(encoding="utf-8").splitlines()
+        if line.startswith(f"{prefix}/")
+    ]
+    for directory in (".pytest_cache", ".ruff_cache", ".tmp", "scripts/__pycache__", "tests/__pycache__"):
+        for target in (f"{prefix}/{directory}", f"{prefix}/{directory}/generated/file"):
+            assert any(fnmatch(target, pattern) for pattern in patterns), target

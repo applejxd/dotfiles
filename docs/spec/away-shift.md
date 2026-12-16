@@ -2,7 +2,7 @@
 
 利用者が席を外している間、**専用の git worktree（枝つき）で子エージェントに検証・実験を反復させ**、戻ったときに枝とレポートを渡す。
 [experiment-runner](../../home/dot_agents/skills/experiment-runner/SKILL.md) の離席中モード（旧 `away-shift`）で、在席中のベンチマーク改善から無断で切り替えない。利用者が目標と戻りの時刻を伝え、成果を統合するかどうかも決める。
-`~/.agents/skills/experiment-runner/` に配備し、準備・停止判定・記録・事後監査は `scripts/away_guard.py` が担う。
+`~/.agents/skills/experiment-runner/` に配備し（正本と同期手順は [experiment-runner](experiment-runner.md)）、準備・停止判定・記録・事後監査は `scripts/away_guard.py` が担う。
 2026-11-10 に、自作基盤（フルガード）前提から、**pi**（公式の既定＋人気の拡張。ADR-0030）前提へ直し、
 続けて「親が監督し、サイクルごとに新しい子を専用 worktree で動かす」形へ再設計した（下のリハーサル）。
 経緯: CHG-0030（フルガードでの対応。撤去で打ち切り）、CHG-0016（深層学習ジョブの運用。保留していたが、撤去に伴い文書を削除した。復元はタグ `archive/custom-harness-2026-11-12`）。

@@ -242,9 +242,14 @@ RULES: tuple[Rule, ...] = (
         ("docs",),
     ),
     Rule(
+        "arxiv-paper-ja",
+        ("home/dot_agents/skills/arxiv-paper-ja/**",),
+        ("test_arxiv_paper_ja_skill", "test_chezmoi_templates"),
+    ),
+    Rule(
         "experiment-runner",
         ("home/dot_agents/skills/experiment-runner/**",),
-        ("test_away_guard", "test_exp"),
+        ("test_away_guard", "test_exp", "test_chezmoi_templates"),
     ),
     Rule(
         "review-loop",

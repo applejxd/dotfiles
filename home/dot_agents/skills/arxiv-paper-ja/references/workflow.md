@@ -16,7 +16,7 @@ arXiv URL から原著の構造をできるだけ保持し、専門分野とし�
 ### 1. URL を確認し、利用範囲を決めて全文を訳す
 
 1. `abs`、`pdf`、バージョン付き URL のいずれからも arXiv ID を抽出する。
-2. `~/.agents/skills/arxiv-paper-ja/scripts/fetch_arxiv_source.py` でメタデータ、論文ページ、TeX ソースを取得する。スクリプトを実行できない環境では `curl` と `tar` で同じ取得を行う（[トラブル対応](troubleshooting.md) 参照）。
+2. `~/.agents/skills/arxiv-paper-ja/scripts/fetch_arxiv_source.py` でメタデータ、論文ページ、ライセンス抽出結果（`license.json`）、TeX ソース（単一 `.tex.gz` の展開・PDF 応答の切り分けを含む）を取得する。スクリプトを実行できない環境では `curl` と `tar` で同じ取得を行う（[トラブル対応](troubleshooting.md) 参照）。
 3. **利用範囲を次の 3 区分のいずれかに決める。** 区分の判定と根拠は [ライセンスの手順](licensing.md) に従う。
    - **私的利用**（既定）: 依頼者本人が読むための翻訳。全文を翻訳する。私的利用の範囲では、ライセンスが CC 系でないこと（arXiv 既定の `nonexclusive-distrib/1.0` を含む）を理由に全文翻訳を断ったり、要約へ切り替えたり、可否を問い直したりしない。
    - **公開可能**: ユーザーが再配布・公開・第三者への提供・チーム共有を明示し、原著ライセンスが [ライセンスの手順](licensing.md) の表で「可」となり、その条件（出典表示・改変表示・継承など）を満たせる場合。
@@ -116,7 +116,7 @@ TeX ソースがない、またはコンパイル不能な場合のみ PDF 抽�
 
 ### 9. PDF を検証する
 
-`~/.agents/skills/arxiv-paper-ja/scripts/validate_pdf.py` を実行し、さらに代表ページを画像化して見る。スクリプトを実行できない環境では `pdfinfo`、`pdftotext`、`mutool draw` で同じ確認を行う。
+`~/.agents/skills/arxiv-paper-ja/scripts/validate_pdf.py main-ja.pdf --log main-ja.log --tex main-ja.tex` を実行し、さらに代表ページを画像化して見る（`--tex` で `\input` 展開後の環境均衡と `\text{...}` / `\mbox{...}` 内の英語機能語残存を機械検査できる）。スクリプトを実行できない環境では `pdfinfo`、`pdftotext`、`mutool draw` で同じ確認を行う。
 
 最低限、以下を確認する。
 
