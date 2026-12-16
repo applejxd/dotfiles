@@ -103,15 +103,13 @@ Claude Code・Copilot CLI・OpenCode は撤去した（[ADR-0037](../adr/0037-re
 - **`agent-workflow`**: 自作基盤前提のスキルで、撤去した。
 - **`python-migration`**: 依存移行の検査は `python3`（`uv run` は確認が出ることがある）。CUDA 拡張の由来確認は対象プロジェクトの Python 環境で実行する。
 
-## `review-loop` の step back
+## `review-loop` の入口バンドラーと停止設計
 
-レビュー→修正が収束しないとき、パッチを当て続けず設計から見直す。手順は `review-loop/references/stepback.md`（実例 14 件に基づく）。
-標準ライブラリだけの `scripts/converge.py check <rounds.jsonl>` がラウンドごとに判定する（`continue`・`converged`・`stepback`・`stop`）。
-既定のトリガー: T1 同じ原因クラスの BLOCKER が 2 回再発、T2 異なるクラスの BLOCKER が 3 ラウンド連続、
-T3 修正起因の新 BLOCKER が 2 ラウンド、T4 同じ fingerprint が 2 ラウンド open、T5 BLOCKER+MAJOR 累計 15 件または $6 超、
-T6 ラウンド 3 以降に未解決 BLOCKER が 2 件以上、T7 `surface-open` が 1 件。step back を 2 回行っても収束しなければ `stop`
-（利用者へ撤退・縮小・撤去を提案）。関連: プロンプトテンプレート `/stepback` は変えていない。
-試験: `test/test_review_converge.py`。実際のループで使った実績はまだ無い（阈値は実例からの見積もり）。
+`reviewer` 子エージェントは読み取り専用で shell・`watchdog_diff` 不可のため、標準ライブラリだけの `scripts/bundle.py` が入口（差分 `base.patch`・前ラウンドからの増分 `delta.patch`・未追跡一覧 `untracked.txt`・検証ログ `verify.log`）を梱包し、一時 Git index で計算した作業ツリーの `tree_hash` で候補版を封印する。
+合格条件は `bundle.py verify-seal` が `ok: true`（作業ツリーの版一致と検証 pass 記録を機械照合）であり、かつその封印版に対する独立レビューで `state.md` の未解決 `P0 / P1` が 0・直近 `Merge verdict` が承認であること。
+2 周目以降は修正検証モード（前回 `P0 / P1` 解消・回帰・残件有効性の 3 点のみ確認、新規 `P2` 禁止）とし、同一指摘の 2 連続未解消・修正起因回帰の 2 連続・上限到達（既定 4 ラウンド）の 3 サインで立ち止まって設計見直しまたはリスク受容を利用者へ仰ぐ。
+旧来の出口判定スクリプト `scripts/converge.py` と `references/` 3 本（`convergence.md`・`review-prompt.md`・`stepback.md`）は撤去した（プロンプトテンプレート `/stepback` は維持）。
+試験: `test/test_review_converge.py`（3 OS CI ワークフロー非変更のためファイル名維持）。
 
 ## `experiment-runner`
 

@@ -1,86 +1,102 @@
 ---
 name: review-loop
-description: "レビュー→修正→再レビューを、累積の未解決 BLOCKER / MAJOR がゼロになるまで繰り返して（既定の上限 5 ラウンド。停滞・検証失敗・判断待ちでも止める）、変更やユーザ指定箇所の品質を収束させる。MINOR / NIT は残ることがある。「レビューして直して」「指摘が無くなるまで直して」「ループで改善して」「プロジェクト全体をレビューして修正して」「この差分を納得いくまで磨いて」と言われたときに使う。レビュー役はサブエージェントに任せ、実装役と分離する。1 回だけ見てほしい・指摘一覧だけ欲しい場合や、linter の機械的な修正だけで済む場合には使わない。"
+description: "独立した reviewer サブエージェントによるレビューと親による修正・検証を、未解決の P0 / P1 がゼロになり封印版が検証と再レビューを通るまで反復する（既定の上限 4 ラウンド。2 周目以降は修正検証モードで新規 P2 を抑止し、同一指摘再発・連続回帰・上限到達で立ち止まる）。「レビューして直して」「指摘が無くなるまで直して」「ループで改善して」「プロジェクト全体をレビューして修正して」「この差分を納得いくまで磨いて」と言われたときに使う。1 回だけ指摘一覧が欲しい場合や、linter の機械的な修正だけで済む場合には使わない。"
 allowed-tools: Read, Edit, Write, Bash, Grep, Glob
 ---
 
 # review-loop
 
-レビューと修正を分業させ、**未解決の BLOCKER・MAJOR が無くなるか、それ以上良くならなくなるまで**反復する（収束定義: [convergence.md](references/convergence.md)）。同じコンテキストで自作自演レビューをすると「直したつもり」を追認してしまうため、レビューは毎回独立したサブエージェント（`reviewer`）に任せ、修正は親が行う。
+修正者（親）とは分離した独立の `reviewer` に検証を任せ、**「現在の版 ＝ 検証した版 ＝ 独立レビューした版」で未解決の `P0 / P1` が 0 になるまで**反復する。語彙は `reviewer` 既定の `P0 / P1 / P2` と `Merge verdict` に統一し、再分類しない。
 
-> `context: fork` は付けない（親自身がサブエージェントを起動して反復するため）。
+> `context: fork` は付けない（親自身がバンドル作成・子起動・修正・検証を指揮するため）。
 
 ## 使わない場面
 
-- linter の機械的な指摘を直すだけ → 既存の linter / formatter を直接実行する
-- 1 回だけ指摘一覧が欲しい → `reviewer` サブエージェント単体（脆弱性観点なら観点を明示して渡す）
+- linter / formatter の機械的な修正だけ → 該当ツールを直接実行する
+- 1 回だけ指摘一覧が欲しい → `reviewer` 単体、または並列観点の `/parallel-review`
 
-## レビュー役の起動（pi）
-
-```text
-subagent({ agent: "reviewer", async: true, cwd: "<作業ツリー>",
-           task: "<references/review-prompt.md を埋めた依頼文>",
-           options: { timeoutMs: 900000, checkpointBeforeDeadlineMs: 120000 } })
-```
-
-- `reviewer` は読み取り専用で shell 不可・`watchdog_diff` も方針で deny のため、親が `git diff <base>` と未追跡ファイル一覧を `.tmp/review-loop/<run-id>/` のファイルへ書き出してパスを渡す（小規模なら依頼文へ貼ってもよい）。
-- `async: true` で起動して応答を終え、完了通知で再開する（`sleep` やポーリングはしない）。
-- `reviewer` が P0 / P1 / P2 で返した場合は、下の重大度表（BLOCKER / MAJOR / MINOR / NIT）へ分類し直す。テスト / lint 実行と修正は親が行う。
-
-## 手順
-
-### 1. スコープと比較基準 `<base>` を固定する
+## 1. スコープと比較基準 `<base>` を固定する
 
 ユーザ指定が無ければ上から最初に見つかった対象を使う。
 
-1. ユーザ指定のパス・機能・全体 → **現状レビュー**（`<base>` = 開始時 `HEAD`。対象ファイルの現在の内容全体を読む）
-2. `git diff` / `git diff --staged` に出る変更 → **差分レビュー**（`<base>` = `HEAD`）
-3. 作業ブランチが既定ブランチと異なる → **差分レビュー**（`<base>` = `git merge-base <既定ブランチ> HEAD`）
+1. パス・機能・全体の指定 → **現状レビュー**（`<base>` = 開始時 `HEAD`。対象ファイル全体を読む）
+2. `git diff` / `git diff --staged` あり → **差分レビュー**（`<base>` = `HEAD`）
+3. 既定ブランチと異なる枝 → **差分レビュー**（`<base>` = `git merge-base <既定ブランチ> HEAD`）
 
-- **比較基準 `<base>` は初回に固定しループ中は変えない。** 差分は `git diff <base>`（未コミットを含む）＋ `git ls-files --others --exclude-standard` で取る（`git diff <base>...HEAD` は未コミットを含まないので使わない）。
-- 変更 50 ファイル超や全体レビューはディレクトリ・レイヤ単位に分割し、1 ラウンド概ね 1500 行以内に抑える。
-- 開始時に「対象・種別・`<base>`・収束条件（`references/convergence.md`）・上限: 5 ラウンド」を宣言する。
+- 50 ファイル超や全体レビューはディレクトリ単位に分割し、1 ラウンド概ね 1,500 行以内に抑える。
+- 開始時に「対象・種別・`<base>`・合格条件・上限: 4 ラウンド」を宣言し、実行ディレクトリ `./.tmp/review-loop/<YYYYMMDD-HHMMSS>/` を決める（初回 `pack` で `<base>` と `--scope` が `meta.json` に固定される）。
 
-### 2. 作業ディレクトリを用意する
+## 2. ラウンドを回す（既定の上限: 4 ラウンド）
 
-前回の記録を誤読しないよう実行ごとに専用ディレクトリを作る（`.tmp/` は作業ツリー内の使い捨て領域。最終レポートは会話に出す）。
+Windows では `python3` の代わりに `py -3` または `uv run --no-project python` を使う。試行回数には検証失敗・出力欠落・タイムアウトも含める。
+
+### Step A: 検証と版封印（`bundle.py pack`）
+
+変更範囲をカバーする最小のテスト / lint / ビルドを実行して出力を一時ファイルへ保存し、`bundle.py pack` でラウンド `<N>` のバンドルと作業ツリーの版ハッシュ（`tree_hash`）を封印する（`reviewer` は shell・`watchdog_diff` 不可のため必須）。
 
 ```bash
-RUN_ID="$(date +%Y%m%d-%H%M%S)"
-mkdir -p "./.tmp/review-loop/${RUN_ID}"
+python3 ~/.agents/skills/review-loop/scripts/bundle.py pack \
+  --run-dir ./.tmp/review-loop/<run-id> --round <N> --base <base> \
+  [--scope <path> ...] \
+  --verify-cmd "<検証コマンド>" --verify-exit <終了コード> --verify-log <一時ログ>
 ```
 
-記録は `round-<N>.md`・累積台帳 `ledger.md`・判定用 `rounds.jsonl`（形式: `references/convergence.md`）に分ける。
+2 周目以降は `--base` / `--scope` を省略でき、前ラウンドからの純増分 `r<N>/delta.patch` が自動生成される。検証が落ちたらその場で直して再実行し、直せなければ停止して報告する。
 
-### 3. ラウンドを回す
+### Step B: 独立レビュー（`reviewer` を `async: true` で起動）
 
-1. **レビュー（`reviewer`）**: 対象パス・`<base>`・差分または現状ファイル・関係する `AGENTS.md` 規約・累積台帳 `ledger.md`・出力形式（[review-prompt.md](references/review-prompt.md)）を渡す。**前ラウンドの指摘を必ず渡し**、「修正した」「見送った」項目は作業ツリーで実解消を確認させる（再掲なしを解消の根拠にしない）。実装者の自己評価や修正意図は渡さない。
-2. **分類と記録**: 指摘を重大度（`BLOCKER`: 破損・データ喪失・脆弱性 / `MAJOR`: 仕様漏れ・設計無理 / `MINOR`: 可読性・重複 / `NIT`: 好み）・`cause_class`・`introduced_by_fix` に分類し `round-<N>.md` と `rounds.jsonl` に記録する。
-3. **修正（親）**: BLOCKER → MAJOR → MINOR の順に、**1 ラウンド 1 関心事**で直す。見送りは未解決のまま。「誤検知」「リスク受容」は根拠を記録したものだけ（リスク受容の BLOCKER / MAJOR はユーザ承認が必要）。修正した指摘は次の独立レビューまで「修正確認済み」にしない。
-4. **検証（親）**: 変更範囲をカバーする最小のテスト / lint / ビルドを実行し、`round-<N>.md` に結果を残す。落ちたらそのラウンド内で直し、直せなければ止めて報告する。
-5. **収束・step back 判定**:
+```text
+subagent({
+  agent: "reviewer", async: true, cwd: "<作業ツリー>",
+  output: "./.tmp/review-loop/<run-id>/r<N>/review.md",
+  task: "<下のフェーズ別依頼文>",
+  options: { timeoutMs: 900000, checkpointBeforeDeadlineMs: 120000 }
+})
+```
 
-   Windows では `python3` の代わりに `py -3` または `uv run --no-project python` を使う。
+起動したら応答を終え、完了通知で再開する（`sleep` やポーリングはしない）。実装者の修正意図・自己評価・秘密情報は渡さない。
 
-   ```bash
-   python3 ~/.agents/skills/review-loop/scripts/converge.py check ./.tmp/review-loop/<run-id>/rounds.jsonl
-   ```
+- **Round 1（初回監査）**: `r1/base.patch`・`r1/untracked.txt`（未追跡ファイルは `read` で直接読む）・`r1/verify.log`・関連 `AGENTS.md` 規約の抜粋（現状レビュー時は対象ファイル一覧も）を渡す。根拠付き（再現・仕様矛盾・ソース行）の `P0 / P1 / P2` と `Merge verdict`、および `P0 / P1` の具体的な修正案を要求する。
+- **Round 2〜4（修正検証モード）**: `state.md`・`r<N>/delta.patch`・`r<N>/base.patch`・`r<N>/untracked.txt`・`r<N>/verify.log` を渡し、次の **3 点のみ** 審査させる。
+  1. `state.md` の未解決 `P0 / P1` が現在の作業ツリーで実際に解消したか（ID ごとに `解消 / 未解消` と根拠を明記。無言消失は未解消扱い）
+  2. 今回の修正影響範囲に新たな `P0 / P1`（回帰）がないか
+  3. 残件・見送り理由の妥当性が保たれているか（変更しない仕様制約がある場合のみ親から 1 行の理由を添え、妥当性は `reviewer` が判定する）
+  - **新規 `P2` の追加は禁止**（変更波及が広く初回範囲を超える場合のみ全体再審へ切り替える）。
 
-   - `continue`: 次のラウンドへ
-   - `converged`: 終了
-   - `stepback`: パッチを当てず [stepback.md](references/stepback.md) の手順へ移る（原因クラス分類 → 転換案比較 → 決定ログ → 新 run-id で現状レビュー）
-   - `stop`: 終了して報告（トリガー T1〜T7 の意味は `converge.py explain`）
+### Step C: 台帳更新と 2 行進捗報告
 
-### 4. 終了条件と報告
+状態は `./.tmp/review-loop/<run-id>/state.md` のチェックリスト 1 ファイルに集約する。
 
-いずれかで終了し、**終了理由・ラウンド推移・修正内容・未解決/リスク受容・検証結果・残課題**を報告する。
+```markdown
+- [x] P0 R1-1 src/auth.py:42 null 時の例外（R2 で解消確認）
+- [ ] P1 R1-2 src/api.py:88 タイムアウト未設定
+```
 
-- **収束**: [convergence.md](references/convergence.md) の 4 条件を満たす（累積未解決 BLOCKER/MAJOR ゼロ＋最終編集後の独立レビュー済み＋検証通過）
-- **リスク受容で終了**: 未解決はないがリスク受容の BLOCKER/MAJOR が残る（「収束」と呼ばない）
-- **上限到達 / 検証失敗 / 判断待ち / 2 回の step back でも未収束**: 止めて報告する。自動承認モードでも「判断待ち」は勝手に決めずに報告する
+- 親が修正しただけでは `[x]` にしない。次ラウンドの独立 `reviewer` が解消確認した項目だけ `[x]` にする。
+- 各ラウンドの結果を受けたら、利用者へ次の **2 行固定** で進捗を返す。
+
+```text
+Round <N>/4  🟢 解消 <数>  🟡 残りP1 <数>  🔴 未解決P0 <数>  (検証: pass/fail / 版: <short_hash>)
+次: <修正・最終確認・停止のどれを行うか 1 行>
+```
+
+### Step D: 修正（親）
+
+未解決の `P0 → P1` をまとめて修正し、次のラウンドの Step A（検証と再封印）へ進む。`P2` はループ継続理由にしない。
+
+## 3. 合格条件と立ち止まり
+
+- **合格（収束）**: 次のすべてを満たしたら終了し、ラウンド推移・修正内容・残した `P2`・検証結果を報告する。
+  1. `bundle.py verify-seal --run-dir ./.tmp/review-loop/<run-id>` が `ok: true`（現在の作業ツリー版と封印版の一致および検証 pass 記録を確認）
+  2. その封印版に対して独立 `reviewer` の審査が完了し、`state.md` の未解決 `P0 / P1` が 0 件
+  3. 直近 `reviewer` の `Merge verdict` が `OK` または `OK with notes`
+- **立ち止まり（3 サイン）**: 次のいずれかに当たったらパッチ当てを止め、**原因の仮説（1 段落）と選択肢**（`[a] 設計見直し / [b] リスク受容して終了 / [c] 方針指示`）を提示して利用者に判断を仰ぐ（自動承認モードでも勝手にリスク受容しない）。
+  1. 🔁 同じ `P0 / P1` が **2 ラウンド連続** で未解消
+  2. 🆕 修正起因の新規 `P0 / P1`（回帰）が **2 ラウンド連続**
+  3. ⏱ 上限（既定 4 ラウンド）に到達、または検証失敗が解消不能
 
 ## 制約
 
-- レビューと修正を同一コンテキストで兼ねない（必ず独立した `reviewer`）。
-- ループ中はコミットしない（比較基準 `<base>` を固定するため。コミットはループ外でリポジトリの規約と承認ルールに従う）。
-- 前ラウンドの指摘引き継ぎと検証を省かない。
+- レビューと修正を同一コンテキストで兼ねない（必ず独立 `reviewer`）。
+- ループ中はコミットしない（`<base>` を固定するため。コミットはループ外でリポジトリ規約に従う）。
+- 秘密情報（トークン・鍵・パスワード）をバンドルや依頼文に含めない。

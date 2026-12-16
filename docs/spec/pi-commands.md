@@ -94,7 +94,7 @@ pi 本体が組み込みで読み込む拡張（`dist/extensions/`）が登録�
 ### 同名のレビュー手順の使い分け
 
 - `/review-loop` は同梱の prompt template。複数の `reviewer` が並列に読み、`worker` が修正する。
-- `/skill:review-loop` は [このリポジトリのスキル](../../home/dot_agents/skills/review-loop/SKILL.md)。親が修正し、指摘台帳で収束を判定する。既定は 5 ラウンド。
+- `/skill:review-loop` は [このリポジトリのスキル](../../home/dot_agents/skills/review-loop/SKILL.md)。親が `scripts/bundle.py` で差分・増分・検証ログと版ハッシュを封印して独立 `reviewer` へ渡し、`P0 / P1` チェックリストと 2 周目以降の修正検証モードで収束させる。既定は 4 ラウンド。
 - コマンド名は衝突しないが、用途は重なる。この構成では `reviewer` は shell を使えず、`watchdog_diff` も拒否される。差分を親から渡す手順がある `/skill:review-loop` を使う。同梱版を明示して使う場合も、親が差分ファイルと基準を渡す。
 
 ## このリポジトリが配る prompt template
