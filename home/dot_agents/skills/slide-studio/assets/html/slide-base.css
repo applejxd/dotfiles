@@ -8,6 +8,8 @@ html {
 body { margin: 0; background: var(--surface); color: var(--ink); }
 .slide {
   position: relative;
+  display: flex;
+  flex-direction: column;
   width: var(--slide-width);
   height: var(--slide-height);
   margin-inline: auto;
@@ -36,9 +38,15 @@ body { margin: 0; background: var(--surface); color: var(--ink); }
   gap: var(--blockGap);
   min-width: 0;
 }
-.slide p, .slide ul, .slide figure { margin: 0; }
+.slide-body {
+  flex: 1 1 auto;
+  align-content: safe center;
+  padding-bottom: 24px;
+}
+.slide p, .slide ul, .slide ol, .slide figure { margin: 0; }
 .slide p.slide-caption { color: var(--muted); font-size: 18px; line-height: 1.4; }
 .slide ul { padding-inline-start: 1.35em; }
+.slide ol { padding-inline-start: 1.45em; }
 .slide li { line-height: 1.38; }
 .slide li + li { margin-top: 0.48em; }
 .two-column { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--blockGap); }
@@ -97,7 +105,7 @@ body { margin: 0; background: var(--surface); color: var(--ink); }
 
 .chart {
   display: grid;
-  grid-template-columns: minmax(5em, 1fr) minmax(0, 4fr) minmax(3em, max-content);
+  grid-template-columns: minmax(6.2em, 1.35fr) minmax(0, 3.65fr) minmax(3em, max-content);
   column-gap: 16px;
   font-size: 24px;
 }
@@ -134,6 +142,7 @@ body { margin: 0; background: var(--surface); color: var(--ink); }
 }
 [data-theme="casual"] .slide .slide-kicker {
   display: inline-block;
+  align-self: flex-start;
   padding: 4px 16px;
   border-radius: 999px;
   background: var(--mainSoft);

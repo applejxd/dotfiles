@@ -205,7 +205,11 @@
         }
         block(below: 8pt, text(17pt, weight: "bold", fill: color, group.title))
         set text(size: 15pt)
-        list(spacing: 5pt, ..group.items)
+        if group.at("ordered", default: false) {
+          enum(spacing: 5pt, ..group.items)
+        } else {
+          list(spacing: 5pt, ..group.items)
+        }
       },
     ))
   }

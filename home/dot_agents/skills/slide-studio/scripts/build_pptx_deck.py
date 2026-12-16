@@ -32,7 +32,14 @@ from pptx.util import Inches, Pt
 from build_html_deck import sanitize_svg
 from experience_budget import require_experience
 from inspect_pptx_template import NS, parse_xml, read_master_theme, tag, theme_color_scheme
-from structured_blocks import boolean_at, pptx_record, read_compare_or_flow, read_stat_hero
+from structured_blocks import (
+    boolean_at,
+    check_list_items,
+    pptx_record,
+    read_compare_or_flow,
+    read_stat_hero,
+    require_no_banned_terms,
+)
 from validate_themes import COLOR_TOKENS, ROOT, THEME_NAMES, contrast_ratio, validate_themes
 
 BUILTINS = ROOT / 'assets/pptx'
@@ -304,7 +311,11 @@ def read_blocks(blocks, path, *, in_column=False, boxless=False, base_dir=None):
             require(role in (None, 'caption'), f'{at}/role', 'must be caption when specified')
             data = (text(block.get('text'), f'{at}/text'), role)
         elif kind == 'bullets':
-            data = [text(item, f'{at}/items/{j}') for j, item in enumerate(array(block.get('items'), f'{at}/items'))]
+            ordered = boolean_at(block, 'ordered', at)
+            raw_items = array(block.get('items'), f'{at}/items')
+            parsed = [text(item, f'{at}/items/{j}') for j, item in enumerate(raw_items)]
+            check_list_items(parsed, f'{at}/items', ordered=ordered)
+            data = (parsed, ordered)
         elif kind == 'kpi':
             data = (text(block.get('label'), f'{at}/label'), text_or_number(block.get('value'), f'{at}/value'),
                     boolean_at(block, 'boxless', at) or boxless)
@@ -480,16 +491,21 @@ def px(length):
     return int(length.removesuffix('px')) * 9525
 
 
-def write_paragraph(para, text, *, bullets=False, size=None, color=None, bold=None, mono=False, right=False,
+def write_paragraph(para, text, *, bullets=False, ordered=False, size=None, color=None, bold=None, mono=False, right=False,
                     retain_alignment=False, bullet_spacing=10):
     if not retain_alignment:
         para.alignment = PP_ALIGN.RIGHT if right else PP_ALIGN.LEFT
         properties = para._p.get_or_add_pPr()
-        bullet = etree.Element(tag('a:buChar'), char='•') if bullets else etree.Element(tag('a:buNone'))
+        if bullets and ordered:
+            bullet = etree.Element(tag('a:buAutoNum'), type='arabicPeriod')
+        elif bullets:
+            bullet = etree.Element(tag('a:buChar'), char='•')
+        else:
+            bullet = etree.Element(tag('a:buNone'))
         properties.insert_element_before(bullet, 'a:tabLst', 'a:defRPr', 'a:extLst')
         if bullets:
-            properties.set('marL', str(Pt(18)))
-            properties.set('indent', str(-Pt(15)))
+            properties.set('marL', str(Pt(22 if ordered else 18)))
+            properties.set('indent', str(-Pt(18 if ordered else 15)))
             para.line_spacing = 1.18
             para.space_after = Pt(bullet_spacing)
     for i, entry in enumerate(text.split('\n')):
@@ -548,9 +564,9 @@ def compare_or_flow_geometry(kind, data, width):
     column_w = (width - gutter * (len(groups) - 1)) // len(groups)
     require(column_w > Pt(36), 'Template', f'body region is too narrow for {kind}')
     label_h = max((text_height(label, column_w, 15) + Pt(4) for label, *_ in groups if label), default=0)
-    title_h = max(text_height(title, column_w, 21) for _, title, _, _ in groups) + Pt(8)
-    items_h = max(sum(text_height(item, column_w - Pt(18), 18) + Pt(5) for item in items)
-                  for _, _, items, _ in groups)
+    title_h = max(text_height(title, column_w, 21) for _, title, _, _, _ in groups) + Pt(8)
+    items_h = max(sum(text_height(item, column_w - Pt(22 if ordered else 18), 18) + Pt(5) for item in items)
+                  for _, _, items, _, ordered in groups)
     caption_h = text_height(caption, width, 14) + Pt(8) if caption else 0
     return column_w, gutter, label_h, title_h, items_h, caption_h
 
@@ -574,8 +590,9 @@ def block_height(kind, data, width, gap):
         size = 14 if role == 'caption' else 20
         return text_height(content, width, size) + Pt(3)
     if kind == 'bullets':
-        extra = Pt(10) * max(0, len(data) - 1)
-        return sum(text_height(line, width - Pt(18), 20) for line in data) + extra + Pt(3)
+        lines, ordered = data
+        extra = Pt(10) * max(0, len(lines) - 1)
+        return sum(text_height(line, width - Pt(22 if ordered else 18), 20) for line in lines) + extra + Pt(3)
     if kind == 'kpi':
         label, value, boxless = data
         if boxless:
@@ -613,14 +630,14 @@ def render_compare_or_flow(slide, box, kind, data, palette):
     x, y, width, _ = box
     groups, caption = data
     column_w, gutter, label_h, title_h, items_h, caption_h = compare_or_flow_geometry(kind, data, width)
-    for i, (label, title, items, highlight) in enumerate(groups):
+    for i, (label, title, items, highlight, ordered) in enumerate(groups):
         left = x + i * (column_w + gutter)
         if label:
             text_box(slide, (left, y, column_w, label_h), [label], size=15, color=palette['muted'], bold=True)
         text_box(slide, (left, y + label_h, column_w, title_h), [title], size=21, bold=True,
                  color=palette['accent' if highlight else 'main'])
         text_box(slide, (left, y + label_h + title_h, column_w, items_h), items, size=18, color=palette['ink'],
-                 bullets=True, bullet_spacing=5)
+                 bullets=True, ordered=ordered, bullet_spacing=5)
         if i and kind == 'flow':
             text_box(slide, (left - gutter + Pt(4), y + label_h, gutter - Pt(10), Pt(26)), ['→'],
                      size=18, color=palette['muted'])
@@ -782,30 +799,46 @@ def render_section(slide, box, data, palette):
             frame.paragraphs[0].runs[0].font.color.rgb = rgb(palette['base'])
 
 
-def render_blocks(slide, box, blocks, palette, *, body=None):
-    x, y, width, _ = box
+def render_blocks(slide, box, blocks, palette, *, body=None, center=True):
+    x, y, width, total_box_h = box
     gap = px(palette['blockGap'])
-    for kind, data in blocks:
+    leading_section = blocks and blocks[0][0] == 'section'
+    if center and not leading_section:
+        used_h = sequence_height(blocks, width, gap)
+        if used_h < total_box_h:
+            y += int((total_box_h - used_h) * 0.30)
+    for idx, (kind, data) in enumerate(blocks):
         height = block_height(kind, data, width, gap)
+        if idx == 0 and leading_section:
+            render_section(slide, (x, y, width, height), data, palette)
+            y += height + gap
+            rest = blocks[1:]
+            if center and rest:
+                rem_h = max(total_box_h - (height + gap), 0)
+                used_rest = sequence_height(rest, width, gap)
+                if used_rest < rem_h:
+                    y += int((rem_h - used_rest) * 0.30)
+            continue
         area = (x, y, width, height)
         if kind in ('paragraph', 'bullets'):
             if kind == 'paragraph':
                 content, role = data
                 lines = [content]
+                ordered = False
                 size = 14 if role == 'caption' else (20 if palette['structure'] != 'custom' else None)
                 color = palette['muted'] if role == 'caption' else palette['ink']
             else:
-                lines = data
+                lines, ordered = data
                 size = 20 if palette['structure'] != 'custom' else None
                 color = palette['ink']
             if body is not None:
                 body.left, body.top, body.width, body.height = area
                 frame = body.text_frame
                 frame.margin_left = frame.margin_right = frame.margin_top = frame.margin_bottom = 0
-                write_text(frame, lines, bullets=kind == 'bullets', size=size,
+                write_text(frame, lines, bullets=kind == 'bullets', ordered=ordered, size=size,
                            color=palette['muted'] if kind == 'paragraph' and role == 'caption' else None)
             else:
-                text_box(slide, area, lines, size=size or 20, color=color, bullets=kind == 'bullets')
+                text_box(slide, area, lines, size=size or 20, color=color, bullets=kind == 'bullets', ordered=ordered)
         elif kind == 'table':
             render_table(slide, area, data, palette)
         elif kind in ('compare', 'flow'):
@@ -834,7 +867,13 @@ def render_blocks(slide, box, blocks, palette, *, body=None):
             column_width = (width - gap) // 2
             require(column_width > Pt(36), 'Template', 'body region is too narrow for two columns')
             for i, column in enumerate(data):
-                render_blocks(slide, (x + i * (column_width + gap), y, column_width, height), column, palette)
+                render_blocks(
+                    slide,
+                    (x + i * (column_width + gap), y, column_width, height),
+                    column,
+                    palette,
+                    center=False,
+                )
         elif kind == 'section':
             render_section(slide, area, data, palette)
         body = None
@@ -874,7 +913,8 @@ def fill_slide(ppt, record, position, themes, path, *, base_dir=None):
         palette = slide_palette(layout.slide_master, themes)
         x, y, width, height = (body.left, body.top, body.width, body.height)
         require(width > Pt(36) and height > 0, path, 'template body placeholder has no usable content region')
-        if all(kind in ('paragraph', 'bullets') for kind, _ in blocks):
+        ordered_blocks = sum(1 for k, d in blocks if k == 'bullets' and d[1])
+        if all(kind in ('paragraph', 'bullets') for kind, _ in blocks) and ordered_blocks <= 1:
             # Keep the pane and its default body type styling for plain text.
             frame = body.text_frame
             frame.clear()
@@ -888,10 +928,11 @@ def fill_slide(ppt, record, position, themes, path, *, base_dir=None):
                                     size=14 if role == 'caption' else None,
                                     color=palette['muted'] if role == 'caption' else None)
                 else:
-                    for line in data:
+                    lines, ordered = data
+                    for line in lines:
                         if para.text:
                             para = frame.add_paragraph()
-                        write_paragraph(para, line, bullets=True)
+                        write_paragraph(para, line, bullets=True, ordered=ordered)
         else:
             gap = px(palette['blockGap'])
             require(sequence_height(blocks, width, gap) <= height, path,
@@ -910,6 +951,7 @@ def fill_slide(ppt, record, position, themes, path, *, base_dir=None):
 def build_deck(deck, output, template=None, *, base_dir=None):
     require(isinstance(deck, dict) and isinstance(deck.get('meta'), dict), '/meta', 'must be an object')
     check_characters(deck)
+    require_no_banned_terms(deck)
     meta = deck['meta']
     title = text(meta.get('title'), '/meta/title')
     language = meta.get('language')

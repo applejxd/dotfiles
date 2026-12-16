@@ -7,6 +7,7 @@ import sys
 
 sys.dont_write_bytecode = True
 from experience_budget import experience_errors, experience_warnings
+from structured_blocks import find_banned_term_errors, find_fine_print_caption_errors, find_list_marker_errors
 from validate_themes import THEME_NAMES
 
 ASPECTS = {"16:9": (1280, 720), "4:3": (960, 720)}
@@ -69,7 +70,9 @@ def validate_plan(plan):
             continue
         slide_id = required_text(slide, "id", path)
         if slide_id is not None:
-            if slide_id in seen_ids:
+            if slide_id == "__deck__":
+                errors.append(f"{path}/id must not use reserved review id '__deck__'")
+            elif slide_id in seen_ids:
                 errors.append(f"{path}/id duplicates {slide_id!r}")
             seen_ids.add(slide_id)
         allowed(slide, "role", path, ROLES)
@@ -98,7 +101,13 @@ def validate_plan(plan):
         previous_layout = layout
         required_text(slide, "speaker_goal", path)
         optional_positive(slide, "timing_seconds", path)
-    return errors + experience_errors(slides)
+    return (
+        errors
+        + experience_errors(slides)
+        + find_banned_term_errors(plan)
+        + find_fine_print_caption_errors(plan)
+        + find_list_marker_errors(plan)
+    )
 
 
 def main():

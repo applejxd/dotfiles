@@ -31,6 +31,7 @@ SLIDE_PNG_RE = re.compile(r"^slide-(\d+)\.png$")
 BEFORE_PNG_RE = re.compile(r"^(?:slide-\d+|id-[A-Za-z0-9._-]+)\.png$")
 VALID_STATUSES = {"unreviewed", "pending_verify", "ok", "needs_fix"}
 VALID_NOTE_STATES = {"open", "proposed", "verified"}
+DECK_WIDE_SLIDE_ID = "__deck__"
 MAX_BODY = 256 * 1024
 
 
@@ -326,6 +327,7 @@ class ReviewStore:
                 sid = str(slide.get("id", f"slide-{idx}"))
                 active_slide_ids.add(sid)
                 png = pngs.get(idx)
+                png_hash = hashlib.sha256(png.read_bytes()).hexdigest()[:12] if png and png.is_file() else ""
                 before_png = self._resolve_before_png(sid, idx)
                 cur_hash = slide_content_hash(slide, png)
                 rec = state["slides"].get(sid, {})
@@ -343,7 +345,9 @@ class ReviewStore:
                 joined = " ".join(t for t in texts if t)
                 char_count = len(re.sub(r"\s+", "", joined))
                 number_count = len(re.findall(r"\d+(?:[.,]\d+)?", joined))
-                slide_notes = [n for n in state["notes"] if n.get("slide_id") == sid]
+                slide_notes = [
+                    n for n in state["notes"] if n.get("slide_id") == sid and sid != DECK_WIDE_SLIDE_ID
+                ]
                 slides_out.append(
                     {
                         "num": idx,
@@ -365,7 +369,7 @@ class ReviewStore:
                         "proposed_note_count": sum(1 for n in slide_notes if n.get("state") == "proposed"),
                         "verified_note_count": sum(1 for n in slide_notes if n.get("state") == "verified"),
                         "content_hash": cur_hash,
-                        "image_url": f"/images/current/{png.name}?v={cur_hash}" if png else None,
+                        "image_url": f"/images/current/{png.name}?v={png_hash}" if png and png_hash else None,
                         "before_image_url": (
                             f"/images/before/{before_png.name}?v={before_png.stat().st_mtime_ns}"
                             if before_png
@@ -379,19 +383,30 @@ class ReviewStore:
                     last_handoff = json.loads(self.handoff_path.read_text(encoding="utf-8"))
                 except json.JSONDecodeError:
                     last_handoff = None
+            active_note_ids = active_slide_ids | {DECK_WIDE_SLIDE_ID}
             note_counts = {
-                "open": sum(1 for n in state["notes"] if n.get("state") == "open" and n.get("slide_id") in active_slide_ids),
-                "proposed": sum(1 for n in state["notes"] if n.get("state") == "proposed" and n.get("slide_id") in active_slide_ids),
+                "open": sum(1 for n in state["notes"] if n.get("state") == "open" and n.get("slide_id") in active_note_ids),
+                "proposed": sum(1 for n in state["notes"] if n.get("state") == "proposed" and n.get("slide_id") in active_note_ids),
                 "verified": sum(1 for n in state["notes"] if n.get("state") == "verified"),
             }
+            general_notes = [n for n in state["notes"] if n.get("slide_id") == DECK_WIDE_SLIDE_ID]
+            general_note_counts = {
+                "open": sum(1 for n in general_notes if n.get("state") == "open"),
+                "proposed": sum(1 for n in general_notes if n.get("state") == "proposed"),
+                "verified": sum(1 for n in general_notes if n.get("state") == "verified"),
+            }
+            raw_ratio = str(deck.get("meta", {}).get("aspect_ratio") or "16:9").strip()
+            norm_ratio = "4:3" if raw_ratio in ("4:3", "4-3") else "16:9"
             return {
                 "rev": self.revision(),
                 "meta": {
                     "title": deck.get("meta", {}).get("title") or self.deck_path.parent.name,
+                    "aspect_ratio": norm_ratio,
                     "slide_count": len(slides_out),
                     "current_round": int(state.get("current_round") or 1),
                     "counts": counts,
                     "note_counts": note_counts,
+                    "general_note_counts": general_note_counts,
                 },
                 "slides": slides_out,
                 "notes": state["notes"],
@@ -435,12 +450,28 @@ class ReviewStore:
         if not clean_tags and not clean_body:
             raise ValueError("tag or body is required")
         with self._lock:
-            deck = json.loads(self.deck_path.read_text(encoding="utf-8"))
-            idx, slide = self._find_slide(deck, slide_id)
-            pngs = find_rendered_pngs(self.rendered_dir)
             state = self._load_state_unlocked()
             nid = f"n{state['next_note_id']}"
             state["next_note_id"] += 1
+            ts = now_iso()
+            if slide_id == DECK_WIDE_SLIDE_ID:
+                note = {
+                    "id": nid,
+                    "round": int(state.get("current_round") or 1),
+                    "slide_id": DECK_WIDE_SLIDE_ID,
+                    "slide_num": 0,
+                    "slide_title": "全体・複数頁",
+                    "tags": clean_tags,
+                    "body": clean_body,
+                    "state": "open",
+                    "created_at": ts,
+                }
+                state["notes"].append(note)
+                self._save_state_unlocked(state)
+                return note
+            deck = json.loads(self.deck_path.read_text(encoding="utf-8"))
+            idx, slide = self._find_slide(deck, slide_id)
+            pngs = find_rendered_pngs(self.rendered_dir)
             note = {
                 "id": nid,
                 "round": int(state.get("current_round") or 1),
@@ -450,13 +481,13 @@ class ReviewStore:
                 "tags": clean_tags,
                 "body": clean_body,
                 "state": "open",
-                "created_at": now_iso(),
+                "created_at": ts,
             }
             state["notes"].append(note)
             state["slides"][slide_id] = {
                 "status": "needs_fix",
                 "content_hash": slide_content_hash(slide, pngs.get(idx)),
-                "updated_at": now_iso(),
+                "updated_at": ts,
             }
             self._save_state_unlocked(state)
             return note
@@ -544,7 +575,7 @@ class ReviewStore:
                 sid = str(note.get("slide_id", ""))
                 note["resolution"] = res_text
                 note["updated_at"] = ts
-                if sid not in active_ids:
+                if sid != DECK_WIDE_SLIDE_ID and sid not in active_ids:
                     note["state"] = "verified"
                     note["verified_at"] = ts
                     archived_removed += 1
@@ -552,7 +583,8 @@ class ReviewStore:
                     note["state"] = "proposed"
                     note["proposed_at"] = ts
                     proposed_count += 1
-                    touched_slides.add(sid)
+                    if sid != DECK_WIDE_SLIDE_ID:
+                        touched_slides.add(sid)
             transitioned_slides = 0
             for sid in touched_slides:
                 slide_notes = [n for n in state["notes"] if n.get("slide_id") == sid]
@@ -634,11 +666,14 @@ class ReviewStore:
             state = self._load_state_unlocked()
             pngs = find_rendered_pngs(self.rendered_dir)
             open_notes = [n for n in state["notes"] if n.get("state") == "open"]
+            general_notes = [n for n in open_notes if n.get("slide_id") == DECK_WIDE_SLIDE_ID]
             needs_fix_slides = []
             for idx, slide in enumerate(deck.get("slides", []), 1):
                 sid = str(slide.get("id", f"slide-{idx}"))
                 rec = state["slides"].get(sid, {})
-                slide_notes = [n for n in open_notes if n.get("slide_id") == sid]
+                slide_notes = [
+                    n for n in open_notes if n.get("slide_id") == sid and sid != DECK_WIDE_SLIDE_ID
+                ]
                 if rec.get("status") == "needs_fix" or slide_notes:
                     cur_hash = slide_content_hash(slide, pngs.get(idx))
                     needs_fix_slides.append(
@@ -668,6 +703,10 @@ class ReviewStore:
             state["next_handoff_seq"] = seq + 1
             state["current_round"] = seq + 1
             self._save_state_unlocked(state)
+            effective_comment = clean_comment or "\n".join(
+                n.get("body", "") for n in general_notes if n.get("body")
+            )
+            general_part = f" / 全体指摘 {len(general_notes)} 件" if general_notes else ""
             handoff = {
                 "version": 2,
                 "seq": seq,
@@ -677,14 +716,16 @@ class ReviewStore:
                 "state_dir": str(self.state_dir),
                 "handoff_path": str(self.handoff_path),
                 "before_snapshot_count": snapshot_count,
-                "general_comment": clean_comment,
+                "general_comment": effective_comment,
+                "general_notes": general_notes,
                 "needs_fix_count": len(needs_fix_slides),
                 "open_note_count": len(open_notes),
                 "open_tag_counts": open_tag_counts,
                 "slides": needs_fix_slides,
                 "chat_prompt": (
-                    f"スライドレビュー Round #{seq} を確定しました（要修正 {len(needs_fix_slides)} 頁 / "
-                    f"指摘 {len(open_notes)} 件）。`{self.handoff_path}` を確認し、根本原因（生成元の仕組み／個別修正）を整理して進めてください。"
+                    f"スライドレビュー Round #{seq} を確定しました（要修正 {len(needs_fix_slides)} 頁"
+                    f"{general_part} / 指摘 {len(open_notes)} 件）。`{self.handoff_path}` を確認し、"
+                    "根本原因（生成元の仕組み／個別修正）を整理して進めてください。"
                 ),
             }
             atomic_write_json(self.handoff_path, handoff)
@@ -734,7 +775,10 @@ class ReviewStore:
         ]
         for note in open_notes:
             tag_str = f"[{'・'.join(note['tags'])}] " if note.get("tags") else ""
-            lines.append(f"  - P{note['slide_num']:02d} ({note['slide_id']}): {tag_str}{note.get('body', '')}")
+            if note.get("slide_id") == DECK_WIDE_SLIDE_ID:
+                lines.append(f"  - [全体] ({DECK_WIDE_SLIDE_ID}): {tag_str}{note.get('body', '')}")
+            else:
+                lines.append(f"  - P{note['slide_num']:02d} ({note['slide_id']}): {tag_str}{note.get('body', '')}")
         if payload["last_handoff"]:
             h = payload["last_handoff"]
             lines.append(
@@ -776,8 +820,8 @@ def make_handler(
                 return not require_origin
             return origin.strip().lower() in origins
 
-        def _security_headers(self) -> None:
-            self.send_header("Cache-Control", "no-store")
+        def _security_headers(self, *, cache_control: str = "no-store") -> None:
+            self.send_header("Cache-Control", cache_control)
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
@@ -791,10 +835,17 @@ def make_handler(
             self.end_headers()
             self.wfile.write(body)
 
-        def _send_bytes(self, code: int, content_type: str, data: bytes) -> None:
+        def _send_bytes(
+            self,
+            code: int,
+            content_type: str,
+            data: bytes,
+            *,
+            cache_control: str = "no-store",
+        ) -> None:
             self.send_response(code)
             self.send_header("Content-Type", content_type)
-            self._security_headers()
+            self._security_headers(cache_control=cache_control)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -843,7 +894,24 @@ def make_handler(
                             base = store.rendered_dir if is_current else store.before_dir
                             target = (base / parts[2]).resolve()
                             if target.is_relative_to(base.resolve()) and target.is_file():
-                                self._send_bytes(HTTPStatus.OK, "image/png", target.read_bytes())
+                                raw_bytes = target.read_bytes()
+                                parsed_q = dict(
+                                    pair.split("=", 1) for pair in urlparse(self.path).query.split("&") if "=" in pair
+                                )
+                                req_v = parsed_q.get("v")
+                                version_ok = False
+                                if req_v:
+                                    if is_current:
+                                        version_ok = hashlib.sha256(raw_bytes).hexdigest()[:12] == req_v
+                                    else:
+                                        version_ok = str(target.stat().st_mtime_ns) == req_v
+                                cache_ctl = "private, max-age=3600" if version_ok else "no-store"
+                                self._send_bytes(
+                                    HTTPStatus.OK,
+                                    "image/png",
+                                    raw_bytes,
+                                    cache_control=cache_ctl,
+                                )
                                 return
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
             except Exception:

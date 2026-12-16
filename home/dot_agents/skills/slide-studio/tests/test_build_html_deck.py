@@ -216,6 +216,88 @@ class BuildHtmlDeckTest(unittest.TestCase):
         self.assertEqual(res_blocks.returncode, 1, res_blocks.stderr)
         self.assertIsNone(html_blocks)
 
+    def test_build_html_deck_supports_ordered_lists_rejects_manual_markers_and_banned_terms(self):
+        data = deck()
+        data["meta"]["banned_terms"] = ["Bitwarden", "空の VM"]
+        data["slides"] = [
+            {
+                "id": "ordered-compare",
+                "title": "番号付きリストと単一ブロック表示",
+                "blocks": [
+                    {
+                        "type": "compare",
+                        "columns": [
+                            {"label": "事情", "title": "4 つの制約", "ordered": True, "items": ["ツール再現", "計算資源"]},
+                            {"label": "対策", "title": "手元隔離", "items": ["OS サンドボックスで守る"]},
+                        ],
+                    }
+                ],
+                "notes": "安全な話者ノート",
+            },
+            {
+                "id": "ordered-bullets",
+                "title": "番号付き箇条書き",
+                "blocks": [{"type": "bullets", "ordered": True, "items": ["第一歩", "第二歩"]}],
+            },
+        ]
+        result, html = self.run_deck(data)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('<ol><li>ツール再現</li><li>計算資源</li></ol>', html)
+        self.assertIn('<ol><li>第一歩</li><li>第二歩</li></ol>', html)
+        self.assertIn('align-content: safe center;', html)
+
+        for bad_item in ("① ツール再現", "1. ツール再現", "(1) ツール再現", "• ツール再現", "- ツール再現"):
+            bad = deck()
+            bad["slides"] = [
+                {
+                    "id": "dup",
+                    "title": "二重記号",
+                    "blocks": [{"type": "bullets", "items": [bad_item]}],
+                }
+            ]
+            res_bad, html_bad = self.run_deck(bad)
+            self.assertEqual(res_bad.returncode, 1, f"expected failure for {bad_item}")
+            self.assertIsNone(html_bad)
+
+        bad_notes = deck()
+        bad_notes["meta"]["banned_terms"] = ["Bitwarden", "12345"]
+        bad_notes["slides"][0]["notes"] = "社内では bitwarden を利用"
+        res_banned, html_banned = self.run_deck(bad_notes)
+        self.assertEqual(res_banned.returncode, 1)
+        self.assertIn("banned term", res_banned.stderr)
+        self.assertIsNone(html_banned)
+
+        # SVG <tspan> 分割・全角 NFKC・数値セルの banned_terms 捕捉
+        svg_split = deck()
+        svg_split["meta"]["banned_terms"] = ["Bitwarden"]
+        svg_split["slides"][0]["blocks"] = [
+            {
+                "type": "svg",
+                "label": "図 1",
+                "svg": '<svg viewBox="0 0 200 100"><text x="10" y="50">Bit<tspan>warden</tspan></text></svg>',
+            }
+        ]
+        res_split, _ = self.run_deck(svg_split)
+        self.assertEqual(res_split.returncode, 1)
+        self.assertIn("banned term", res_split.stderr)
+
+        num_banned = deck()
+        num_banned["meta"]["banned_terms"] = ["12345"]
+        num_banned["slides"][0]["blocks"] = [
+            {"type": "bar_chart", "label": "図 1", "items": [{"label": "A", "value": 12345}]}
+        ]
+        res_num, _ = self.run_deck(num_banned)
+        self.assertEqual(res_num.returncode, 1)
+        self.assertIn("banned term", res_num.stderr)
+
+        # 正当な文頭（西暦括弧・空白なし丸数字参照）は誤爆しない
+        valid_items = deck()
+        valid_items["slides"][0]["blocks"] = [
+            {"type": "bullets", "items": ["(2025) 年度実績を比較", "①の矢印部分を押す"]}
+        ]
+        res_valid_items, _ = self.run_deck(valid_items)
+        self.assertEqual(res_valid_items.returncode, 0, res_valid_items.stderr)
+
     def test_build_html_deck_refuses_to_overwrite_existing_output(self):
         with tempfile.TemporaryDirectory(dir=ROOT / "tests") as directory:
             source = Path(directory) / "deck.json"
@@ -239,3 +321,50 @@ class BuildHtmlDeckTest(unittest.TestCase):
         res_bad, html_bad = self.run_deck(bad)
         self.assertEqual(res_bad.returncode, 1)
         self.assertIsNone(html_bad)
+
+        # 正当な 1 行出典（末尾句点あり・書名に「注記」を含む）は誤爆しない
+        for ok_caption in ("出典：総務省『通信利用動向調査』令和5年。", "出典：『注記の作法』(2026)"):
+            ok_c = deck()
+            ok_c["slides"][0]["blocks"] = [{"type": "paragraph", "role": "caption", "text": ok_caption}]
+            res_ok, _ = self.run_deck(ok_c)
+            self.assertEqual(res_ok.returncode, 0, f"unexpected rejection for {ok_caption}: {res_ok.stderr}")
+
+        # 細字逃げ（契約書の米印・補足・複数文・改行・SVG label・文字参照）を拒否
+        for bad_caption in (
+            "※ 例外条件あり",
+            "補足：前提条件",
+            "出典：A。なお実測は別条件",
+            "出典：A\n補足あり",
+            "Note: extra caveat",
+        ):
+            fp = deck()
+            fp["slides"][0]["blocks"] = [{"type": "paragraph", "role": "caption", "text": bad_caption}]
+            res_fp, html_fp = self.run_deck(fp)
+            self.assertEqual(res_fp.returncode, 1, f"expected rejection for {bad_caption}")
+            self.assertIn("fine-print caption", res_fp.stderr)
+            self.assertIsNone(html_fp)
+
+        fp_svg = deck()
+        fp_svg["slides"][0]["blocks"] = [
+            {
+                "type": "svg",
+                "label": "図 1",
+                "svg": '<svg viewBox="0 0 200 100"><text x="10" y="50" data-role = "caption">&#x203B; 細字の言い訳</text></svg>',
+            }
+        ]
+        res_svg, html_svg = self.run_deck(fp_svg)
+        self.assertEqual(res_svg.returncode, 1)
+        self.assertIn("fine-print caption", res_svg.stderr)
+        self.assertIsNone(html_svg)
+
+        fp_svg_label = deck()
+        fp_svg_label["slides"][0]["blocks"] = [
+            {
+                "type": "svg",
+                "label": "図 1 ※ 別条件",
+                "svg": '<svg viewBox="0 0 200 100"><text x="10" y="50">OK</text></svg>',
+            }
+        ]
+        res_svg_lbl, _ = self.run_deck(fp_svg_label)
+        self.assertEqual(res_svg_lbl.returncode, 1)
+        self.assertIn("fine-print caption", res_svg_lbl.stderr)
