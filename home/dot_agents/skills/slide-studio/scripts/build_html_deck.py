@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 
 sys.dont_write_bytecode = True
 from experience_budget import require_experience
-from structured_blocks import boolean_at, read_compare_or_flow, read_stat_hero
+from structured_blocks import boolean_at, check_list_items, read_compare_or_flow, read_stat_hero, require_no_banned_terms
 from validate_plan import ASPECTS
 from validate_themes import COLOR_TOKENS, LENGTH_TOKENS, ROOT, validate_themes
 
@@ -101,13 +101,16 @@ def render_compare_or_flow(block, path):
     members, caption = read_compare_or_flow(block, path, text_at)
     kind = block["type"]
     groups = []
-    for i, (label, title, items, highlight) in enumerate(members):
+    for i, (label, title, items, highlight, ordered) in enumerate(members):
         if kind == "flow" and i:
             groups.append('<span class="flow-arrow" aria-hidden="true">→</span>')
         label_html = f'<p class="group-label">{label}</p>' if label is not None else ''
+        list_tag = "ol" if ordered else "ul"
         bullets = "".join(f"<li>{item}</li>" for item in items)
         cls = " is-highlighted" if highlight else ""
-        groups.append(f'<section class="{kind}-group{cls}">{label_html}<h3>{title}</h3><ul>{bullets}</ul></section>')
+        groups.append(
+            f'<section class="{kind}-group{cls}">{label_html}<h3>{title}</h3><{list_tag}>{bullets}</{list_tag}></section>'
+        )
     caption_html = f'<figcaption>{caption}</figcaption>' if caption is not None else ''
     return f'<figure class="{kind}"><div class="{kind}-groups">{"".join(groups)}</div>{caption_html}</figure>'
 
@@ -196,7 +199,11 @@ def render_blocks(blocks, path, *, in_column=False, boxless=False):
         kind = block.get("type")
         if kind == "bullets":
             items = array_at(block.get("items"), f"{at}/items")
-            output.append("<ul>" + "".join(f"<li>{text_at(item, f'{at}/items/{i}')}</li>" for i, item in enumerate(items)) + "</ul>")
+            ordered = boolean_at(block, "ordered", at)
+            parsed = [text_at(item, f'{at}/items/{i}') for i, item in enumerate(items)]
+            check_list_items([item if isinstance(item, str) else "" for item in items], f"{at}/items", ordered=ordered)
+            list_tag = "ol" if ordered else "ul"
+            output.append(f"<{list_tag}>" + "".join(f"<li>{item}</li>" for item in parsed) + f"</{list_tag}>")
         elif kind == "paragraph":
             role = block.get("role")
             if role not in (None, "caption"):
@@ -308,6 +315,7 @@ def build_deck(deck):
         blocks = render_blocks(slide.get("blocks"), f"{path}/blocks")
         slides.append(f'<section class="slide" id="{slide_id}">{prefix}<h2>{heading}</h2>\n<div class="slide-body">{blocks}</div></section>')
     require_experience(deck.get("slides"))
+    require_no_banned_terms(deck)
     return f'''<!doctype html>
 <html lang="{language}" data-theme="{theme['structure']}" data-aspect="{aspect}">
 <head>

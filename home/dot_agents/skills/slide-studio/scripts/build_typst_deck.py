@@ -9,7 +9,7 @@ import sys
 sys.dont_write_bytecode = True
 from build_html_deck import sanitize_svg
 from experience_budget import require_experience
-from structured_blocks import boolean_at, read_compare_or_flow, read_stat_hero
+from structured_blocks import boolean_at, check_list_items, read_compare_or_flow, read_stat_hero, require_no_banned_terms
 from validate_themes import COLOR_TOKENS, LENGTH_TOKENS, ROOT, validate_themes
 
 ASPECT_RATIOS = {"16:9": "16-9", "4:3": "4-3", "16-9": "16-9", "4-3": "4-3"}
@@ -104,8 +104,8 @@ def render_table(block, path):
 def render_compare_or_flow(block, path):
     groups, caption = read_compare_or_flow(block, path, text_at)
     entries = array_literal(f"(label: {label or 'none'}, title: {title}, items: {array_literal(items)}, "
-                            f"highlight: {'true' if highlight else 'false'})"
-                            for label, title, items, highlight in groups)
+                            f"highlight: {'true' if highlight else 'false'}, ordered: {'true' if ordered else 'false'})"
+                            for label, title, items, highlight, ordered in groups)
     return (f"#studio-compare-or-flow(studio-tokens, {entries}, {caption or 'none'}, "
             f"flow: {'true' if block['type'] == 'flow' else 'false'})")
 
@@ -183,8 +183,11 @@ def render_blocks(blocks, path, *, in_column=False, boxless=False, theme=None):
             output.append(f"#studio-caption(studio-tokens, {content})" if role == "caption" else f"#par({content})")
         elif kind == "bullets":
             items = array_at(block.get("items"), f"{at}/items")
-            content = ", ".join(text_at(value, f"{at}/items/{j}") for j, value in enumerate(items))
-            output.append(f"#list({content})")
+            ordered = boolean_at(block, "ordered", at)
+            parsed = [text_at(value, f"{at}/items/{j}") for j, value in enumerate(items)]
+            check_list_items([value if isinstance(value, str) else "" for value in items], f"{at}/items", ordered=ordered)
+            fn = "enum" if ordered else "list"
+            output.append(f"#{fn}({', '.join(parsed)})")
         elif kind == "table":
             output.append(render_table(block, at))
         elif kind in ("compare", "flow"):
@@ -255,6 +258,7 @@ def render_slides(slides, theme=None):
 
 def build_deck(deck):
     deck = object_at(deck, "/")
+    require_no_banned_terms(deck)
     meta = object_at(deck.get("meta"), "/meta")
     title = text_at(meta.get("title"), "/meta/title")
     language = meta.get("language")

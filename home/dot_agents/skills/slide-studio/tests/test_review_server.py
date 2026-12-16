@@ -150,6 +150,19 @@ class ReviewServerTest(unittest.TestCase):
             self.assertEqual(va, {"verified_notes": 1, "ok_slides": 1})
             self.assertEqual(store.build_payload()["slides"][1]["status"], "ok")
 
+            # デッキ全体・複数頁横断メモ (__deck__) の追加・handoff・proposed・verified
+            gn = store.add_note(review_server.DECK_WIDE_SLIDE_ID, [], "P15 と P16 の並びを揃える")
+            self.assertEqual(gn["slide_id"], review_server.DECK_WIDE_SLIDE_ID)
+            self.assertEqual(gn["slide_num"], 0)
+            self.assertIn("[全体]", store.summary_text())
+            g_handoff = store.create_handoff(notify=False)
+            self.assertEqual(len(g_handoff["general_notes"]), 1)
+            self.assertIn("P15 と P16", g_handoff["general_comment"])
+            self.assertIn("全体指摘 1 件", g_handoff["chat_prompt"])
+            gmp = store.mark_proposed({gn["id"]: "P15・P16 を統一"})
+            self.assertEqual(gmp, {"proposed_notes": 1, "archived_removed_notes": 0, "pending_verify_slides": 0})
+            self.assertEqual(store.build_payload()["meta"]["general_note_counts"]["proposed"], 1)
+
     def test_http_security_headers_origin_host_symlink_and_concurrency(self):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)

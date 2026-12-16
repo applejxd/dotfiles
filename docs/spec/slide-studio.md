@@ -5,8 +5,9 @@
 
 - **配布の場所**: `home/dot_agents/skills/slide-studio/`（`chezmoi apply` で `~/.agents/skills/slide-studio/` へ）。pi など、`~/.agents/skills` を読む CLI から使える。
 - **正本は skill-lab**（個人のスキル開発用リポジトリの `skills/slide-studio/`）。ここへは**複製**（vendor）で、このリポジトリでは編集しない。直すときは skill-lab 側で直して、取り込み直す。
-- **取り込んだ版**: skill-lab のコミット `6cb0b42`（2026-12-15）の追跡ファイル（42 件。`git archive` で取得）。
+- **取り込んだ版**: skill-lab のコミット `f7ce8f9`（2026-12-16）の追跡ファイル（43 件。`git archive` で取得）。
 - **v2 の変更**: 単一正本 `deck.json` からの HTML / Typst / PPTX 一貫ビルド、枠に頼らない構造化ブロック（`compare` / `flow` / `stat_hero`、`scripts/structured_blocks.py`）、体験予算検証（`scripts/experience_budget.py`）、3 つの最小原則と実描画 DOM 監査強化を取り込んだ。
+- **v2 強化（`f7ce8f9`）**: 6 つの設計原則への拡充、`meta.banned_terms` 全木検査（NFKC・SVG `tspan`・数値含む）・手動連番拒否と `ordered: true`・細字 `caption` ガード・HTML/PPTX ビルダーの光学垂直中央寄せを追加し、レビュー UI（`review_server.py` / `review.html`）の CLS 抑制・隣接ページの順次先読みと重複取得抑止・全体メモ（`__deck__`）と回帰試験（`tests/test_review_ui_invariants.mjs`）を取り込んだ。
 
 ## 契約と依存
 

@@ -139,6 +139,7 @@
     justify-content: space-between;
     gap: 6px;
     margin-bottom: 6px;
+    min-height: 24px;
     min-width: 0;
   }
   .meta-left {
@@ -221,14 +222,45 @@
   .image-wrap.side-by-side { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .img-slot { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .img-label { font-size: 11px; font-weight: 700; color: var(--muted); }
-  .slide-img {
+  .img-frame {
+    position: relative;
     width: 100%;
-    max-width: 100%;
-    height: auto;
-    display: block;
+    aspect-ratio: var(--slide-aspect, 16 / 9);
     border-radius: 4px;
     background: #fff;
     box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+    overflow: hidden;
+  }
+  .img-frame.is-loading .slide-img { opacity: 0.32; }
+  .img-frame.is-error .slide-img { opacity: 0.12; }
+  .img-status {
+    position: absolute;
+    inset: 0;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--main);
+    background: rgba(255, 255, 255, 0.48);
+  }
+  .img-frame.is-loading .img-status,
+  .img-frame.is-error .img-status { display: flex; }
+  .img-frame.is-error .img-status {
+    color: var(--accent);
+    pointer-events: auto;
+    cursor: pointer;
+    background: rgba(255, 255, 255, 0.78);
+  }
+  .slide-img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+    transition: opacity 0.12s ease;
   }
 
   /* 1 行に統合した前後ボタン＋サムネ帯 */
@@ -237,6 +269,7 @@
     align-items: center;
     gap: 6px;
     margin-top: 8px;
+    min-height: 36px;
     min-width: 0;
   }
   .nav-arrow {
@@ -247,7 +280,9 @@
   .filmstrip {
     flex: 1 1 auto;
     min-width: 0;
+    min-height: 36px;
     display: flex;
+    align-items: center;
     gap: 5px;
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
@@ -357,6 +392,36 @@
   .note-tag { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-weight: 700; }
   .note-body { font-size: 14px; white-space: pre-wrap; margin: 4px 0 6px; }
   .note-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .scope-tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+  .scope-tab {
+    appearance: none;
+    border: 1px solid var(--line);
+    background: #fff;
+    color: var(--ink);
+    border-radius: 7px;
+    padding: 6px 8px;
+    min-height: 34px;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    text-align: center;
+  }
+  .scope-tab.active {
+    background: var(--main);
+    border-color: var(--main);
+    color: #fff;
+  }
+  .scope-tab.has-open:not(.active) {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: var(--accent-soft);
+  }
 
   details summary { cursor: pointer; font-size: 12px; font-weight: 700; color: var(--main); }
   .speaker-notes {
@@ -439,6 +504,8 @@
     }
     .image-wrap { padding: 3px; }
     .image-wrap.side-by-side { grid-template-columns: minmax(0, 1fr); }
+    .nav-strip { min-height: 44px; }
+    .filmstrip { min-height: 44px; }
     .nav-arrow {
       min-width: 40px;
       min-height: 40px;
@@ -501,7 +568,11 @@
       </div>
       <div class="compare-toggle" id="compare-toggle"></div>
     </div>
-    <div class="image-wrap" id="image-wrap"></div>
+    <div class="image-wrap" id="image-wrap" data-layout-key="single:N">
+      <div class="img-slot"><div class="img-frame"><img class="slide-img" width="1600" height="900" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="Slide"><div class="img-status" aria-live="polite"></div></div></div>
+      <span class="tap-zone-hint left" aria-hidden="true">‹</span>
+      <span class="tap-zone-hint right" aria-hidden="true">›</span>
+    </div>
     <div class="nav-strip">
       <button class="btn nav-arrow" id="prev-btn" aria-label="前のスライド">←</button>
       <div class="filmstrip" id="filmstrip"></div>
@@ -520,17 +591,21 @@
 
   <aside class="comments-card">
     <div class="panel-section">
-      <div class="section-title" id="notes-heading">このページの指摘</div>
-      <div id="notes-list"></div>
-    </div>
-
-    <div class="panel-section">
-      <div class="section-title">指摘を追加</div>
-      <div class="tag-grid" id="tag-grid"></div>
+      <div class="scope-tabs" role="tablist" aria-label="指摘の対象範囲">
+        <button type="button" class="scope-tab active" id="scope-slide-btn" role="tab" aria-selected="true">この頁</button>
+        <button type="button" class="scope-tab" id="scope-deck-btn" role="tab" aria-selected="false">全体・複数頁</button>
+      </div>
+      <div class="section-title" id="note-form-title">コメント・指摘を追加</div>
       <textarea id="note-input" placeholder="メモを入力（Ctrl+Enter で追加）"></textarea>
+      <div class="tag-grid" id="tag-grid" style="margin-top:6px;"></div>
       <div style="display:flex;justify-content:flex-end;margin-top:6px;">
         <button class="btn primary small" id="add-note-btn">指摘を追加</button>
       </div>
+    </div>
+
+    <div class="panel-section">
+      <div class="section-title" id="notes-heading">このページの指摘</div>
+      <div id="notes-list"><div style="font-size:13px;color:var(--muted);">読み込み中…</div></div>
     </div>
 
     <div class="panel-section">
@@ -550,9 +625,11 @@
 
 <script>
 const QUICK_TAGS = ["数字の定義不明", "独自用語", "文字が細かい", "主張が曖昧", "文字量が多い", "レイアウト崩れ"];
+const DECK_WIDE_SLIDE_ID = "__deck__";
 let state = null;
 let currentFilter = "all";
 let currentSlideId = null;
+let noteScope = "slide"; // slide | deck
 let compareMode = "after"; // after | before | split
 let selectedTags = new Set();
 let editingNoteId = null;
@@ -650,7 +727,226 @@ function renderFilters() {
   }
 }
 
-function renderStage(slide) {
+const imageBlobCache = new Map();
+const imageFetchInFlight = new Map();
+const MAX_IMAGE_CACHE = 48;
+let imageLoadSeq = 0;
+
+function slideAspectInfo() {
+  const raw = String(state?.meta?.aspect_ratio || "16:9").trim();
+  if (raw === "4:3" || raw === "4-3") return { css: "4 / 3", width: 1200, height: 900 };
+  return { css: "16 / 9", width: 1600, height: 900 };
+}
+
+function activeBlobUrls() {
+  const used = new Set();
+  for (const img of document.querySelectorAll("img.slide-img")) {
+    if (img.src && img.src.startsWith("blob:")) used.add(img.src);
+  }
+  return used;
+}
+
+function fetchImageBlobUrl(url, { retries = 0, bypassCache = false } = {}) {
+  if (!url) return Promise.resolve("");
+  if (bypassCache) {
+    const prev = imageBlobCache.get(url);
+    if (prev && !activeBlobUrls().has(prev)) URL.revokeObjectURL(prev);
+    imageBlobCache.delete(url);
+  }
+  const cached = imageBlobCache.get(url);
+  if (cached) {
+    // LRU 順を最新へ更新
+    imageBlobCache.delete(url);
+    imageBlobCache.set(url, cached);
+    return Promise.resolve(cached);
+  }
+  const existing = imageFetchInFlight.get(url);
+  if (existing) return existing;
+
+  const attempt = async remaining => {
+    try {
+      const fetchOpts = { credentials: "same-origin" };
+      if (bypassCache) fetchOpts.cache = "reload";
+      const res = await fetch(url, fetchOpts);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      if (!blob || blob.size === 0) throw new Error("empty image");
+      const used = activeBlobUrls();
+      while (imageBlobCache.size >= MAX_IMAGE_CACHE) {
+        let evicted = false;
+        for (const [key, objUrl] of imageBlobCache.entries()) {
+          if (!used.has(objUrl)) {
+            imageBlobCache.delete(key);
+            URL.revokeObjectURL(objUrl);
+            evicted = true;
+            break;
+          }
+        }
+        if (!evicted) break;
+      }
+      const objUrl = URL.createObjectURL(blob);
+      imageBlobCache.set(url, objUrl);
+      return objUrl;
+    } catch (err) {
+      if (remaining > 0) {
+        await new Promise(r => setTimeout(r, 250));
+        return attempt(remaining - 1);
+      }
+      throw err;
+    }
+  };
+
+  const p = attempt(retries).finally(() => { imageFetchInFlight.delete(url); });
+  imageFetchInFlight.set(url, p);
+  return p;
+}
+
+function preloadNeighbors(slide) {
+  const list = filteredSlides();
+  const idx = list.findIndex(s => s.id === slide.id);
+  if (idx < 0) return;
+  const targets = [1, -1]
+    .map(offset => list[idx + offset]?.image_url)
+    .filter(u => u && !imageBlobCache.has(u) && !imageFetchInFlight.has(u));
+  // 1 枚ずつ順次先読みし、表示中スライドと帯域を奪い合わない
+  (async () => {
+    for (const url of targets) {
+      try { await fetchImageBlobUrl(url, { retries: 0 }); } catch {}
+    }
+  })();
+}
+
+function setSlotStatus(frame, mode, text = "") {
+  frame.classList.toggle("is-loading", mode === "loading");
+  frame.classList.toggle("is-error", mode === "error");
+  const st = frame.querySelector(".img-status");
+  if (st) st.textContent = text;
+}
+
+function dropCachedBlob(url) {
+  const objUrl = imageBlobCache.get(url);
+  if (!objUrl) return;
+  imageBlobCache.delete(url);
+  if (!activeBlobUrls().has(objUrl)) URL.revokeObjectURL(objUrl);
+}
+
+function loadImageIntoFrame(frame, img, url, altText, slide, { force = false } = {}) {
+  img.alt = altText;
+  if (!force && url && img.dataset.pendingUrl === url) {
+    return;
+  }
+  // 必ず早期 return より前に新 seq を発行し、旧ページの遅延応答による上書きを遮断する
+  const seq = ++imageLoadSeq;
+  img.dataset.loadSeq = String(seq);
+
+  if (!url) {
+    delete img.dataset.loadedUrl;
+    delete img.dataset.pendingUrl;
+    img.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+    setSlotStatus(frame, "error", "画像が見つかりません");
+    return;
+  }
+  if (!force && img.dataset.loadedUrl === url && img.complete && img.naturalWidth > 0) {
+    delete img.dataset.pendingUrl;
+    setSlotStatus(frame, "idle");
+    preloadNeighbors(slide);
+    return;
+  }
+
+  const commitDecoded = async (objUrl, expectedUrl) => {
+    if (img.dataset.loadSeq !== String(seq) || img.dataset.pendingUrl !== expectedUrl || !img.isConnected) return;
+    img.src = objUrl;
+    if (typeof img.decode === "function") {
+      await img.decode();
+    } else if (!img.complete || img.naturalWidth === 0) {
+      throw new Error("image decode failed");
+    }
+    if (img.dataset.loadSeq !== String(seq) || img.dataset.pendingUrl !== expectedUrl || !img.isConnected) return;
+    if (img.naturalWidth === 0) throw new Error("empty decoded image");
+    img.dataset.loadedUrl = expectedUrl;
+    delete img.dataset.pendingUrl;
+    setSlotStatus(frame, "idle");
+    preloadNeighbors(slide);
+  };
+
+  const cached = imageBlobCache.get(url);
+  if (cached && !force) {
+    imageBlobCache.delete(url);
+    imageBlobCache.set(url, cached);
+    img.dataset.pendingUrl = url;
+    commitDecoded(cached, url).catch(() => {
+      if (img.dataset.loadSeq !== String(seq) || !img.isConnected) return;
+      dropCachedBlob(url);
+      delete img.dataset.loadedUrl;
+      delete img.dataset.pendingUrl;
+      setSlotStatus(frame, "error", "画像読込失敗（タップで再試行）");
+    });
+    return;
+  }
+
+  img.dataset.pendingUrl = url;
+  setSlotStatus(frame, "loading", "読込中…");
+
+  fetchImageBlobUrl(url, { retries: 1, bypassCache: force })
+    .then(objUrl => commitDecoded(objUrl, url))
+    .catch(() => {
+      if (img.dataset.loadSeq !== String(seq) || !img.isConnected) return;
+      dropCachedBlob(url);
+      delete img.dataset.loadedUrl;
+      delete img.dataset.pendingUrl;
+      setSlotStatus(frame, "error", "画像読込失敗（タップで再試行）");
+    });
+}
+
+function ensureFilmstrip(list, slide) {
+  const strip = document.getElementById("filmstrip");
+  const idsKey = list.map(s => s.id).join("\0");
+  if (strip.dataset.idsKey !== idsKey) {
+    strip.dataset.idsKey = idsKey;
+    strip.textContent = "";
+    for (const s of list) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.dataset.slideId = s.id;
+      const label = document.createElement("span");
+      label.className = "thumb-num";
+      const dot = document.createElement("span");
+      dot.className = "dot";
+      b.append(label, dot);
+      b.onclick = () => {
+        const hasError = Boolean(document.querySelector(".img-frame.is-error"));
+        const forceReload = currentSlideId === s.id && hasError;
+        currentSlideId = s.id;
+        renderAll({ forceImageReload: forceReload });
+      };
+      strip.appendChild(b);
+    }
+  }
+  const btns = strip.children;
+  for (let i = 0; i < list.length; i++) {
+    const s = list[i];
+    const b = btns[i];
+    if (!b) continue;
+    const isCurrent = s.id === slide.id;
+    const nextClass = `thumb st-${s.status}${isCurrent ? " current" : ""}`;
+    if (b.className !== nextClass) b.className = nextClass;
+    const numText = `P${String(s.num).padStart(2, "0")}`;
+    const labelEl = b.firstChild;
+    if (labelEl && labelEl.textContent !== numText) labelEl.textContent = numText;
+    const openCnt = s.open_note_count ?? state.notes.filter(n => n.slide_id === s.id && n.state === "open").length;
+    const propCnt = s.proposed_note_count ?? state.notes.filter(n => n.slide_id === s.id && n.state === "proposed").length;
+    const dotText = openCnt ? `未${openCnt}` : (propCnt ? `確${propCnt}` : (s.changed ? "更" : ""));
+    const dotEl = b.lastChild;
+    if (dotEl && dotEl.textContent !== dotText) dotEl.textContent = dotText;
+    if (isCurrent) {
+      requestAnimationFrame(() => b.scrollIntoView({ inline: "nearest", block: "nearest" }));
+    }
+  }
+}
+
+function renderStage(slide, { forceImageReload = false } = {}) {
+  const aspect = slideAspectInfo();
+  document.documentElement.style.setProperty("--slide-aspect", aspect.css);
   document.getElementById("slide-pos").textContent = `P${String(slide.num).padStart(2, "0")}/${state.meta.slide_count}`;
 
   const metrics = document.getElementById("slide-metrics");
@@ -684,59 +980,70 @@ function renderStage(slide) {
   }
 
   const wrap = document.getElementById("image-wrap");
-  wrap.className = `image-wrap ${compareMode === "split" && slide.before_image_url ? "side-by-side" : ""}`;
-  wrap.textContent = "";
-  const addSlot = (label, url) => {
-    const slot = document.createElement("div");
-    slot.className = "img-slot";
-    if (label) {
-      const l = document.createElement("div");
-      l.className = "img-label";
-      l.textContent = label;
-      slot.appendChild(l);
+  const isSplit = compareMode === "split" && Boolean(slide.before_image_url);
+  const slotDefs = isSplit
+    ? [["修正前 (Before)", slide.before_image_url], ["最新 (After)", slide.image_url]]
+    : (compareMode === "before" && slide.before_image_url)
+      ? [["修正前 (Before)", slide.before_image_url]]
+      : [["", slide.image_url]];
+  const layoutKey = `${isSplit ? "split" : "single"}:${slotDefs.map(d => (d[0] ? "L" : "N")).join(",")}`;
+  wrap.className = `image-wrap ${isSplit ? "side-by-side" : ""}`;
+
+  if (wrap.dataset.layoutKey !== layoutKey) {
+    wrap.dataset.layoutKey = layoutKey;
+    wrap.textContent = "";
+    for (const [label] of slotDefs) {
+      const slot = document.createElement("div");
+      slot.className = "img-slot";
+      if (label) {
+        const l = document.createElement("div");
+        l.className = "img-label";
+        l.textContent = label;
+        slot.appendChild(l);
+      }
+      const frame = document.createElement("div");
+      frame.className = "img-frame";
+      const img = document.createElement("img");
+      img.className = "slide-img";
+      img.width = aspect.width;
+      img.height = aspect.height;
+      img.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+      const st = document.createElement("div");
+      st.className = "img-status";
+      st.setAttribute("aria-live", "polite");
+      frame.append(img, st);
+      slot.appendChild(frame);
+      wrap.appendChild(slot);
     }
-    const img = document.createElement("img");
-    img.className = "slide-img";
-    img.src = url || "";
-    img.alt = `Slide ${slide.num}`;
-    slot.appendChild(img);
-    wrap.appendChild(slot);
-  };
-  if (compareMode === "split" && slide.before_image_url) {
-    addSlot("修正前 (Before)", slide.before_image_url);
-    addSlot("最新 (After)", slide.image_url);
-  } else if (compareMode === "before" && slide.before_image_url) {
-    addSlot("修正前 (Before)", slide.before_image_url);
-  } else {
-    addSlot("", slide.image_url);
-  }
-  for (const [side, ch] of [["left", "‹"], ["right", "›"]]) {
-    const hint = document.createElement("span");
-    hint.className = `tap-zone-hint ${side}`;
-    hint.setAttribute("aria-hidden", "true");
-    hint.textContent = ch;
-    wrap.appendChild(hint);
+    for (const [side, ch] of [["left", "‹"], ["right", "›"]]) {
+      const hint = document.createElement("span");
+      hint.className = `tap-zone-hint ${side}`;
+      hint.setAttribute("aria-hidden", "true");
+      hint.textContent = ch;
+      wrap.appendChild(hint);
+    }
   }
 
-  const strip = document.getElementById("filmstrip");
-  strip.textContent = "";
-  const list = filteredSlides();
-  for (const s of list) {
-    const b = document.createElement("button");
-    b.className = `thumb st-${s.status} ${s.id === slide.id ? "current" : ""}`;
-    const openCnt = s.open_note_count ?? state.notes.filter(n => n.slide_id === s.id && n.state === "open").length;
-    const propCnt = s.proposed_note_count ?? state.notes.filter(n => n.slide_id === s.id && n.state === "proposed").length;
-    b.appendChild(document.createTextNode(`P${String(s.num).padStart(2, "0")}`));
-    const dot = document.createElement("span");
-    dot.className = "dot";
-    dot.textContent = openCnt ? `未${openCnt}` : (propCnt ? `確${propCnt}` : (s.changed ? "更" : ""));
-    b.appendChild(dot);
-    b.onclick = () => { currentSlideId = s.id; renderAll(); };
-    strip.appendChild(b);
-    if (s.id === slide.id) {
-      requestAnimationFrame(() => b.scrollIntoView({ inline: "nearest", block: "nearest" }));
+  const frames = wrap.querySelectorAll(".img-frame");
+  slotDefs.forEach(([, url], i) => {
+    const frame = frames[i];
+    if (!frame) return;
+    const img = frame.querySelector("img.slide-img");
+    const st = frame.querySelector(".img-status");
+    if (!img) return;
+    img.width = aspect.width;
+    img.height = aspect.height;
+    if (st) {
+      st.onclick = e => {
+        if (!frame.classList.contains("is-error")) return;
+        e.stopPropagation();
+        loadImageIntoFrame(frame, img, url, `Slide ${slide.num}`, slide, { force: true });
+      };
     }
-  }
+    loadImageIntoFrame(frame, img, url, `Slide ${slide.num}`, slide, { force: forceImageReload });
+  });
+
+  ensureFilmstrip(filteredSlides(), slide);
 }
 
 function renderEmptyStage() {
@@ -746,6 +1053,7 @@ function renderEmptyStage() {
   toggle.textContent = "";
   toggle.style.display = "none";
   const wrap = document.getElementById("image-wrap");
+  delete wrap.dataset.layoutKey;
   wrap.className = "image-wrap";
   wrap.textContent = "";
   const msg = document.createElement("div");
@@ -754,7 +1062,9 @@ function renderEmptyStage() {
   msg.style.fontSize = "13px";
   msg.textContent = "現在のフィルタに一致するスライドはありません。上の「すべて」へ戻してください。";
   wrap.appendChild(msg);
-  document.getElementById("filmstrip").textContent = "";
+  const strip = document.getElementById("filmstrip");
+  delete strip.dataset.idsKey;
+  strip.textContent = "";
   for (const id of ["btn-ok", "btn-fix", "btn-unrev", "add-note-btn", "prev-btn", "next-btn"]) {
     document.getElementById(id).disabled = true;
   }
@@ -762,6 +1072,22 @@ function renderEmptyStage() {
   document.getElementById("notes-list").textContent = "";
   document.getElementById("speaker-notes").textContent = "";
 }
+
+function renderTagGrid(grid, slide) {
+  grid.textContent = "";
+  for (const tag of QUICK_TAGS) {
+    const chip = document.createElement("button");
+    chip.className = `tag-chip ${selectedTags.has(tag) ? "selected" : ""}`;
+    chip.textContent = tag;
+    chip.onclick = () => {
+      if (selectedTags.has(tag)) selectedTags.delete(tag); else selectedTags.add(tag);
+      if (slide) renderPanel(slide); else renderTagGrid(grid, null);
+    };
+    grid.appendChild(chip);
+  }
+}
+
+renderTagGrid(document.getElementById("tag-grid"), null);
 
 function renderPanel(slide) {
   for (const id of ["btn-ok", "btn-fix", "btn-unrev", "add-note-btn", "prev-btn", "next-btn"]) {
@@ -772,23 +1098,39 @@ function renderPanel(slide) {
   document.getElementById("btn-unrev").classList.toggle("selected", slide.status === "unreviewed");
 
   const grid = document.getElementById("tag-grid");
-  grid.textContent = "";
-  for (const tag of QUICK_TAGS) {
-    const chip = document.createElement("button");
-    chip.className = `tag-chip ${selectedTags.has(tag) ? "selected" : ""}`;
-    chip.textContent = tag;
-    chip.onclick = () => {
-      if (selectedTags.has(tag)) selectedTags.delete(tag); else selectedTags.add(tag);
-      renderPanel(slide);
-    };
-    grid.appendChild(chip);
-  }
+  renderTagGrid(grid, slide);
 
-  const slideNotes = state.notes.filter(n => n.slide_id === slide.id);
-  const activeNotes = slideNotes.filter(n => n.state !== "verified");
-  const verifiedNotes = slideNotes.filter(n => n.state === "verified");
+  const deckNotes = state.notes.filter(n => n.slide_id === DECK_WIDE_SLIDE_ID);
+  const deckOpen = deckNotes.filter(n => n.state === "open").length;
+  const deckProp = deckNotes.filter(n => n.state === "proposed").length;
+  const slideNotesAll = state.notes.filter(n => n.slide_id === slide.id);
+  const slideOpen = slideNotesAll.filter(n => n.state === "open").length;
+  const slideProp = slideNotesAll.filter(n => n.state === "proposed").length;
+
+  const scopeSlideBtn = document.getElementById("scope-slide-btn");
+  const scopeDeckBtn = document.getElementById("scope-deck-btn");
+  const slideBadge = slideOpen ? ` 未${slideOpen}` : (slideProp ? ` 確${slideProp}` : "");
+  const deckBadge = deckOpen ? ` 未${deckOpen}` : (deckProp ? ` 確${deckProp}` : "");
+  scopeSlideBtn.textContent = `この頁 (P${String(slide.num).padStart(2, "0")})${slideBadge}`;
+  scopeDeckBtn.textContent = `全体・複数頁${deckBadge}`;
+  scopeSlideBtn.className = `scope-tab ${noteScope === "slide" ? "active" : ""}${slideOpen ? " has-open" : ""}`;
+  scopeDeckBtn.className = `scope-tab ${noteScope === "deck" ? "active" : ""}${deckOpen ? " has-open" : ""}`;
+  scopeSlideBtn.setAttribute("aria-selected", String(noteScope === "slide"));
+  scopeDeckBtn.setAttribute("aria-selected", String(noteScope === "deck"));
+
+  const isDeckScope = noteScope === "deck";
+  document.getElementById("note-form-title").textContent =
+    isDeckScope ? "全体・複数頁への指摘を追加" : `P${String(slide.num).padStart(2, "0")} へコメント・指摘を追加`;
+  document.getElementById("note-input").placeholder =
+    isDeckScope
+      ? "全体方針や複数頁にまたがる流れの指摘（Ctrl+Enter で追加）"
+      : "メモを入力（Ctrl+Enter で追加）";
+
+  const targetNotes = isDeckScope ? deckNotes : slideNotesAll;
+  const activeNotes = targetNotes.filter(n => n.state !== "verified");
+  const verifiedNotes = targetNotes.filter(n => n.state === "verified");
   document.getElementById("notes-heading").textContent =
-    `指摘（残り ${activeNotes.length} 件${verifiedNotes.length ? ` / 完了 ${verifiedNotes.length} 件` : ""}）`;
+    `${isDeckScope ? "全体・複数頁の指摘" : "この頁の指摘"}（残り ${activeNotes.length} 件${verifiedNotes.length ? ` / 完了 ${verifiedNotes.length} 件` : ""}）`;
   const listEl = document.getElementById("notes-list");
   listEl.textContent = "";
   if (!activeNotes.length) {
@@ -975,7 +1317,7 @@ function renderPanel(slide) {
   }
 }
 
-function renderAll() {
+function renderAll({ forceImageReload = false } = {}) {
   if (!state) return;
   renderFilters();
   const slide = getCurrentSlide();
@@ -983,7 +1325,7 @@ function renderAll() {
     renderEmptyStage();
     return;
   }
-  renderStage(slide);
+  renderStage(slide, { forceImageReload });
   renderPanel(slide);
 }
 
@@ -1016,21 +1358,43 @@ function setStatus(status) {
 function submitNote() {
   return runAction(async () => {
     const slide = getCurrentSlide();
-    if (!slide) return;
+    const isDeckScope = noteScope === "deck";
+    if (!isDeckScope && !slide) return;
     const input = document.getElementById("note-input");
     const tags = Array.from(selectedTags);
-    const body = input.value.trim();
+    const rawValue = input.value;
+    const body = rawValue.trim();
     if (!tags.length && !body) {
       showToast("タグかメモを入力してください");
       return;
     }
-    await api("/api/notes", { slide_id: slide.id, tags, body });
-    selectedTags.clear();
-    input.value = "";
+    const targetId = isDeckScope ? DECK_WIDE_SLIDE_ID : slide.id;
+    await api("/api/notes", { slide_id: targetId, tags, body });
+    if (input.value === rawValue) {
+      input.value = "";
+      selectedTags.clear();
+    }
     await loadState();
-    showToast(`P${String(slide.num).padStart(2, "0")} に指摘を追加しました`);
+    showToast(isDeckScope ? "全体・複数頁へ指摘を追加しました" : `P${String(slide.num).padStart(2, "0")} に指摘を追加しました`);
   });
 }
+
+document.getElementById("scope-slide-btn").onclick = () => {
+  if (noteScope === "slide") return;
+  noteScope = "slide";
+  editingNoteId = null;
+  editingTags.clear();
+  const s = getCurrentSlide();
+  if (s) renderPanel(s);
+};
+document.getElementById("scope-deck-btn").onclick = () => {
+  if (noteScope === "deck") return;
+  noteScope = "deck";
+  editingNoteId = null;
+  editingTags.clear();
+  const s = getCurrentSlide();
+  if (s) renderPanel(s);
+};
 
 document.getElementById("prev-btn").onclick = () => stepSlide(-1);
 document.getElementById("next-btn").onclick = () => stepSlide(1);
@@ -1122,9 +1486,9 @@ imageWrapEl.addEventListener("click", e => {
   const rect = imageWrapEl.getBoundingClientRect();
   if (!rect.width) return;
   const relX = (e.clientX - rect.left) / rect.width;
-  if (relX < 0.22) {
+  if (relX < 0.28) {
     stepSlide(-1);
-  } else if (relX > 0.78) {
+  } else if (relX > 0.72) {
     stepSlide(1);
   }
 });
