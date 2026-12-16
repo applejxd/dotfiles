@@ -1,0 +1,48 @@
+.vs-ui-shell {
+  color: var(--ink);
+  background: var(--bg);
+  font: 500 28px/1.35 var(--font-voice);
+  font-variant-numeric: tabular-nums;
+  padding: 24px;
+  border: 2px solid var(--axis);
+  border-radius: 20px;
+}
+
+.vs-ui-header {
+  color: var(--ink);
+  border-bottom: 2px solid var(--axis);
+  padding: 0 0 16px;
+  font-size: 32px;
+  font-weight: 600;
+}
+
+.vs-ui-row {
+  padding: 16px 0;
+  border-bottom: 1px solid var(--grid);
+  font-size: 28px;
+}
+
+.vs-ui-badge {
+  display: inline-block;
+  padding: 4px 12px;
+  border: 2px solid var(--accent1);
+  border-radius: 999px;
+  font-size: 24px;
+}
+
+[data-ui-replica] .vs-ui-code {
+  font: 500 24px/1.4 "Noto Sans Mono", ui-monospace, monospace;
+}
+
+.vs-focus-ring {
+  border-radius: 12px;
+  box-shadow: 0 0 0px 4px var(--accent2);
+}
+
+.vs-marker-wipe {
+  background: linear-gradient(90deg, var(--accent2) 0%, var(--accent2) var(--vs-marker-progress, 0%), transparent var(--vs-marker-progress, 0%)) 0 100% / 100% 0.22em no-repeat;
+}
+
+.vs-dim {
+  opacity: var(--vs-dim-opacity, 0.42);
+}

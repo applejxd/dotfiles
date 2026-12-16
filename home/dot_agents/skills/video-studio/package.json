@@ -1,0 +1,12 @@
+{
+  "name": "video-studio",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "hyperframes": "^0.10.40",
+    "playwright-core": "^1.60.0",
+    "katex": "^0.16.21",
+    "animejs": "^4.0.0",
+    "three": "^0.170.0"
+  }
+}
