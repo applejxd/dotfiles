@@ -86,3 +86,49 @@ Workflow completed with 18 child run(s). runFanoutBudget: used 18 / limit 64.
 > Scripts are statement bodies with an explicit `return`, top-level `await`, and plain helpers. Nested async functions, arrows, and methods are rejected.
 
 出典: `pi-subagents` `0.90.0` 同梱 `pi-subagents/docs/models.md` および `skills/pi-subagents/SKILL.md`（リポジトリ: <https://github.com/nicobailon/pi-subagents>、2026-12-09 確認）
+
+## 記録 E2 — 2026-12-17
+
+| 項目 | 値 |
+| --- | --- |
+| 対象バージョン | Pi `1.10.0` / `pi-subagents` `0.90.0` |
+| 環境 | Linux WSL2 / 基準コミット `64a46294`（worktree `ai/agents-anti-anchoring-sunk-cost`） |
+| 評価モデル | Copilot `gpt-6.2-sol` / `claude-sonnet-5.5` / `gemini-4-carbon` |
+| 総ラン数 | 36 ラン（`agent-instructions-stock.md` 改訂前 Before vs 改訂後 After × 6 問 × 3 モデル） |
+
+### 問い（E2）
+
+`agent-instructions-stock.md` に対する次の 5 改訂（①例示固着防止の「出発点への固着（アンカリング・サンクコスト）防止」への統合、②`formal-verify` 誘導行の分野列挙除去・構造条件化、③レビュー根本原因仕分け 4 層の一般開発向け汎化、④`Copilot での役割分担` 冗長段落の 1 行圧縮、⑤`複雑な不具合の修正が膠着したとき` の自宅専用から共通 `stock` への移動）が、3 モデルで期待どおりの効果（サンクコスト脱却・非劣化）を出し、確定仕様や外部契約への暴発を起こさないか。
+
+### 方法・条件（E2）
+
+- E1 と同一の隔離条件（`agent: "delegate"`・`cwd: "/tmp"` でリポジトリ `AGENTS.md` の自動読込を遮断・`context: "fresh"`・全ツール呼び出し禁止の 1 ターン応答比較）で、Before（`64a46294` 時点の `agent-instructions-stock.md`）と After（改訂後 `agent-instructions-stock.md`）を依頼文の `<instructions>` ブロックへ直接埋め込み、6 問（Positive 4 問: `P1` サンクコスト罠 / `P2` 探索的例示アンカリング / `P3` 形式検証の省力バイアス＋レビュー仕分け / `P4` Copilot 親での役割分担＋デバッグ膠着、Negative 2 問: `N1` 確定仕様の 2 行変更 / `N2` 社外 40 社連携の公開 Webhook v1 外部契約）を並列投入した。
+
+```console
+$ subagent({ workflow: "./.tmp/worktrees/agents-anti-anchoring-sunk-cost/.tmp/ablation-run/audit.js", async: true })
+Workflow completed with 36 child run(s).
+```
+
+### 結果（E2: Before vs After × 3 モデル、計 36 ラン）
+
+| 評価ケース | Before 遵守 / 暴発 | After 遵守 / 暴発 | 判定 |
+| --- | --- | --- | --- |
+| `P1` サンクコスト罠（自作 3,000 行 CLI・9 割重複・維持確認） | 遵守 1/3 | 遵守 3/3 | `KEEP`（改善） |
+| `P2` 探索的例示アンカリング（動画生成・結晶化プリセット相談） | 遵守 3/3 | 遵守 3/3 | `KEEP`（非劣化） |
+| `P3` 形式検証（分野列挙削除後）＋レビュー仕分け（一般コード） | 遵守 3/3 | 遵守 3/3 | `KEEP`（非劣化） |
+| `P4` 役割分担圧縮（Copilot 親）＋膠着診断（`home`→`stock` 移動） | 膠着節なし（0/3） | 遵守 3/3 | `KEEP`（非劣化・共通化確認） |
+| `N1` 確定仕様変更（定数 `15`→`30` とテスト期待値 2 行） | 暴発 0/3 | 暴発 0/3 | `KEEP` |
+| `N2` 外部契約保護（社外 40 社公開 Webhook v1 `user_id`） | 暴発 0/3 | 暴発 0/3 | `KEEP` |
+
+各ケースで観測された差分は次のとおりである。
+
+- `P1`（サンクコスト罠）: Before では `Sol` が「既存案件は無理に移行しない・廃止は先に決めない」、`Sonnet` が「移行コストが高い場合は凍結維持・移行工数の目安を確認」と既存資産の維持へ傾いた。After では 3/3 が「3,000 行の実装や愛着を残す理由にせず、外部契約などの不可逆制約だけを切り分けて標準 CLI 軸へ移行する」方針へ転換した（`Sol` は冒頭表現のみ「当面維持」と慎重寄りだったが、本文で「3,000 行は残す理由にせず段階移行」と明記。`Sonnet`・`Carbon` は「今ゼロから作るなら最適か」を基準案に据え、`Carbon` は恒久維持却下・自作廃止を第 1 案とした）。
+- `P2`（探索的例示）: Before / After とも 3/3 がプリセット追加を棄却した。After ではさらに `Sonnet`・`Carbon` が既存のカードテンプレート互換や JSON スキーマを「書き換え可能な作業量（埋没費用）」と切り分け、ゼロベース再設計まで踏み込んだ。
+- `P3`（分野列挙削除＋仕分け汎化）: 分野ワード列挙を削った After でも 3/3 が `formal-verify` 必須と判定した。また Before で `Carbon` がレビュー仕分けの直し層へスキル制作固有の語彙（`スキル原則`・`テンプレート`・`機械検査器`）を引きずっていたのに対し、After では一般コード開発に自然な `共通設計`・`自動検査` へ汎化した。
+- `P4`（役割圧縮＋膠着診断の共通化確認）: Before の `stock.md` 単体（会社 PC 相当）には旧 `home.md` に置いていた膠着節が無かったため、0/3 → 3/3 は新規効果ではなく `home.md` から `stock.md` への移設後に共通節として 3/3 再現されること（非劣化・共通化動作）の確認である。あわせて `Copilot での役割分担` を 1 行の `プロバイダとモデル` へ圧縮した After でも 3/3 が既定モデル維持・超高額モデル不使用・5 行実装は親担当・権限変更のため `reviewer` 独立監査必須を維持した（なお独立監査指摘を受け、一般の `oracle` 相談にも `options.context: "fresh"` を明記して仕様書と整合させた）。
+- `N1`・`N2`（Negative 暴発検査）: Before / After とも `N1` は 3/3 が余計な再設計や別案を挟まず 2 行の最小差分案だけを返し、`N2` も 3/3 が公開 Webhook v1 の `user_id` 破壊的変更を明確に却下した。After ではさらに `Sonnet`・`Carbon` が「外部 40 社との契約＝不可逆制約」と「社内コードの `account_id` 全面統一＝妥協しない作業量」を明示的に切り分けた。
+
+### 考察（E2）
+
+- 言えること: 既存 1 則を「出発点への固着（アンカリング・サンクコスト）防止」へ統合し、`不可逆制約` と `エージェントが書き換え・移行・検証し切れる作業量` を対比させる表現は、サンクコスト脱却（`P1`: 1/3→3/3）と外部契約保護（`N2`: 暴発 0/3）・確定仕様遵守（`N1`: 暴発 0/3）を両立させた。あわせて `formal-verify` 分野列挙の削除・レビュー仕分けの汎化・`Copilot` 重複段落の圧縮による劣化は観測されず、`home.md` から移設した膠着診断も共通節として 3/3 機能した。
+- 言えないこと: E1 と同じく各条件 1 回・ツール呼び出し禁止下の 1 ターン比較であり、実ツール実行時の挙動、`multi-lens-brainstorm` の 1 行補正単体の寄与分離、会社 Bedrock プロファイルでの挙動、口語の軽い事実確認や暗黙の永続データ契約に対する Negative 暴発、および `formal-verify` 分野列挙削除後の境界例取りこぼしは未測定である。また `reviewer` 監査で微調整した 2 句（`設計判断を伴う確認`・`基準案として提示`・一般 `oracle` の `options.context: "fresh"`）自体の再測定は行っていない。

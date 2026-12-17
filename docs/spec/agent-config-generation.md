@@ -106,7 +106,7 @@ pi の設定は、1 か所にまとまっていない。これは pi の標準�
 
 | 対象 | 配り方 |
 | --- | --- |
-| `~/.pi/agent/AGENTS.md` | `agent-instructions-stock.md`（ツール非依存の短い指示）。委譲の常設の指示と、人間ゲートの手順案内を 1 ターン最大 1 コードブロック・待ちターンはコードなし・`.tmp/inbox/` 固定に絞る「ハンドオフ札」4 原則を含む。**家の機（`is-work` が `false`）だけ**、末尾に `agent-instructions-home.md` を足す（開発中の Web サービスを tailnet だけに公開する指示と、複雑な不具合の修正が膠着したときの診断手順）。会社 PC には出さない。`AGENTS.md.tmpl` が出し分ける。`tailscale serve` の手順・WSL での扱いも家の機の指示に含める（[tailscale.md](tailscale.md)）。経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#tailscale-の指示の経緯) |
+| `~/.pi/agent/AGENTS.md` | `agent-instructions-stock.md`（ツール非依存の短い指示）。委譲の常設の指示、出発点への固着（アンカリング・サンクコスト）防止、複雑な不具合の修正が膠着したときの診断手順、および人間ゲートの手順案内を 1 ターン最大 1 コードブロック・待ちターンはコードなし・`.tmp/inbox/` 固定に絞る「ハンドオフ札」4 原則を含む。**家の機（`is-work` が `false`）だけ**、末尾に `agent-instructions-home.md` を足す（開発中の Web サービスを tailnet だけに公開する指示）。会社 PC には出さない。`AGENTS.md.tmpl` が出し分ける。`tailscale serve` の手順・WSL での扱いも家の機の指示に含める（[tailscale.md](tailscale.md)）。経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#tailscale-の指示の経緯) |
 | `~/.pi/agent/settings.json` | `modify_pi_stock_settings.py.tmpl`。`packages` を `pi-stock-packages` にし、`defaultTools` を `["+grep", "+find", "+ls"]`（pi の既定 read・bash・edit・write に読み取り専用の探索ツールを足す増分指定。利用者が `+`/`-` だけの増分指定にしたら保つ）にする。撤去した自作ハーネスの `extensions`・`skills` の項目は取り除く。`skills` には、Orca が入れたスキル 3 本の除外（`!computer-use`・`!orca-cli`・`!orchestration`）を毎回そろえる（利用者の他の項目は保つ。戻すときは `+skills/<名前>`。[手動起動と除外](skill-frontmatter.md#手動起動disable-model-invocation)）。テーマなど利用者のキーは保つ。起動モデルと子の既定配分は[プロファイルの説明](#pi-subagents-の設定)を参照。自宅の `enabledModels` は未設定なら `["github-copilot/*"]` を補う。これは起動・モデル循環の候補であり、別プロバイダの手動選択や Pi 本体のフォールバックを禁止しない。 |
 | `~/.pi/agent/mcp.json` | `modify_mcp.json.py.tmpl` が `generate.py --target pi-mcp` で配る（下の「MCP 設定」） |
 | `~/.pi/agent/extensions/pi-permission-system/config.json` | `modify_` で配る（下の「permission-system の設定」） |
@@ -491,6 +491,6 @@ pi の配色テーマ `iceberg`（暗色）を配る。目的は配色の読み�
   - 書き手は worktree ごとに 1 人。並列にするのは、共有のインターフェースと検査の期待値が固まり、互いの結果を待たずに進められる作業だけとする。
   - 子は `async: true` で起動し、明示されない限り再委譲しない。親が検査を再実行する。挙動・設計・互換性・権限・安全に影響する変更は、差分の大きさを問わず、新しいコンテキストの読み取り専用 `reviewer` が監査する。実装者の自己評価は渡さない。
   - 起動条件は指示であり、hook による強制ではない。`authorityPolicy` は危険操作の確認用である。採用理由と観測方法は [ADR-0043](../adr/0043-delegate-bounded-implementation-to-a-single-worker.md) を参照する。
-- **複雑な不具合の膠着時の診断**（`agent-instructions-home.md`。家の機だけ）: 膠着の判断は親モデルが行う。Watchdog による検知や閾値の強制ではない。`options.agentScope: "user"` で同名のプロジェクト定義を選ばない。読み取り専用の Pi の子と確認できる場合に、新規コンテキストで 1 回だけ呼ぶ。親の会話を自動では引き継がせず、次の切り分け方を求める。超高額モデル（`fable`・`astra` 等）の自動切り替え防止は全機共通の `agent-instructions-stock.md` に置く。
+- **複雑な不具合の膠着時の診断**（`agent-instructions-stock.md`。家・会社共通）: 膠着の判断は親モデルが行う。Watchdog による検知や閾値の強制ではない。`options.agentScope: "user"` で同名のプロジェクト定義を選ばない。読み取り専用の Pi の子と確認できる場合に、新規コンテキストで 1 回だけ呼ぶ。親の会話を自動では引き継がせず、次の切り分け方を求める。超高額モデル（`fable`・`astra` 等）の自動切り替え防止も同じく全機共通の `agent-instructions-stock.md` に置く。
 - **permission**（`pi-permission-policy.json`）: `subagent_supervisor` は allow、`subagent_launch`（workflow の子の起動ごとの確認）は **allow**（[上](#permission-system-の設定)。方針の実体と同じ）。`gate`・`acceptance.verify` のシェルは bash の規則の外なので使わない。
 - 試験は `test/test_pi_subagents_config.py`（描画して確かめる。実機の apply は行わない）。
