@@ -61,8 +61,19 @@ def test_skill_entrypoint_stays_compact_and_references_exist():
         "Lean 4",
         "Canary",
         "assume",
+        "反例",
+        "3条件",
+        "~/.agents/skills/formal-verify/scripts/verify_gate.py probe",
     ):
         assert keyword in body, keyword
+
+    # description は構造条件先頭で予防・レビュー反復打破と対象外境界を明示する
+    for marker in ("真偽で書ける性質", "2回以上反復", "仕様未確定"):
+        assert marker in fm["description"], marker
+
+    guide = (SKILL_DIR / "references" / "routing-and-guide.md").read_text(encoding="utf-8")
+    for marker in ("アンカリング防止", "効く 3 条件", "効かない 4 領域", "レビュー・デバッグ反復時の打破手順"):
+        assert marker in guide, marker
 
 
 def test_retired_pstack_prose_skills_are_removed_and_in_chezmoiremove():

@@ -264,6 +264,9 @@ def test_review_loop_description_states_the_real_stop_condition():
     assert not (skill_dir / "scripts" / "converge.py").exists()
     assert not (skill_dir / "references").exists()
     assert "bundle.py pack" in body and "bundle.py verify-seal" in body
+    # 反例のモグラ叩き時に構造条件と除外境界で formal-verify へ切り替えられ、立ち止まりとの優先順も明確である
+    for marker in ("formal-verify", "真偽", "仕様未確定", "立ち止まりサイン"):
+        assert marker in body, marker
 
 
 def test_python_migration_routes_dependency_and_toolkit_migrations():
