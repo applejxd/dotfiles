@@ -21,6 +21,7 @@
 | [0043](0043-delegate-bounded-implementation-to-a-single-worker.md) | 常設指示で子起動を授権し、条件適合なら 1 件から委譲 | 上限は現実的な安全弁（同時 6・深さ 2 等）に絞り安全は外側権限（`external_directory: deny`）で担保する。高影響変更はコミット前に独立 `reviewer` 監査 |
 | [0044](0044-github-app-auto-merge-and-3os-ci.md) | `develop` 統合を GitHub App + 3 OS CI + CODEOWNERS Auto-Merge へ | `tachy` から `ai/*` PR を立て、通常変更は `ci-gate` 通過後に 0 承認 Squash Auto-Merge、保護パスは通常 PR Approve |
 | [0045](0045-stage3-smoke-promotion-and-safe-update.md) | 3 OS 隔離スモーク昇格と端末安全更新 CLI | `main` 昇格は手動＋3 OS 隔離スモーク＋承認。端末は `mise run safe-update` でプレフライト・自動ファイル切り戻し |
+| [0046](0046-github-flow-t3-mcp-and-three-color-merge-gate.md) | GitHub Flow＋T3 Code MCP＋決定論 3 色検問と `tachy` 段階縮退 | 一般リポ・会社 PC は単一 `main`＋T3 MCP＋`merge_gate.py` 出口 2 扉（🟢/🟡/🔴）を標準とし、`tachy` は後方互換のまま 4 段階で縮退 |
 
 ## 全 ADR 一覧
 
@@ -37,6 +38,7 @@
 | [0043](0043-delegate-bounded-implementation-to-a-single-worker.md) | サブエージェントは常設指示で授権し、条件を満たす実装は 1 件でも委譲する | Accepted | 2026-11-26 | 旧 0033 を統合（2026-12-01 実行上限を安全弁へ改定） |
 | [0044](0044-github-app-auto-merge-and-3os-ci.md) | `develop` 統合を GitHub App + 3 OS CI + CODEOWNERS 0 承認 Auto-Merge へ移行する | Accepted | 2026-11-27 | 0039 を置換、CODEOWNERS・`tachy` へ同期 |
 | [0045](0045-stage3-smoke-promotion-and-safe-update.md) | 3 OS 隔離スモーク＋人承認で `main` へ昇格し、端末更新は自動ファイル切り戻し CLI で守る | Accepted | 2026-11-28 | 全項目実測完了（CHG-0067） |
+| [0046](0046-github-flow-t3-mcp-and-three-color-merge-gate.md) | GitHub Flow（単一 `main`）＋ T3 Code 標準 MCP ＋ 決定論的 3 色検問へ移行し、`tachy` を段階縮退する | Accepted | 2026-12-18 | 第 1 弾着地、`tachy` 後方互換維持 |
 
 撤去した旧 ADR 群（0001・0002・0004〜0009・0012〜0019・0021〜0028・0030・0034）の本文はタグ `archive/custom-harness-2026-11-12` から参照できる。また本整理で他 ADR へ統合した旧 ADR 7 本（0011・0020・0032・0033・0035・0041・0042）の統合前原文は `git log -p -- docs/adr/<旧ファイル名>` で参照できる。
 

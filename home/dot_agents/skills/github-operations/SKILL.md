@@ -13,6 +13,7 @@ description: "GitHub の issue・PR・Projects v2 を gh CLI で管理する。�
 ## 書き込み前（権限確認との分担）
 
 - 権限の正本は `home/.chezmoitemplates/pi-permission-policy.json`（変更系 `gh` は ask、token 取得・ラベル変更・保護規則操作は deny）。拒否時は迂回せず報告して止まり、`gh auth refresh` が必要な場合は利用者に案内する。
+- **PR 作成・マージ前の決定論 3 色検問**: 作業枝の PR 作成（`gh pr create` / `pull_request_create`）やマージ（`gh pr merge` / `pull_request_merge`）の前段では、可能な限り `~/.agents/skills/ai-pr-pipeline/scripts/merge_gate.py`（`pre-open` / `pre-merge`、手順: `ai-pr-pipeline` スキルの `references/t3-github-flow.md`）を実行し、🔴赤（`exit 20`）なら操作を止めてローカル修正へ戻り、🟡黄 / 🟢緑なら判定バッジと理由要約を添えて実行する。
 - 対象 repo・本文・公開先・変更項目を**会話に示してから**そのまま `gh` を実行する（確認画面には `--body-file` の本文が出ないため先に示す。変更系が allow / 自動承認の環境と分かっているときだけ会話で承認を取る）。
 - 破壊的操作（close / delete / archive）は利用者が会話で明示したときだけ行う。事前状態を取得して示し、変更後は読み戻して確認する。
 
