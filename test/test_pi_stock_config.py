@@ -586,20 +586,15 @@ def test_stock_agents_md_adds_the_tailnet_policy_only_on_personal_machines(tmp_p
 
 @pytest.mark.parametrize("os_name", ["linux", "windows"])
 @pytest.mark.parametrize("username", ["applejxd", "tester"])
-def test_stock_agents_md_guides_roles_when_parent_uses_copilot(tmp_path, os_name, username):
+def test_stock_agents_md_guides_roles_across_providers_and_guards_expensive_models(tmp_path, os_name, username):
     text = render_file("dot_pi/agent/AGENTS.md.tmpl", tmp_path, os_name=os_name, username=username)
-    copilot_para = text.split("**Copilot での役割分担**:", 1)[1].splitlines()[0]
+    provider_para = text.split("**プロバイダとモデル**:", 1)[1].splitlines()[0]
     for marker in (
-        "親が `github-copilot` を使う場合も、要件確認と進行は親",
-        "計画は `planner`、複雑な方針点検は `oracle`",
-        'options.context: "fresh"',
-        "確定計画の実装は `worker`、差分監査は `reviewer`",
-        "利用者がモデルを明示したときはその指定を優先",
+        "親のプロバイダ（`github-copilot` 等）を問わず上記分担と各役の既定モデルを使い",
+        "利用者がモデルを明示したときだけ優先",
+        "超高額モデル（`fable`・`astra` 等）は利用者が明示したときだけ使う",
     ):
-        assert marker in copilot_para, marker
-    # 超高額モデルの制約は Copilot 限定段落の外に全機・全プロバイダ共通の行として置く
-    assert "超高額モデル（`fable`・`astra` 等）は利用者が明示したときだけ使う" not in copilot_para
-    assert "- 超高額モデル（`fable`・`astra` 等）は利用者が明示したときだけ使う。" in text
+        assert marker in provider_para, marker
 
 
 @pytest.mark.parametrize("os_name", ["linux", "windows"])
@@ -622,7 +617,7 @@ def test_stock_agents_md_has_the_same_delegation_policy_at_home_and_work(tmp_pat
             "重大な未決事項だけ親が先に確認",
             '読み取り専用の `planner`（`options.context: "fresh"`）',
             "計画だけの依頼は編集せず提示で止める",
-            "方針の点検・セカンドオピニオンは `oracle`",
+            '方針の点検・セカンドオピニオンは `oracle`（`options.context: "fresh"`）',
             "互いの結果を待たずに進められる場合だけ",
             "1 worktree 1 書き手。依存する作業は順に起動",
             "問いが 1 件でも、複数モジュールの依存・挙動は `scout`、複数の一次資料の照合は `researcher`",
@@ -641,7 +636,7 @@ def test_stock_agents_md_has_the_same_delegation_policy_at_home_and_work(tmp_pat
 
 
 @pytest.mark.parametrize("os_name", ["linux", "windows"])
-def test_stock_agents_md_adds_debug_stalemate_guidance_only_on_personal_machines(tmp_path, os_name):
+def test_stock_agents_md_includes_debug_stalemate_guidance_at_home_and_work(tmp_path, os_name):
     template = "dot_pi/agent/AGENTS.md.tmpl"
     personal = render_file(template, tmp_path, os_name=os_name, username="applejxd")
     work = render_file(template, tmp_path, os_name=os_name, username="tester")
@@ -651,29 +646,32 @@ def test_stock_agents_md_adds_debug_stalemate_guidance_only_on_personal_machines
         os_name=os_name,
         username="tester",
     )
-    assert work == common  # 会社側には見出しも本文も追加しない
+    assert work == common  # 会社側にも共通節として含まれる
     heading = "## 複雑な不具合の修正が膠着したとき"
-    assert heading in personal
-    section = personal.split(heading, 1)[1].split("\n## ", 1)[0]
-    for marker in (
-        "2 回",
-        "新しい証拠",
-        'agentScope: "user", capabilities: true',
-        "読み取り専用の Pi の子",
-        "確認できなければ起動しない",
-        "確認を通った場合だけ",
-        "`oracle` を 1 回だけ",
-        "`async: true`",
-        '`options.agentScope: "user"`',
-        '`options.context: "fresh"`',
-        "仮説を区別できる最小の実験",
-        "承認待ち",
-        "親がその実験を行い",
-        "元の再現手順や回帰テストで確認する",
-        "報告して止める",
-    ):
-        assert marker in section
-    assert "Astra" not in section
+    for text in (personal, work):
+        assert text.count(heading) == 1
+        section = text.split(heading, 1)[1].split("\n## ", 1)[0]
+        for marker in (
+            "2 回",
+            "新しい証拠",
+            'agentScope: "user", capabilities: true',
+            "読み取り専用の Pi の子",
+            "確認できなければ起動しない",
+            "確認を通った場合だけ",
+            "`oracle` を 1 回だけ",
+            "`async: true`",
+            '`options.agentScope: "user"`',
+            '`options.context: "fresh"`',
+            "仮説を区別できる最小の実験",
+            "承認待ち",
+            "親がその実験を行い",
+            "元の再現手順や回帰テストで確認する",
+            "報告して止める",
+        ):
+            assert marker in section
+        assert "Astra" not in section
+    home_only = personal.split("# 自宅の機だけの指示", 1)[1]
+    assert heading not in home_only
 
 
 def test_tailscale_serve_skill_is_removed_without_an_ignore_conflict(tmp_path):
@@ -710,14 +708,17 @@ def test_stock_agents_md_asks_for_absolute_cd_until_upstream_fix(tmp_path):
 
 
 @pytest.mark.parametrize("os_name", ["linux", "windows"])
-def test_stock_agents_md_includes_anti_anchoring_guidance_at_home_and_work(tmp_path, os_name):
-    """家・会社とも、例示への固着（アンカリング）防止と確定仕様時の抑制条件を共通節に含む。"""
+def test_stock_agents_md_includes_anti_anchoring_and_sunk_cost_guidance_at_home_and_work(tmp_path, os_name):
+    """家・会社とも、出発点への固着（アンカリング・サンクコスト）防止と確定仕様・不可逆制約の保護を共通節に含む。"""
     for username in ("applejxd", "tester"):
         text = render_file("dot_pi/agent/AGENTS.md.tmpl", tmp_path, os_name=os_name, username=username)
         section = text.split("## 応答・書式・検証\n", 1)[1].split("\n## ", 1)[0]
-        assert "例示への固着（アンカリング）防止" in section
-        assert "解きたい課題や方向性の例" in section
+        assert "出発点への固着（アンカリング・サンクコスト）防止" in section
+        assert "探索の叩き台" in section
+        assert "不可逆制約" in section
+        assert "今ゼロから作るなら最適か" in section
         assert "仕様や手段が確定形で指定されたときは余計な別案を出さずそのまま従う" in section
+        assert "個別箇所／共通設計・テンプレート・スキル／自動検査" in section
 
 
 @pytest.mark.parametrize("os_name", ["linux", "windows"])
