@@ -2,6 +2,8 @@
 
 計画合意後の `ai/*` 実装・3 OS `ci-gate`・無承認 Squash Auto-Merge・自動片付け（[ADR-0044](../adr/0044-github-app-auto-merge-and-3os-ci.md)）と、3 OS 隔離スモークによる `develop` → `main` 昇格および端末の自動ファイル切り戻し更新（[ADR-0045](../adr/0045-stage3-smoke-promotion-and-safe-update.md)）の全体仕様。
 
+> **一般リポジトリ・会社 PC 向けの標準経路（2026-12-18 追加）**: 専用 Bot や `CODEOWNERS` / Branch Protection 変更を要しない新規リポジトリ・会社 PC では、GitHub Flow（単一 `main`）＋ T3 Code 標準 MCP ＋ [決定論的 3 色信号機検問（`merge_gate.py`）](merge-gate.md)（[ADR-0046](../adr/0046-github-flow-t3-mcp-and-three-color-merge-gate.md)）を標準とし、本ページの `tachy` 経路は `dotfiles` 等の後方互換を維持しつつ 4 段階で縮退する。
+
 インタラクティブな全体フロー図（経路フィルタ・ダーク/ライト切替付き単体 HTML）は **[automation-pipeline.html](automation-pipeline.html)** をブラウザで直接開いて参照できる。
 
 ## 全体構成（5 段階）

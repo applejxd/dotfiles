@@ -10,7 +10,9 @@ GitHub と Gitea（v28.0.0 以上、推奨 v28.4.0+）のリポジトリへ、**
 
 | パス | いつ読む・使うか |
 | --- | --- |
-| `scripts/ai_pr_cli.py` | GitHub / Gitea 両対応の汎用 CLI（`tachy` の本体：`detect` / `doctor` / `issues` / `list` / `status` / `init` / `bootstrap` / `start` / `submit` (`finish`) / `ship-tree` / `cleanup` / `promote`）。標準ライブラリのみ（Python 3.11+） |
+| `scripts/merge_gate.py` | GitHub Flow（単一 `main`）＋ T3 Code MCP 向けの決定論的 3 色検問 CLI（`stamp-verify` / `record-review` / `pre-open` / `pre-merge`、標準ライブラリのみ・Python 3.11+） |
+| [`references/t3-github-flow.md`](t3-github-flow.md) | **新規リポ・会社 PC（専用 Bot 不可）で T3 Code 標準 MCP ＋ `merge_gate.py` 2 扉運用を行うときに最初に読む** |
+| `scripts/ai_pr_cli.py` | GitHub / Gitea 両対応の汎用 CLI（`tachy` の本体：`detect` / `doctor` / `issues` / `list` / `status` / `init` / `bootstrap` / `start` / `submit` (`finish`) / `ship-tree` / `cleanup` / `promote`）。標準ライブラリのみ（Python 3.11+、段階縮退予定） |
 | `scripts/surprise_gate.py` | Reasoning-blind「驚きカード」独立判定器（元依頼文＋`git diff --no-ext-diff` のみをランダムノンス隔離で別モデル判定・fail-closed・`off`/`observe`/`enforce`） |
 | `scripts/gitea_sandbox.py` | ローカル Docker 上で専用 Gitea を無人起動（`up`）・既存リポへ並列 remote 接続（`attach`）・全境界 E2E スモーク（`smoke`）・片付け（`down`）するハーネス CLI |
 | [`references/issue-driven-workflow.md`](issue-driven-workflow.md) | **「`ai:ready` を消化して」「Issue `#N` を進めて」と言われたときに読む**（3 レーン HOTL 指針・重複着手防止・Refusal 原則・サマリ報告） |

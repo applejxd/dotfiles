@@ -5,11 +5,13 @@ description: "GitHub / Gitea リポジトリへ AI 駆動の自律 PR・CODEOWNE
 
 # ai-pr-pipeline
 
-GitHub / Gitea 向け。実行前に [`~/.agents/skills/ai-pr-pipeline/references/cli-and-ops.md`](references/cli-and-ops.md) を読む。
+新規リポジトリ・会社 PC（専用 Bot 不可・単一 `main` の GitHub Flow）では **T3 Code 標準 MCP ＋ 決定論的 3 色検問 `scripts/merge_gate.py`** を第一選択とし、実行前に [`references/t3-github-flow.md`](references/t3-github-flow.md) を読む。既存の専用 App / Bot 運用リポジトリ（`dotfiles`・Gitea 並列検証等）では引き続き `tachy` を使い、実行前に [`references/cli-and-ops.md`](references/cli-and-ops.md) を読む（`tachy` は段階縮退対象、後方互換維持）。
 
-| `tachy` の入口 | 用途 |
+| 入口 | 用途 |
 | --- | --- |
-| `detect` / `doctor` / `doctor --sandbox` | 対象リモートの判別・診断 / 隔離 Opt-In 前 5 点実機プローブ |
+| `merge_gate.py stamp-verify` / `record-review` | クリーンな `HEAD^{tree}` の検証印と独立 `reviewer` 証跡を `.tmp/review/evidence.json` へ原子記録 |
+| `merge_gate.py pre-open` / `pre-merge` | 出口 2 扉の決定論 3 色検問（🟢緑 `0` / 🟡黄 `10` / 🔴赤 `20`、fail-closed・会社 PC 含む全 OS 対応） |
+| `tachy detect` / `doctor` / `doctor --sandbox` | 対象リモートの判別・診断 / 隔離 Opt-In 前 5 点実機プローブ |
 | `init --emit-only` / `init` / `init --profile <...>` | remote 非依存の `CODEOWNERS`+CI 生成（AI 可・`ask` 0 回） / ローカル初期化 / 標準プロファイル初期化 |
 | `bootstrap` | 新規 Gitea 0→1 開通（remote 推論→空リポ作成→初回 push→保護適用・人間 TTY 専用） |
 | `issues --json` | `ai:ready` の未着手キュー |
@@ -22,13 +24,15 @@ GitHub / Gitea 向け。実行前に [`~/.agents/skills/ai-pr-pipeline/reference
 
 ## 安全境界
 
-- 専用 App / Bot の最小権限を使い、人間の認証は渡さない。AI は `ai/*` PR のみ。保護枝への直 push・非 FF・削除はサーバで禁止する。
+- **GitHub Flow ＋ T3 MCP ＋ `merge_gate.py`（標準経路）**: 公開前（`pre-open`）と着地前（`pre-merge`）で必ず `merge_gate.py` を実行し、🔴赤（`exit 20`）では `pull_request_create` / `pull_request_merge` を呼ばず自動停止する。🟡黄（`exit 10`）・🟢緑（`exit 0`）では理由要約 1〜3 行を明示して書込 MCP（グローバル `ask`）へ進む。
+- **既存 `tachy` 経路（専用 App / Bot 運用リポ・`dotfiles`）**: 専用 App / Bot の最小権限を使い、人間の認証は渡さない。AI は `ai/*` PR のみ。保護枝への直 push・非 FF・削除はサーバで禁止する。
 - 必須 CI 通過で 0 承認 Squash Merge。ただし保護パスと全 `CODEOWNERS` 候補パスには人間の Approve が要る。古い承認は無効化し、GitHub の CI で `codeowners/errors` 0 件を確認する。
 - workflow push はサーバで AI を拒否。本番の `bootstrap` / `init --apply` と workflow push は人間に委ねる（新規 Gitea は AI が `init --emit-only --emit-ci python-uv` 〜ローカル初回コミットまで `ask` 0 回で終え、人間が最後に `tachy bootstrap` 1 行を実行する）。専用 Docker Gitea は下の隔離手順で無人実行する。
 - 独立 `reviewer` は `external_directory: deny` で `~/.agents/skills/` を直接読めない。監査でスキル仕様を参照させる場合は権限を緩めず、必要な抜粋を worktree 内の `.tmp/review/` へ置いて渡す。
 
 ## 読む手順
 
-- 本番セットアップ: [GitHub](references/github-setup.md) / [Gitea](references/gitea-setup.md)。`CODEOWNERS` は共用しない。
+- **新規リポ・会社 PC・単一 `main`（推奨）**: [GitHub Flow ＋ T3 MCP ＋ 3 色検問](references/t3-github-flow.md)。
+- 既存 `tachy` 本番セットアップ: [GitHub](references/github-setup.md) / [Gitea](references/gitea-setup.md)。`CODEOWNERS` は共用しない。
 - ローカル Docker・並列 remote・E2E: [Gitea 専用環境](references/gitea-parallel-sandbox.md) を最初に読む。
 - `ai:ready` または明示 `#N` のみ着手: [Issue 駆動の手順](references/issue-driven-workflow.md)。
