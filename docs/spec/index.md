@@ -47,7 +47,7 @@
 | [スキルの frontmatter の方針](skill-frontmatter.md) | `allowed-tools`、`context: fork`、手動起動、Orca 除外、委譲の型 |
 | [imozuru（調べものスキル）](imozuru.md) | 原文保存型リサーチスキルの配布・書き込み制限・接続固定・上流パッチ管理 |
 | [experiment-runner（離席中モードの設計・実測）](away-shift.md) | 離席中に専用 worktree の子へ検証を反復させる運用設計・実測リハーサル・制約 |
-| [formal-verify（予防的・形式的検証＆保証ラダー）](verification-skills.md) | 状態遷移・SMT・仕様モデル・コード検証・演繹証明へのルーティングと空虚証明防止ゲート |
+| [formal-verify（形式的検証＆保証ラダー）](verification-skills.md) | 構造 3 条件による予防・反復打破ルーティング（全探索・SMT・モデル検査・コード検証・演繹証明）と空虚証明防止ゲート |
 | [arxiv-paper-ja（arXiv 論文を日本語 PDF に全文和訳するスキル）](arxiv-paper-ja.md) | `skill-lab` 複製スキルの取得・ライセンス抽出・PDF/TeX 検証・配布除外 |
 | [experiment-runner（統計実験ループと離席中 worktree 監督スキル）](experiment-runner.md) | `skill-lab` 複製スキルの `exp.py`・`away_guard.py` 同期・配布除外・回帰試験 |
 | [sdd-docs（探索型 SDD の文書を整える）](sdd-docs.md) | `skill-lab` 正本からの配布手順と予備 Claude Code 版との区別 |
