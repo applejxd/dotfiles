@@ -297,6 +297,33 @@ T3 Code 内で pi を起動すると、T3 の MCP ツール（91 本、`mcp__t3-
   - pi-btw: `chezmoi apply` 後に pi 1.5.0 が package を取得して `/btw` が動くこと。Orca の端末での表示。**質問と選んだ文脈は、選んだモデルの提供元へ送られる**（README の記述。未検証）。
   - pi-show-token-rate: `chezmoi apply` 後に pi 1.5.0 が package を取得してステータス行に出ること。Copilot 経由（reasoning がストリームに出ない場合）で数値が極端に過小にならないこと。Orca の端末での表示。他のステータス表示と競合しないこと。（すべて未確認）
 
+### 自宅専用の Antigravity ACP
+
+通常の Pi、T3 Code の Pi、会社プロファイルには追加しない。自宅機の chezmoi の `[data]` に **真偽値**で `work = false` と `pi_antigravity = true` の両方を設定した場合だけ、専用の `~/.pi/antigravity-acp/settings.json` を配る。ユーザー名による自宅判定や `pi_antigravity` 単独では有効にならない。配布は Linux（WSL を含む）と macOS に限る。Windows ネイティブはバイナリの探索順と起動を実機検証するまで OFF とする。chezmoi は設定だけを配り、package や公式 CLI をインストールしない。
+
+- **配布**: [`@jl-org/pi-exts@1.0.0`](https://pi.dev/packages/@jl-org/pi-exts)（MIT）のうち `extensions/acp/index.ts` だけをロードする。Pi 1.10.0 の管理インストールは peer 依存を取得しないため、ACP SDK `2.12.0` が実行時に読む `zod/v4` を `zod@4.4.3` として同じ専用プロファイルに追加する。版は chezmoi が配る `settings.json` の package source で固定する。Pi が生成する npm の `package.json` は範囲指定になるため、手動更新ではなく、検証後に配布元の固定版を変更する。拡張のコードは取り込まない。
+- **候補比較（2026-12-18）**: [`pi-antigravity-thin-client@0.6.0`](https://github.com/patlux/pi-antigravity-thin-client/releases/tag/v0.6.0) は npm 配布 35 ファイルが上流と一致したが、起動時のカタログ取得と ACP 外の会話・活動ファイル参照がある。[`pi-antigravity-acp@0.2.2`](https://pi.dev/packages/pi-antigravity-acp) は Pi 側でファイル・端末要求を代理実行する。`@jl-org/pi-exts` の ACP 部分は Pi のツール・システムプロンプトを転送せず、無改変の公式 `agy acp` に接続する。Google の [公式 ACP 仕様](https://antigravity.google/docs/cli/acp/) と [規約](https://antigravity.google/terms/) に従い、認証・実行・会話は Antigravity が担当する。
+- **利用実績の見方**: npm の 2026-11-17〜12-16 の全版合算は `pi-antigravity` 19,477、`pi-antigravity-acp-provider` 9,648、`@jl-org/pi-exts` 1,580 ダウンロード。`pi-antigravity` は旧非 ACP 版を含み、`@jl-org/pi-exts` は ACP 以外の拡張も含むため、ACP の実利用者数とは区別する。[版別週次集計](https://api.npmjs.org/versions/pi-antigravity/last-week)では ACP 化した `pi-antigravity@0.17.0` が 1,425 ダウンロード（2026-12-18 確認）。実績上位でも `pi-antigravity` は Pi ツール・MCP を転送し、[`pi-antigravity-acp-provider@0.1.27`](https://github.com/zacbemis/pi-antigravity-acp-provider/releases/tag/v0.1.27) は実験的な公式 CLI 経路でも Pi 文脈を送る。既定の `yolo` は承認を省略するため採用しない。
+- **利用範囲**: 許可済みの個人データと作業ディレクトリだけで使う。子プロセスは Pi の権限ガードを継承せず、起動元の環境変数を引き継ぐ。秘密を設定していない端末セッションを使い、信頼できる公式 `agy` が PATH 上で解決されることを確認する。`--offline` は Pi のネットワークによるカタログ更新を止めるための指定で、`agy` の通信や OS 権限を遮断するものではない。`agy` の設定も既定の手動承認を使い、許可済みルール・MCP・hooks・環境変数を確認する。拡張用の `PI_ACP_AGENTS` 上書きや権限スキップは設定しない。承認 UI は Pi の対話端末のみ。RPC は承認要求をキャンセルするため、T3 Code の Pi にこの設定を付けない。
+
+**初回のみ、自宅の利用者が実行**: 設定を反映し、[公式 CLI](https://antigravity.google/docs/getting-started) を `agy` として PATH に入れる。`agy acp --help` で対応を確認し、未ログインなら公式 `agy` の対話サインインを使う。Pi 側は次のように専用プロファイルだけに package をインストールする（Linux / macOS のシェル例）。`acp` と `agy` の行が出ない場合、通常モデルへ切り替えずに停止する。
+
+```sh
+profile="$HOME/.pi/antigravity-acp"
+PI_OFFLINE=1 pi --agent-dir "$profile" install npm:zod@4.4.3
+PI_OFFLINE=1 pi --agent-dir "$profile" install npm:@jl-org/pi-exts@1.0.0
+PI_ACP_AGENTS= pi --agent-dir "$profile" --offline --no-approve --list-models acp
+```
+
+**利用時**: 許可された個人リポジトリの端末から専用プロファイルを起動する。`agy` が見つからない場合や認証が必要な場合は公式 CLI を直し、Pi の `/login` や API キーの入力で代用しない。
+
+```sh
+PI_ACP_AGENTS= pi --agent-dir "$HOME/.pi/antigravity-acp" --offline --provider acp --model agy \
+  --no-approve --no-tools --no-mcp --no-skills --no-context-files --no-prompt-templates
+```
+
+**解除**: 専用 Pi セッションを閉じて `pi_antigravity = false` にし、利用者が設定を反映する。既配布の設定は空になり、package の登録はなくなる。専用の `settings.json` は反映のたびに置き換わるため、Pi 側のモデル選択などの設定や手編集は保持されない。専用ディレクトリに残る npm キャッシュや Pi 履歴、および `agy` 側の認証と履歴は自動削除しない。
+
 ### 拡張の追加と削除
 
 `home/.chezmoitemplates/pi-stock-packages` を編集して `chezmoi apply`（1 行に 1 つ、`npm:<名前>@<版>`）。

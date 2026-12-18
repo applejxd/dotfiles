@@ -137,6 +137,61 @@ def lines(text: str) -> set[str]:
 # --- settings.json ----------------------------------------------------
 
 
+@pytest.mark.parametrize("os_name", ["linux", "darwin", "windows"])
+@pytest.mark.parametrize(
+    ("username", "data", "enabled"),
+    [
+        ("applejxd", {}, False),
+        ("applejxd", {"pi_antigravity": True}, False),
+        ("tester", {"pi_antigravity": True}, False),
+        ("applejxd", {"work": True, "pi_antigravity": True}, False),
+        ("applejxd", {"work": False}, False),
+        ("applejxd", {"work": False, "pi_antigravity": False}, False),
+        ("applejxd", {"work": False, "pi_antigravity": "true"}, False),
+        ("applejxd", {"work": "", "pi_antigravity": True}, False),
+        ("applejxd", {"work": False, "pi_antigravity": True}, True),
+    ],
+)
+def test_antigravity_profile_is_explicit_and_separate(tmp_path, os_name, username, data, enabled):
+    context = {"os_name": os_name, "username": username, "data": data}
+    enabled = enabled and os_name != "windows"
+    profile = ".pi/antigravity-acp"
+    rendered = json.loads(render_file("dot_pi/antigravity-acp/settings.json.tmpl", tmp_path, **context))
+    ignore = lines(render_file(".chezmoiignore.tmpl", tmp_path, **context))
+    assert (profile not in ignore) is enabled
+    assert (profile + "/**" not in ignore) is enabled
+    stock = render_file("dot_pi/agent/modify_settings.json.py.tmpl", tmp_path, **context)
+    assert "@jl-org/pi-exts" not in stock
+    if not enabled:
+        assert rendered == {}
+        return
+    assert rendered["packages"] == [
+        {"source": "npm:zod@4.4.3", "extensions": [], "themes": [], "skills": [], "prompts": []},
+        {
+            "source": "npm:@jl-org/pi-exts@1.0.0",
+            "extensions": ["extensions/acp/index.ts"],
+            "themes": [],
+            "skills": [],
+            "prompts": [],
+        },
+    ]
+    assert rendered["@jl-org/pi-exts"]["acp"]["agents"] == {
+        "agy": {"command": "agy", "args": ["acp"], "autoApproveTools": False},
+    }
+
+
+def test_antigravity_opt_out_clears_existing_settings(tmp_path):
+    profile = tmp_path / ".pi/antigravity-acp"
+    profile.mkdir(parents=True)
+    (profile / "settings.json").write_text('{"packages": ["npm:example"]}', encoding="utf-8")
+    context = {"data": {"work": True, "pi_antigravity": True}}
+    ignore = lines(render_file(".chezmoiignore.tmpl", tmp_path, **context))
+    assert ".pi/antigravity-acp" not in ignore
+    assert ".pi/antigravity-acp/**" not in ignore
+    output = render_file("dot_pi/antigravity-acp/settings.json.tmpl", tmp_path, **context)
+    assert json.loads(output) == {}
+
+
 def stock_settings_script(tmp_path: Path, os_name: str = "linux", **kw) -> Path:
     script = tmp_path / "modify_settings.py"
     script.write_text(

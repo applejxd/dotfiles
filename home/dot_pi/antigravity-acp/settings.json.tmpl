@@ -1,0 +1,17 @@
+{{- if eq (includeTemplate "pi-antigravity-enabled" .) "true" -}}
+{
+  "packages": [
+    {"source": "npm:zod@4.4.3", "extensions": [], "themes": [], "skills": [], "prompts": []},
+    {"source": "npm:@jl-org/pi-exts@1.0.0", "extensions": ["extensions/acp/index.ts"], "themes": [], "skills": [], "prompts": []}
+  ],
+  "@jl-org/pi-exts": {
+    "acp": {
+      "agents": {
+        "agy": {"command": "agy", "args": ["acp"], "autoApproveTools": false}
+      }
+    }
+  }
+}
+{{- else -}}
+{}
+{{- end }}

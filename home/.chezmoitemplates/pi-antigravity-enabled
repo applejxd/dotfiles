@@ -1,0 +1,7 @@
+{{- /* ユーザー名による自宅推定だけでは有効にしない。明示された個人機でのみ opt-in を受け付ける。 */ -}}
+{{- /* Windows ネイティブは agy の探索順と起動を実機で検証するまで配らない。 */ -}}
+{{- if and (has .chezmoi.os (list "linux" "darwin")) (hasKey . "work") (kindIs "bool" .work) (eq (includeTemplate "is-work" .) "false") (hasKey . "pi_antigravity") (kindIs "bool" .pi_antigravity) .pi_antigravity -}}
+true
+{{- else -}}
+false
+{{- end -}}
