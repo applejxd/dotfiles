@@ -1,0 +1,77 @@
+﻿{{- if eq (includeTemplate "is-work" .) "false" -}}
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+# 家の機 (is-work が false) だけに、AI CLI の agy (Antigravity CLI) と codex (OpenAI Codex CLI) を公式インストーラー (install.ps1) で導入する。
+# 導入済み (PATH 上にある、または既定の場所にある) ものは再導入しない。更新は chezmoi では行わない。
+# 失敗しても apply は止めず、run_after_ なので次の apply で走り直す。片方が失敗しても、もう片方は続ける。
+# see docs/spec/cli-management.md#家の機だけの-ai-cli
+
+{{ includeTemplate "powershell/env-path.ps1" }}
+
+# codex のインストーラーは、既定だと最後に「Start Codex now?」と尋ねる
+$env:CODEX_NON_INTERACTIVE = '1'
+
+# インストーラーの取得と実行の期限。回線の不調で apply を止めない
+$fetchTimeoutSec = 300
+$installTimeoutMs = 600000
+
+# BinDir は公式インストーラーの既定の配置先 (User PATH へは %VAR% のまま書く)。
+# Args は install.ps1 へ渡す引数。agy のインストーラーは、PATH の追記と PowerShell プロファイルの別名の掃除もするので、
+# 渡す引数で止める (PATH はこのスクリプトが保証する)。codex の install.ps1 は未知の引数を受けないので渡さない
+$clis = @(
+  @{ Name = 'agy'; Url = 'https://antigravity.google/cli/install.ps1'; BinDir = '%LOCALAPPDATA%\agy\bin'; Exe = 'agy.exe'; Args = @('--skip-path', '--skip-aliases') },
+  @{ Name = 'codex'; Url = 'https://chatgpt.com/codex/install.ps1'; BinDir = '%LOCALAPPDATA%\Programs\OpenAI\Codex\bin'; Exe = 'codex.exe'; Args = @() }
+)
+
+function Install-Cli {
+  # 本体を Invoke-Expression へ流さず、取得し切ってから子プロセスで実行する (終了コードで成否を見る)
+  param([Parameter(Mandatory)][hashtable]$Cli)
+  $ProgressPreference = 'SilentlyContinue'
+  $installer = Join-Path ([System.IO.Path]::GetTempPath()) "$($Cli.Name)-install-$PID.ps1"
+  try {
+    Invoke-WebRequest -UseBasicParsing -Uri $Cli.Url -OutFile $installer -TimeoutSec $fetchTimeoutSec
+    $hostExe = (Get-Process -Id $PID).Path
+    # -File のパスは空白を含みうるので二重引用符で囲む
+    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$installer`"") + @($Cli.Args)
+    $proc = Start-Process -FilePath $hostExe -ArgumentList $argList -NoNewWindow -PassThru
+    # -Wait 無しでは、終了後の ExitCode が空になることがあるので、先にハンドルを掴む
+    $null = $proc.Handle
+    if (-not $proc.WaitForExit($installTimeoutMs)) {
+      try { $proc.Kill() } catch { Write-Verbose "kill failed: $_" }
+      throw "install.ps1 が $($installTimeoutMs / 60000) 分で終わらないため止めました"
+    }
+    if ($proc.ExitCode -ne 0) { throw "install.ps1 が失敗しました (exit=$($proc.ExitCode))" }
+  } finally {
+    Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
+  }
+}
+
+foreach ($cli in $clis) {
+  $exePath = Join-Path ([Environment]::ExpandEnvironmentVariables($cli.BinDir)) $cli.Exe
+  $onPath = [bool](Get-Command $cli.Name -CommandType Application -ErrorAction SilentlyContinue)
+  if (-not $onPath -and -not (Test-Path -LiteralPath $exePath -PathType Leaf)) {
+    Write-Host "$($cli.Name) を導入します..."
+    try {
+      Install-Cli -Cli $cli
+    } catch {
+      Write-Warning "$($cli.Name) の導入に失敗しました。次の chezmoi apply で入っていなければ導入し直します: $_"
+      continue
+    }
+  }
+
+  if (Test-Path -LiteralPath $exePath -PathType Leaf) {
+    # 既定の場所にあるときは、User PATH に入っていることを保証する (永続。既にあれば何もしない)。
+    # 公式の codex 用は User PATH を SetEnvironmentVariable で書き、REG_EXPAND_SZ を REG_SZ へ降格させうるので、その直しも兼ねる
+    try {
+      [void](Add-UserPathEntry -Path $cli.BinDir)
+    } catch {
+      Write-Warning "$($cli.Name) の User PATH を更新できませんでした: $_"
+    }
+    Write-Host "$($cli.Name): $exePath"
+  } elseif (-not $onPath) {
+    Write-Warning "$($cli.Name) を導入できませんでした ($exePath がありません)。次の chezmoi apply で再試行します"
+  }
+}
+Update-PathFromEnvironment
+{{- end }}

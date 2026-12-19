@@ -10,7 +10,7 @@
 | 文書 | 内容 |
 | --- | --- |
 | [プロジェクト構造](structure.md) | ディレクトリ構成、chezmoi スクリプト順序、残骸掃除フック、対応 OS |
-| [CLI の導入と管理](cli-management.md) | mise による CLI 管理、pi の導入と更新、Herdr、external 取得 |
+| [CLI の導入と管理](cli-management.md) | mise による CLI 管理、pi の導入と更新、家の機だけの AI CLI（`agy`・`codex`）、Herdr、external 取得 |
 | [シェル](shell.md) | 起動契約、`drypi` / `superpi`、`pi-t3`、マシン固有設定、zsh・PowerShell プロファイル |
 | [開発環境](dev-environment.md) | C++ 単一ファイル実行（`runcpp`）、VS Code 拡張、`code-exam` |
 | [Windows の管理者権限](windows-admin.md) | 管理者作業を 1 回の UAC に集約する仕組み（`309_admin`・winget scope） |

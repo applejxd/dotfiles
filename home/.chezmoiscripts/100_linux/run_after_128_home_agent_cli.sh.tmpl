@@ -1,0 +1,82 @@
+{{- if eq (includeTemplate "is-work" .) "false" -}}
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+# 家の機 (is-work が false) だけに、AI CLI の agy (Antigravity CLI) と codex (OpenAI Codex CLI) を公式インストーラーで導入する。Ubuntu / WSL 共通。
+# PATH 上に既にあるものは触らない。更新は chezmoi では行わない。
+# 失敗しても apply は止めず、run_after_ なので次の apply で走り直す。片方が失敗しても、もう片方は続ける。
+# see docs/spec/cli-management.md#家の機だけの-ai-cli
+
+# codex のインストーラーは、~/.local/bin が PATH に無いと rc ファイル (chezmoi の管理下) へ追記する。先に通しておく
+PATH="${HOME}/.local/bin:${PATH}"
+export PATH
+# codex のインストーラーは、既定だと最後に端末へ「Start Codex now?」と尋ねる
+export CODEX_NON_INTERACTIVE=1
+
+if ! command -v curl >/dev/null 2>&1; then
+    echo "⚠️  curl が無いので agy / codex を飛ばします (次の apply で再試行)" >&2
+    exit 0
+fi
+
+workdir="$(mktemp -d)"
+trap 'rm -rf "${workdir}"' EXIT
+
+# PATH 上にあるか。WSL が足す Windows 側の PATH (/mnt/...) の shim (npm 版 codex など) は、Linux では動かないので数えない
+is_installed() {
+    resolved="$(command -v "$1" 2>/dev/null)" || return 1
+    case "${resolved}" in
+        /mnt/*) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+# run_installer <コマンド名> <実行するシェル> <取得済みのインストーラー>。インストーラー自身の通信には期限が無いので、10 分で止める
+run_installer() {
+    case "$1" in
+        agy)
+            # agy のインストーラーは、PATH に ~/.local/bin があっても、既存の rc ファイル (.bashrc など。chezmoi の管理下) へ
+            # 追記し、別名も消す。install.sh からは --skip-path を渡せないので、HOME を使い捨てにして本体だけを取り出す
+            fake_home="${workdir}/agy-home"
+            mkdir -p "${fake_home}" "${HOME}/.local/bin"
+            HOME="${fake_home}" timeout 600 "$2" "$3" -d "${workdir}/agy-bin" </dev/null \
+                && cp "${workdir}/agy-bin/agy" "${HOME}/.local/bin/.agy.$$" \
+                && chmod 0755 "${HOME}/.local/bin/.agy.$$" \
+                && mv -f "${HOME}/.local/bin/.agy.$$" "${HOME}/.local/bin/agy"
+            ;;
+        *)
+            timeout 600 "$2" "$3" </dev/null
+            ;;
+    esac
+}
+
+# install_cli <コマンド名> <インストーラーの URL> <実行するシェル>
+install_cli() {
+    name="$1"
+    url="$2"
+    runner="$3"
+    installer="${workdir}/${name}-install.sh"
+    log="${workdir}/${name}.log"
+
+    if is_installed "${name}"; then
+        echo "${name} は導入済みです"
+        return 0
+    fi
+
+    # 本体を pipe で流さず、取得し切ってから実行する (途中で切れたスクリプトを実行しない)。入力は端末から切り離す。
+    # 出力は失敗したときだけ見せる
+    echo "${name} を導入します..."
+    if curl -fsSL --connect-timeout 15 --max-time 300 -o "${installer}" "${url}" \
+        && run_installer "${name}" "${runner}" "${installer}" >"${log}" 2>&1 \
+        && is_installed "${name}"; then
+        echo "✅ ${name} を導入しました"
+    else
+        echo "⚠️  ${name} の導入に失敗しました。次の chezmoi apply で入っていなければ導入し直します" >&2
+        if [ -s "${log}" ]; then tail -n 20 "${log}" >&2; fi
+        echo "    すぐに入れるなら手で入れる: curl -fsSL ${url} | ${runner}" >&2
+    fi
+}
+
+install_cli agy https://antigravity.google/cli/install.sh bash
+install_cli codex https://chatgpt.com/codex/install.sh sh
+{{- end }}

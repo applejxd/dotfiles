@@ -1,6 +1,6 @@
 # CLI の導入と管理
 
-mise で入れる CLI、pi の導入と更新、Herdr の管理。pi の設定は [pi の設定の生成と所有権](agent-config-generation.md)。
+mise で入れる CLI、pi の導入と更新、家の機だけの AI CLI（`agy`・`codex`）、Herdr の管理。pi の設定は [pi の設定の生成と所有権](agent-config-generation.md)。
 
 ## mise による CLI 管理
 
@@ -206,6 +206,37 @@ Windows の pi は `314_agent_cli` が公式単体バイナリを導入します
   （[スクリプトを走らせ直す](troubleshooting-bootstrap.md#スクリプトを走らせ直す)）。毎回ダウンロードしないので apply が遅くなりません。
 - Claude Code・Copilot CLI・OpenCode・oh-my-pi は導入しません（[ADR-0037](../adr/0037-retire-custom-profile-and-other-harnesses.md)）。すでに入っているものは触りません。
   設定を管理するのは Claude Code だけで、予備のハーネスとして、`claude` が PATH にある機に標準の設定だけを配る（[Claude Code の設定](claude-code.md)・[ADR-0037](../adr/0037-retire-custom-profile-and-other-harnesses.md)）。
+
+## 家の機だけの AI CLI
+
+Google の Antigravity CLI（`agy`）と OpenAI の Codex CLI（`codex`）は、**家の機（`is-work` が `false`）だけ**に、それぞれの公式インストーラーで導入します（利用者の明示依頼。2026-12-19）。
+公式の手順は [agy: Get started](https://antigravity.google/docs/getting-started/)・[codex: README](https://github.com/openai/codex)（どちらも 2026-12-19 確認）。会社 PC（`is-work` が `true`）と macOS には導入しません。
+
+| OS | スクリプト（1 本で 2 つ） | agy の導入先 | codex の導入先 |
+| --- | --- | --- | --- |
+| Ubuntu / WSL | `100_linux/run_after_128_home_agent_cli.sh.tmpl`（`install.sh`） | `~/.local/bin/agy` | `~/.local/bin/codex`（実体は `~/.codex/packages/standalone/`） |
+| Windows | `300_windows/310_packages/run_after_316_home_agent_cli.ps1.tmpl`（`install.ps1`） | `%LOCALAPPDATA%\agy\bin\agy.exe` | `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe`（実体は `~\.codex\packages\standalone\`） |
+
+インストーラーの URL は、agy が `https://antigravity.google/cli/install.{sh,ps1}`、codex が `https://chatgpt.com/codex/install.{sh,ps1}`。CLI を足すときは、各スクリプトの一覧（Linux は末尾の `install_cli`、Windows は `$clis`）へ 1 行足す。
+
+- **導入済みなら何もしません**（PATH 上にその名前がある、または既定の場所にある）。npm や Homebrew など別の手段で入れたものも触りません。ただし WSL が足す Windows 側の PATH（`/mnt/...`）にある shim（npm 版 codex など）は、Linux では動かないので導入済みと数えません。
+- **更新は chezmoi では行いません。** 版もチェックサムも固定しません（取得物の検証は各インストーラーが行う）。agy は自身が裏で更新する、と公式インストーラーが案内しています。codex の更新手段は確認していません。
+- **`run_after_`（毎回）にしています。** `run_once_` / `run_onchange_` だと、失敗を `0` で終えた回が成功として記録され、次の apply で走り直さないためです。pi（`126`）のような再実行の印は、導入済み判定が毎回効くので要りません。
+- **失敗しても apply は止めません。** 外部インストーラーの一時的な不調で後続のスクリプトを巻き添えにしないため、警告を出して `0` で終え、次の apply で入っていなければ導入し直します。**片方が失敗しても、もう片方は続けます。** インストーラー自身の通信には期限が無いので、取得は 300 秒、実行は 10 分で打ち切ります（Linux は `timeout 600`、Windows は `-TimeoutSec 300` と `WaitForExit`）。Linux は出力を失敗したときだけ見せます。
+- **インストーラーは取得し切ってから実行します**（`curl | sh`・`Invoke-Expression` へ流さない）。途中で切れた本体を実行しないためで、Windows は子の PowerShell で実行して終了コードで成否を見ます。入力は端末から切り離し（Linux は `</dev/null`）、codex の最後の質問「Start Codex now?」は `CODEX_NON_INTERACTIVE=1` で出さない。
+- **rc ファイルは触らせません。** **agy のインストーラーは、`~/.local/bin` が既に PATH にあっても、既存の rc ファイル（`~/.bashrc`・`~/.zshrc`・`~/.profile`・`~/.bash_profile`・`~/.zprofile`）の末尾へ `export PATH=...`（「Added by Antigravity CLI installer」）を追記します**（2026-12-19 に、rc を先に置いた使い捨ての `HOME` で実測。rc の無い空の `HOME` では起きないので、最初の測定では見落とした）。これらは chezmoi の管理下なので、触られると次の `chezmoi apply` が「最後に書いた状態から変わっている」と判断して止まりうる。そのため:
+  - **Linux**: agy だけ、`HOME` を使い捨てにして公式の `install.sh` を実行し（`-d` で本体の出力先を指定）、取り出した本体を本物の `~/.local/bin` へ置きます。Unix 版 `install.sh` は、`agy install` のスイッチ `--skip-path` を渡せないためです。`~/.cache/antigravity` も本物の `HOME` に残りません（rc の無い使い捨ての `HOME` で実測すると、インストーラーが `HOME` に残したのは空の `.cache/antigravity/staging` だけで、rc 以外に失われる設定は無かった）。
+  - **Windows**: `install.ps1` は未知の引数を `agy.exe install` へ渡すので、`--skip-path --skip-aliases`（PATH の追記と、PowerShell プロファイルの別名の掃除を止める。`agy install --help` の記述）を渡します。PATH は下の `Add-UserPathEntry` が保証します。
+  - **codex**: PATH に `~/.local/bin` が無いときだけ、rc へ追記します（公式 `install.sh` の `add_to_path`）。Linux は `~/.local/bin` を先に PATH へ通して実行するので、追記されません（同じ実測で、codex は rc に触れなかった）。
+  - **agy が実行時に自己更新するとき**に rc を書き換えるかは、確認していません。`chezmoi diff` に rc が出たら、まずこれを疑います。
+- **Windows の PATH**: 導入後に `env-path.ps1` の `Add-UserPathEntry` で既定の配置先を User PATH に保証します（[Windows の PATH の扱い](#windows-の-path-の扱い)）。失敗しても警告だけで次の CLI へ進みます。codex の公式 `install.ps1` は User PATH を `SetEnvironmentVariable` で書き、REG_EXPAND_SZ を REG_SZ へ降格させうるので、その直しも兼ねます。
+- 認証と、`agy`・`codex` の設定は管理しません（初回に利用者が行う）。codex の `~/.codex/skills/*` の旧配布の掃除（`.chezmoiremove`）は、そのまま残ります（`~/.codex/packages/` とは別の場所）。
+- **ADR-0037 との関係**: [ADR-0037](../adr/0037-retire-custom-profile-and-other-harnesses.md) は、他 AI CLI（Codex を含む）の導入自動化を撤去しました。この 2 つはその例外で、利用者が家の機だけに明示的に求めたものです。公式インストーラーへ委譲し、版・チェックサム・設定を持たないので維持費は小さい（[ADR-0031](../adr/0031-evaluate-existing-extensions-first.md)）。**撤去条件**: 使わなくなったとき。2 本のスクリプトと試験（`test/test_home_agent_cli.py`）、この節を消す（導入済みのものは残る）。
+- **検証の範囲**（2026-12-19）:
+  - **Linux**: 実インストーラーで、rc ファイル 6 つ（上の 5 つと `.zshenv`）を先に置いた使い捨ての `HOME` に 2 つとも導入し、rc が 1 つも変わらないこと、再実行で「導入済み」になること、`agy --version` が 1.6.1 を返すことを確認した。codex（0.179.0）は導入時に公式インストーラー自身が `--version` で検証済み。`codex --version` の単体実行は未確認。
+  - **Windows**: PowerShell 5.1 で構文解析し、取得失敗の経路（警告・片方の失敗後も次へ進む・一時ファイルの残骸なし）を確かめた。さらに、ダミーのインストーラーで、成功・失敗の終了コード・期限超過（子プロセスを止める）・空白を含む一時パス・agy 型と codex 型への引数の渡し方を確かめた。
+  - **未実行**: Windows の実インストーラーによる導入（`.exe` の配置と User PATH の更新、`--skip-path` が PATH の追記を実際に止めること）。実機の `chezmoi apply` で確かめる。
+  - **既知の限界**（独立監査の P2。実害が小さいため許容）: Windows の期限超過は直接の子（子の PowerShell）だけを `Kill()` するので、孫（`agy.exe install` など）が残りうる。子の PowerShell は入力を切り離していない（現行の公式 2 本は質問しないが、将来 `Read-Host` が入ると期限まで待つ。その場合は `-NonInteractive` を足す）。
 
 ## Herdr の管理
 
