@@ -7,6 +7,25 @@ Windows 版と WSL の T3 Code を、Windows 側の Tailscale Serve だけで ta
 - **Tailscale Serve は、家の機（`is-work` が false）だけ**である。会社 PC は Tailscale を使わない
 - 会社 PC は、Windows 版から WSL のサービスへ `http://127.0.0.1:3776/` で直接つなぐ。WSL backend は使わない（[会社 PC](#会社-pctailscale-なし)）
 
+## T3 Code の設定の入口
+
+T3 Code の設定は、目的ごとに別の文書へ置いている。ここは入口の一覧で、説明は書かず正本へリンクする。
+
+| やりたいこと・困りごと | 見る場所 |
+| --- | --- |
+| スマホ（iPhone）の T3 Code から自宅 PC に繋ぐ | [ペアリング](#手動で行うもの)の表（Windows 版と WSL で手順が違う）・[構成](#構成) |
+| WSL に繋ぐアドレスが `3776` でなく `8443` なのはなぜか。ポートと公開の仕組み | [構成](#構成)（固定ポート `3773` / `3776`、Tailscale Serve `4433` / `8443`） |
+| スマホに `The environment credential is invalid.` が出る・繋がらない | [症状と対応](#症状と対応)・[確認](#確認)・[症状から逆引き](troubleshooting.md#症状から探す) |
+| chezmoi が何を整えるか（ポート固定・Serve・設定ファイル） | [chezmoi が整えるもの](#chezmoi-が整えるもの)・スクリプトの成果物（[Windows](script-artifacts.md#windows)・[Ubuntu / WSL](script-artifacts.md#ubuntu--wsl)） |
+| `~/.t3/userdata/settings.json` の既定（`storageCleanup`・`ghqCloneLayout`・Pi の起動経路など） | [T3 Code サーバー設定の部分マージ](#t3-code-サーバー設定の部分マージ) |
+| `~/.t3/userdata/client-settings.json`（Desktop の LaTeX 数式表示） | [T3 Code Desktop クライアント設定の部分マージ](#t3-code-desktop-クライアント設定の部分マージ) |
+| 会社 PC（Tailscale なし）で使う | [会社 PC](#会社-pctailscale-なし) |
+| Ubuntu 23.10+ の非 WSL Linux でブラウザプレビューが失敗する | [AppArmor 設定](#linux非-wslubuntu-2310の-apparmor-設定) |
+| 外出先から WSL に SSH する。WSL の常駐とログオン時自動起動 | [リモートから WSL へ SSH する](platform-wsl.md#リモートから-wsl-へ-ssh-する)・[WSL の永続化とログオン時自動起動](platform-wsl.md#wsl-の永続化とログオン時自動起動) |
+| T3 Code の MCP ツールの権限・設定の所有権 | [T3 Code の MCP ツールの権限](agent-config-generation.md#t3-code-の-mcp-ツールの権限) |
+| リンク環境（複数ホスト）をまとめて更新する・`fleet-update` が止まる | [運用 FAQ（`fleet-update`）](automation-pipeline.md#運用-faqトラブルシューティングfleet-update) |
+| LAN に露出する範囲を知る | [限界](#限界) |
+
 ## 構成
 
 iPhone などの端末は、tailnet 経由で Windows の Tailscale Serve に入る。Serve は https のポートごとに、別の T3 Code へ転送する。
@@ -37,6 +56,7 @@ flowchart TD
 
 - Serve の公開は tailnet だけである。`tailscale funnel` は使わない
 - WSL の待ち受けは `127.0.0.1` に限る。LAN には出さない
+- **WSL の T3 Code にスマホから繋ぐアドレスが `3776` でなく `8443` なのは、** `3776` が WSL 内の `127.0.0.1` だけで待ち受けるアプリ側のポートで、スマホからは直接届かないためである。`8443` は Windows の Tailscale Serve が tailnet 内だけに TLS 付きで公開する入口で、`https://<Windows の MagicDNS 名>:8443/` を `http://127.0.0.1:3776` へ転送する。`4433` は Windows 版（`3773`）が使うので、WSL 用は `8443` に分けてある
 - **Windows 版は LAN からも直接届く。** Network access が ON のため `0.0.0.0:3773` で待ち受ける。守っているのはペアリングコードだけである（[限界](#限界)）
 - WSL の `127.0.0.1:3776` は、`.wslconfig` の `networkingMode=mirrored` で Windows から同じアドレスで届く
 - **WSL の常駐**: 全 Windows 機で `.wslconfig` の `instanceIdleTimeout=-1` / `vmIdleTimeout=-1` とログオン時自動起動タスク `DotfilesWslAutostart` を設定しているため、Windows ログオン後に既定の WSL ディストロと `t3code.service` が自動で立ち上がり常駐する（[WSL の永続化とログオン時自動起動](platform-wsl.md#wsl-の永続化とログオン時自動起動)）
@@ -197,6 +217,7 @@ systemctl is-active tailscaled             # inactive（WSL には Tailscale を
 
 | 症状 | 原因 | 対応 |
 | --- | --- | --- |
+| スマホに `The environment credential is invalid.` が出る | ペアリングコードは、発行したサーバーでしか使えない。別のマシンで `t3 pair` したコードを、別のサーバーのアドレスに入れると無効になる（実機で、別のホストで発行したコードを WSL 用の `8443` のアドレスに入れて起きた） | 繋ぎたいサーバーのマシン上で `t3 pair` を実行し直し、そのコードを使う。WSL の T3 Code なら **WSL 内**で実行し、`--tailscale` は付けない（[ペアリング](#手動で行うもの)） |
 | `8443` の警告が出る | 別の転送先が先に `8443` を使っている | `tailscale serve status` で転送先を確かめ、不要なら警告のコマンドで置き換える |
 | WSL の URL が 503 | サービスの起動直後 | 数秒後にやり直す。続くなら `~/.t3/userdata/logs/boot-service.log` を見る |
 | WSL のポートが変わらない | `service.env` を変えただけで、サービスが古い設定のまま | `t3 service restart` |
