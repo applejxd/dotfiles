@@ -23,7 +23,8 @@ home/.chezmoitemplates/
     modify_pi_stock_settings.py.tmpl         settings.json の変換（packages・既定のツール・圧縮・子のモデル・シェル）
     modify_pi_permission_config.py.tmpl      permission-system の config.json の変換
     modify_json.py.tmpl                      generate.py を呼ぶ modify_ の共通ラッパー（Python 3.11 以上を選び直す）
-    agent-instructions-stock.md              ~/.pi/agent/AGENTS.md の本文（ツール非依存の指示）
+    agent-instructions-stock.md              ~/.pi/agent/AGENTS.md の本文（ツール非依存の指示。先頭に common を取り込む）
+    agent-instructions-common.md             pi と Codex が共有する汎用の節（応答・書式・検証・コミットの規約。~/.codex/AGENTS.md にも入る）
     agent-instructions-home.md               家の機（is-work でない）だけに足す節（開発中の Web サービスは tailnet だけに公開する）
     is-work                                  会社 PC かどうかの判定（検索 MCP の出し分け）
 scripts/agents/

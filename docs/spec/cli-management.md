@@ -1,6 +1,6 @@
 # CLI の導入と管理
 
-mise で入れる CLI、pi の導入と更新、家の機だけの AI CLI（`agy`・`codex`）と codex の設定の部分管理、Herdr の管理。pi の設定は [pi の設定の生成と所有権](agent-config-generation.md)。
+mise で入れる CLI、pi の導入と更新、家の機だけの AI CLI（`agy`・`codex`）と codex の設定（config の部分管理・AGENTS.md・rules）、Herdr の管理。pi の設定は [pi の設定の生成と所有権](agent-config-generation.md)。
 
 ## mise による CLI 管理
 
@@ -240,7 +240,15 @@ Google の Antigravity CLI（`agy`）と OpenAI の Codex CLI（`codex`）は、
 
 ## codex の設定
 
-家の機の `~/.codex/config.toml` は、**管理する項目だけ**を chezmoi が置き換えます（2026-12-20、利用者の明示依頼）。
+家の機の `~/.codex/` のうち、次の 3 つを chezmoi が管理します（2026-12-20、利用者の明示依頼）。いずれも Linux / Windows の家の機だけで、会社 PC と macOS は `.chezmoiignore.tmpl` で `.codex` ごと除外します。
+
+| 対象 | 置き場（source） | 渡し方 |
+| --- | --- | --- |
+| `config.toml` | `home/dot_codex/modify_private_config.toml.py.tmpl` | 管理する項目だけを置き換える（下の「管理する項目」） |
+| `AGENTS.md` | `home/dot_codex/AGENTS.md.tmpl` | 全体を生成する（[AGENTS.md](#agentsmd指示)） |
+| `rules/*.rules` | `home/dot_codex/rules/` | 5 ファイルをそのまま配る（[rules](#rules実行規則)） |
+
+以降の「管理する項目」から「検証」までは `config.toml` の説明です。
 `home/dot_codex/modify_private_config.toml.py.tmpl`（`modify_`。Linux / Windows の家の機だけ。会社 PC と macOS は `.chezmoiignore.tmpl` で `.codex` ごと除外）。
 Codex はこのファイルへ自分でも書く（`[projects."<パス>"]` の信頼・`[tui]` の案内の既読など）ので、全体は配らず、標準入力の現状を変換します。
 
@@ -261,7 +269,7 @@ Windows の実機の `codex.exe` 0.179.0 に旧設定を渡すと `approval_poli
 | 除去 | `personality` | 消す | 廃止済みの互換設定で、`friendly` / `pragmatic` はもう何も選ばない |
 | 同 | `[features]` の `multi_agent` | 消す（`[features]` が空になれば見出しも消す） | stable で既定が有効（0.179.0 では deprecated の旗）。`features = { multi_agent = true, goals = false }` のように 2 キー以上のインラインテーブルで書かれたものは対象外で、そのまま残る（無害） |
 
-- **管理しないもの**: 上の項目以外（`model`・`[projects]`・`[tui]`・`[mcp_servers]` など）は、どこにあっても一字も変えない。認証（`auth.json`）・履歴・`AGENTS.md`・`hooks.json`・`rules/`・`skills/` も管理しない。
+- **管理しないもの**: 上の項目以外（`model`・`[projects]`・`[tui]`・`[mcp_servers]` など）は、どこにあっても一字も変えない。認証（`auth.json`）・履歴・`hooks.json`・`skills/`（Codex は `~/.agents/skills/` も読むので pi と共有する。[PR #10437](https://github.com/openai/codex/pull/10437)）も管理しない。`AGENTS.md` と `rules/` は別に管理する（下の 2 節）。
 - **置き換え方**: 管理する項目は、旧世代・今世代の `# chezmoi-managed:start/end` と `:tables:start/end` の中でも外でも（点付きキー・インラインテーブルの書き方でも）取り除き、先頭の管理ブロックとテーブルの管理ブロックに 1 つずつ作り直す。
 - **コメント**: 管理の対象外のコメントは消さない（出力の前に、入力と出力で同じ行が同じ数あることを確かめる）。コメントが直上に連なる表は、そのコメントと一緒に動く。取り除く表（管理する表・空になる `[features]`）に付いていたコメントは、次に残す表の前（無ければ末尾）へまとめて移す。マーカーの間のコメントだけは、毎回作り直すので消える。
   旧世代は Codex が書いた表（`[projects]` など）を管理ブロックの中に抱えていたので、それは残して外へ出す。**マーカーの間は毎回作り直す**ので、手で書き換えない（変えたい値は script の `TOP_BLOCK` / `TABLES_BLOCK` を直す）。`shell_environment_policy` 以下は木ごと管理するので、利用者が足した子の表（`set` など）も置き換わる。
@@ -277,7 +285,30 @@ Windows の実機の `codex.exe` 0.179.0 に旧設定を渡すと `approval_poli
   **未実行**: 実機の `chezmoi apply`（人間専用）。Windows の `modify_` を実際の `py -3` で動かすこと。
 - **ADR-0037 との関係・撤去条件**: [ADR-0037](../adr/0037-retire-custom-profile-and-other-harnesses.md) は他 CLI の設定生成を撤去した。これはその例外で、利用者が明示的に求めた（[ADR-0031](../adr/0031-evaluate-existing-extensions-first.md) の「自作は明示承認つきの例外」）。
   標準機能の評価: Codex 本体に、設定の一部だけを外から差し込む標準の仕組みは無い（システムの `/etc/codex/config.toml` は root が要り、Windows に同等が無い。プロファイルは `--profile` を付けたときだけ重なる）。維持費: 約 300 行の自己完結の script と、その試験で、追従する上流は Codex の設定項目の廃止・改名。
-  **撤去条件**: Codex を使わなくなったとき、または Codex が設定の部分上書きを標準で持ったとき。`home/dot_codex/`・`.chezmoiignore.tmpl` の `.codex` の節・`test/test_codex_config_modify.py`・この節を消す（配備済みの `config.toml` は残る）。
+  **撤去条件**: Codex を使わなくなったとき、または Codex が設定の部分上書きを標準で持ったとき。`home/dot_codex/`・`.chezmoiignore.tmpl` の `.codex` の節・`test/test_codex_config_modify.py`・`test/test_codex_instructions.py`・この節を消す（配備済みの `config.toml`・`AGENTS.md`・`rules/` は残る）。
+
+### AGENTS.md（指示）
+
+`~/.codex/AGENTS.md` は、Codex が起動のたびに最初に読む全体の指示です（[公式](https://learn.chatgpt.com/docs/agent-configuration/agents-md)、2026-12-20 確認。Codex の家に `AGENTS.override.md` があれば、そちらが先に使われる）。Codex は書き込まないので、`modify_` ではなく全体を生成します。
+
+- **内容**: pi と共有する汎用の節（`home/.chezmoitemplates/agent-instructions-common.md`。応答・書式・検証・コミットの規約）と、家の機の節（`agent-instructions-home.md`。`is-work` が false のときだけ。tailnet だけに公開する指示）。pi の AGENTS.md（`agent-instructions-stock.md`）も同じ共通の節を取り込むので、汎用の好みの変更は 1 か所で済む。
+- **共有しないもの**: 委譲（`subagent`・`oracle` など）・膠着時の診断・権限の回避の禁止・ハンドオフ札は pi の道具と権限の仕組みを前提にするので、Codex へは出さない。共通の節に pi の道具名（`read`・`toolCall`）が少し混ざるが、読み替えで足りるので、pi の出力を変えないことを優先して残した。
+- **pi の出力は不変**: 切り出しの前後で、pi の `AGENTS.md` を 4 通り（Linux・Windows × 家・会社）描画してバイト単位で同一であることを確かめた（2026-12-20）。試験は、共通の節が 1 回だけ、委譲より前に出ることを見る。
+- **旧ファイルの置き換え**: 実機の旧版（Linux 約 3 KB・Windows 約 11 KB）は、撤去済みの自作基盤（`agent-workflow` スキル・child-context の印。[ADR-0037](../adr/0037-retire-custom-profile-and-other-harnesses.md)）を前提にしていて、機ごとに内容も食い違っていた。`chezmoi apply` で置き換わり、旧内容は残らない。
+- **上限**: Codex は global と project の AGENTS.md を合わせて 32 KiB（`project_doc_max_bytes` の既定）で切る。生成物はそれより十分小さく、試験が上限未満を見る。
+- **変えるとき**: 汎用の好みは `agent-instructions-common.md` に書く（pi にも効く）。Codex だけに効かせたい指示は `AGENTS.md.tmpl` に足す。
+
+### rules（実行規則）
+
+`~/.codex/rules/*.rules` は、コマンドごとに許可・確認・禁止を決める規則です（Starlark の `prefix_rule`。[公式](https://learn.chatgpt.com/docs/agent-configuration/rules)、2026-12-20 確認。公式は experimental と明記）。`home/dot_codex/rules/` の 5 ファイル（`git`・`gh`・`docker`・`python`・`text_filters`）を、そのまま配ります（LF・実行権限なし。Windows の checkout が CRLF になって `.rules` が変わらないよう、`.gitattributes` で `eol=lf` に固定した。なお旧設定の Windows 実機の `.rules` は CRLF で、Codex 0.179.0 は読めていた）。
+
+- **`allow` は「サンドボックスの外で承認なしに実行」**: 読み取りだけに見えても、引数で別のコマンドを起動できるものは `allow` にしない。旧設定にあった `rg`（`--pre` で任意のコマンドを起動）と `awk`（`system()`）の許可は外した。読み取りだけなら、規則が無くてもサンドボックスの中でそのまま動く。
+- **強めた点**: `git push -f` も禁止にした（旧設定は `--force` と `--force-with-lease` だけで、`-f` は確認止まりだった）。
+- **直した点**: `python.rules` の撤去済みのハーネス（Claude Code・Copilot CLI・Gemini CLI）の記述を、pi の権限方針への参照に直した。ほかの規則の判定は変えていない。
+- **限界（承知のうえ）**: 規則は先頭一致なので、`git -C <dir> push --force`・`git push origin --force` のように語順が違うものや、`git diff --output=<file>`・`git log --output=<file>` のような引数での書き込み、`docker image prune` など `system prune` 以外の掃除は止められない。それらは承認の方針（`on-request` + `read-only`）と承認の画面が受け持つ。
+- **`default.rules` には触らない**: Codex が承認の画面の「次から確認しない」で書く `default.rules` は利用者のものなので、`exact_` を使わず、このリポジトリでも持たない。
+- **検証**（2026-12-20）: `test/test_codex_instructions.py` が、(1) 配る規則の一覧（パターンと判定）を固定し、一覧に無い規則・`allow` に足してはいけない命令（`rg`・`awk`・シェル・`uv` など）を検出する、(2) `match` / `not_match` の例を Python で評価し直す、(3) 複数の規則に合うとき最も厳しい判定が勝つことを見る。実機の Codex（Linux の 0.146.1・Windows の 0.179.0）の `execpolicy check` に全ての `match` の例（79 件）を通し、どちらも評価結果と一致することを確認した（試験の外。再現は `codex execpolicy check --rules <file> -- <命令>`）。
+- **撤去条件**: Codex を使わなくなったとき、または規則を Codex の標準の設定へ移すとき。`home/dot_codex/` の該当部分・`test/test_codex_instructions.py`・この節を消す。
 
 ## Herdr の管理
 
