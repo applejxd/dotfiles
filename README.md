@@ -165,7 +165,7 @@ pi          # 通常起動（確認は permission-system が行う）
 | 「zinit が無い」と出る | `chezmoi apply --refresh-externals`（[external が取得されない](docs/spec/troubleshooting-bootstrap.md#apply-しても-zinit-などの-external-が取得されない)） |
 | PC ごとの設定（プロキシ・データセット等）を分けたい | [マシン固有の設定の置き場](docs/spec/shell.md#マシン固有の設定の置き場) |
 | pi の確認（YOLO・権限・データセット読取・Bedrock/Copilot 切替） | `/permission-system`・[pi の設定の生成と所有権](docs/spec/agent-config-generation.md) |
-| 外出先から WSL に SSH / Windows・WSL の T3 Code を使いたい | [リモートから WSL へ SSH する](docs/spec/platform-wsl.md#リモートから-wsl-へ-ssh-する)・[T3 Code のリモートアクセス](docs/spec/t3code-remote-access.md) |
+| 外出先から WSL に SSH / Windows・WSL の T3 Code を使いたい・T3 Code の設定を探したい | [リモートから WSL へ SSH する](docs/spec/platform-wsl.md#リモートから-wsl-へ-ssh-する)・[T3 Code の設定の入口](docs/spec/t3code-remote-access.md#t3-code-の設定の入口)（スマホから繋ぐ・設定・権限・繋がらないとき） |
 
 ## 構成の要点とドキュメント
 

@@ -18,7 +18,7 @@
 | [WSL](platform-wsl.md) | WSL の時刻同期、リモート SSH（Tailscale） |
 | [Raspberry Pi への導入](platform-raspberry-pi.md) | ヘッドレス 64bit Pi 向け分岐（ruby プレビルド・clang・OOM 対策・GUI 削除） |
 | [Tailscale の導入](tailscale.md) | macOS / Linux への Tailscale 導入（`applejxd` 限定・未ログイン） |
-| [T3 Code のリモートアクセス](t3code-remote-access.md) | Windows / WSL の固定ポート（3773/3776）と Tailscale Serve（4433/8443） |
+| [T3 Code のリモートアクセス](t3code-remote-access.md) | T3 Code の設定の入口（リンク集）、Windows / WSL の固定ポート（3773/3776）と Tailscale Serve（4433/8443） |
 
 ## 開発・CI・セキュリティ
 

@@ -27,7 +27,7 @@ Windows / Ubuntu / WSL / macOS の dotfiles と pi 設定（権限・MCP・ス�
 | シェルの起動契約・マシン固有設定・`pi-t3` を知る | [シェル](spec/shell.md) |
 | C++ 単一実行（`runcpp`）・VS Code 設定を知る | [開発環境](spec/dev-environment.md) |
 | Raspberry Pi / WSL / Windows 固有の仕様を見る | [Raspberry Pi](spec/platform-raspberry-pi.md)・[WSL](spec/platform-wsl.md)・[Windows 管理者権限](spec/windows-admin.md)・[Windows 設定](spec/windows-settings.md) |
-| T3 Code を Tailscale / 会社 PC でリモート接続する | [T3 Code のリモートアクセス](spec/t3code-remote-access.md) |
+| T3 Code を Tailscale / 会社 PC でリモート接続する・設定を探す | [T3 Code のリモートアクセス](spec/t3code-remote-access.md)（[設定の入口](spec/t3code-remote-access.md#t3-code-の設定の入口)） |
 | sops + age を導入・復旧する | [秘密情報の管理セットアップ](spec/sops-age.md) |
 | エラーを切り分ける・スクリプトを再実行する | [トラブルシューティング](spec/troubleshooting.md)・[導入と適用](spec/troubleshooting-bootstrap.md) |
 | 一時対処と撤去条件を確認する | [一時対処の一覧](spec/temporary-workarounds.md) |
