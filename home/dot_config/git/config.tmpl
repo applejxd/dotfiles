@@ -52,6 +52,15 @@
 [ghq]
 	root = {{ .chezmoi.destDir }}/src
 
+# push 先のガード（全リポジトリ共通の pre-push。see docs/spec/security.md#全リポジトリ共通の-git-hook, ADR-0047 §2）。
+# 「保有する範囲」以外の repo への push を止める。許可リストは `allow = <host>/<owner>/`（host 全体は `<host>/`）で、
+# 機ごとの値（NAS の Gitea、会社の org など公開 repo に書かない値）は ~/.config/git/config.local の [pushguard] に足す。
+# 会社の機（is-work）は共通の既定を持たない。config.local に会社の org を足すまで、ネットワーク宛の push はすべて拒否される。
+{{- if ne (includeTemplate "is-work" .) "true" }}
+[pushguard]
+	allow = github.com/applejxd/
+{{- end }}
+
 # for overwriting by local config
 [include]
 	path = {{ .chezmoi.destDir }}/.config/git/config.local

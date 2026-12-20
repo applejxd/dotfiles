@@ -5,7 +5,7 @@ GitHub Flow（単一 `main`）＋ T3 Code 標準 MCP 運用において、公開
 ## 設計原則と配置
 
 - **依存ゼロ・全 OS 共通**: Python 3.11+ 標準ライブラリのみで構成し、自宅（Private / Public）と会社 PC（専用 Bot・`CODEOWNERS`・Branch Protection 変更不可）の双方で `chezmoi apply` のみで即稼働する。
-- **無確認実行（`ask` 0 回）と `.tmp/` 閉域化**: `pi-permission-policy.json` の `commandEffects`（`-c`/`-m` 無しの `python3` / `py -3`）と `external_directory_read`（`~/.agents/skills/*`）により、ワークスペース内 `.tmp/` 相対パス引数のみで実行できる。無確認 `read` 扱いからの管理ファイル上書きを防ぐため、`--evidence` の読み書きと `--pr-json` の読取は `<repo>/.tmp/` 配下のみに物理限定し、既存の破損証跡ファイルも黙殺・上書きしない。書込系 T3 MCP（`pull_request_create` / `pull_request_merge`）はグローバル `ask` を維持する。
+- **無確認実行（`ask` 0 回）と `.tmp/` 閉域化**: `pi-permission-policy.json` の `commandEffects`（`-c`/`-m` 無しの `python3` / `py -3`）と `external_directory_read`（`~/.agents/skills/*`）により、ワークスペース内 `.tmp/` 相対パス引数のみで実行できる。無確認 `read` 扱いからの管理ファイル上書きを防ぐため、`--evidence` の読み書きと `--pr-json` の読取は `<repo>/.tmp/` 配下のみに物理限定し、既存の破損証跡ファイルも黙殺・上書きしない。書込系 T3 MCP（`pull_request_create` / `pull_request_merge`）は 2026-12-20 から グローバル `allow`（[ADR-0047](../adr/0047-fast-pr-conformance-contract-and-single-skill-ssot.md) §2。それまでは `ask`）で、意図しない push は全 repo 共通の `pre-push` のガードが止める（[security.md](security.md#全リポジトリ共通の-git-hook)）。
 - **不純層と純粋層の分離**: `git` / `gitleaks` / `.tmp/` ファイル I/O を担う Collector 層と、外部副作用ゼロの純粋判定層 6 関数（`parse_unified_diff`・`diff_analysis_to_yellow_reasons`・`scan_builtin_secrets`・`evaluate_review_evidence`・`normalize_pr_state`・`evaluate_gate`）を分離し、純粋判定層を `formal-verify` 全数探索・変異 Canary 監査に直結させる。
 
 ## サブコマンドと終了コード契約
@@ -66,5 +66,5 @@ CLI 引数不正・リポジトリ外パス（`..` 脱出）・JSON 破損・未
   - `parse_unified_diff`（空間 A2 実パーサ直結）: 全 432 実 unified diff の独立オラクル検査（I6 恒真ダミー水増し相殺耐性・ハンク `++` 境界・`|| :` 検知）＋ 4 種変異 Canary 監査。
 - **単体・実 Git E2E 試験（`test/test_fast_merge_gate.py`）**: Diff 正規表現・コメント除外・`++` 行/単独 `\r`・`color.ui=always`/`diff.noprefix=true`・`git mv`・内蔵秘密・`.tmp/` 閉域化・証跡状態・PR JSON 複数形式（`pre-merge` 個別赤ケース含む）・単調設定強化・最外殻 fail-closed を全 OS 共通（`pytest.skip` 0 件）で検証。
 - **信頼境界・未保証の境界**:
-  - **証跡・PR JSON の真正性（Phase 1 の信頼境界）**: `.tmp/review/evidence.json`（`stamp-verify` / `record-review`）と `--pr-json` はエージェントによる自己申告ファイルであり、テスト実実行・独立 `reviewer` 実行・リモート PR 状態の真正性を暗号学的には保証しない。Phase 1 では書込系 T3 MCP（`pull_request_create` / `pull_request_merge`）のグローバル `ask` による人間 1 タップ承認が最終的な信頼境界を担う。
+  - **証跡・PR JSON の真正性（Phase 1 の信頼境界）**: `.tmp/review/evidence.json`（`stamp-verify` / `record-review`）と `--pr-json` はエージェントによる自己申告ファイルであり、テスト実実行・独立 `reviewer` 実行・リモート PR 状態の真正性を暗号学的には保証しない。Phase 1 では 🟡 の会話での利用者の確認（書込系 T3 MCP のグローバル `ask` による 1 タップ承認は 2026-12-20 に `allow` へ移した。ADR-0047 §2）と、サーバ側の保護・CI が最終的な信頼境界を担う。
   - **未カバー言語・外部 API 変更**: テスト定義・アサーションの行解析は Python / JS / TS / Go / Rust / Pester が対象（bats / JUnit / RSpec 等は対象外）。また T3 Code / GitHub API の応答仕様変更や人間の誤承認は静的形式検証の対象外であり、Phase 2 の実運用観測で継続検証する。

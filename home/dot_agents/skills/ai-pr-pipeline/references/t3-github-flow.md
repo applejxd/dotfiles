@@ -57,7 +57,7 @@ python3 ~/.agents/skills/ai-pr-pipeline/scripts/merge_gate.py pre-merge \
 | 判定 | 終了コード | エージェントの行動 |
 | --- | --- | --- |
 | **🟢 GREEN** | `0` | 理由 0 件であることを 1 行提示し、次の T3 MCP（`pull_request_create` / `pull_request_merge`）へ進む |
-| **🟡 YELLOW** | `10` | 人間 1 タップ承認・同僚レビュー待ち。`yellow_reasons` を 1〜3 行で明示してから書込 MCP（`ask`）へ進む。会社 Org で同僚レビュー必須（`PEER_REVIEW_REQUIRED`）の場合は同僚 Approve を待つ |
+| **🟡 YELLOW** | `10` | 人間 1 タップ承認・同僚レビュー待ち。`yellow_reasons` を 1〜3 行で明示し、利用者に会話で承認を得てから書込 MCP へ進む（`pull_request_create` / `pull_request_merge` はグローバル `allow` のため、権限の確認は出ない）。会社 Org で同僚レビュー必須（`PEER_REVIEW_REQUIRED`）の場合は同僚 Approve を待つ |
 | **🔴 RED** | `20` | **自動停止**。`pull_request_create` / `pull_request_merge` を呼ばず、`red_reasons` に従ってローカル修正（`base` 追従・秘密除去・再検証・再レビュー）へ戻る |
 
 ## 運用上の禁止事項と注意点

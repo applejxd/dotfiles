@@ -307,7 +307,7 @@ def test_repo_project_permission_config_only_allows_t3_ci_rerun():
     """この dotfiles リポジトリ限定のプロジェクト権限設定は mcp の t3-code:ci_rerun allow・
     t3-code:pull_request_create の理由付き deny と、bash の git flow finish/integrate 系 deny のみを含む。
 
-    グローバルの mcp ルール（``*``: ask や pull_request_merge / review 等）や
+    グローバルの mcp ルール（``*``: ask や pull_request_review 等）や
     グローバルの bash ルールを上書きするワイルドカードや他ツールの許可が入っていないことを、
     実エンジン不在環境でも静的に保証する。
     """
@@ -536,7 +536,7 @@ def test_project_config_recipe(tmp_path):
         assert [g["action"] for g in got["surface"]] == ["allow", "allow", "allow"]
 
         # dotfiles リポジトリの実プロジェクト設定を重ねたとき、t3-code:ci_rerun のみが allow、
-        # t3-code:pull_request_create が deny になり、グローバルの "*: ask" や他の t3-code:*（pull_request_merge / review 等）は
+        # t3-code:pull_request_create が deny になり、グローバルの "*: ask" や他の t3-code:*（pull_request_review 等）は
         # そのまま維持されること、かつ git flow finish/integrate 系のみ deny になりグローバルの bash ルールは壊れないこと
         repo_project = json.loads(PROJECT_POLICY.read_text(encoding="utf-8"))
         bash_checks = [

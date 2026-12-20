@@ -26,7 +26,7 @@ description: "個人の Gitea・GitHub リポジトリで、CI が緑になっ�
 
 ## 安全境界
 
-- **GitHub Flow ＋ T3 MCP ＋ `merge_gate.py`（標準経路）**: 公開前（`pre-open`）と着地前（`pre-merge`）で必ず `merge_gate.py` を実行し、🔴赤（`exit 20`）では `pull_request_create` / `pull_request_merge` を呼ばず自動停止する。🟡黄（`exit 10`）・🟢緑（`exit 0`）では理由要約 1〜3 行を明示して書込 MCP（グローバル `ask`）へ進む。
+- **GitHub Flow ＋ T3 MCP ＋ `merge_gate.py`（標準経路）**: 公開前（`pre-open`）と着地前（`pre-merge`）で必ず `merge_gate.py` を実行し、🔴赤（`exit 20`）では `pull_request_create` / `pull_request_merge` を呼ばず自動停止する。🟢緑（`exit 0`）では理由 0 件を 1 行示して、🟡黄（`exit 10`）では理由要約 1〜3 行を示して利用者に会話で確認してから、書込 MCP へ進む（`pull_request_create` / `pull_request_merge` はグローバル `allow` で権限の確認は出ない。ADR-0047 §2。push 先は全 repo 共通の pre-push ガードが止める）。
 - **既存 `tachy` 経路（専用 App / Bot 運用リポ・`dotfiles`）**: 専用 App / Bot の最小権限を使い、人間の認証は渡さない。AI は `ai/*` PR のみ。保護枝への直 push・非 FF・削除はサーバで禁止する。
 - 必須 CI 通過で 0 承認 Squash Merge。ただし保護パスと全 `CODEOWNERS` 候補パスには人間の Approve が要る。古い承認は無効化し、GitHub の CI で `codeowners/errors` 0 件を確認する。
 - （専用 App / Bot 運用の経路の話。個人の Gitea repo は `gitea_flow.py create` から AI が実行し、`tachy bootstrap` は要らない）workflow push はサーバで AI を拒否。本番の `bootstrap` / `init --apply` と workflow push は人間に委ねる（新規 Gitea は AI が `init --emit-only --emit-ci python-uv` 〜ローカル初回コミットまで `ask` 0 回で終え、人間が最後に `tachy bootstrap` 1 行を実行する）。専用 Docker Gitea は下の隔離手順で無人実行する。

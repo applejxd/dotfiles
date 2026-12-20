@@ -55,11 +55,12 @@
 ### 2. 権限: PR の経路に `ask` を置かない
 
 - 着地コマンドの全サブコマンド（`create`・`protect`・`pr` など）は確認なしにする。保護の解除も確認なしにする。保護は次の着地時に自動で張り直される。
-- T3 MCP の `pull_request_create`・`pull_request_merge` も `allow` にする（段 6 では未実施。共通ポリシーで会社 PC の ADR-0046 の経路にも及ぶため、別に判断する）。本道では使わないが、T3 の指示で MCP の経路に入っても止めない。保護が張られる前の repo で MCP の即マージが通ることは受容する。
+- T3 MCP の `pull_request_create`・`pull_request_merge` も `allow` にする（2026-12-20、利用者の決定。共通ポリシーで会社 PC にも及ぶ）。本道では使わないが、T3 の指示で MCP の経路に入っても止めない。保護が張られる前の repo で MCP の即マージが通ることは受容する。条件は、意図しない push を全 repo 共通の `pre-push` ガード（次項）が止めること。`merge` は push ではなく、`repository` 引数で他 repo の PR も指せる（権限エンジンは MCP を名前単位でしか判定しない）。最後は使うトークンの権限に頼り、受容する。ADR-0046 の 🟡 は、書込 MCP の `ask` に代わり、会話での利用者の確認を人間の関門とする（`t3-github-flow.md` を更新）。
 - 現行ポリシーは `bash` の既定が `allow` で、`gh`・`gt` の書込と保護変更だけが個別に `ask`・`deny` になっている。着地コマンドはその列挙外なので、全サブコマンドが確認なしで通る（実エンジンで測定、2026-12-20）。この状態を意図として判定表（`test/agents/pi_stock/permission_cases.json`）に固定した（`pr`・`--fix`・`--mode client|server`・`cleanup`・`issues`・`protect`・`create` など。後ろに `gh pr merge` を連結すると、その部分は `ask` のまま）。ポリシー本体の規則は足さない（既定の `allow` が正で、明示規則は後勝ちの並びを乱す）。
 - 認証は repo ごとに作らない。forge と実行環境ごとに、認証済みの実行主体を再利用する（Gitea は `~/.config/gitea-flow/token`、GitHub は既存の `gh` 認証）。未配置の環境まで「設定 0」とは数えない。
 - トークンの置き場 `~/.config/gitea-flow` は、ファイルの道具の `path` 拒否にも、サンドボックスの `hide` にも加えない。隠すと囲いの中の着地コマンドが認証できなくなり、摩擦が増えるため。
-- 権限ポリシーの変更は別承認で行う。`gt`・`gh` の保護変更 `deny`（「AI から行わない」）とは方針が食い違う。
+- **push 先のガード**: 利用者の方針は「意図しない push さえ塞げれば、PR の経路の `ask` は要らない」。自宅は自分の保有しない repo へ、会社は会社の org でない repo への push を止める。全 repo 共通の `pre-push`（`core.hooksPath` のディスパッチャ）が、git の渡す push 先 URL の持ち主を、global・system の設定の `pushguard.allow`（`<host>/<owner>/`）と照合して拒否する。個人の機は `github.com/applejxd/` を既定で持ち、NAS の Gitea や会社の org など公開 repo に書けない値は機ごとの `config.local` に置く。会社の機は既定が空で、足すまでネットワーク宛の push はすべて拒否する。詳細と残余は [security.md](../spec/security.md#全リポジトリ共通の-git-hook)。
+- 権限ポリシーの変更は別承認で行う（2026-12-20 に、T3 の `allow` を承認）。`gt`・`gh` の保護変更 `deny`（「AI から行わない」）とは方針が食い違う。
 
 ### 3. T3 は待機・紐付け・後始末を担う
 
@@ -134,6 +135,8 @@ Accepted にする前に決める。推奨は下の表のとおり。
 - [x] 現行ポリシーを実エンジンに通すと、`gitea_flow.py` の全サブコマンドが `allow`（2026-12-20、本 repo の worktree で測定。`cleanup`・`issues` を含む `allow` 12 件と、連結した `gh pr merge` の `ask` 1 件を判定表に固定し、期待値を変えると落ちることも確認した）
 - [ ] 本番の Gitea で `doctor` が成功する（dockers スレッドの報告のみ。本 repo では未再現）
 - [x] 実 Runner が発行するチェック名と、`protect` の導出名が一致する（2026-12-20、Gitea 28.5.0・host モード・`needs` の連鎖で一致し、E2E 相当の着地が通った。matrix・`actions/checkout`・NAS 本番 Runner は未測定。[実測記録](../research/agents/ci-wait-target-measurement-2026-12.md)）
+- [x] push 先のガード: 判定表 46 件（許可・対象外・ループバック・偽装・判定不能）と、空の許可リスト・include・repo 側設定の無視・チェインの停止・`pushInsteadOf` 後の URL が `$2` に渡ること、実機の構成（空の `~/.gitconfig` と XDG の config）で許可リストが読めること、`-c` で足した許可は読まないことを試験した（2026-12-20、`test/test_git_global_hooks.py`。ガードを無効化すると 4 件が落ちることも確認した）
+- [ ] T3 の `pull_request_create` の push が、この `pre-push` を通る（自宅で、許可リスト外の remote を持つ使い捨て repo のスレッドから確かめる）。会社の機で `config.local` に org を足して着地できることも確かめる
 - [ ] 別 repo のスレッドで、権限確認なしに `doctor` が通る。T3 が注入する指示と、スキル入口の優先関係も確かめる
 - [ ] サンドボックス（`pib`）の中で、トークンを渡さずに着地コマンドが認証できる
 - [x] 保護を張れない repo で、client 方式の CI 待ちからマージまでが通る（2026-12-20、Gitea 28.5.0 の実 Runner。`needs` の連鎖で全 job の完了後にだけマージ・失敗は終了コード 4・run が現れない PR は終了コード 5・待機中に HEAD が変わると待ち直して新しい HEAD をマージ・matrix の base は auto が client に切り替え。[実測記録](../research/agents/ci-wait-target-measurement-2026-12.md)）
@@ -154,6 +157,8 @@ Accepted にする前に決める。推奨は下の表のとおり。
 | 悪い結果 | 自作の範囲が GitHub 用・`--fix`・後片付けへ広がり、維持費が増える |
 | 悪い結果 | workflow の `on:` を自前で読むため、読み取り部の維持費がかかる（約 170 行）。これは server 方式の必須チェック名の導出にだけ使う。client 着地の直後に実発行名で保護を張る方式に変えれば撤去できる（未実装・推測。直 push 拒否の利点は保てる） |
 | 悪い結果 | 確認なしの根拠が「列挙外」であることに依存し、`gt` の保護系 `deny` と非対称になる |
+| 悪い結果 | `pull_request_merge` の `repository` 引数で他 repo の PR を API でマージできる。push ではなく、権限エンジンも名前単位の判定で区別できない（受容。トークンの権限に頼る） |
+| 悪い結果 | push 先のガードは、`--no-verify`（利用者）・repo 側の `core.hooksPath`・T3 が git の CLI を使わない場合に効かない。許可リスト未設定の会社の機は、足すまで push できない |
 | 中立 | `dotfiles` 自身は 0044・0046 のまま。`merge_gate.py` は任意の追加検問として残る |
 
 ## 関連 ADR

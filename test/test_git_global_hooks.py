@@ -400,3 +400,188 @@ def test_check_ps1_bom_rejects_missing_bom_and_skips_chezmoitemplates(tmp_path: 
     assert res_bad.returncode == 1
     assert "bad.ps1.tmpl" in res_bad.stderr
     assert "part.ps1" not in res_bad.stderr
+
+
+# --- pre-push の push 先ガード（ADR-0047 §2）---------------------------------------------------
+# 許可リスト = global 設定の pushguard.allow（機ごとの config.local から include される値）。
+# 「保有する範囲」= github.com/applejxd/ 配下と、NAS の Gitea（host 全体）。会社の org などは公開 repo に書かない。
+
+GUARD_ALLOW = ["github.com/applejxd/", "http://nas.example.test:4000/"]
+
+# (期待, push 先 URL)。ok = 許可（exit 0）/ ng = 拒否（exit 1）
+GUARD_CASES = [
+    # 保有する範囲
+    ("ok", "https://github.com/applejxd/dotfiles.git"),
+    ("ok", "https://github.com/applejxd/dotfiles"),
+    ("ok", "https://github.com/ApplejXD/dotfiles.git"),
+    ("ok", "git@github.com:applejxd/dotfiles.git"),
+    ("ok", "ssh://git@github.com/applejxd/dotfiles.git"),
+    ("ok", "https://x-access-token:TOKEN@github.com/applejxd/dotfiles.git"),
+    ("ok", "http://nas.example.test:4000/applejxd/mytv.git"),
+    ("ok", "http://nas.example.test:4000/other-user/anything.git"),
+    # ネットワークを通らない宛先は対象外
+    ("ok", "/srv/git/bare.git"),
+    ("ok", "./bare.git"),
+    ("ok", "../bare.git"),
+    ("ok", "bare.git"),  # ':' を含まない相対のパスは、git もローカルとして扱う
+    ("ok", "sub/bare.git"),
+    ("ok", "file:///srv/git/bare.git"),
+    ("ok", "http://127.0.0.1:3000/me/repo.git"),  # ループバック（使い捨ての Gitea など）
+    ("ok", "http://localhost:3000/me/repo.git"),
+    ("ok", "ssh://git@127.0.0.1:2222/me/repo.git"),
+    ("ok", "http://[::1]:3000/me/repo.git"),
+    # 保有しない範囲
+    ("ng", "https://github.com/other/repo.git"),
+    ("ng", "git@github.com:other/repo.git"),
+    ("ng", "ssh://git@github.com/other/repo.git"),
+    ("ng", "git://github.com/other/repo.git"),
+    ("ng", "https://someone@github.com/other/repo.git"),
+    ("ng", "https://someone:pw@github.com/other/repo.git"),
+    ("ng", "https://evil.example@github.com/other/repo.git"),
+    # 前方一致・ホスト偽装のすり抜け
+    ("ng", "https://github.com/applejxd-evil/repo.git"),
+    ("ng", "https://github.com/applejxd2/repo.git"),
+    ("ng", "https://github.com.evil.example/applejxd/repo.git"),
+    ("ng", "https://evil.example/github.com/applejxd/repo.git"),
+    ("ng", "http://nas.example.test:4001/applejxd/mytv.git"),
+    ("ng", "http://nas.example.test.evil.example:4000/applejxd/mytv.git"),
+    ("ng", "https://github.com:443/applejxd/repo.git"),
+    ("ng", "http://127.0.0.1.evil.example/me/repo.git"),  # ループバックの偽装
+    ("ng", "http://localhost.evil.example:3000/me/repo.git"),
+    ("ng", "http://127.0.0.2:3000/me/repo.git"),
+    ("ng", "http://evil.example/127.0.0.1/me/repo.git"),
+    # 判定できない形は拒否側に倒す
+    ("ng", "https://github.com/applejxd/../other/repo.git"),
+    ("ng", "https://github.com/applejxd%2f..%2fother/repo.git"),
+    ("ng", "https://github.com/applejxd\\..\\other/repo.git"),
+    ("ng", "https://evil.example#@github.com/applejxd/x"),  # authority の偽装（# ? で URL が切れる）
+    ("ng", "https://evil.example?@github.com/applejxd/x"),
+    ("ng", "http://evil.example#@127.0.0.1/x"),
+    # 別 host・scp 形式の別 owner
+    ("ng", "https://gitlab.com/applejxd/repo.git"),
+    ("ng", "git@gitlab.com:applejxd/repo.git"),
+    ("ng", "github.com:other/repo.git"),
+    ("ng", "other@github.com:other/repo.git"),
+]
+
+
+def _guard_env(tmp_path: Path, allow: list[str], *, via_include: bool = True) -> tuple[dict[str, str], Path]:
+    hooks_dir = _install_global_hooks(tmp_path)
+    env = _git_env(tmp_path, hooks_dir)
+    lines = "".join(f"\tallow = {a}\n" for a in allow)
+    section = f"[pushguard]\n{lines}" if allow else ""
+    gitconfig = Path(env["GIT_CONFIG_GLOBAL"])
+    if via_include:  # 実機では ~/.config/git/config.local に置く（config.tmpl が include する）
+        local = tmp_path / "config.local"
+        local.write_text(section, encoding="utf-8")
+        with gitconfig.open("a", encoding="utf-8") as f:
+            f.write(f"[include]\n\tpath = {local.as_posix()}\n")
+    else:
+        with gitconfig.open("a", encoding="utf-8") as f:
+            f.write(section)
+    repo = tmp_path / "repo"
+    _init_repo(repo, env)
+    return env, repo
+
+
+def _run_pre_push(repo: Path, env: dict[str, str], url: str) -> subprocess.CompletedProcess[str]:
+    # git が pre-push を呼ぶのと同じ引数（$1 = remote 名、$2 = push 先 URL）で、全リポジトリ共通のディスパッチャを実行する
+    return subprocess.run(
+        ["git", "hook", "run", "pre-push", "--", "origin", url],
+        cwd=repo, env=env, capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL, check=False,
+    )
+
+
+def test_pre_push_guard_decision_table(tmp_path: Path):
+    env, repo = _guard_env(tmp_path, GUARD_ALLOW)
+    wrong = []
+    for want, url in GUARD_CASES:
+        res = _run_pre_push(repo, env, url)
+        got = "ok" if res.returncode == 0 else "ng"
+        if got != want:
+            wrong.append(f"{url}: 期待 {want} / 実際 {got} (rc={res.returncode}) {res.stderr.strip()}")
+        if want == "ng":
+            assert "[pushguard] 拒否" in res.stderr, (url, res.stderr)
+    assert not wrong, "\n".join(wrong)
+
+
+def test_pre_push_guard_denies_all_network_pushes_when_the_allowlist_is_empty(tmp_path: Path):
+    env, repo = _guard_env(tmp_path, [])
+    res = _run_pre_push(repo, env, "https://github.com/applejxd/dotfiles.git")
+    assert res.returncode == 1
+    assert "未設定" in res.stderr
+    assert _run_pre_push(repo, env, "/srv/git/bare.git").returncode == 0  # ローカル宛は通る
+
+
+def test_pre_push_guard_reads_global_config_directly_and_ignores_repo_local_config(tmp_path: Path):
+    env, repo = _guard_env(tmp_path, GUARD_ALLOW, via_include=False)  # include を介さず、global に直接
+    assert _run_pre_push(repo, env, "https://github.com/applejxd/x.git").returncode == 0
+    # repo 側の設定（.git/config）で許可リストを広げても効かない
+    with (repo / ".git" / "config").open("a", encoding="utf-8") as f:
+        f.write("[pushguard]\n\tallow = github.com/other/\n")
+    assert _run_pre_push(repo, env, "https://github.com/other/x.git").returncode == 1
+
+
+def test_pre_push_guard_reads_the_managed_xdg_config_even_when_home_has_an_empty_gitconfig(tmp_path: Path):
+    # 実機の構成: ~/.gitconfig は空、本体は ~/.config/git/config（hooksPath と config.local の include）。
+    # `git config --global` はこのとき XDG 側を読まず、個人の機でも全 push が止まる（実測）ため、GIT_CONFIG_GLOBAL を使わずに確かめる
+    hooks_dir = _install_global_hooks(tmp_path)
+    home = tmp_path / "home"
+    (home / ".config" / "git").mkdir(parents=True)
+    (home / ".gitconfig").write_text("", encoding="utf-8")
+    (home / ".config" / "git" / "config.local").write_text("[pushguard]\n\tallow = github.com/applejxd/\n", encoding="utf-8")
+    (home / ".config" / "git" / "config").write_text(
+        f"[core]\n\thooksPath = {hooks_dir.as_posix()}\n[include]\n\tpath = {(home / '.config' / 'git' / 'config.local').as_posix()}\n",
+        encoding="utf-8",
+    )
+    env = _git_env(tmp_path, hooks_dir)
+    for key in ("GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME"):
+        env.pop(key, None)
+    env.update(HOME=str(home), USERPROFILE=str(home))
+    repo = tmp_path / "repo"
+    _init_repo(repo, env)
+    assert _run_pre_push(repo, env, "https://github.com/applejxd/x.git").returncode == 0
+    assert _run_pre_push(repo, env, "https://github.com/other/x.git").returncode == 1
+
+
+def test_pre_push_guard_ignores_allowlist_entries_from_the_command_scope(tmp_path: Path):
+    # -c / GIT_CONFIG_COUNT で足した許可は読まない（global・system の設定だけを読む）
+    env, repo = _guard_env(tmp_path, GUARD_ALLOW)
+    env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="pushguard.allow", GIT_CONFIG_VALUE_0="github.com/other/")
+    assert _run_pre_push(repo, env, "https://github.com/other/x.git").returncode == 1
+    assert _run_pre_push(repo, env, "https://github.com/applejxd/x.git").returncode == 0
+
+
+def test_pre_push_guard_stops_the_chain_when_denied_and_continues_when_allowed(tmp_path: Path):
+    env, repo = _guard_env(tmp_path, GUARD_ALLOW)
+    marker = tmp_path / "local-pre-push.txt"
+    local_hook = repo / ".git" / "hooks" / "pre-push"
+    local_hook.write_bytes(f"#!/usr/bin/env sh\nprintf '%s %s\\n' \"$1\" \"$2\" >> '{marker.as_posix()}'\n".encode())
+    local_hook.chmod(local_hook.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+    assert _run_pre_push(repo, env, "https://github.com/other/x.git").returncode == 1
+    assert not marker.exists()  # 拒否したら、リポジトリ固有の pre-push には進まない
+    assert _run_pre_push(repo, env, "https://github.com/applejxd/x.git").returncode == 0
+    assert marker.read_text(encoding="utf-8").splitlines() == ["origin https://github.com/applejxd/x.git"]
+
+
+def test_git_passes_the_rewritten_push_url_to_pre_push(tmp_path: Path):
+    # 実際の git が $2 に渡すのは、pushInsteadOf などの書き換えを終えた push 先であること（ガードの前提）
+    env, repo = _guard_env(tmp_path, GUARD_ALLOW)
+    bare_dir = tmp_path / "bares"
+    bare = bare_dir / "remote.git"
+    subprocess.run(["git", "init", "--bare", "-q", "-b", "main", str(bare)], env=env, check=True)
+    (repo / "hello.txt").write_text("v1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "hello.txt"], cwd=repo, env=env, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "feat: v1"], cwd=repo, env=env, check=True)
+
+    marker = tmp_path / "args.txt"
+    local_hook = repo / ".git" / "hooks" / "pre-push"
+    local_hook.write_bytes(f"#!/usr/bin/env sh\nprintf '%s|%s\\n' \"$1\" \"$2\" >> '{marker.as_posix()}'\ncat >/dev/null\n".encode())
+    local_hook.chmod(local_hook.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+    with Path(env["GIT_CONFIG_GLOBAL"]).open("a", encoding="utf-8") as f:
+        f.write(f'[url "{bare_dir.as_posix()}/"]\n\tpushInsteadOf = alias:\n')
+    subprocess.run(["git", "remote", "add", "origin", "alias:remote.git"], cwd=repo, env=env, check=True)
+    subprocess.run(["git", "push", "-q", "origin", "main"], cwd=repo, env=env, check=True)
+    assert marker.read_text(encoding="utf-8").splitlines() == [f"origin|{bare_dir.as_posix()}/remote.git"]

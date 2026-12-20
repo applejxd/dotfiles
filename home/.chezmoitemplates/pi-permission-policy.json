@@ -758,6 +758,8 @@
       "t3-code:device_list": "allow",
       "t3-code:pull_request_read": "allow",
       "t3-code:pull_request_list": "allow",
+      "t3-code:pull_request_create": "allow",
+      "t3-code:pull_request_merge": "allow",
       "t3-code:ci_logs": "allow",
       "t3-code:list_issues": "allow",
       "t3-code:read_issue": "allow",
