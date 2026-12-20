@@ -281,6 +281,12 @@ RULES: tuple[Rule, ...] = (
         ("templates",),
     ),
     Rule(
+        "Codex の設定 (部分管理)",
+        ("home/dot_codex/**",),
+        ("test_codex_config_modify", "test_chezmoi_templates"),
+        ("templates",),
+    ),
+    Rule(
         "Pi の Copilot 画像ガード",
         (
             "home/dot_pi/agent/local-packages/pi-copilot-image-guard/**",

@@ -181,6 +181,14 @@ Documents/**
 .claude.json
 {{- end }}
 
+# Codex (家の機の AI CLI。導入は 128 / 316) の設定 (~/.codex/config.toml) は、家の機 (is-work でない) の Linux / Windows だけに配る。
+# 会社 PC と macOS には Codex を入れない (cli-management.md#家の機だけの-ai-cli)。~/.codex は認証・履歴と同居するので、他の中身は配らない
+# see docs/spec/cli-management.md#codex-の設定
+{{- if or (eq (includeTemplate "is-work" .) "true") (eq .chezmoi.os "darwin") }}
+.codex
+.codex/**
+{{- end }}
+
 # T3 Code サーバーの設定 (~/.t3/userdata/settings.json) は、既に ~/.t3/userdata が存在する機だけに適用する。
 # modify_ ファイルだけ除外すると空の ~/.t3/userdata/ ディレクトリが作られてしまうため、.t3 ごと除外する。
 # see docs/spec/t3code-remote-access.md#t3-code-サーバー設定の部分マージ
