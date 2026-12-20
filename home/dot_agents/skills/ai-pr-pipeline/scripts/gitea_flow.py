@@ -992,6 +992,8 @@ def cmd_pr(api: Any, target: Target, args: argparse.Namespace) -> int:
             print(f"[pr] サーバ側のゲート（保護＋自動マージ予約）を使えないため、CI の完了を待ってからマージします: {e}")
             mode = "client"
 
+    # 既定の題・本文は、`--fix` が足す CI コミットより前の先端（利用者の変更）から読む。後から読むと CI コミットの件名になる。
+    subject, body = head_commit_message(target.cwd)
     if mode == "client":
         if getattr(args, "fix", False):
             apply_fix(target, kind, base, head, getattr(args, "runs_on", "ubuntu-latest"))
@@ -1006,7 +1008,6 @@ def cmd_pr(api: Any, target: Target, args: argparse.Namespace) -> int:
     if not args.no_push:
         push_branch(api, target, head)
         pushed_sha = run_git(["rev-parse", f"refs/heads/{head}"], cwd=target.cwd).stdout.strip()
-    subject, body = head_commit_message(target.cwd)
     title = args.title or subject or head
     pr_body = args.body if args.body is not None else body
     if kind == "gitea":

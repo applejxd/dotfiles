@@ -763,6 +763,22 @@ class LandTests(unittest.TestCase):
         self.assertTrue(subject.startswith("ci:"))
         self.assertEqual(len(self.merges(api)), 1)
 
+    def test_fix_keeps_the_work_commit_as_the_default_title_and_body(self):
+        """`--fix` の CI コミットが最新になっても、既定の題・本文は利用者の変更から取る（GitHub 実機で、題が「ci: …」になった不具合）。"""
+        gf.head_commit_message = self._hcm  # setUp の偽物を戻し、既定の題・本文の経路を実コードで通す
+        root = self.repo({"go.mod": "module x\n"})
+        (root / "feature.go").write_text("package x\n", encoding="utf-8")
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        for args in (["add", "-A"], ["commit", "-q", "-m", "feat: 機能を足す", "-m", "本文の 1 行目"]):
+            subprocess.run(["git", *args], cwd=root, env=env, check=True, capture_output=True)
+        api = FakeApi(self.gitea_routes())
+        rc, out, _ = quiet(gf.cmd_pr, api, self.target(root), self.ns(root, mode="client", fix=True, title=None, body=None))
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(git_out(root, "log", "-1", "--format=%s").startswith("ci:"))  # 最新は CI コミット
+        created = next(c for c in api.calls if c[0] == "POST" and c[1] == "/repos/owner/repo/pulls")[2]
+        self.assertEqual(created["title"], "feat: 機能を足す")
+        self.assertEqual(created["body"], "本文の 1 行目")
+
     def test_fix_refuses_unknown_stacks(self):
         root = self.repo({"README.md": "x"})
         with self.assertRaises(gf.FlowError) as cm:
