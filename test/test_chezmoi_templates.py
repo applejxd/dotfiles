@@ -774,6 +774,8 @@ REAL_CHEZMOI_TARGETS = {
     ".config/agents/agy_exec.py": lambda os_name, work, personal: not work and os_name != "darwin",
     ".config/agents/websearch/mcp_server.py": lambda os_name, work, personal: not work,
     ".config/agents/xsearch/mcp_server.py": lambda os_name, work, personal: not work,
+    # Gemini / agy の指示は、agy を入れる家の機 (Linux / Windows) だけ
+    ".gemini/GEMINI.md": lambda os_name, work, personal: not work and os_name != "darwin",
     ".config/agents/env_check.py": lambda os_name, work, personal: True,  # 対照。全機に配る (Windows は `.config/*` を除外してから戻す)
     # PowerShell は Windows だけ。個人用のモジュールは applejxd のユーザー名の機だけ (他の機には配らない)
     ".config/powershell/profile.ps1": lambda os_name, work, personal: os_name == "windows",
@@ -802,7 +804,7 @@ def test_agents_scripts_are_managed_by_real_chezmoi_only_where_intended(tmp_path
     """
     source = tmp_path / "src"
     for target in REAL_CHEZMOI_TARGETS:
-        path = source / target.replace(".config/", "dot_config/", 1)
+        path = source / ("dot_" + target[1:])  # `.config/x` -> `dot_config/x`、`.gemini/x` -> `dot_gemini/x`
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("x", encoding="utf-8")
     (source / ".chezmoiignore").write_text(

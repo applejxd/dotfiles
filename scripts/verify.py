@@ -292,6 +292,16 @@ RULES: tuple[Rule, ...] = (
         ("templates",),
     ),
     Rule(
+        "Gemini / agy の指示 (GEMINI.md)",
+        (
+            "home/dot_gemini/**",
+            "home/.chezmoitemplates/agent-instructions-common.md",
+            "home/.chezmoitemplates/agent-instructions-home.md",
+        ),
+        ("test_gemini_instructions", "test_chezmoi_templates"),
+        ("templates",),
+    ),
+    Rule(
         "Pi の Copilot 画像ガード",
         (
             "home/dot_pi/agent/local-packages/pi-copilot-image-guard/**",

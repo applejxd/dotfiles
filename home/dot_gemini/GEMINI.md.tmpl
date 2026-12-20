@@ -1,0 +1,9 @@
+# 個人用カスタム指示（Gemini / Antigravity 用）
+
+<!-- chezmoi が生成する。直すときは home/.chezmoitemplates/agent-instructions-*.md を編集する（pi と共有する汎用の節だけを置く。委譲など pi 固有の指示は含めない）。Gemini CLI の save_memory が書き足す「Gemini Added Memories」は、次の apply で消える。see docs/spec/cli-management.md#geminimd指示 -->
+
+{{ includeTemplate "agent-instructions-common.md" . | trim }}
+{{- if ne (includeTemplate "is-work" .) "true" }}
+
+{{ includeTemplate "agent-instructions-home.md" . | trim }}
+{{- end }}

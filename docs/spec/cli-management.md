@@ -1,6 +1,6 @@
 # CLI の導入と管理
 
-mise で入れる CLI、pi の導入と更新、家の機だけの AI CLI（`agy`・`codex`）と codex の設定（config の部分管理・AGENTS.md・rules）、agy を pi-subagents から呼ぶ子エージェント、Herdr の管理。pi の設定は [pi の設定の生成と所有権](agent-config-generation.md)。
+mise で入れる CLI、pi の導入と更新、家の機だけの AI CLI（`agy`・`codex`）と codex の設定（config の部分管理・AGENTS.md・rules）、agy を pi-subagents から呼ぶ子エージェント、GEMINI.md（指示）、Herdr の管理。pi の設定は [pi の設定の生成と所有権](agent-config-generation.md)。
 
 ## mise による CLI 管理
 
@@ -230,7 +230,7 @@ Google の Antigravity CLI（`agy`）と OpenAI の Codex CLI（`codex`）は、
   - **codex**: PATH に `~/.local/bin` が無いときだけ、rc へ追記します（公式 `install.sh` の `add_to_path`）。Linux は `~/.local/bin` を先に PATH へ通して実行するので、追記されません（同じ実測で、codex は rc に触れなかった）。
   - **agy が実行時に自己更新するとき**に rc を書き換えるかは、確認していません。`chezmoi diff` に rc が出たら、まずこれを疑います。
 - **Windows の PATH**: 導入後に `env-path.ps1` の `Add-UserPathEntry` で既定の配置先を User PATH に保証します（[Windows の PATH の扱い](#windows-の-path-の扱い)）。失敗しても警告だけで次の CLI へ進みます。codex の公式 `install.ps1` は User PATH を `SetEnvironmentVariable` で書き、REG_EXPAND_SZ を REG_SZ へ降格させうるので、その直しも兼ねます。
-- 認証と `agy` の設定は管理しません（初回に利用者が行う）。**codex の設定（`~/.codex/config.toml`）は一部だけ管理します**（[codex の設定](#codex-の設定)）。codex の `~/.codex/skills/*` の旧配布の掃除（`.chezmoiremove`）は、家の機ではそのまま残ります（`~/.codex/packages/` とは別の場所）。会社 PC と macOS は `.codex` ごと無視する（[codex の設定](#codex-の設定)）ので、この掃除も働きません（そこには Codex を入れていない。旧配布の残りがあれば手で消す）。
+- 認証と `agy` の設定は管理しません（初回に利用者が行う）。ただし指示 `~/.gemini/GEMINI.md` は生成します（[GEMINI.md](#geminimd指示)）。**codex の設定（`~/.codex/config.toml`）は一部だけ管理します**（[codex の設定](#codex-の設定)）。codex の `~/.codex/skills/*` の旧配布の掃除（`.chezmoiremove`）は、家の機ではそのまま残ります（`~/.codex/packages/` とは別の場所）。会社 PC と macOS は `.codex` ごと無視する（[codex の設定](#codex-の設定)）ので、この掃除も働きません（そこには Codex を入れていない。旧配布の残りがあれば手で消す）。
 - **ADR-0037 との関係**: [ADR-0037](../adr/0037-retire-custom-profile-and-other-harnesses.md) は、他 AI CLI（Codex を含む）の導入自動化を撤去しました。この 2 つはその例外で、利用者が家の機だけに明示的に求めたものです。公式インストーラーへ委譲し、版・チェックサムを持たないので維持費は小さい（[ADR-0031](../adr/0031-evaluate-existing-extensions-first.md)）。**撤去条件**: 使わなくなったとき。2 本のスクリプトと試験（`test/test_home_agent_cli.py`）、この節を消す（導入済みのものは残る）。codex の設定の部分管理も、同じ例外の 2 件目として下の節に撤去条件を書いた（2026-12-20、利用者の明示依頼）。
 - **検証の範囲**（2026-12-19）:
   - **Linux**: 実インストーラーで、rc ファイル 6 つ（上の 5 つと `.zshenv`）を先に置いた使い捨ての `HOME` に 2 つとも導入し、rc が 1 つも変わらないこと、再実行で「導入済み」になること、`agy --version` が 1.6.1 を返すことを確認した。codex（0.179.0）は導入時に公式インストーラー自身が `--version` で検証済み。`codex --version` の単体実行は未確認。
@@ -360,6 +360,17 @@ agy の `-p` / `--print` は標準入力を読まず、`--print` の直後に別
 - 評価した代案: pi-subagents に組み込みアダプタを足してもらう（上流への依頼。時間がかかり、安全の記録の設計も上流のもの）。当面は薄い変換（約 180 行）で足りるので、自作とした。
 - 維持費: agy の stream-json の形式変更への追従、`--settings` の権限構文の変更への追従。pi-subagents の `external-cli` の仕様変更（引数・環境変数の扱い）の確認。
 - 撤去条件: pi-subagents が agy のアダプタを持ったとき、または agy を使わなくなったとき。`home/dot_pi/agent/agents/agy-exec.md.tmpl`・`home/dot_config/agents/agy_exec.py`・`.chezmoiignore.tmpl` の該当行・2 つの試験（`test/test_agy_exec.py` と `test_chezmoi_templates.py` の該当）・`scripts/verify.py` の規則・保護パス（`.github/CODEOWNERS`・`scripts/ci_policy.py`・`test/test_ci_policy.py`・pi-permission-policy の `path_write` と `permission_cases.json`）・この節を消す。
+
+## GEMINI.md（指示）
+
+家の機の `~/.gemini/GEMINI.md`（Gemini CLI と agy が読む全体の指示）を、`home/dot_gemini/GEMINI.md.tmpl` から**全体を生成**します（2026-12-20、利用者の明示依頼）。Linux / Windows の家の機だけで、会社 PC と macOS は `.chezmoiignore.tmpl` で `.gemini` ごと除外します（`~/.gemini` は認証 `oauth_creds.json`・履歴・会話と同居するので、`GEMINI.md` 以外は配らない）。
+
+- **内容**: [codex の `AGENTS.md`](#agentsmd指示) と同じ。pi と共有する汎用の節（`home/.chezmoitemplates/agent-instructions-common.md`）と、家の機の節（`agent-instructions-home.md`。`is-work` が false のときだけ）。委譲・膠着時の診断・ハンドオフ札など pi 固有の指示は出さない。約 5.6 KB。
+- **agy が読むこと**: 2026-12-20 に実機（agy 1.6.1・Linux）で、旧 `GEMINI.md` の記憶（`train_clock` の 3 行）を、モデルが参照できた（観測。中身の申告はモデル自身のもの）。内蔵の docs（`agy-customizations/docs/rules.md`）は、ディレクトリごとの `GEMINI.md` / `AGENTS.md` の探索と、**1 ファイル 24,000 バイト・全体の常時ルール 20,000 トークン**の上限を書く。`~/.gemini/GEMINI.md` を全体の指示として読むことは、この docs には書かれていない（上の観測だけが根拠）。生成物は上限より十分小さく、試験が 24,000 バイト未満を見る。
+- **旧ファイルの置き換え**: Linux の実機の旧版（408 バイト）は、Gemini CLI の `save_memory` が書いた「Gemini Added Memories」（`train_clock` の 3 行。2025-08）だけだった。**`chezmoi apply` で置き換わり、旧内容は残らない**（利用者が了承。2026-12-20）。Windows には `GEMINI.md` が無い。以後、Gemini CLI が記憶を書き足しても、次の `apply` で消える。残したい指示は `agent-instructions-*.md` か `GEMINI.md.tmpl` に書く。
+- **変えるとき**: 汎用の好みは `agent-instructions-common.md`（pi・Codex にも効く）。Gemini / agy だけに効かせたい指示は `GEMINI.md.tmpl` に足す。
+- **検証**（2026-12-20）: `test/test_gemini_instructions.py`（共通の節が 1 回・家の機の節は家だけ・pi 固有の語が無い・24,000 バイト未満）と、`test/test_chezmoi_templates.py` の実機の chezmoi による配布範囲の試験（Linux / Windows × 家・会社・macOS）。**未実行**: 実機の `chezmoi apply`。
+- **撤去条件**: agy と Gemini CLI を使わなくなったとき。`home/dot_gemini/`・`.chezmoiignore.tmpl` の `.gemini` の行・`test/test_gemini_instructions.py`・`scripts/verify.py` の規則・この節を消す。維持費は小さい（共通の節の変更が自動で反映される）。
 
 ## Herdr の管理
 
