@@ -1,8 +1,8 @@
 # 高速 PR 運用（`gitea_flow.py`。Gitea・GitHub）
 
 「CI が通った変更だけ取り込む」運用を、人手・ブラウザ操作ゼロで回す。AI が repo のディレクトリで実行する。
-判断の理由は配布元リポジトリの `docs/adr/0047-fast-pr-conformance-contract-and-single-skill-ssot.md`（Proposed）にある。
-ファイル名は Gitea 専用だった頃の名残で、GitHub も同じ入口で扱う（ADR-0047 の仮名 `ship` は未決）。
+判断の理由は配布元リポジトリの `docs/adr/0047-fast-pr-conformance-contract-and-single-skill-ssot.md`（Accepted）にある。
+ファイル名は Gitea 専用だった頃の名残で、GitHub も同じ入口で扱う（ADR-0047 の Q7: 改名は将来の予定で、当面はこの名前）。
 `tachy`（Bot・`CODEOWNERS`・`pre-receive`）は使わない。専用 Bot 運用の既存 repo は [`gitea-setup.md`](gitea-setup.md) を読む。
 
 ## 流れ（従来との比較）
