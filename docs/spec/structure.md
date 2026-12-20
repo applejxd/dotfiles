@@ -116,5 +116,5 @@ pi が全リポジトリで常時読む指示は `~/.pi/agent/AGENTS.md` です�
 
 **リポジトリ直下の `AGENTS.md` は対象外**: 適用範囲（このリポジトリのみ）も内容（リポジトリ固有の約束）も別系統です。
 Copilot CLI・OpenCode 向けの指示ファイルは、撤去しました（[ADR-0037](../adr/0037-retire-custom-profile-and-other-harnesses.md)）。
-Codex の `~/.codex/AGENTS.md` だけは、家の機の Linux / Windows で、pi と共有する汎用の節（`agent-instructions-common.md`）から生成します（[codex の設定](cli-management.md#agentsmd指示)）。
+Codex の `~/.codex/AGENTS.md` と Gemini / agy の `~/.gemini/GEMINI.md` だけは、家の機の Linux / Windows で、pi と共有する汎用の節（`agent-instructions-common.md`）から生成します（[codex の設定](cli-management.md#agentsmd指示)・[GEMINI.md](cli-management.md#geminimd指示)）。
 Claude Code 向けの `~/.claude/CLAUDE.md` だけは、予備のハーネスとして管理します（`home/dot_claude/CLAUDE.md`。pi とは共有しない。[Claude Code の設定](claude-code.md)）。
