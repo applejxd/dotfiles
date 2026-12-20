@@ -1,0 +1,344 @@
+#!/usr/bin/env python3
+"""~/.codex/config.toml。標準入力の現状を、管理する設定を反映した内容に変換して出す。
+
+Codex (家の機の AI CLI) はこのファイルへ自分でも書く ([projects."<パス>"] の信頼・[tui] の案内の既読など)。
+そこで全体は配らず、次の 3 つだけを置き換え、それ以外には一切触れない (chezmoi の modify_)。
+- 管理するトップレベルのキー: approval_policy・sandbox_mode・web_search・model_reasoning_effort
+- 管理するテーブル: shell_environment_policy 以下・analytics 以下・windows 以下 (Windows の機だけ。ほかの OS では消す)
+- 廃止・既定になったキーの除去: personality・[features] の multi_agent
+管理するキー・テーブルは、ファイルのどこにあっても (旧世代の `chezmoi-managed` ブロックの中も含め) 取り除き、
+先頭の管理ブロックと、テーブルの管理ブロックの 2 か所に作り直す。何度流しても同じ結果になる。
+出力する前に、(1) 管理する設定が入っている (2) 管理の対象外の内容が入力と同じ (3) TOML として読める (4) 管理の対象外のコメントが入力と同じ、を確かめ、
+満たさない入力 (壊れた TOML・読み取れない書き方) は、黙って壊さず非ゼロで止める (apply がこのファイルの変換でエラーになる)。
+see docs/spec/cli-management.md#codex-の設定
+"""
+from __future__ import annotations
+
+import sys
+import tomllib
+from collections import Counter
+
+IS_WINDOWS = {{ if eq .chezmoi.os "windows" }}True{{ else }}False{{ end }}
+
+TOP_START = "# chezmoi-managed:start"
+TOP_END = "# chezmoi-managed:end"
+TABLES_START = "# chezmoi-managed:tables:start"
+TABLES_END = "# chezmoi-managed:tables:end"
+
+TOP_BLOCK = f"""{TOP_START}
+# この 2 つのマーカーの間は chezmoi が毎回作り直すので、手で書き換えない (docs/spec/cli-management.md#codex-の設定)
+# 設定項目の一覧: https://learn.chatgpt.com/docs/config-file/config-reference
+
+# コマンド実行の承認の出し方
+# - on-request: サンドボックスの外へ出る操作 (書き込み・ネットワーク) だけ承認を求める
+# - never: 承認を求めない
+# untrusted は廃止された (残すと起動できない)・on-failure は非推奨 (2026-12 確認)
+approval_policy = "on-request"
+# 最も安全 (必要時のみ緩める)
+sandbox_mode = "read-only"
+# Web から最新情報を取得
+web_search = "live"
+model_reasoning_effort = "medium"
+{TOP_END}"""
+
+TABLES_BLOCK = f"""{TABLES_START}
+# コマンドへ渡す環境変数。PATH・HOME・USER だけを通し、鍵・トークン類は名前でも除く
+# see https://learn.chatgpt.com/docs/config-file/config-advanced
+[shell_environment_policy]
+inherit = "core"
+
+[shell_environment_policy.filters]
+PATH = "include"
+HOME = "include"
+USER = "include"
+"AWS_*" = "exclude"
+"AZURE_*" = "exclude"
+"*TOKEN*" = "exclude"
+"*SECRET*" = "exclude"
+"*KEY*" = "exclude"
+
+[analytics]
+enabled = false
+""" + (
+    """
+[windows]
+sandbox = "elevated"
+"""
+    if IS_WINDOWS
+    else ""
+) + TABLES_END
+
+# 管理するトップレベルのキー (値は TOP_BLOCK が決める)
+MANAGED_TOP_KEYS = frozenset({"approval_policy", "sandbox_mode", "web_search", "model_reasoning_effort"})
+# 廃止された・既定になった (書く意味のなくなった) トップレベルのキー
+RETIRED_TOP_KEYS = frozenset({"personality"})
+# 木ごと管理するテーブル。windows は Windows 以外では空にする (上の TABLES_BLOCK を参照)
+OWNED_TABLE_ROOTS = frozenset({"shell_environment_policy", "analytics", "windows"})
+# 除く [features] のキー (stable で既定が有効になった)
+RETIRED_FEATURES = frozenset({"multi_agent"})
+
+
+class ConfigError(Exception):
+    pass
+
+
+def advance(line: str, depth: int, multiline: str | None) -> tuple[int, str | None]:
+    """1 行を読み進め、括弧の深さと、複数行文字列の中かどうかを返す。"""
+    i = 0
+    n = len(line)
+    while i < n:
+        if multiline:
+            if multiline == '"""' and line[i] == "\\":
+                i += 2
+            elif line.startswith(multiline, i):
+                multiline = None
+                i += 3
+            else:
+                i += 1
+            continue
+        c = line[i]
+        if c == "#":
+            break
+        if line.startswith('"""', i) or line.startswith("'''", i):
+            multiline = line[i : i + 3]
+            i += 3
+        elif c == '"':
+            i += 1
+            while i < n and line[i] != '"':
+                i += 2 if line[i] == "\\" else 1
+            i += 1
+        elif c == "'":
+            i += 1
+            while i < n and line[i] != "'":
+                i += 1
+            i += 1
+        else:
+            if c in "[{":
+                depth += 1
+            elif c in "]}":
+                depth -= 1
+            i += 1
+    return depth, multiline
+
+
+def key_path(source: str) -> tuple[tuple[str, ...], bool]:
+    """キーまたはテーブル見出しの 1 要素を TOML として読み、キーの道筋 (a.b.c) と、配列テーブルかを返す。"""
+    node: object = tomllib.loads(source)
+    path: list[str] = []
+    while isinstance(node, dict) and len(node) == 1:
+        key = next(iter(node))
+        path.append(key)
+        node = node[key]
+    return tuple(path), isinstance(node, list)
+
+
+class Item:
+    """blank / comment / header / stmt のいずれか。stmt は複数行にまたがりうる。"""
+
+    def __init__(self, kind: str, lines: list[str], path: tuple[str, ...] = ()):
+        self.kind = kind
+        self.lines = lines
+        self.path = path
+
+
+def split_items(text: str) -> list[Item]:
+    items: list[Item] = []
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        stripped = line.strip()
+        if not stripped:
+            items.append(Item("blank", [line]))
+            i += 1
+        elif stripped.startswith("#"):
+            items.append(Item("comment", [line]))
+            i += 1
+        else:
+            depth, multiline = advance(line, 0, None)
+            chunk = [line]
+            i += 1
+            while (depth > 0 or multiline) and i < len(lines):
+                depth, multiline = advance(lines[i], depth, multiline)
+                chunk.append(lines[i])
+                i += 1
+            source = "\n".join(chunk) + "\n"
+            if stripped.startswith("["):
+                path, _ = key_path(source)
+                items.append(Item("header", chunk, path))
+            else:
+                path, _ = key_path(source)
+                items.append(Item("stmt", chunk, path))
+    return items
+
+
+def managed_ranges(items: list[Item]) -> set[int]:
+    """旧世代・今世代の `chezmoi-managed` マーカーの行と、組になった 2 つの間にある行の添字。"""
+    inside: set[int] = set()
+    for start_mark, end_mark in ((TOP_START, TOP_END), (TABLES_START, TABLES_END)):
+        index = 0
+        while index < len(items):
+            item = items[index]
+            if item.kind == "comment" and item.lines[0].strip() == start_mark:
+                end = next(
+                    (
+                        j
+                        for j in range(index + 1, len(items))
+                        if items[j].kind == "comment" and items[j].lines[0].strip() == end_mark
+                    ),
+                    None,
+                )
+                if end is None:
+                    inside.add(index)  # 組にならない開始だけ、マーカー行を落とす
+                    index += 1
+                else:
+                    inside.update(range(index, end + 1))
+                    index = end + 1
+            else:
+                index += 1
+    # 終了だけで組にならないマーカーも、行は落とす
+    for index, item in enumerate(items):
+        if item.kind == "comment" and item.lines[0].strip() in (TOP_END, TABLES_END):
+            inside.add(index)
+    return inside
+
+
+def outside_comments(text: str) -> Counter[str]:
+    """マーカーの範囲の外にあるコメント行 (管理しない内容) の多重集合。"""
+    items = split_items(text)
+    inside = managed_ranges(items)
+    return Counter(
+        item.lines[0].rstrip() for index, item in enumerate(items) if item.kind == "comment" and index not in inside
+    )
+
+
+def is_owned(path: tuple[str, ...], section: tuple[str, ...]) -> bool:
+    """この statement / テーブルを、置き換え・除去の対象として取り除くか。"""
+    full = section + path
+    if not full:
+        return False
+    if len(section) == 0 and len(path) == 1 and path[0] in MANAGED_TOP_KEYS | RETIRED_TOP_KEYS:
+        return True
+    if full[0] in OWNED_TABLE_ROOTS:
+        return True
+    return len(full) >= 2 and full[0] == "features" and full[1] in RETIRED_FEATURES
+
+
+def strip_owned(data: dict) -> dict:
+    """管理の対象を除いた、残りの内容 (入力と出力の比較に使う)。"""
+    out = {k: v for k, v in data.items() if k not in MANAGED_TOP_KEYS | RETIRED_TOP_KEYS | OWNED_TABLE_ROOTS}
+    features = out.get("features")
+    if isinstance(features, dict):
+        rest = {k: v for k, v in features.items() if k not in RETIRED_FEATURES}
+        if rest:
+            out["features"] = rest
+        else:
+            del out["features"]
+    return out
+
+
+def render(items: list[Item]) -> str:
+    """blank の連続を 1 つにし、前後の blank を落として、行にする。"""
+    lines: list[str] = []
+    for item in items:
+        if item.kind == "blank":
+            if lines and lines[-1] != "":
+                lines.append("")
+        else:
+            lines.extend(item.lines)
+    while lines and lines[-1] == "":
+        lines.pop()
+    return "\n".join(lines)
+
+
+def transform(text: str) -> str:
+    text = text.removeprefix("\ufeff").replace("\r\n", "\n")
+    try:
+        before = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        raise ConfigError(f"入力が TOML として読めません。直してから再実行してください: {error}") from error
+
+    try:
+        items = split_items(text)
+    except tomllib.TOMLDecodeError as error:
+        raise ConfigError(f"読み取れない書き方があります: {error}") from error
+    inside = managed_ranges(items)
+
+    # 見出しごとの区切り。先頭 (見出しの前) は見出しが None。マーカーの範囲の blank / comment は、ここで捨てる
+    sections: list[tuple[Item | None, list[Item]]] = [(None, [])]
+    for index, item in enumerate(items):
+        if index in inside and item.kind in ("blank", "comment"):
+            continue
+        if item.kind == "header":
+            sections.append((item, []))
+        else:
+            sections[-1][1].append(item)
+
+    # 見出しの直上に連なるコメントは、その見出しのものとして、見出しと一緒に動かす (前の表の末尾に残さない)
+    leads: list[list[Item]] = [[] for _ in sections]
+    for number in range(1, len(sections)):
+        body = sections[number - 1][1]
+        count = 0
+        while count < len(body) and body[len(body) - 1 - count].kind == "comment":
+            count += 1
+        if count:
+            leads[number] = body[len(body) - count :]
+            del body[len(body) - count :]
+
+    preamble: list[Item] = [i for i in sections[0][1] if not (i.kind == "stmt" and is_owned(i.path, ()))]
+    # 取り除く表に付いていたコメントは、黙って消さない。次に残す表の前 (無ければ末尾) に、まとめて置く
+    floating: list[Item] = []
+    parts = [TOP_BLOCK, render(preamble), TABLES_BLOCK]
+
+    def flush_floating() -> None:
+        if floating:
+            parts.append(render(floating))
+            floating.clear()
+
+    for number in range(1, len(sections)):
+        header, body = sections[number]
+        assert header is not None
+        stmts = [i for i in body if not (i.kind == "stmt" and is_owned(i.path, header.path))]
+        owned = is_owned(header.path, ())
+        # [features] から廃止したキーだけを除いて中身が無くなったら、見出しも落とす
+        emptied = header.path == ("features",) and not any(i.kind == "stmt" for i in stmts)
+        if owned or emptied:
+            floating.extend(i for i in leads[number] + body if i.kind == "comment")
+            continue
+        flush_floating()
+        parts.append(render(leads[number] + [header] + stmts))
+    flush_floating()
+    out = "\n\n".join(part for part in parts if part) + "\n"
+
+    try:
+        after = tomllib.loads(out)
+    except tomllib.TOMLDecodeError as error:
+        raise ConfigError(f"出力が TOML として読めなくなるため、変換を止めました: {error}") from error
+    expected = tomllib.loads(TOP_BLOCK + "\n" + TABLES_BLOCK)
+    if any(after.get(k) != v for k, v in expected.items()):
+        raise ConfigError("出力に管理する設定が揃いません (管理するキーの書き方を、手で直してください)")
+    if not IS_WINDOWS and "windows" in after:
+        raise ConfigError("Windows 以外の出力に [windows] が残りました")
+    if strip_owned(before) != strip_owned(after):
+        raise ConfigError("管理の対象外の内容が入力と食い違うため、変換を止めました (読み取れない書き方がある可能性)")
+    if outside_comments(text) != outside_comments(out):
+        raise ConfigError("管理の対象外のコメントが入力と食い違うため、変換を止めました")
+    return out
+
+
+def main() -> int:
+    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")
+    try:
+        out = transform(sys.stdin.read())
+    except ConfigError as error:
+        print(f"~/.codex/config.toml: {error}", file=sys.stderr)
+        return 1
+    sys.stdout.write(out)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

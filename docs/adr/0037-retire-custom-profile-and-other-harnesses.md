@@ -38,6 +38,7 @@
 - 残すもの: pi の stock 設定・`pib` 囲い（[ADR-0036](0036-pi-sandbox-shell-wrap-and-tool-policy.md)）・`~/.agents/skills`（`env-check` 含む）・検索 MCP・`scripts/verify.py`。
 - 復元先: 注釈つきタグ `archive/custom-harness-2026-11-12`（`3447682d`）および `archive/agent-stack-2026-11-08`（`86de89dd`）。未統合のローカル枝 13 本はローカル退避バンドル `.tmp/keep/archive/frozen-branches-2026-11-12.bundle`（当該 PC のみ）へ退避済み。
 - 配備済み各機の扱い: 旧 custom の `~/.config/pi`・`~/.local/bin/{pis,ocs,kcage,envoy}` 等は `.chezmoiremove` で掃除する。`kcage` 導入済みの機は実行ファイル削除前に `kcage uninstall` を実行する。他 CLI の資格情報と同居するディレクトリ（`~/.codex`・`~/.copilot`・`~/.gemini`・`~/.config/opencode`）は自動削除しない。
+- 例外（2026-12-20 追記）: 家の機の Codex は、導入（2026-12-19）に加えて `~/.codex/config.toml` の一部の項目だけを `modify_` で管理する。利用者の明示依頼による。範囲・維持費・撤去条件は [cli-management.md#codex-の設定](../spec/cli-management.md#codex-の設定)。
 
 ### 2. 予備ハーネス Claude Code の扱い（旧 ADR-0041）
 

@@ -1,6 +1,6 @@
 # CLI の導入と管理
 
-mise で入れる CLI、pi の導入と更新、家の機だけの AI CLI（`agy`・`codex`）、Herdr の管理。pi の設定は [pi の設定の生成と所有権](agent-config-generation.md)。
+mise で入れる CLI、pi の導入と更新、家の機だけの AI CLI（`agy`・`codex`）と codex の設定の部分管理、Herdr の管理。pi の設定は [pi の設定の生成と所有権](agent-config-generation.md)。
 
 ## mise による CLI 管理
 
@@ -230,13 +230,54 @@ Google の Antigravity CLI（`agy`）と OpenAI の Codex CLI（`codex`）は、
   - **codex**: PATH に `~/.local/bin` が無いときだけ、rc へ追記します（公式 `install.sh` の `add_to_path`）。Linux は `~/.local/bin` を先に PATH へ通して実行するので、追記されません（同じ実測で、codex は rc に触れなかった）。
   - **agy が実行時に自己更新するとき**に rc を書き換えるかは、確認していません。`chezmoi diff` に rc が出たら、まずこれを疑います。
 - **Windows の PATH**: 導入後に `env-path.ps1` の `Add-UserPathEntry` で既定の配置先を User PATH に保証します（[Windows の PATH の扱い](#windows-の-path-の扱い)）。失敗しても警告だけで次の CLI へ進みます。codex の公式 `install.ps1` は User PATH を `SetEnvironmentVariable` で書き、REG_EXPAND_SZ を REG_SZ へ降格させうるので、その直しも兼ねます。
-- 認証と、`agy`・`codex` の設定は管理しません（初回に利用者が行う）。codex の `~/.codex/skills/*` の旧配布の掃除（`.chezmoiremove`）は、そのまま残ります（`~/.codex/packages/` とは別の場所）。
-- **ADR-0037 との関係**: [ADR-0037](../adr/0037-retire-custom-profile-and-other-harnesses.md) は、他 AI CLI（Codex を含む）の導入自動化を撤去しました。この 2 つはその例外で、利用者が家の機だけに明示的に求めたものです。公式インストーラーへ委譲し、版・チェックサム・設定を持たないので維持費は小さい（[ADR-0031](../adr/0031-evaluate-existing-extensions-first.md)）。**撤去条件**: 使わなくなったとき。2 本のスクリプトと試験（`test/test_home_agent_cli.py`）、この節を消す（導入済みのものは残る）。
+- 認証と `agy` の設定は管理しません（初回に利用者が行う）。**codex の設定（`~/.codex/config.toml`）は一部だけ管理します**（[codex の設定](#codex-の設定)）。codex の `~/.codex/skills/*` の旧配布の掃除（`.chezmoiremove`）は、家の機ではそのまま残ります（`~/.codex/packages/` とは別の場所）。会社 PC と macOS は `.codex` ごと無視する（[codex の設定](#codex-の設定)）ので、この掃除も働きません（そこには Codex を入れていない。旧配布の残りがあれば手で消す）。
+- **ADR-0037 との関係**: [ADR-0037](../adr/0037-retire-custom-profile-and-other-harnesses.md) は、他 AI CLI（Codex を含む）の導入自動化を撤去しました。この 2 つはその例外で、利用者が家の機だけに明示的に求めたものです。公式インストーラーへ委譲し、版・チェックサムを持たないので維持費は小さい（[ADR-0031](../adr/0031-evaluate-existing-extensions-first.md)）。**撤去条件**: 使わなくなったとき。2 本のスクリプトと試験（`test/test_home_agent_cli.py`）、この節を消す（導入済みのものは残る）。codex の設定の部分管理も、同じ例外の 2 件目として下の節に撤去条件を書いた（2026-12-20、利用者の明示依頼）。
 - **検証の範囲**（2026-12-19）:
   - **Linux**: 実インストーラーで、rc ファイル 6 つ（上の 5 つと `.zshenv`）を先に置いた使い捨ての `HOME` に 2 つとも導入し、rc が 1 つも変わらないこと、再実行で「導入済み」になること、`agy --version` が 1.6.1 を返すことを確認した。codex（0.179.0）は導入時に公式インストーラー自身が `--version` で検証済み。`codex --version` の単体実行は未確認。
   - **Windows**: PowerShell 5.1 で構文解析し、取得失敗の経路（警告・片方の失敗後も次へ進む・一時ファイルの残骸なし）を確かめた。さらに、ダミーのインストーラーで、成功・失敗の終了コード・期限超過（子プロセスを止める）・空白を含む一時パス・agy 型と codex 型への引数の渡し方を確かめた。
   - **未実行**: Windows の実インストーラーによる導入（`.exe` の配置と User PATH の更新、`--skip-path` が PATH の追記を実際に止めること）。実機の `chezmoi apply` で確かめる。
   - **既知の限界**（独立監査の P2。実害が小さいため許容）: Windows の期限超過は直接の子（子の PowerShell）だけを `Kill()` するので、孫（`agy.exe install` など）が残りうる。子の PowerShell は入力を切り離していない（現行の公式 2 本は質問しないが、将来 `Read-Host` が入ると期限まで待つ。その場合は `-NonInteractive` を足す）。
+
+## codex の設定
+
+家の機の `~/.codex/config.toml` は、**管理する項目だけ**を chezmoi が置き換えます（2026-12-20、利用者の明示依頼）。
+`home/dot_codex/modify_private_config.toml.py.tmpl`（`modify_`。Linux / Windows の家の機だけ。会社 PC と macOS は `.chezmoiignore.tmpl` で `.codex` ごと除外）。
+Codex はこのファイルへ自分でも書く（`[projects."<パス>"]` の信頼・`[tui]` の案内の既読など）ので、全体は配らず、標準入力の現状を変換します。
+
+**きっかけ**: Codex で `approval_policy = "untrusted"` が廃止され（[公式 PR #39630](https://github.com/openai/codex/pull/39630)。2026-08-20 に merge）、公式ドキュメントは「残すと起動できなくなりうる」と案内している。旧世代の配布（`chezmoi-managed` ブロック）が置いた設定が、そのまま残っていた。
+Windows の実機の `codex.exe` 0.179.0 に旧設定を渡すと `approval_policy = "untrusted" is no longer supported; remove this setting` で `failed to load configuration`（終了コード 1）、新設定では終了コード 0（`codex features list`。2026-12-20、使い捨ての `CODEX_HOME` で実測）。
+
+### 管理する項目
+
+| 区分 | 項目 | 値・扱い | 理由 |
+| --- | --- | --- | --- |
+| トップレベル | `approval_policy` | `on-request` | `untrusted` は廃止、`on-failure` は非推奨。`on-request` + `read-only` が公式の移行先 |
+| 同 | `sandbox_mode` | `read-only` | 最も安全。必要なときだけ緩める |
+| 同 | `web_search` | `live` | 最新情報を取る |
+| 同 | `model_reasoning_effort` | `medium` | |
+| テーブル（木ごと） | `[shell_environment_policy]` と `.filters` | `inherit = "core"`。`PATH`・`HOME`・`USER` だけを通し、`AWS_*`・`AZURE_*`・`*TOKEN*`・`*SECRET*`・`*KEY*` は除く | 旧 `include_only` / `exclude`（互換のため残るが、新規は `filters`）から移した。`filters` は [公式 PR #34590](https://github.com/openai/codex/pull/34590) で入り、0.146.0 の変更に含まれる（Linux の 0.146.1 でも読み込めた） |
+| 同 | `[analytics]` | `enabled = false` | |
+| 同 | `[windows]` | Windows の機だけ `sandbox = "elevated"`。ほかの OS では消す | Windows 専用の設定 |
+| 除去 | `personality` | 消す | 廃止済みの互換設定で、`friendly` / `pragmatic` はもう何も選ばない |
+| 同 | `[features]` の `multi_agent` | 消す（`[features]` が空になれば見出しも消す） | stable で既定が有効（0.179.0 では deprecated の旗）。`features = { multi_agent = true, goals = false }` のように 2 キー以上のインラインテーブルで書かれたものは対象外で、そのまま残る（無害） |
+
+- **管理しないもの**: 上の項目以外（`model`・`[projects]`・`[tui]`・`[mcp_servers]` など）は、どこにあっても一字も変えない。認証（`auth.json`）・履歴・`AGENTS.md`・`hooks.json`・`rules/`・`skills/` も管理しない。
+- **置き換え方**: 管理する項目は、旧世代・今世代の `# chezmoi-managed:start/end` と `:tables:start/end` の中でも外でも（点付きキー・インラインテーブルの書き方でも）取り除き、先頭の管理ブロックとテーブルの管理ブロックに 1 つずつ作り直す。
+- **コメント**: 管理の対象外のコメントは消さない（出力の前に、入力と出力で同じ行が同じ数あることを確かめる）。コメントが直上に連なる表は、そのコメントと一緒に動く。取り除く表（管理する表・空になる `[features]`）に付いていたコメントは、次に残す表の前（無ければ末尾）へまとめて移す。マーカーの間のコメントだけは、毎回作り直すので消える。
+  旧世代は Codex が書いた表（`[projects]` など）を管理ブロックの中に抱えていたので、それは残して外へ出す。**マーカーの間は毎回作り直す**ので、手で書き換えない（変えたい値は script の `TOP_BLOCK` / `TABLES_BLOCK` を直す）。`shell_environment_policy` 以下は木ごと管理するので、利用者が足した子の表（`set` など）も置き換わる。
+- **環境変数の絞り込みの同値**: 公式ソース（[`codex-rs/protocol/src/shell_environment.rs`](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/shell_environment.rs)、2026-12-20 確認）の `populate_env` は、`inherit`（手順 1）→ 既定の除外（手順 2。`ignore_default_excludes` が false のときだけ）→ `exclude`（手順 3）→ `set`（手順 4）→ `include_only`（手順 5）の順に絞る。`filters` の include / exclude がこの `include_only` / `exclude` に入ることは、PR #34590 の説明（旧 2 配列を受け付け続けたまま、キー付きの形を足す）からの推測で、変換コードと実行時の環境変数の観測は**未確認**。
+  旧設定から引き継いだ点（**未確認の懸念**）: `inherit = "core"` の後に `PATH`・`HOME`・`USER` だけを残すので、Windows では `SystemRoot`・`ComSpec`・`TEMP` などの core の変数も落ちる（`PATHEXT` は足される）。`HOME`・`USER` は Windows では通常定義されない。ソースの読みからの推測で、実機のコマンドで困った記録は無い。困ったら Windows だけ許可リストを広げる。
+- **出典**（2026-12-20 確認）: [Configuration Reference](https://learn.chatgpt.com/docs/config-file/config-reference)（`approval_policy` は `on-request | never | granular`・`untrusted` は unsupported・`personality` は deprecated・`features.multi_agent` は stable で既定が有効・`shell_environment_policy.filters`）、[Agent approvals & security](https://learn.chatgpt.com/docs/agent-approvals-security)（`untrusted` からの移行手順）。
+- **変えるとき**: `TOP_BLOCK` / `TABLES_BLOCK` の値と、`test/test_codex_config_modify.py` の `EXPECTED_*`（検査側の仕様。script の定数とは別に持つ）を一緒に直す。
+- **壊さない保証**: 出力する前に、(1) 管理する設定が入る (2) 管理の対象外の内容が入力と同じ (3) TOML として読める、を確かめ、満たさなければ非ゼロで止まる（`chezmoi apply` がこのファイルの変換でエラーになる）。入力が壊れた TOML のときも同じ。何度流しても同じ結果で、apply のたびに差分は出ない。
+  代償として、壊れた TOML では `chezmoi apply` 全体がこのファイルの変換で止まる（兄弟の `modify_` には、壊れた入力を無変更で返すものもある）。Codex 自身も壊れた TOML では起動しないので、気づける側に倒した。UTF-8 でない入力はトレースバックで止まる。
+- **文字コード**: 標準入出力を UTF-8 に固定する（[modify スクリプトの文字コード](agent-config-generation.md#modify-スクリプトの文字コード)）。Windows の出力は改行が CRLF になるが、Codex は読める。
+- **検証**（2026-12-20）: `test/test_codex_config_modify.py` が、旧世代の実機の設定（Linux・Windows）の移行・小スコープの全探索（前置きの全部分集合・表 3 個までの全組み合わせ・乱択。管理値・対象外の内容とコメントの保存・冪等性）・実装を壊した版で検査が落ちること・子プロセスの cp932 環境を見る。
+  chezmoi が `.codex/config.toml` の `modify_` として扱い、出力が直接実行と一致することは、使い捨ての source / dest で `chezmoi cat` により確認した。Codex 本体は、Linux の 0.146.1 と Windows の 0.179.0 の両方が新設定を読み込めた（`codex features list`）。
+  **未実行**: 実機の `chezmoi apply`（人間専用）。Windows の `modify_` を実際の `py -3` で動かすこと。
+- **ADR-0037 との関係・撤去条件**: [ADR-0037](../adr/0037-retire-custom-profile-and-other-harnesses.md) は他 CLI の設定生成を撤去した。これはその例外で、利用者が明示的に求めた（[ADR-0031](../adr/0031-evaluate-existing-extensions-first.md) の「自作は明示承認つきの例外」）。
+  標準機能の評価: Codex 本体に、設定の一部だけを外から差し込む標準の仕組みは無い（システムの `/etc/codex/config.toml` は root が要り、Windows に同等が無い。プロファイルは `--profile` を付けたときだけ重なる）。維持費: 約 300 行の自己完結の script と、その試験で、追従する上流は Codex の設定項目の廃止・改名。
+  **撤去条件**: Codex を使わなくなったとき、または Codex が設定の部分上書きを標準で持ったとき。`home/dot_codex/`・`.chezmoiignore.tmpl` の `.codex` の節・`test/test_codex_config_modify.py`・この節を消す（配備済みの `config.toml` は残る）。
 
 ## Herdr の管理
 
