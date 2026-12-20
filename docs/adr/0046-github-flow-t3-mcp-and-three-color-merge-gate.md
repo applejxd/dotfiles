@@ -1,6 +1,6 @@
 # GitHub Flow（単一 main）＋ T3 Code 標準 MCP ＋ 決定論的 3 色検問へ移行し、tachy を段階縮退する
 
-- **ステータス**: Accepted
+- **ステータス**: Accepted（2026-12-20 に [ADR-0047](0047-fast-pr-conformance-contract-and-single-skill-ssot.md) が、「Gitea は Phase 3 で確定」と「書込 MCP の `ask` を最終担保として維持」の 2 点を改めた）
 - **日付**: 2026-12-18
 - **決定者**: applejxd
 - **結論**: 一般リポジトリおよび会社 PC（専用 Bot・保護規則変更不可）では、GitHub Flow（単一 `main`）＋ T3 Code 標準 MCP ＋ 独立 Python CLI `merge_gate.py`（出口 2 扉の決定論的 3 色信号機検問・標準ライブラリのみ）を標準とする。自作 Pi 拡張は増やさず現行権限ポリシーを維持し、約 1.1 万行に肥大した `tachy` 群は後方互換を保ったまま 4 段階で縮退・解体する。

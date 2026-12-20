@@ -1,11 +1,11 @@
 # 高速 PR は「着地コマンド 1 本」を全 repo の既定にし、サーバ側保護は自動の追加強化とする
 
-- **ステータス**: Proposed
+- **ステータス**: Accepted
 - **日付**: 2026-12-20
-- **決定者**: applejxd（承認待ち）
+- **決定者**: applejxd（2026-12-20 承認）
 - **結論**: 全 repo 共通の既定を、コマンド 1 本（push → PR → CI 待ち → squash マージ → 後片付け）にする。サーバ側の保護は前提にせず、張れる forge で自動適用する追加の強化とする。PR の経路に `ask` を置かない。手順・コード・試験は dotfiles の `ai-pr-pipeline` スキルに集約する。
 
-着地コマンドの名前は仮に `ship` とする。現行の実装は `gitea_flow.py pr` で、Gitea と GitHub に対応する。実装の範囲と進捗は案件 [CHG-0068](../change/0068-fast-pr-landing-command.md) が持つ。
+着地コマンドは、当面 `gitea_flow.py pr`（Gitea と GitHub に対応）のままとする。名前に Gitea が残る点は将来改名する（時期・名称は未定。Q7）。実装の範囲と進捗は案件 [CHG-0068](../change/0068-fast-pr-landing-command.md) が持つ。
 
 [ADR-0046](0046-github-flow-t3-mcp-and-three-color-merge-gate.md) の標準経路は変えず、「Gitea は Phase 3 で確定」と「書込 MCP の `ask` を最終担保として維持」の 2 点を改める。最終担保の置き場が変わるため、部分改定ではなく新規 ADR とする。Accepted にしたら、0046 の冒頭へ部分改定の案内を足す。
 
@@ -113,17 +113,17 @@
 - 撤去条件: `gt`・`gh` が上の不足を標準で満たし、権限を外せるとき。
 - 承認: 本 ADR の Accepted をもって明示承認とする。
 
-## 未決の問い
+## 決着した問い
 
-Accepted にする前に決める。推奨は下の表のとおり。
+2026-12-20 に、利用者が推奨どおりで承認した（Q7 のみ変更）。Q3・Q5 は実装と実機の確認で裏づけがある。
 
-| 問い | 推奨 | 根拠 |
+| 問い | 決定 | 根拠 |
 | --- | --- | --- |
-| Q3 テストのない repo | `--fix` が言語を検出し、lint・構文・ビルドだけの最小 CI を自動生成する。旧 Bot 用の雛形は流用しない | 設定 0。雛形は `CODEOWNERS`・`uv.lock`・pytest を前提にする |
+| Q3 テストのない repo | `--fix` が言語を検出し、lint・構文・ビルドだけの最小 CI を自動生成する。旧 Bot 用の雛形は流用しない | 設定 0。雛形は `CODEOWNERS`・`uv.lock`・pytest を前提にする。Gitea と GitHub の実機で確認済み |
 | Q4 `dotfiles` 自身 | 本 ADR では触れず、0046 の Phase 3 で再評価する | 保護パスの人間 Approve が絡む |
-| Q5 GitHub の private（Free） | 段 0 のコマンド内ゲートで対象にする。有料化は要らない | 保護と auto-merge は Free の private で使えない |
+| Q5 GitHub の private（Free） | 段 0 のコマンド内ゲートで対象にする。有料化は要らない | 保護と auto-merge は Free の private で使えない。実機で確認済み |
 | Q6 CI 設定・テスト削除 | 止めない。事故が出たら足す | 検知を足すと摩擦が増える。推測で未検証 |
-| Q7 着地コマンドの名前 | `ship` | 1 語で、forge に依存しない |
+| Q7 着地コマンドの名前 | 当面は現行名 `gitea_flow.py pr` のまま。改名は行う意向で、時期・名称は未定（当初の推奨は `ship`） | 改名はスキル・自宅用の指示・権限の判定表・試験の書き換えを伴い、いまの効果は名前の見た目だけ |
 
 ## 決定の確認方法
 

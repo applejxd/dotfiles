@@ -2,13 +2,13 @@
 
 - **状態**: In progress
 - **更新日**: 2026-12-20
-- **基準**: [ADR-0047](../adr/0047-fast-pr-conformance-contract-and-single-skill-ssot.md)（Proposed）、Gitea 28.4.0 の使い捨て環境、`develop` の 6cacec6e
+- **基準**: [ADR-0047](../adr/0047-fast-pr-conformance-contract-and-single-skill-ssot.md)（Accepted）、Gitea 28.4.0 の使い捨て環境、`develop` の 6cacec6e
 
 ## 要約
 
 - 結論: 着地コマンド（`gitea_flow.py`）は、段 1〜5 を実装した。Gitea は使い捨て環境（28.5.0・実 Runner）で、client 着地・`--fix`・auto の切り替え・`cleanup`・`issues` が通る。GitHub は使い捨て private repo で、`--fix`（python-pip）・PR 作成・run の待機・HEAD 固定の squash マージ・枝の削除・赤 CI での停止（終了コード 4、マージなし）・`status`・`cleanup`・ラベル作成が通ることを実機で確認した（2026-12-20）。実機で見つけた不具合（`--fix` の CI コミットの件名が PR の題と履歴になる）は、既定の題・本文を CI コミットの前の先端から読むよう直した。`issues`（ラベル付き Issue の列挙と、枝・PR による着手済み判定）も実機で確認した。
-- いまの判断: 利用者の指示（2026-12-20）で段 5 まで実装した。ADR-0047 は Proposed のまま。
-- 次の一手: 使い捨て repo `flow-sandbox-20261220` の削除（トークンに `delete_repo` が無いため利用者の操作）、会社の機の `config.local` への許可リスト（org）の追記と着地の確認、ADR の Accepted と未決 Q3〜Q7、T3 fork の次の定期リリース後に Full access 未満のスレッドで `pull_request_create` が失敗することの実機確認。段 6 は 2026-12-20 に適用済み（PR #154）。
+- いまの判断: 利用者の指示（2026-12-20）で段 5 まで実装した。ADR-0047 は同日に Accepted にした（Q3〜Q6 は推奨どおり、Q7 の改名は将来に回した）。GitHub の使い捨て repo は、利用者が削除した（`gh repo view` で解決不能を確認）。
+- 次の一手: 会社の機の `config.local` への許可リスト（org）の追記と着地の確認（利用者が行う。忘れにくくする方法は未解決点）、T3 fork の次の定期リリース後に Full access 未満のスレッドで `pull_request_create` が失敗することの実機確認。段 6 は 2026-12-20 に適用済み（PR #154）。
 
 ## 目的と非目的
 
@@ -49,6 +49,9 @@
 | `watch_pull_request`・`pull_request_read` の Gitea 動作 | Gitea プロジェクトのスレッドから実行する |
 | T3 が注入する指示とスキル入口の優先関係 | 別 repo のスレッドで AI の選ぶ経路を観測する |
 | 権限確認の件数 | `friction_scan.py --approvals` で測る |
+| 着地コマンドの改名（名前に Gitea が残る。当初案は `ship`） | 利用者が時期と名称を決めたとき。スキル・自宅用の指示・権限の判定表・試験・docs を一括で書き換える |
+| Issue の消化の運用（見送り中）。案: 専用スレッドで利用者と対話して `ai:ready` の Issue を大量に登録し、T3 のスレッド分配（`delegate_task`・`t3_thread_launch`）で他スレッドへ割り当てる。定期タスクは使わない | 利用者が Issue を溜める使い方を始めたとき。`issues` の「着手済み判定」で二重着手を避けられるかを、複数スレッドの並行で確かめる |
+| 会社の機で許可リスト（org）の設定を忘れにくくする方法（`chezmoi init` の質問、拒否文言への貼れる 1 行の表示 など） | 利用者が方式を決めたとき。いまは、未設定なら最初のネットワーク宛 push が拒否され、拒否文言が設定先を案内する |
 
 ## 次の調査・実験
 

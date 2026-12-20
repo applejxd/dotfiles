@@ -38,8 +38,8 @@
 | [0043](0043-delegate-bounded-implementation-to-a-single-worker.md) | サブエージェントは常設指示で授権し、条件を満たす実装は 1 件でも委譲する | Accepted | 2026-11-26 | 旧 0033 を統合（2026-12-01 実行上限を安全弁へ改定） |
 | [0044](0044-github-app-auto-merge-and-3os-ci.md) | `develop` 統合を GitHub App + 3 OS CI + CODEOWNERS 0 承認 Auto-Merge へ移行する | Accepted | 2026-11-27 | 0039 を置換、CODEOWNERS・`tachy` へ同期 |
 | [0045](0045-stage3-smoke-promotion-and-safe-update.md) | 3 OS 隔離スモーク＋人承認で `main` へ昇格し、端末更新は自動ファイル切り戻し CLI で守る | Accepted | 2026-11-28 | 全項目実測完了（CHG-0067） |
-| [0046](0046-github-flow-t3-mcp-and-three-color-merge-gate.md) | GitHub Flow（単一 `main`）＋ T3 Code 標準 MCP ＋ 決定論的 3 色検問へ移行し、`tachy` を段階縮退する | Accepted | 2026-12-18 | 第 1 弾着地、`tachy` 後方互換維持 |
-| [0047](0047-fast-pr-conformance-contract-and-single-skill-ssot.md) | 高速 PR は「着地コマンド 1 本」を全 repo の既定にし、サーバ側保護は自動の追加強化とする | Proposed | 2026-12-20 | 0046 の Gitea 方針・`ask` 維持を改める案（承認待ち） |
+| [0046](0046-github-flow-t3-mcp-and-three-color-merge-gate.md) | GitHub Flow（単一 `main`）＋ T3 Code 標準 MCP ＋ 決定論的 3 色検問へ移行し、`tachy` を段階縮退する | Accepted | 2026-12-18 | 第 1 弾着地、`tachy` 後方互換維持、0047 が 2 点を部分改定 |
+| [0047](0047-fast-pr-conformance-contract-and-single-skill-ssot.md) | 高速 PR は「着地コマンド 1 本」を全 repo の既定にし、サーバ側保護は自動の追加強化とする | Accepted | 2026-12-20 | 0046 の Gitea 方針・`ask` 維持を改める |
 
 撤去した旧 ADR 群（0001・0002・0004〜0009・0012〜0019・0021〜0028・0030・0034）の本文はタグ `archive/custom-harness-2026-11-12` から参照できる。また本整理で他 ADR へ統合した旧 ADR 7 本（0011・0020・0032・0033・0035・0041・0042）の統合前原文は `git log -p -- docs/adr/<旧ファイル名>` で参照できる。
 
