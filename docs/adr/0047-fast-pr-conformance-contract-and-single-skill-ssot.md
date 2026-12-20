@@ -136,7 +136,8 @@ Accepted にする前に決める。推奨は下の表のとおり。
 - [ ] 本番の Gitea で `doctor` が成功する（dockers スレッドの報告のみ。本 repo では未再現）
 - [x] 実 Runner が発行するチェック名と、`protect` の導出名が一致する（2026-12-20、Gitea 28.5.0・host モード・`needs` の連鎖で一致し、E2E 相当の着地が通った。matrix・`actions/checkout`・NAS 本番 Runner は未測定。[実測記録](../research/agents/ci-wait-target-measurement-2026-12.md)）
 - [x] push 先のガード: 判定表 46 件（許可・対象外・ループバック・偽装・判定不能）と、空の許可リスト・include・repo 側設定の無視・チェインの停止・`pushInsteadOf` 後の URL が `$2` に渡ること、実機の構成（空の `~/.gitconfig` と XDG の config）で許可リストが読めること、`-c` で足した許可は読まないことを試験した（2026-12-20、`test/test_git_global_hooks.py`。ガードを無効化すると 4 件が落ちることも確認した）
-- [ ] T3 の `pull_request_create` の push が、この `pre-push` を通る（自宅で、許可リスト外の remote を持つ使い捨て repo のスレッドから確かめる）。会社の機で `config.local` に org を足して着地できることも確かめる
+- [x] T3 の `pull_request_create` の push が、この `pre-push` を通る: **Full access のスレッドでは通り、ガードが止める。Full access 未満では通らず、ガードが飛ばされる**（2026-12-20、T3 0.1.17-fork.1・provider pi、ローカルの `git daemon` を使い、許可リスト外の宛先 `127.0.0.2` へ push して観測）。Full access では `The pre-push hook exited with status 1 (push_hook_failed)` で失敗し、bare repo に枝は届かなかった。`auto-accept-edits` では承認の質問（題名と本文だけで push 先は出ない）の後に push が成功し、枝が届いた（フックが実行されなかった）。原因は T3 の仕様で、pi の MCP クライアントは承認の質問を出せない（`capabilities: {}` で初期化）ため、T3 が `core.hooksPath=/dev/null` でフックを無効にして push する（fork のソース `handlers.ts` の `create("off")`。T3 の試験とユーザ文書にも明記。実機のバイナリに同じ分岐があることを文字列照合で確認し、観測とも整合）。ガードが効く条件は、Full access かつ default モード。fork の `handlers.ts` で、承認を求められないとき push せず失敗させる（fail closed。分岐 1 つ・約 10 行。Full access の経路は変えない）修正を入れる（2026-12-20、利用者の決定。fork の `stable` に取り込み済み（コミット `246b890000`、2026-12-20 に push）。独立レビューで P0・P1 なし、試験 49 件中 49 件 pass。リリースは次の upstream 取り込みの定期リリースに載せる。リリースして配置するまでは穴が残り、実機の確認も配置後。独自パッチの意図と撤去条件は、applejxd/t3code の fork-maintenance 文書に記録する）。利用者は Full access を常用するため、fork の修正を配置するまでの間は受容する
+- [ ] 会社の機で `config.local` に org を足して着地できる
 - [ ] 別 repo のスレッドで、権限確認なしに `doctor` が通る。T3 が注入する指示と、スキル入口の優先関係も確かめる
 - [ ] サンドボックス（`pib`）の中で、トークンを渡さずに着地コマンドが認証できる
 - [x] 保護を張れない repo で、client 方式の CI 待ちからマージまでが通る（2026-12-20、Gitea 28.5.0 の実 Runner。`needs` の連鎖で全 job の完了後にだけマージ・失敗は終了コード 4・run が現れない PR は終了コード 5・待機中に HEAD が変わると待ち直して新しい HEAD をマージ・matrix の base は auto が client に切り替え。[実測記録](../research/agents/ci-wait-target-measurement-2026-12.md)）
@@ -158,7 +159,7 @@ Accepted にする前に決める。推奨は下の表のとおり。
 | 悪い結果 | workflow の `on:` を自前で読むため、読み取り部の維持費がかかる（約 170 行）。これは server 方式の必須チェック名の導出にだけ使う。client 着地の直後に実発行名で保護を張る方式に変えれば撤去できる（未実装・推測。直 push 拒否の利点は保てる） |
 | 悪い結果 | 確認なしの根拠が「列挙外」であることに依存し、`gt` の保護系 `deny` と非対称になる |
 | 悪い結果 | `pull_request_merge` の `repository` 引数で他 repo の PR を API でマージできる。push ではなく、権限エンジンも名前単位の判定で区別できない（受容。トークンの権限に頼る） |
-| 悪い結果 | push 先のガードは、`--no-verify`（利用者）・repo 側の `core.hooksPath`・T3 が git の CLI を使わない場合に効かない。許可リスト未設定の会社の機は、足すまで push できない |
+| 悪い結果 | push 先のガードは、`--no-verify`（利用者）・repo 側の `core.hooksPath`・T3 が Full access 未満のスレッドで承認を得られずフックを無効にして push する場合に効かない（実測。fork の修正で塞ぐ。配置までは、Full access を常用する運用で受容）。許可リスト未設定の会社の機は、足すまで push できない |
 | 中立 | `dotfiles` 自身は 0044・0046 のまま。`merge_gate.py` は任意の追加検問として残る |
 
 ## 関連 ADR
