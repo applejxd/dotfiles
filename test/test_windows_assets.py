@@ -32,6 +32,8 @@ def test_winget_installer_uses_supported_detection_and_package_ids():
     for moved in ("jdx.mise", "OpenJS.NodeJS", "astral-sh.uv", "junegunn.fzf", "jqlang.jq"):
         assert moved not in script, moved
     assert "winst Bitwarden.CLI" in script
+    # Gemini デスクトップ版 (nullsoft・user scope) は applejxd (自宅) の枠だけ。Gemini CLI は winget に配布が無い
+    assert "winst Google.GeminiDesktop" in script.split('applejxd$" .chezmoi.username', 1)[1]
     # プロファイルから参照していないモジュールは導入しない。posh-git は、interactive.ps1 の git の Tab 補完が読む
     interactive = (ROOT / "home/dot_config/powershell/commands/interactive.ps1").read_text(encoding="utf-8-sig")
     assert "Install-ModuleIfMissing posh-git" in script

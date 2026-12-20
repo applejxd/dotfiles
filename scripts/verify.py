@@ -163,6 +163,7 @@ RULES: tuple[Rule, ...] = (
             ".pi/extensions/pi-permission-system/*",
             "home/.chezmoitemplates/modify_pi_stock_settings.py.tmpl",
             "home/.chezmoitemplates/agent-instructions-stock.md",
+            "home/.chezmoitemplates/agent-instructions-common.md",
             "home/.chezmoitemplates/agent-instructions-home.md",
             "home/dot_pi/agent/AGENTS.md.tmpl",
             "home/.chezmoiremove",
@@ -281,6 +282,16 @@ RULES: tuple[Rule, ...] = (
         ("templates",),
     ),
     Rule(
+        "Codex の設定 (config の部分管理・AGENTS.md・rules)",
+        (
+            "home/dot_codex/**",
+            "home/.chezmoitemplates/agent-instructions-common.md",
+            "home/.chezmoitemplates/agent-instructions-home.md",
+        ),
+        ("test_codex_config_modify", "test_codex_instructions", "test_chezmoi_templates"),
+        ("templates",),
+    ),
+    Rule(
         "Pi の Copilot 画像ガード",
         (
             "home/dot_pi/agent/local-packages/pi-copilot-image-guard/**",
@@ -297,6 +308,12 @@ RULES: tuple[Rule, ...] = (
         ("test_pi_worktree_trust",),
     ),
     Rule("env-check", ("home/dot_config/agents/env_check.py",), ("test_env_check",)),
+    Rule(
+        "agy を pi-subagents から呼ぶ変換",
+        ("home/dot_config/agents/agy_exec.py", "home/dot_pi/agent/agents/agy-exec.md.tmpl"),
+        ("test_agy_exec", "test_chezmoi_templates"),
+        ("templates",),
+    ),
     Rule(
         "formal-verify",
         ("home/dot_agents/skills/formal-verify/**",),

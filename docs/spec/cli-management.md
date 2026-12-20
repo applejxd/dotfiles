@@ -1,6 +1,6 @@
 # CLI の導入と管理
 
-mise で入れる CLI、pi の導入と更新、家の機だけの AI CLI（`agy`・`codex`）、Herdr の管理。pi の設定は [pi の設定の生成と所有権](agent-config-generation.md)。
+mise で入れる CLI、pi の導入と更新、家の機だけの AI CLI（`agy`・`codex`）と codex の設定（config の部分管理・AGENTS.md・rules）、agy を pi-subagents から呼ぶ子エージェント、Herdr の管理。pi の設定は [pi の設定の生成と所有権](agent-config-generation.md)。
 
 ## mise による CLI 管理
 
@@ -230,13 +230,136 @@ Google の Antigravity CLI（`agy`）と OpenAI の Codex CLI（`codex`）は、
   - **codex**: PATH に `~/.local/bin` が無いときだけ、rc へ追記します（公式 `install.sh` の `add_to_path`）。Linux は `~/.local/bin` を先に PATH へ通して実行するので、追記されません（同じ実測で、codex は rc に触れなかった）。
   - **agy が実行時に自己更新するとき**に rc を書き換えるかは、確認していません。`chezmoi diff` に rc が出たら、まずこれを疑います。
 - **Windows の PATH**: 導入後に `env-path.ps1` の `Add-UserPathEntry` で既定の配置先を User PATH に保証します（[Windows の PATH の扱い](#windows-の-path-の扱い)）。失敗しても警告だけで次の CLI へ進みます。codex の公式 `install.ps1` は User PATH を `SetEnvironmentVariable` で書き、REG_EXPAND_SZ を REG_SZ へ降格させうるので、その直しも兼ねます。
-- 認証と、`agy`・`codex` の設定は管理しません（初回に利用者が行う）。codex の `~/.codex/skills/*` の旧配布の掃除（`.chezmoiremove`）は、そのまま残ります（`~/.codex/packages/` とは別の場所）。
-- **ADR-0037 との関係**: [ADR-0037](../adr/0037-retire-custom-profile-and-other-harnesses.md) は、他 AI CLI（Codex を含む）の導入自動化を撤去しました。この 2 つはその例外で、利用者が家の機だけに明示的に求めたものです。公式インストーラーへ委譲し、版・チェックサム・設定を持たないので維持費は小さい（[ADR-0031](../adr/0031-evaluate-existing-extensions-first.md)）。**撤去条件**: 使わなくなったとき。2 本のスクリプトと試験（`test/test_home_agent_cli.py`）、この節を消す（導入済みのものは残る）。
+- 認証と `agy` の設定は管理しません（初回に利用者が行う）。**codex の設定（`~/.codex/config.toml`）は一部だけ管理します**（[codex の設定](#codex-の設定)）。codex の `~/.codex/skills/*` の旧配布の掃除（`.chezmoiremove`）は、家の機ではそのまま残ります（`~/.codex/packages/` とは別の場所）。会社 PC と macOS は `.codex` ごと無視する（[codex の設定](#codex-の設定)）ので、この掃除も働きません（そこには Codex を入れていない。旧配布の残りがあれば手で消す）。
+- **ADR-0037 との関係**: [ADR-0037](../adr/0037-retire-custom-profile-and-other-harnesses.md) は、他 AI CLI（Codex を含む）の導入自動化を撤去しました。この 2 つはその例外で、利用者が家の機だけに明示的に求めたものです。公式インストーラーへ委譲し、版・チェックサムを持たないので維持費は小さい（[ADR-0031](../adr/0031-evaluate-existing-extensions-first.md)）。**撤去条件**: 使わなくなったとき。2 本のスクリプトと試験（`test/test_home_agent_cli.py`）、この節を消す（導入済みのものは残る）。codex の設定の部分管理も、同じ例外の 2 件目として下の節に撤去条件を書いた（2026-12-20、利用者の明示依頼）。
 - **検証の範囲**（2026-12-19）:
   - **Linux**: 実インストーラーで、rc ファイル 6 つ（上の 5 つと `.zshenv`）を先に置いた使い捨ての `HOME` に 2 つとも導入し、rc が 1 つも変わらないこと、再実行で「導入済み」になること、`agy --version` が 1.6.1 を返すことを確認した。codex（0.179.0）は導入時に公式インストーラー自身が `--version` で検証済み。`codex --version` の単体実行は未確認。
   - **Windows**: PowerShell 5.1 で構文解析し、取得失敗の経路（警告・片方の失敗後も次へ進む・一時ファイルの残骸なし）を確かめた。さらに、ダミーのインストーラーで、成功・失敗の終了コード・期限超過（子プロセスを止める）・空白を含む一時パス・agy 型と codex 型への引数の渡し方を確かめた。
   - **未実行**: Windows の実インストーラーによる導入（`.exe` の配置と User PATH の更新、`--skip-path` が PATH の追記を実際に止めること）。実機の `chezmoi apply` で確かめる。
   - **既知の限界**（独立監査の P2。実害が小さいため許容）: Windows の期限超過は直接の子（子の PowerShell）だけを `Kill()` するので、孫（`agy.exe install` など）が残りうる。子の PowerShell は入力を切り離していない（現行の公式 2 本は質問しないが、将来 `Read-Host` が入ると期限まで待つ。その場合は `-NonInteractive` を足す）。
+
+## codex の設定
+
+家の機の `~/.codex/` のうち、次の 3 つを chezmoi が管理します（2026-12-20、利用者の明示依頼）。いずれも Linux / Windows の家の機だけで、会社 PC と macOS は `.chezmoiignore.tmpl` で `.codex` ごと除外します。
+
+| 対象 | 置き場（source） | 渡し方 |
+| --- | --- | --- |
+| `config.toml` | `home/dot_codex/modify_private_config.toml.py.tmpl` | 管理する項目だけを置き換える（下の「管理する項目」） |
+| `AGENTS.md` | `home/dot_codex/AGENTS.md.tmpl` | 全体を生成する（[AGENTS.md](#agentsmd指示)） |
+| `rules/*.rules` | `home/dot_codex/rules/` | 5 ファイルをそのまま配る（[rules](#rules実行規則)） |
+
+以降の「管理する項目」から「検証」までは `config.toml` の説明です。
+`home/dot_codex/modify_private_config.toml.py.tmpl`（`modify_`。Linux / Windows の家の機だけ。会社 PC と macOS は `.chezmoiignore.tmpl` で `.codex` ごと除外）。
+Codex はこのファイルへ自分でも書く（`[projects."<パス>"]` の信頼・`[tui]` の案内の既読など）ので、全体は配らず、標準入力の現状を変換します。
+
+**きっかけ**: Codex で `approval_policy = "untrusted"` が廃止され（[公式 PR #39630](https://github.com/openai/codex/pull/39630)。2026-08-20 に merge）、公式ドキュメントは「残すと起動できなくなりうる」と案内している。旧世代の配布（`chezmoi-managed` ブロック）が置いた設定が、そのまま残っていた。
+Windows の実機の `codex.exe` 0.179.0 に旧設定を渡すと `approval_policy = "untrusted" is no longer supported; remove this setting` で `failed to load configuration`（終了コード 1）、新設定では終了コード 0（`codex features list`。2026-12-20、使い捨ての `CODEX_HOME` で実測）。
+
+### 管理する項目
+
+| 区分 | 項目 | 値・扱い | 理由 |
+| --- | --- | --- | --- |
+| トップレベル | `approval_policy` | `on-request` | `untrusted` は廃止、`on-failure` は非推奨。`on-request` + `read-only` が公式の移行先 |
+| 同 | `sandbox_mode` | `read-only` | 最も安全。必要なときだけ緩める |
+| 同 | `web_search` | `live` | 最新情報を取る |
+| 同 | `model_reasoning_effort` | `medium` | |
+| テーブル（木ごと） | `[shell_environment_policy]` と `.filters` | `inherit = "core"`。`PATH`・`HOME`・`USER` だけを通し、`AWS_*`・`AZURE_*`・`*TOKEN*`・`*SECRET*`・`*KEY*` は除く | 旧 `include_only` / `exclude`（互換のため残るが、新規は `filters`）から移した。`filters` は [公式 PR #34590](https://github.com/openai/codex/pull/34590) で入り、0.146.0 の変更に含まれる（Linux の 0.146.1 でも読み込めた） |
+| 同 | `[analytics]` | `enabled = false` | |
+| 同 | `[windows]` | Windows の機だけ `sandbox = "elevated"`。ほかの OS では消す | Windows 専用の設定 |
+| 除去 | `personality` | 消す | 廃止済みの互換設定で、`friendly` / `pragmatic` はもう何も選ばない |
+| 同 | `[features]` の `multi_agent` | 消す（`[features]` が空になれば見出しも消す） | stable で既定が有効（0.179.0 では deprecated の旗）。`features = { multi_agent = true, goals = false }` のように 2 キー以上のインラインテーブルで書かれたものは対象外で、そのまま残る（無害） |
+
+- **管理しないもの**: 上の項目以外（`model`・`[projects]`・`[tui]`・`[mcp_servers]` など）は、どこにあっても一字も変えない。認証（`auth.json`）・履歴・`hooks.json`・`skills/`（Codex は `~/.agents/skills/` も読むので pi と共有する。[PR #10437](https://github.com/openai/codex/pull/10437)）も管理しない。`AGENTS.md` と `rules/` は別に管理する（下の 2 節）。
+- **置き換え方**: 管理する項目は、旧世代・今世代の `# chezmoi-managed:start/end` と `:tables:start/end` の中でも外でも（点付きキー・インラインテーブルの書き方でも）取り除き、先頭の管理ブロックとテーブルの管理ブロックに 1 つずつ作り直す。
+- **コメント**: 管理の対象外のコメントは消さない（出力の前に、入力と出力で同じ行が同じ数あることを確かめる）。コメントが直上に連なる表は、そのコメントと一緒に動く。取り除く表（管理する表・空になる `[features]`）に付いていたコメントは、次に残す表の前（無ければ末尾）へまとめて移す。マーカーの間のコメントだけは、毎回作り直すので消える。
+  旧世代は Codex が書いた表（`[projects]` など）を管理ブロックの中に抱えていたので、それは残して外へ出す。**マーカーの間は毎回作り直す**ので、手で書き換えない（変えたい値は script の `TOP_BLOCK` / `TABLES_BLOCK` を直す）。`shell_environment_policy` 以下は木ごと管理するので、利用者が足した子の表（`set` など）も置き換わる。
+- **環境変数の絞り込みの同値**: 公式ソース（[`codex-rs/protocol/src/shell_environment.rs`](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/shell_environment.rs)、2026-12-20 確認）の `populate_env` は、`inherit`（手順 1）→ 既定の除外（手順 2。`ignore_default_excludes` が false のときだけ）→ `exclude`（手順 3）→ `set`（手順 4）→ `include_only`（手順 5）の順に絞る。`filters` の include / exclude がこの `include_only` / `exclude` に入ることは、PR #34590 の説明（旧 2 配列を受け付け続けたまま、キー付きの形を足す）からの推測で、変換コードと実行時の環境変数の観測は**未確認**。
+  旧設定から引き継いだ点（**未確認の懸念**）: `inherit = "core"` の後に `PATH`・`HOME`・`USER` だけを残すので、Windows では `SystemRoot`・`ComSpec`・`TEMP` などの core の変数も落ちる（`PATHEXT` は足される）。`HOME`・`USER` は Windows では通常定義されない。ソースの読みからの推測で、実機のコマンドで困った記録は無い。困ったら Windows だけ許可リストを広げる。
+- **出典**（2026-12-20 確認）: [Configuration Reference](https://learn.chatgpt.com/docs/config-file/config-reference)（`approval_policy` は `on-request | never | granular`・`untrusted` は unsupported・`personality` は deprecated・`features.multi_agent` は stable で既定が有効・`shell_environment_policy.filters`）、[Agent approvals & security](https://learn.chatgpt.com/docs/agent-approvals-security)（`untrusted` からの移行手順）。
+- **変えるとき**: `TOP_BLOCK` / `TABLES_BLOCK` の値と、`test/test_codex_config_modify.py` の `EXPECTED_*`（検査側の仕様。script の定数とは別に持つ）を一緒に直す。
+- **壊さない保証**: 出力する前に、(1) 管理する設定が入る (2) 管理の対象外の内容が入力と同じ (3) TOML として読める、を確かめ、満たさなければ非ゼロで止まる（`chezmoi apply` がこのファイルの変換でエラーになる）。入力が壊れた TOML のときも同じ。何度流しても同じ結果で、apply のたびに差分は出ない。
+  代償として、壊れた TOML では `chezmoi apply` 全体がこのファイルの変換で止まる（兄弟の `modify_` には、壊れた入力を無変更で返すものもある）。Codex 自身も壊れた TOML では起動しないので、気づける側に倒した。UTF-8 でない入力はトレースバックで止まる。
+- **文字コード**: 標準入出力を UTF-8 に固定する（[modify スクリプトの文字コード](agent-config-generation.md#modify-スクリプトの文字コード)）。Windows の出力は改行が CRLF になるが、Codex は読める。
+- **検証**（2026-12-20）: `test/test_codex_config_modify.py` が、旧世代の実機の設定（Linux・Windows）の移行・小スコープの全探索（前置きの全部分集合・表 3 個までの全組み合わせ・乱択。管理値・対象外の内容とコメントの保存・冪等性）・実装を壊した版で検査が落ちること・子プロセスの cp932 環境を見る。
+  chezmoi が `.codex/config.toml` の `modify_` として扱い、出力が直接実行と一致することは、使い捨ての source / dest で `chezmoi cat` により確認した。Codex 本体は、Linux の 0.146.1 と Windows の 0.179.0 の両方が新設定を読み込めた（`codex features list`）。
+  **未実行**: 実機の `chezmoi apply`（人間専用）。Windows の `modify_` を実際の `py -3` で動かすこと。
+- **ADR-0037 との関係・撤去条件**: [ADR-0037](../adr/0037-retire-custom-profile-and-other-harnesses.md) は他 CLI の設定生成を撤去した。これはその例外で、利用者が明示的に求めた（[ADR-0031](../adr/0031-evaluate-existing-extensions-first.md) の「自作は明示承認つきの例外」）。
+  標準機能の評価: Codex 本体に、設定の一部だけを外から差し込む標準の仕組みは無い（システムの `/etc/codex/config.toml` は root が要り、Windows に同等が無い。プロファイルは `--profile` を付けたときだけ重なる）。維持費: 約 300 行の自己完結の script と、その試験で、追従する上流は Codex の設定項目の廃止・改名。
+  **撤去条件**: Codex を使わなくなったとき、または Codex が設定の部分上書きを標準で持ったとき。`home/dot_codex/`・`.chezmoiignore.tmpl` の `.codex` の節・`test/test_codex_config_modify.py`・`test/test_codex_instructions.py`・この節を消す（配備済みの `config.toml`・`AGENTS.md`・`rules/` は残る）。
+
+### AGENTS.md（指示）
+
+`~/.codex/AGENTS.md` は、Codex が起動のたびに最初に読む全体の指示です（[公式](https://learn.chatgpt.com/docs/agent-configuration/agents-md)、2026-12-20 確認。Codex の家に `AGENTS.override.md` があれば、そちらが先に使われる）。Codex は書き込まないので、`modify_` ではなく全体を生成します。
+
+- **内容**: pi と共有する汎用の節（`home/.chezmoitemplates/agent-instructions-common.md`。応答・書式・検証・コミットの規約）と、家の機の節（`agent-instructions-home.md`。`is-work` が false のときだけ。tailnet だけに公開する指示）。pi の AGENTS.md（`agent-instructions-stock.md`）も同じ共通の節を取り込むので、汎用の好みの変更は 1 か所で済む。
+- **共有しないもの**: 委譲（`subagent`・`oracle` など）・膠着時の診断・権限の回避の禁止・ハンドオフ札は pi の道具と権限の仕組みを前提にするので、Codex へは出さない。共通の節に pi の道具名（`read`・`toolCall`）が少し混ざるが、読み替えで足りるので、pi の出力を変えないことを優先して残した。
+- **pi の出力は不変**: 切り出しの前後で、pi の `AGENTS.md` を 4 通り（Linux・Windows × 家・会社）描画してバイト単位で同一であることを確かめた（2026-12-20）。試験は、共通の節が 1 回だけ、委譲より前に出ることを見る。
+- **旧ファイルの置き換え**: 実機の旧版（Linux 約 3 KB・Windows 約 11 KB）は、撤去済みの自作基盤（`agent-workflow` スキル・child-context の印。[ADR-0037](../adr/0037-retire-custom-profile-and-other-harnesses.md)）を前提にしていて、機ごとに内容も食い違っていた。`chezmoi apply` で置き換わり、旧内容は残らない。
+- **上限**: Codex は global と project の AGENTS.md を合わせて 32 KiB（`project_doc_max_bytes` の既定）で切る。生成物はそれより十分小さく、試験が上限未満を見る。
+- **変えるとき**: 汎用の好みは `agent-instructions-common.md` に書く（pi にも効く）。Codex だけに効かせたい指示は `AGENTS.md.tmpl` に足す。
+
+### rules（実行規則）
+
+`~/.codex/rules/*.rules` は、コマンドごとに許可・確認・禁止を決める規則です（Starlark の `prefix_rule`。[公式](https://learn.chatgpt.com/docs/agent-configuration/rules)、2026-12-20 確認。公式は experimental と明記）。`home/dot_codex/rules/` の 5 ファイル（`git`・`gh`・`docker`・`python`・`text_filters`）を、そのまま配ります（LF・実行権限なし。Windows の checkout が CRLF になって `.rules` が変わらないよう、`.gitattributes` で `eol=lf` に固定した。なお旧設定の Windows 実機の `.rules` は CRLF で、Codex 0.179.0 は読めていた）。
+
+- **`allow` は「サンドボックスの外で承認なしに実行」**: 読み取りだけに見えても、引数で別のコマンドを起動できるものは `allow` にしない。旧設定にあった `rg`（`--pre` で任意のコマンドを起動）と `awk`（`system()`）の許可は外した。読み取りだけなら、規則が無くてもサンドボックスの中でそのまま動く。
+- **強めた点**: `git push -f` も禁止にした（旧設定は `--force` と `--force-with-lease` だけで、`-f` は確認止まりだった）。
+- **直した点**: `python.rules` の撤去済みのハーネス（Claude Code・Copilot CLI・Gemini CLI）の記述を、pi の権限方針への参照に直した。ほかの規則の判定は変えていない。
+- **限界（承知のうえ）**: 規則は先頭一致なので、`git -C <dir> push --force`・`git push origin --force` のように語順が違うものや、`git diff --output=<file>`・`git log --output=<file>` のような引数での書き込み、`docker image prune` など `system prune` 以外の掃除は止められない。それらは承認の方針（`on-request` + `read-only`）と承認の画面が受け持つ。
+- **`default.rules` には触らない**: Codex が承認の画面の「次から確認しない」で書く `default.rules` は利用者のものなので、`exact_` を使わず、このリポジトリでも持たない。
+- **検証**（2026-12-20）: `test/test_codex_instructions.py` が、(1) 配る規則の一覧（パターンと判定）を固定し、一覧に無い規則・`allow` に足してはいけない命令（`rg`・`awk`・シェル・`uv` など）を検出する、(2) `match` / `not_match` の例を Python で評価し直す、(3) 複数の規則に合うとき最も厳しい判定が勝つことを見る。実機の Codex（Linux の 0.146.1・Windows の 0.179.0）の `execpolicy check` に全ての `match` の例（79 件）を通し、どちらも評価結果と一致することを確認した（試験の外。再現は `codex execpolicy check --rules <file> -- <命令>`）。
+- **撤去条件**: Codex を使わなくなったとき、または規則を Codex の標準の設定へ移すとき。`home/dot_codex/` の該当部分・`test/test_codex_instructions.py`・この節を消す。
+
+## agy を pi-subagents から呼ぶ
+
+家の機の pi から、子エージェント `agy-exec` として Antigravity CLI（`agy`）に**読み取り専用の分析**を 1 回だけ頼めます（2026-12-20。利用者の依頼。2 案のうち、薄い変換スクリプトを挟む案を選択）。
+pi-subagents（`external-cli`）には、既製のアダプタが `codex-exec`・`claude-code`・`cursor-agent` しか無く、agy 用は無い。汎用の `command` の形（標準入力にプロンプト、標準出力が子の出力）で呼ぶ（pi-subagents 同梱の `docs/agents.md`「Command-runner agents as typed steps」。0.90.0 で確認）。
+
+| 対象 | 置き場（source） | 配る先 |
+| --- | --- | --- |
+| agent 定義 | `home/dot_pi/agent/agents/agy-exec.md.tmpl` | `~/.pi/agent/agents/agy-exec.md`（`homeDir` を差し込む） |
+| 変換スクリプト | `home/dot_config/agents/agy_exec.py` | `~/.config/agents/agy_exec.py` |
+
+いずれも家の機（`is-work` が `false`）の Linux / Windows だけに配ります（agy を入れる範囲と同じ。会社 PC と macOS は `.chezmoiignore.tmpl` で除外）。
+
+**仕組み**: agent 定義は `uv run --no-project --quiet <homeDir>/.config/agents/agy_exec.py` を起動する（検索の MCP と同じ形。`uv` は Linux / Windows とも入っている）。
+スクリプトは、標準入力のプロンプトを agy の stream-json 入力 1 行（`{"event":"user","message":{"content":…}}`）に包み、`agy --input-format stream-json --output-format stream-json --no-server --settings <deny>` を呼び、出力の最後の `result` イベントの `response` だけを標準出力へ出す。
+agy の `-p` / `--print` は標準入力を読まず、`--print` の直後に別のフラグを置くとそれをプロンプトと取り違える（実測）ので、この変換が要る。
+
+**権限**（実測は agy 1.6.1・Linux。2026-12-20）:
+
+- 非対話の agy は、確認が要る操作（許可も拒否も書いていないもの）を自動拒否する（stderr に `headless mode cannot prompt` と出す）。**作業ツリーの外の読み取りも同じ**で、実測では、その 1 回の拒否で**実行全体が空の出力**になった（終了コード 0）。変換スクリプトはこれを成功にせず、終了コード 1 で止める。
+- さらに、書き込み・コマンド・MCP・URL の取得を **explicit deny** にして渡す（`write_file(*)` `command(*)` `mcp(*)` `read_url(*)` `execute_url(*)`、`agentMode` は default）。deny は allow・ask より優先される（公式 [Permissions](https://antigravity.google/docs/permissions/)）ので、agy の既定の mode が将来 `auto` に変わっても、書き込みとコマンドは通らない。
+  `--settings` はその実行だけに効き、保存しない（`agy --help`）。受け付ける引数は `--model` と `--effort` だけで、`--dangerously-skip-permissions` や `--mode` などは変換スクリプトが拒否する。
+- **実測した拒否**: ファイルの作成・既存ファイルの編集（`edit_file`）・削除（`rm`）・改名（`mv`）・`touch` は、どれも拒否され、ファイルは変わらなかった。作業ツリー内のファイルの読み取りは通った。
+- **通る経路（実測）**: ウェブ検索（`search_web`）は deny の対象外で、通る（`example.com` のタイトルも検索経由で取れた）。`read_url` / `execute_url` の deny は、別のツール（ページ取得・ブラウザ）の備えで、**その経路は実測していない**。`mcp(*)` も、MCP サーバーを設定していないので未実測。agent の本文に、検索へ秘密を入れない旨を書いた。
+- **作業ツリーの範囲**: agy の「ワークスペース」は cwd で、広いと配下の秘密も読める。変換スクリプトは、cwd が `$HOME` かその親（ルート含む）のときは、agy を起動せずに終了コード 2 で止める。それ以外の広い場所（`~/.ssh` を含む `$HOME` 直下のプロジェクトなど）は防げないので、プロジェクトのディレクトリで呼ぶ。
+- **pi の囲い（pib）の外で動く。** `external-cli` は pi 本体の側で起動され、bash の囲い（[pi-sandbox-runner](sandbox/pi-sandbox-runner.md)）を通らず、pi-permission-system の判定も受けない。agy を縛るのは、上の deny と agy 自身の権限だけ。agy は `~/.gemini` の認証を使う。
+- **改変から守る**: 変換スクリプトは、deny の唯一の置き場なので、保護パスにした。`.github/CODEOWNERS`・`scripts/ci_policy.py`（無承認の自動統合の対象外）に、変換スクリプトと `test/test_agy_exec.py` を足し、pi-permission-policy の `path_write` で `~/.config/agents/agy_exec.py` への書き込みを拒否した（agent 定義 `agents/` は元から保護パス）。
+- **agy の探し方**: 公式インストーラーの既定の置き場所（Linux は `~/.local/bin/agy`、Windows は `%LOCALAPPDATA%\agy\bin\agy.exe`）を先に見て、無ければ PATH を探す。PATH で見つけたものが cwd の中なら捨てる（Windows の `shutil.which` は cwd を先に探しうる。作業ツリーに置かれた偽の `agy.exe` を、囲いの外で動かさない）。
+
+**使い方**: `subagent({ agent: "agy-exec", task: "…", async: true })`。非同期だけで、モデル上書き・steer・resume・ネストは使えない（pi-subagents の `external-cli` の制約）。
+モデルを変えるときは、`agy-exec.md.tmpl` の `args` へ `"--model", "<id>"` を足す（未指定なら agy の既定）。agy の利用枠（Gemini の週・5 時間の枠）を使い、会話が `~/.gemini/antigravity-cli/` に残る。
+
+**検証**（2026-12-20）:
+
+- `test/test_agy_exec.py`（23 件）: agy の代役の子プロセスで、入出力（日本語・引用符・改行）・deny の内容・権限を緩める引数の拒否・失敗の 4 経路（status 異常・回答が空・result なし・終了コード非 0）・cwd が `$HOME` のときの拒否・agy の探し方（既定の置き場所が先、cwd の中の偽物は捨てる）を確かめる。agent 定義は、実機の chezmoi で `\` や `'` を含む homeDir で描画し、YAML として読み直す。
+- `test/test_chezmoi_templates.py`: 除外の行と、実機の chezmoi（`managed`）の結果。Windows の `!` の戻しが、会社の機で除外を打ち消さないことを含む（変異で落ちることを確認）。
+- 実機（Linux）: 実際の agy を変換スクリプト経由で呼び、日本語の応答・拒否・読み取りを確認した。さらに pi-subagents の `subagent({ agent: "agy-exec" })`（project agent として置いた同じ定義）で、非同期の run が最後まで走り、回答を受け取った。
+- **未実行**: Windows の実機（`uv run` からの起動・`agy.exe` の探索。`agy.exe` は PATH に無いときだけ `%LOCALAPPDATA%\agy\bin\agy.exe` を見る）。実機の `chezmoi apply` 後に確かめる。
+
+**限界**:
+
+- 読み取り専用だけ（書き込み版は作らない。必要になったら `--mode accept-edits` と、許可するコマンドの範囲を決めて足す）。読み取り専用の分析では、`git diff` なども使えないので、差分はファイルで渡す。
+- agy の出力形式（stream-json の `result.status` / `result.response`）は agy 側の仕様で、版が変わると壊れる。壊れたときは、空の回答にせず終了コード 1 と stderr で止まる。
+- pi-subagents は `external-cli` の標準出力の**末尾 64 KiB** だけを回答として使う。回答が 64 KiB を超えると先頭が切れる（pi-subagents の `external-cli-runner.js`）。
+- workspace や利用者の agy 設定にある MCP サーバー・hook を、agy が**起動する**こと自体を、deny が止めるかは未確認（`mcp(*)` は呼び出しの拒否）。`--settings` が既存の設定を置き換えるか併合するかも未確認のまま。自分の `~/.gemini` の MCP は 0 件。
+
+**維持費と撤去条件**（[ADR-0031](../adr/0031-evaluate-existing-extensions-first.md)。自作の仕組みは最後の手段）:
+
+- 評価した代案: pi-subagents に組み込みアダプタを足してもらう（上流への依頼。時間がかかり、安全の記録の設計も上流のもの）。当面は薄い変換（約 180 行）で足りるので、自作とした。
+- 維持費: agy の stream-json の形式変更への追従、`--settings` の権限構文の変更への追従。pi-subagents の `external-cli` の仕様変更（引数・環境変数の扱い）の確認。
+- 撤去条件: pi-subagents が agy のアダプタを持ったとき、または agy を使わなくなったとき。`home/dot_pi/agent/agents/agy-exec.md.tmpl`・`home/dot_config/agents/agy_exec.py`・`.chezmoiignore.tmpl` の該当行・2 つの試験（`test/test_agy_exec.py` と `test_chezmoi_templates.py` の該当）・`scripts/verify.py` の規則・保護パス（`.github/CODEOWNERS`・`scripts/ci_policy.py`・`test/test_ci_policy.py`・pi-permission-policy の `path_write` と `permission_cases.json`）・この節を消す。
 
 ## Herdr の管理
 

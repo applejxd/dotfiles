@@ -23,7 +23,8 @@ home/.chezmoitemplates/
     modify_pi_stock_settings.py.tmpl         settings.json の変換（packages・既定のツール・圧縮・子のモデル・シェル）
     modify_pi_permission_config.py.tmpl      permission-system の config.json の変換
     modify_json.py.tmpl                      generate.py を呼ぶ modify_ の共通ラッパー（Python 3.11 以上を選び直す）
-    agent-instructions-stock.md              ~/.pi/agent/AGENTS.md の本文（ツール非依存の指示）
+    agent-instructions-stock.md              ~/.pi/agent/AGENTS.md の本文（ツール非依存の指示。先頭に common を取り込む）
+    agent-instructions-common.md             pi と Codex が共有する汎用の節（応答・書式・検証・コミットの規約。~/.codex/AGENTS.md にも入る）
     agent-instructions-home.md               家の機（is-work でない）だけに足す節（開発中の Web サービスは tailnet だけに公開する・個人の repo の取り込みは着地コマンド）
     is-work                                  会社 PC かどうかの判定（検索 MCP の出し分け）
 scripts/agents/
@@ -445,6 +446,7 @@ pi の配色テーマ `iceberg`（暗色）を配る。目的は配色の読み�
     - 先に詰まりやすいのは、全件検査の CPU（**推測**）と、親の確認の手間。
   - 利用者が足した他のキーは保つ。壊れた JSON は触らない。何度流しても同じ。
 - **settings の `subagents.agentOverrides`**（`modify_pi_stock_settings.py.tmpl`）: 組み込みの `scout`（`read`・`grep`・`find`・`ls`・`contact_supervisor`）と `oracle`（`read`・`grep`・`find`・`ls`）の `tools` を読み取り専用に絞る（組み込みの既定は `bash`・`write` を持つ）。`reviewer`（読み取り専用）・`worker` は変えない。検索の子 `researcher`（`read`・`write`）・`evidence-auditor`（`read`）には、機の検索・取得の MCP を `mcp:websearch`（家）・`mcp:agentcore-websearch` と `mcp:webfetch`（会社 PC）で足し、組み込みの prompt の食い違いを直す `systemPrompt` を置く（[理由と会社 PC の設定](mcp-servers.md#子のエージェントへの検索-mcp-の渡し方)）。利用者が同じ役の `tools` を書いていれば保つ（無いときだけ補う）。`systemPrompt` だけは repo が管理し、毎回揃える。他の `subagents` のキー・他の役の上書きも保つ。
+- **`agy-exec`（家の機だけ。agy を呼ぶ外部 CLI の子）**: `home/dot_pi/agent/agents/agy-exec.md.tmpl` と変換 `home/dot_config/agents/agy_exec.py`。読み取り専用で、pi の囲いの外で動く。権限・検証・撤去条件は [agy を pi-subagents から呼ぶ](cli-management.md#agy-を-pi-subagents-から呼ぶ)。
 - **役割ごとのモデル**: 起動時の親と子の既定は、自宅 Copilot・会社 Copilot（既定・従量課金）・会社 Bedrock（サブ）の 3 プロファイルで異なる。会社では [`work_pi_profile`](#会社の-pi-のモデルプロファイルを切り替える) で選ぶ。表の `:` の後ろは思考の深さを示す。
 
   | 役割 | 自宅 Copilot (`github-copilot`) | 会社 Copilot（既定・従量課金） | 会社 Bedrock（サブ） |

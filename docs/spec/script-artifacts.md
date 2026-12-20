@@ -48,6 +48,8 @@ OS ごとに分けた。スクリプトの順序と役割は [プロジェクト
 | `400_unix/run_after_440_authorized_keys.sh.tmpl` | `~/.ssh/`（700）・`~/.ssh/authorized_keys`（600） | 生成物（追記のみ） | 消すと鍵認証が効かなくなる。次の apply（`BW_SESSION` あり）で戻す。[仕様](security.md#ssh-公開鍵の-authorized_keys-への追加) |
 | `400_unix/run_after_442_hf_login.sh.tmpl` | `~/.cache/huggingface/token`（と `stored_tokens`。保存先は `HF_TOKEN_PATH` 等で変わる。作るのは `uvx hf auth login`） | 生成物（認証情報。スクリプト自身は書かない） | 消すと未ログインに戻り、次の apply（`BW_SESSION` あり）でログインし直す。[仕様](security.md#hugging-face-のトークンの-login) |
 | `modify_json.py.tmpl`（`modify_*.json.py.tmpl` が使う。全 OS） | 一時ディレクトリ内の `pi-mcp-servers.toml`（描画済みの内容） | 一時 | `with tempfile.TemporaryDirectory()` で自動削除 |
+| `dot_codex/modify_private_config.toml.py.tmpl`（Linux・Windows の家の機） | `~/.codex/config.toml`（管理する項目だけを置き換え、Codex が書いた表・利用者のキーは温存。POSIX は `0600`。一時ファイルは作らない） | 生成物（`modify_private_` スクリプト） | 家の機（`is-work` が false）の Linux / Windows だけ。会社 PC と macOS は `.chezmoiignore.tmpl` で `.codex` ごと除外。出力が検査に通らないとき（壊れた TOML など）は非ゼロで止まり、ファイルは書き換えない。[仕様](cli-management.md#codex-の設定) |
+| `dot_codex/AGENTS.md.tmpl`・`dot_codex/rules/*.rules`（Linux・Windows の家の機） | `~/.codex/AGENTS.md`（全体を生成）・`~/.codex/rules/{git,gh,docker,python,text_filters}.rules`（そのまま配る。`default.rules` は触らない） | 生成物・配布物 | 同じ範囲（家の機の Linux / Windows だけ）。AGENTS.md は pi と共有する汎用の節（`agent-instructions-common.md`）と家の機の節だけ。[仕様](cli-management.md#codex-の設定) |
 | `dot_t3/userdata/modify_private_settings.json.py.tmpl`（全 OS） | `~/.t3/userdata/settings.json`（基本セット 4 項目だけを部分マージ。既存キーと秘密系セクションは温存。POSIX は `0600`） | 生成物（`modify_private_` スクリプト。一時ファイルは作らない） | `~/.t3/userdata` がある機（自宅・会社・全 OS）だけ適用。未導入機は `.chezmoiignore.tmpl` で `.t3` ごと除外。T3 サーバーは自動リロードする設計のため再起動不要。[仕様](t3code-remote-access.md#t3-code-サーバー設定の部分マージ) |
 
 ## Ubuntu / WSL
