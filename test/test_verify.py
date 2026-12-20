@@ -247,6 +247,8 @@ def test_file_a_test_reads_selects_that_test():
         ("home/.chezmoitemplates/agent-instructions-common.md", "test/test_pi_stock_config.py"),
         ("home/.chezmoitemplates/agent-instructions-common.md", "test/test_codex_instructions.py"),
         ("home/dot_codex/rules/git.rules", "test/test_codex_instructions.py"),
+        ("home/.chezmoitemplates/agent-instructions-common.md", "test/test_gemini_instructions.py"),
+        ("home/dot_gemini/GEMINI.md.tmpl", "test/test_gemini_instructions.py"),
         ("home/dot_config/agents/agy_exec.py", "test/test_agy_exec.py"),
         ("home/dot_pi/agent/agents/agy-exec.md.tmpl", "test/test_agy_exec.py"),
         (

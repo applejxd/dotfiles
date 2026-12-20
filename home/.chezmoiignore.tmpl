@@ -198,6 +198,13 @@ Documents/**
 .codex/**
 {{- end }}
 
+# Gemini / agy の指示 (~/.gemini/GEMINI.md) は、家の機 (is-work でない) の Linux / Windows だけに配る。~/.gemini は認証 (oauth_creds.json)・履歴と同居するので、他の中身は配らない
+# see docs/spec/cli-management.md#geminimd指示
+{{- if or (eq (includeTemplate "is-work" .) "true") (eq .chezmoi.os "darwin") }}
+.gemini
+.gemini/**
+{{- end }}
+
 # agy (Antigravity CLI) を pi-subagents から呼ぶ agent 定義と変換スクリプトは、agy を入れる家の機 (is-work でない) の Linux / Windows だけに配る
 # see docs/spec/cli-management.md#agy-を-pi-subagents-から呼ぶ
 {{- if or (eq (includeTemplate "is-work" .) "true") (eq .chezmoi.os "darwin") }}
