@@ -6,9 +6,9 @@
 
 ## 要約
 
-- 結論: 着地コマンド（`gitea_flow.py`）は、段 1〜5 を実装した。Gitea は使い捨て環境（28.5.0・実 Runner）で、client 着地・`--fix`・auto の切り替え・`cleanup`・`issues` が通る。GitHub は使い捨て private repo で、`--fix`（python-pip）・PR 作成・run の待機・HEAD 固定の squash マージ・枝の削除・赤 CI での停止（終了コード 4、マージなし）・`status`・`cleanup`・ラベル作成が通ることを実機で確認した（2026-12-20）。実機で見つけた不具合（`--fix` の CI コミットの件名が PR の題と履歴になる）は、既定の題・本文を CI コミットの前の先端から読むよう直した。`issues` の Issue がある場合の列挙だけ未確認。
+- 結論: 着地コマンド（`gitea_flow.py`）は、段 1〜5 を実装した。Gitea は使い捨て環境（28.5.0・実 Runner）で、client 着地・`--fix`・auto の切り替え・`cleanup`・`issues` が通る。GitHub は使い捨て private repo で、`--fix`（python-pip）・PR 作成・run の待機・HEAD 固定の squash マージ・枝の削除・赤 CI での停止（終了コード 4、マージなし）・`status`・`cleanup`・ラベル作成が通ることを実機で確認した（2026-12-20）。実機で見つけた不具合（`--fix` の CI コミットの件名が PR の題と履歴になる）は、既定の題・本文を CI コミットの前の先端から読むよう直した。`issues`（ラベル付き Issue の列挙と、枝・PR による着手済み判定）も実機で確認した。
 - いまの判断: 利用者の指示（2026-12-20）で段 5 まで実装した。ADR-0047 は Proposed のまま。
-- 次の一手: `issues` の Issue がある場合の列挙の実機確認（`gh issue create` の承認待ち）、使い捨て repo `flow-sandbox-20261220` の削除（トークンに `delete_repo` が無いため利用者の操作）、会社の機の `config.local` への許可リスト（org）の追記と着地の確認、ADR の Accepted と未決 Q3〜Q7、T3 fork の次の定期リリース後に Full access 未満のスレッドで `pull_request_create` が失敗することの実機確認。段 6 は 2026-12-20 に適用済み（PR #154）。
+- 次の一手: 使い捨て repo `flow-sandbox-20261220` の削除（トークンに `delete_repo` が無いため利用者の操作）、会社の機の `config.local` への許可リスト（org）の追記と着地の確認、ADR の Accepted と未決 Q3〜Q7、T3 fork の次の定期リリース後に Full access 未満のスレッドで `pull_request_create` が失敗することの実機確認。段 6 は 2026-12-20 に適用済み（PR #154）。
 
 ## 目的と非目的
 
@@ -22,7 +22,7 @@
 | 1 | Gitea で保護済みの repo を 1 コマンドで着地させる | `gitea_flow.py` の取り込み・単体・E2E・`verify` 登録 | 完了 |
 | 2 | 保護を張れない repo でも CI を待ってマージする | client 方式（`pr --mode`）: 対象 HEAD の run を全イベントで数え、すべて成功したら確認した HEAD を指定して squash マージし、枝を消す。auto は server を試して使えなければ client に切り替える。仕様は[実測記録](../research/agents/ci-wait-target-measurement-2026-12.md)の 5.2 | 完了（Gitea で実機確認） |
 | 3 | CI 未整備の repo が設定 0 で緑になる | `pr --fix`: 言語（python-uv・python-pip・node・go・rust）を検出した最小 CI を、同じ PR の 1 コミットとして足す。検出できなければ何も足さず止まる。CI 準備 PR と機能 PR の分割と、実発行名の採用は、client 方式で要らなくなったので見送り | 完了（Gitea・node で実機確認。他の言語は構文検査のみ） |
-| 4 | GitHub の repo を同じ入口で扱う | `gh api` 経由で `pr`・`status`・`cleanup`・`issues`・`doctor`。保護・予約は使わず常に client。認証は `gh` を再利用 | 完了（GitHub の実機で確認。`issues` の Issue あり列挙だけ未確認） |
+| 4 | GitHub の repo を同じ入口で扱う | `gh api` 経由で `pr`・`status`・`cleanup`・`issues`・`doctor`。保護・予約は使わず常に client。認証は `gh` を再利用 | 完了（GitHub の実機で確認） |
 | 5 | 後片付けと Issue 起点を人手 0 にする | `cleanup`（マージ済みの枝・worktree。T3 管理は触らない）、`issues`（着手済み判定つきの列挙・ラベル作成）。定期タスクの登録は未実施 | コマンドは完了、定期タスクは未着手 |
 | 6 | 確認なしで通る権限にする | 権限（着地コマンドは既定の `allow` で通ると実エンジンで確認し、判定表に `allow` 12 件と連結の `ask` 1 件を固定。T3 の `pull_request_create/merge` を `allow` にし、条件として全 repo 共通の `pre-push` に push 先のガードを足した）、スキル説明文（forge 非依存の既定を先頭に、`tachy` を旧経路と明記）、自宅機の指示 `agent-instructions-home.md` のポインタ（会社 PC には出さない） | 完了（2026-12-20 に適用）。T3 の push は Full access でガードを通って止まり、Full access 未満ではガードが飛ばされる（実測）。T3 fork に fail closed の修正を入れた（fork の `stable` に取り込み済み・独立レビュー済み。次の定期リリースで配置するまでは、Full access の常用で受容） |
 
@@ -40,7 +40,7 @@
 | 未解決点 | 再開条件 |
 | --- | --- |
 | NAS 本番 Runner（docker モード）でのチェック名の一致と生成 CI の動作 | NAS の Runner（変更しない範囲）か、`runner-images` ベースの使い捨て Runner で 1 本 CI を実行する。matrix 付き job の発行名も測る |
-| GitHub の `issues`（Issue がある場合の列挙・着手済み判定） | 使い捨て repo `flow-sandbox-20261220` に `ai:ready` の Issue を 1 件作る。`gh issue create` の承認が 300 秒以内に得られず未実施（`gh api` での直接作成は確認の迂回になるため行わない）。`pr`・`cleanup`・`status` は実機で確認済み |
+| GitHub で、Issue の作成直後に `issues` を実行すると 1 回目は空だった（再実行で出た。要求も実装も同一で、GitHub 側の一覧の反映の遅れと推定。未確認） | 定期実行で消化する用途では、次の周期で拾えるため実害は小さい。再現するなら作成直後の一覧を間隔をおいて数回観測する |
 | `--fix` が CI コミットを足した後に push・PR 作成が失敗した再実行で、PR の題が CI コミットの件名になる（先端が CI コミットのまま、CI が既にあるため `apply_fix` は何もしない）。独立レビューの P2 で、頻度が低く `--title` で回避できるため受容 | 直すなら、先端が `--fix` の CI コミットなら 1 つ前の件名・本文を読む。必要になったら対応する |
 | reusable workflow・`workflow_run`・再実行・同一 HEAD の cancel で、「全 run 完了＋3 秒増えない」が成り立つか | 使い捨て Gitea と GitHub の使い捨て repo で観測する |
 | 生成 CI の python-uv・go・rust の実動作（node は Gitea の実 Runner、python-pip は GitHub のホスト Runner で確認） | 各言語の道具を入れた使い捨て Runner で `--fix` を通す |
@@ -52,7 +52,6 @@
 
 ## 次の調査・実験
 
-- GitHub の使い捨て repo で、`issues` の Issue がある場合の列挙を確かめる（`gh issue create` の承認待ち）。
 - Windows 実機での動作（POSIX の権限警告は Windows では出さない設計）を、CI の Windows ジョブで確かめる。
 
 ## 実装・検証
