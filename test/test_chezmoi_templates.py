@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -753,24 +754,45 @@ def test_agy_subagent_files_are_deployed_only_to_personal_linux_and_windows(tmp_
     assert ("!.config/agents/agy_exec.py" in rendered) is (os_name == "windows" and not ignored)
 
 
-@pytest.mark.parametrize(
-    ("os_name", "username", "managed"),
-    [
-        ("windows", "applejxd", True),
-        ("windows", "worker", False),
-        ("linux", "applejxd", True),
-        ("linux", "worker", False),
-        ("darwin", "applejxd", False),
-    ],
-)
-def test_agy_exec_script_is_managed_by_real_chezmoi_only_on_personal_linux_and_windows(tmp_path, os_name, username, managed):
-    """描画した除外の一覧を、実機の chezmoi (`managed`) に読ませる。文字列の有無では見えない `!` の優先も含めて確かめる。"""
+# 実機の chezmoi に読ませる除外の一覧の対象。(置く場所) -> (os, 会社の機か, applejxd のユーザー名か) から「配るべきか」を返す。
+# 期待は docs の仕様 (検索の核は is-work でない機、PersonalShell は applejxd の Windows、agy は家の Linux / Windows) から導く
+REAL_CHEZMOI_TARGETS = {
+    ".config/agents/agy_exec.py": lambda os_name, work, personal: not work and os_name != "darwin",
+    ".config/agents/websearch/mcp_server.py": lambda os_name, work, personal: not work,
+    ".config/agents/xsearch/mcp_server.py": lambda os_name, work, personal: not work,
+    ".config/agents/env_check.py": lambda os_name, work, personal: True,  # 対照。全機に配る (Windows は `.config/*` を除外してから戻す)
+    # PowerShell は Windows だけ。個人用のモジュールは applejxd のユーザー名の機だけ (他の機には配らない)
+    ".config/powershell/profile.ps1": lambda os_name, work, personal: os_name == "windows",
+    ".config/powershell/modules/ShellGit/ShellGit.psm1": lambda os_name, work, personal: os_name == "windows",
+    ".config/powershell/modules/PersonalShell/PersonalShell.psm1": lambda os_name, work, personal: os_name == "windows" and personal,
+}
+OS_USERS = [
+    ("windows", "applejxd", None),
+    ("windows", "worker", None),
+    ("windows", "applejxd", {"work": True}),
+    ("windows", "worker", {"work": False}),
+    ("linux", "applejxd", None),
+    ("linux", "worker", None),
+    ("darwin", "applejxd", None),
+    ("darwin", "worker", None),
+]
+PERSONAL_USERNAME = re.compile(r"(?i)(^|\\)applejxd$")
+
+
+@pytest.mark.parametrize(("os_name", "username", "data"), OS_USERS)
+def test_agents_scripts_are_managed_by_real_chezmoi_only_where_intended(tmp_path, os_name, username, data):
+    """描画した除外の一覧を、実機の chezmoi (`managed`) に読ませる。文字列の有無では見えない `!` の優先も含めて確かめる。
+
+    chezmoi は `!` の戻しを、順序に関わらず後ろの通常の除外より優先する。戻しを無条件に書くと、会社の Windows 機で
+    検索の核 (websearch・xsearch) の除外が打ち消された (2026-12-20 に発見)。
+    """
     source = tmp_path / "src"
-    (source / "dot_config" / "agents").mkdir(parents=True)
-    (source / "dot_config" / "agents" / "agy_exec.py").write_text("x", encoding="utf-8")
-    (source / "dot_config" / "agents" / "env_check.py").write_text("x", encoding="utf-8")
+    for target in REAL_CHEZMOI_TARGETS:
+        path = source / target.replace(".config/", "dot_config/", 1)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
     (source / ".chezmoiignore").write_text(
-        "\n".join(sorted(render(home=str(tmp_path), username=username, os_name=os_name))) + "\n", encoding="utf-8"
+        "\n".join(sorted(render(home=str(tmp_path), username=username, os_name=os_name, data=data))) + "\n", encoding="utf-8"
     )
     config = tmp_path / "chezmoi.toml"
     config.write_text("", encoding="utf-8")
@@ -784,9 +806,34 @@ def test_agy_exec_script_is_managed_by_real_chezmoi_only_on_personal_linux_and_w
     )
     assert done.returncode == 0, done.stderr
     targets = set(done.stdout.split())
-    assert (".config/agents/agy_exec.py" in targets) is managed
-    # 対照: env_check.py は全機に配る (Windows は `.config/*` を除外してから戻す)。agy_exec.py だけが外れることを示す
-    assert ".config/agents/env_check.py" in targets
+    work = render_is_work(username, data) == "true"
+    personal = PERSONAL_USERNAME.search(username) is not None
+    expected = {t: want(os_name, work, personal) for t, want in REAL_CHEZMOI_TARGETS.items()}
+    wrong = {t: (t in targets, expected[t]) for t in REAL_CHEZMOI_TARGETS if (t in targets) != expected[t]}
+    assert not wrong, f"{os_name} {username} {data}: (実際に配る, 配るべき) が食い違う: {wrong}"
+
+
+@pytest.mark.parametrize(("os_name", "username", "data"), OS_USERS)
+def test_no_unignore_line_is_cancelled_by_a_plain_ignore_line(tmp_path, os_name, username, data):
+    """`!X` と通常の `X` が同じ一覧に並ぶと、chezmoi は `!` を優先して除外を打ち消す (順序は無関係)。
+
+    一覧を描画した結果で、そうした組が無いことを全 OS・全ユーザー種で見る。見るのは次の 2 つ。
+    完全に同じ行の組と、`!X/**` の下にある、ワイルドカードを含まない通常の除外 (`X/y/`)。
+    `**/__pycache__` のようなワイルドカードの除外との重なりは見ない (実機の chezmoi で見る上の試験に足す)。
+    """
+    lines = render(home=str(tmp_path), username=username, os_name=os_name, data=data)
+    plain = {line for line in lines if not line.startswith("!") and not line.startswith("#")}
+    cancelled = set()
+    for line in lines:
+        if not line.startswith("!"):
+            continue
+        target = line[1:]
+        if target in plain:  # 完全に同じ行
+            cancelled.add((target, target))
+        if target.endswith("/**"):  # `!X/**` は、X の下にある通常の除外 (ワイルドカードを含まないもの) も打ち消す
+            cancelled.update((target, q) for q in plain if q.startswith(target[:-2]) and "*" not in q[len(target) - 2 :])
+    cancelled = sorted(cancelled)
+    assert not cancelled, f"{os_name} {username} {data}: 戻しが通常の除外で打ち消される: {cancelled}"
 
 
 @pytest.mark.parametrize(
