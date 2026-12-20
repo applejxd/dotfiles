@@ -90,6 +90,9 @@ winst QL-Win.QuickLook
 winst Git.Git
 # node / uv / fzf / jq は mise が管理し、mise 自体も 313_mise が公式 mise.run/powershell で ~/.local/bin に導入する
 winst Python.Python.3.12  # needed by chezmoi
+# .python-version (3.13) に合わせる。ssh (RedirectionGuard) では uv 管理の Python が junction 経由で使えず、システムの Python だけが頼り
+# (UV_PYTHON_PREFERENCE=only-system)。3.12 だけだと `uv run --no-project` が No interpreter found になる
+winst Python.Python.3.13
 
 {{- if regexMatch "(?i)(^|\\\\)applejxd$" .chezmoi.username }}
 winst Bitwarden.Bitwarden

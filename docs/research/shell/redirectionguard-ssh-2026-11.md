@@ -92,3 +92,20 @@ junction を持ちうる場所（`~` 直下、`scoop\apps`、`%APPDATA%\uv`、`m
 | 管理者で junction を作り直す（`scoop reset`、`uv python install`） | 未検証 | 管理者が作ると信頼される。更新のたびに戻るという報告がある |
 | sshd の RedirectionGuard を切る（`Image File Execution Options` の `MitigationOptions`） | 非推奨・未検証 | 管理者権限が要り、sshd の保護を弱める。公開の手順があるが（gist）、この機では試していない |
 | scoop の gow をやめる | 未検討 | 古いツール（vim 7.4・awk 2008 年など）。Git の `usr\bin` と Windows 標準で足りるかは未確認 |
+
+## 追記（2026-12-20）: `.python-version` の 3.13 固定後に `mise run safe-update` が ssh で落ちた
+
+- **症状**: ssh（RedirectionGuard 有効）で `mise run safe-update` が `Failed to inspect Python interpreter from virtual environment at .venv\Scripts\python.exe`
+  （`os error 448`）で止まった。`scripts/windows/run-with-redirection-guard.ps1` で同じ出力を**再現した**。
+- **原因は 2 つ**（どちらも `uv run --no-project python` の Python 探索）:
+  1. 作業ツリーに残った古い `.venv`（Windows の mise は `UV_PROJECT_ENVIRONMENT=.venv-windows` を使うため未使用）が、uv の管理 Python 3.14 製で、
+     `pyvenv.cfg` の `home` が junction だった。uv は仮想環境を最初に調べ、ここで**エラーで中断する**（次の候補へ進まない）。
+  2. `.python-version`（`3.13`）の追加後は、`only-system` で使える唯一のシステム Python（3.12.10）が要求を満たさず、
+     `No interpreter found for Python 3.13` になる。1 を消しても、これで落ちる（`.venv` を退避して実測）。
+- **試して効かなかった案**: uv の管理 Python の実体ディレクトリ（`cpython-3.13.16-…`）を PATH の末尾へ足す。`only-system` は管理 Python を探索対象から外すため、拾われない。
+  `UV_PYTHON` に実体の `python.exe` を直接指定すると動く（junction を通らない。`.venv` が残っていても迂回できる）が、全プロジェクトを 1 版に固定してしまうため採らなかった。
+- **対処**: ① 古い `.venv` を削除する。② winget に `Python.Python.3.13` を足し、システム側にも `.python-version` を満たす Python を置く（`310_winget`）。
+  標準機能（`only-system`）だけで済み、自作の置換は増やさない。`.python-version` を上げるときは、この winget の版も合わせる。
+- **`.venv-windows`（project モード）**: 管理 Python 製で `home` が junction のままだと、ssh で `uv run pre-commit` が `os error 448` になる（**実測**。
+  `mise run verify` は内部でこれを呼ぶ。レビューで指摘され、実測で確かめた）。`safe-update`・`smoke:isolated`・`fleet-update` は `--no-project` なので影響しない。
+  システム Python 3.13（`Programs\Python\Python313`）で作り直すと動く（**実測**）。通常のシェルで `UV_PYTHON_PREFERENCE=only-system` を付けて `uv run` を 1 回流すと、uv が自動で作り直す（この機はそうなった。ガード下で直接は未確認）。
