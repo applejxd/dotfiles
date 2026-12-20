@@ -141,7 +141,8 @@ Accepted にする前に決める。推奨は下の表のとおり。
 - [ ] 別 repo のスレッドで、権限確認なしに `doctor` が通る。T3 が注入する指示と、スキル入口の優先関係も確かめる
 - [ ] サンドボックス（`pib`）の中で、トークンを渡さずに着地コマンドが認証できる
 - [x] 保護を張れない repo で、client 方式の CI 待ちからマージまでが通る（2026-12-20、Gitea 28.5.0 の実 Runner。`needs` の連鎖で全 job の完了後にだけマージ・失敗は終了コード 4・run が現れない PR は終了コード 5・待機中に HEAD が変わると待ち直して新しい HEAD をマージ・matrix の base は auto が client に切り替え。[実測記録](../research/agents/ci-wait-target-measurement-2026-12.md)）
-- [ ] GitHub の実機で、client 方式の CI 待ちからマージ・枝の削除までが通る（読み取りの API は実在の repo で確認済み。書き込みは偽の応答での単体試験のみ。使い捨て repo の作成の承認待ち）
+- [x] GitHub の実機で、client 方式の CI 待ちからマージ・枝の削除までが通る（2026-12-20、使い捨て private repo）。`--fix` で python-pip の最小 CI を足し、PR 作成、run の待機、HEAD を指定した squash マージ、枝の削除、`status`、`cleanup` を確認した。赤 CI の PR は終了コード 4 でマージされず、main の履歴も増えなかった。実機で、`--fix` の CI コミットが PR の題・本文になる不具合を見つけて直した
+- [ ] GitHub で `issues`（Issue がある場合の列挙と着手済み判定）が通る（`gh issue create` の承認待ち）
 - [x] `--fix` が、未整備の repo に最小 CI を足して実 Runner で緑にし、次の PR で保護を自動適用して server 方式で着地する（2026-12-20、Gitea 28.5.0・node の repo。他の言語の生成 CI は構文検査のみ）
 - [ ] `watch_pull_request`・`pull_request_read` が Gitea の PR で動く（Gitea プロジェクトのスレッドから実行する。GitHub のスレッドからは Gitea の PR を読めない）
 - [ ] 定期タスク 1 本で、`ai:ready` から自動マージと archive までが通る（`schedule_task` は現行で `ask`）
