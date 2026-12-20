@@ -67,7 +67,7 @@ Windows でも `node` / `uv` / `fzf` / `jq` は mise が管理します（`310_w
 winget 版 node は `run_once_` で初回の版のまま残り、PATH 上で mise 版より先に解決されて
 pi の導入（Node.js 22.19 以上が必要）が失敗したためです。`314_agent_cli` は `mise where node`
 の場所を PATH の先頭に置いてから npm を実行します。winget（`310_winget`）に残るのは
-Git・Python 3.12（chezmoi が要る）と GUI アプリです（`mise` 自体も `313_mise` が公式インストーラで入れます）。既に winget 版が入っている PC は
+Git・Python 3.12（chezmoi が要る）・Python 3.13（`.python-version`。ssh の uv 用）と GUI アプリです（`mise` 自体も `313_mise` が公式インストーラで入れます）。既に winget 版が入っている PC は
 `winget uninstall OpenJS.NodeJS astral-sh.uv junegunn.fzf jqlang.jq` で外せます。
 mise の node（zip 版）の npm の global prefix は node の版付きフォルダなので、そのままだと npm で入れる CLI（opencode）は PATH に出ず、版を上げると消えます（Sandbox で確認）。`314` は `NPM_CONFIG_PREFIX=%APPDATA%\npm` を設定してから npm を実行し、そのフォルダを User PATH に保証します。
 

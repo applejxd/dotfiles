@@ -373,6 +373,11 @@ Linux 側の定義（`shellrc.sh`・`fzf/*.sh`・`functions/*.sh`・`.zshrc.d/`�
 
 - **scoop の実体パス置換**: `SSH_CONNECTION` があるときだけ `scoop-path.ps1` が `apps/<app>/current/` を実体バージョンへ置換し、shim 指し先を shims 直前へ追加する。
 - **`vim` は Git for Windows を直接呼ぶ**: 対話時の `vim` 関数が `%ProgramFiles%\Git\usr\bin\vim.exe` を呼ぶ（scoop `gow` の Vim 7.4 は `.vimrc` 非対応のため）。
-- **uv のシステム Python 固定**: `SSH_CONNECTION` 時は未指定なら `UV_PYTHON_PREFERENCE=only-system` を設定する（既存の管理 Python 製 `.venv` は作り直す）。
+- **uv のシステム Python 固定**: `SSH_CONNECTION` 時は未指定なら `UV_PYTHON_PREFERENCE=only-system` を設定する。
+  このため、システムに `.python-version`（3.13）を満たす Python（winget の `Python.Python.3.13`）が要る。
+  また uv は仮想環境（`.venv`）を最初に調べ、管理 Python 製（`pyvenv.cfg` の `home` が junction）のものが残っていると、
+  システム Python を探す前に `os error 448` で止まるため、その `.venv` は作り直す（Windows の mise は `.venv-windows` を使うので、`.venv` は削除でよい）。
+  `.venv-windows` も同じで、管理 Python 製（`home` が junction）だと、project モードの `uv run`（`mise run verify` が内部で呼ぶ `uv run pre-commit`）が ssh で `os error 448` になる。
+  `--no-project` のタスク（`safe-update`・`smoke:isolated`・`fleet-update`）は影響しない。`.venv-windows` は、通常のシェルで `UV_PYTHON_PREFERENCE=only-system` を付けて `uv run` を 1 回流すと、システム Python 3.13 で作り直される。
 
 起動時間の詳細計測は [PowerShell プロファイルの起動時間](../research/shell/powershell-profile-startup.md) を参照。
