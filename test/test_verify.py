@@ -247,6 +247,8 @@ def test_file_a_test_reads_selects_that_test():
         ("home/.chezmoitemplates/agent-instructions-common.md", "test/test_pi_stock_config.py"),
         ("home/.chezmoitemplates/agent-instructions-common.md", "test/test_codex_instructions.py"),
         ("home/dot_codex/rules/git.rules", "test/test_codex_instructions.py"),
+        ("home/dot_config/agents/agy_exec.py", "test/test_agy_exec.py"),
+        ("home/dot_pi/agent/agents/agy-exec.md.tmpl", "test/test_agy_exec.py"),
         (
             "home/.chezmoiscripts/100_linux/run_onchange_after_126_agent_cli.sh.tmpl",
             "test/test_bootstrap_scripts.py",

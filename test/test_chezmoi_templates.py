@@ -729,6 +729,67 @@ def test_codex_config_is_deployed_only_to_personal_linux_and_windows(tmp_path, o
 
 
 @pytest.mark.parametrize(
+    ("os_name", "username", "data", "ignored"),
+    [
+        ("linux", "applejxd", None, False),
+        ("windows", "applejxd", None, False),
+        ("darwin", "applejxd", None, True),
+        ("linux", "worker", None, True),
+        ("windows", "worker", None, True),
+        ("linux", "applejxd", {"work": True}, True),
+        ("linux", "worker", {"work": False}, False),
+    ],
+)
+def test_agy_subagent_files_are_deployed_only_to_personal_linux_and_windows(tmp_path, os_name, username, data, ignored):
+    """agy を pi-subagents から呼ぶ agent 定義と変換スクリプトは、agy を入れる機 (家の Linux / Windows) だけに配る。
+
+    Windows は `.config/*` を除外してから変換スクリプトだけを戻す。chezmoi は `!` の戻しを、順序に関わらず通常の除外より優先する
+    (実機の chezmoi で確認)。会社の Windows に戻しを残すと除外が効かないので、戻す行 (`!`) は家の Windows だけにある。
+    """
+    rendered = render(home=str(tmp_path), username=username, os_name=os_name, data=data)
+
+    assert (".config/agents/agy_exec.py" in rendered) is ignored
+    assert (".pi/agent/agents/agy-exec.md" in rendered) is ignored
+    assert ("!.config/agents/agy_exec.py" in rendered) is (os_name == "windows" and not ignored)
+
+
+@pytest.mark.parametrize(
+    ("os_name", "username", "managed"),
+    [
+        ("windows", "applejxd", True),
+        ("windows", "worker", False),
+        ("linux", "applejxd", True),
+        ("linux", "worker", False),
+        ("darwin", "applejxd", False),
+    ],
+)
+def test_agy_exec_script_is_managed_by_real_chezmoi_only_on_personal_linux_and_windows(tmp_path, os_name, username, managed):
+    """描画した除外の一覧を、実機の chezmoi (`managed`) に読ませる。文字列の有無では見えない `!` の優先も含めて確かめる。"""
+    source = tmp_path / "src"
+    (source / "dot_config" / "agents").mkdir(parents=True)
+    (source / "dot_config" / "agents" / "agy_exec.py").write_text("x", encoding="utf-8")
+    (source / "dot_config" / "agents" / "env_check.py").write_text("x", encoding="utf-8")
+    (source / ".chezmoiignore").write_text(
+        "\n".join(sorted(render(home=str(tmp_path), username=username, os_name=os_name))) + "\n", encoding="utf-8"
+    )
+    config = tmp_path / "chezmoi.toml"
+    config.write_text("", encoding="utf-8")
+
+    done = subprocess.run(
+        [chezmoi_bin(), "--source", str(source), "--destination", str(tmp_path / "dst"), "--config", str(config), "managed"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    targets = set(done.stdout.split())
+    assert (".config/agents/agy_exec.py" in targets) is managed
+    # 対照: env_check.py は全機に配る (Windows は `.config/*` を除外してから戻す)。agy_exec.py だけが外れることを示す
+    assert ".config/agents/env_check.py" in targets
+
+
+@pytest.mark.parametrize(
     ("username", "data", "ignored"),
     [
         ("applejxd", None, False),
