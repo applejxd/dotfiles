@@ -1208,6 +1208,7 @@
   ["path_write", "$HOME/.agents/skills/formal-verify/SKILL.md", "deny"],
   ["path_read", "$HOME/.config/agents/env_check.py", "allow"],
   ["path_write", "$HOME/.config/agents/env_check.py", "deny"],
+  ["path_write", "$HOME/.config/agents/agy_exec.py", "deny"],
   ["path_read", "$HOME/proj/.pi/settings.json", "allow"],
   ["path_write", "$HOME/.pi", "deny"],
   ["path_write", "$HOME/proj/.pi", "deny"],

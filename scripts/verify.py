@@ -309,6 +309,12 @@ RULES: tuple[Rule, ...] = (
     ),
     Rule("env-check", ("home/dot_config/agents/env_check.py",), ("test_env_check",)),
     Rule(
+        "agy を pi-subagents から呼ぶ変換",
+        ("home/dot_config/agents/agy_exec.py", "home/dot_pi/agent/agents/agy-exec.md.tmpl"),
+        ("test_agy_exec", "test_chezmoi_templates"),
+        ("templates",),
+    ),
+    Rule(
         "formal-verify",
         ("home/dot_agents/skills/formal-verify/**",),
         ("test_formal_verify_skill",),

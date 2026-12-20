@@ -47,6 +47,8 @@ _spec.loader.exec_module(policy)
         "home/dot_config/dotfiles-ai/private_app.pem.tmpl",
         "home/dot_config/pi-sandbox/runner.toml",
         "home/dot_config/pi-sandbox/handoff.toml",
+        "home/dot_config/agents/agy_exec.py",
+        "test/test_agy_exec.py",
         "home/dot_local/bin/executable_pib",
         "home/dot_local/bin/executable_pib-shell",
         "home/dot_local/bin/executable_pib-handoff",
