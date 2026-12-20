@@ -1,9 +1,96 @@
 #!/usr/bin/env sh
+# 1) push 先が「保有する範囲」（global・system の git config の pushguard.allow）に無ければ拒否し、2) 通ったら
 # リポジトリ固有の <git-dir>/<git-common-dir>/hooks/pre-push（無ければ .pre-commit-config.yaml）へ委譲する。
 # core.hooksPath = ~/.config/git/hooks 設定下でも各リポジトリの pre-push（Husky / lefthook / pre-commit）を殺さない。
 # see docs/spec/security.md#全リポジトリ共通の-git-hook
 
 set -eu
+
+# --- push 先のガード（ADR-0047 §2: 意図しない repo への push を止める。AI の変更ミスを CI で止める品質ゲートとは別の、取り違えの防止）---
+# git は pre-push に $1=remote 名、$2=push 先 URL を渡す。許可リストは機ごとのローカル設定（~/.config/git/config.local）の
+#   [pushguard]
+#       allow = github.com/<owner>/        （owner 配下）
+#       allow = http://host:port/          （host 全体。スキームは無視する）
+# 許可リストは公開リポジトリに書かない値（会社の org など）を含むため、global・system の設定（include を含む）だけを読む
+# （repo 側の .git/config と -c・GIT_CONFIG_COUNT は読まない）。--global は空の ~/.gitconfig があると XDG 側の ~/.config/git/config を読まないため、--show-scope で絞る。
+# ネットワークを通らない宛先（ローカルのパス・file://・ループバック）は対象外（使い捨ての Gitea などへの push を止めない）。判定できない形は拒否側に倒す。
+# 許可リストが空なら、ネットワーク宛の push はすべて拒否する（未設定のまま意図しない push を通さない）。
+pushguard() {
+    pg_url=${2:-}
+    case "$pg_url" in
+        /*|./*|../*|file://*) return 0 ;;
+    esac
+    case "$(uname -s 2>/dev/null || true)" in
+        MINGW*|MSYS*|CYGWIN*|Windows_NT)
+            case "$pg_url" in
+                [A-Za-z]:[\\/]*) return 0 ;;
+            esac
+            ;;
+    esac
+    case "$pg_url" in
+        *%*|*\\*|*..*|*'#'*|*'?'*)
+            printf '%s\n' "[pushguard] 拒否: push 先 '$pg_url' に判定できない文字（% \\ .. # ?）が含まれます" >&2
+            return 1
+            ;;
+    esac
+
+    # 正規化: スキームと userinfo を外し、scp 形式（user@host:path）を host/path にし、小文字化して末尾の / と .git を落とす
+    case "$pg_url" in
+        *://*)
+            pg_rest=${pg_url#*://}
+            pg_authority=${pg_rest%%/*}
+            pg_path=
+            case "$pg_rest" in
+                */*) pg_path=${pg_rest#*/} ;;
+            esac
+            pg_norm="${pg_authority##*@}/$pg_path"
+            ;;
+        *:*)
+            pg_host=${pg_url%%:*}
+            pg_norm="${pg_host##*@}/${pg_url#*:}"
+            ;;
+        *) return 0 ;; # ':' を含まない文字列は、git がローカルのパスとして扱う（bare.git・sub/repo.git）
+    esac
+    pg_norm=$(printf '%s' "$pg_norm" | tr '[:upper:]' '[:lower:]')
+    pg_norm=${pg_norm%/}
+    pg_norm="${pg_norm%.git}/"
+    case "$pg_norm" in
+        localhost/*|localhost:*/*|127.0.0.1/*|127.0.0.1:*/*|\[::1\]/*|\[::1\]:*/*) return 0 ;;
+    esac
+
+    pg_tab=$(printf '\t')
+    pg_entries=$(git config --show-scope --includes --get-all pushguard.allow 2>/dev/null |
+        while IFS=$pg_tab read -r pg_scope pg_value; do
+            # コマンド置換の中に case を置かない（macOS の bash 3.2 は、case パターンの ')' で置換が閉じたと解釈して構文エラーになる）
+            if [ "$pg_scope" = global ] || [ "$pg_scope" = system ]; then printf '%s\n' "$pg_value"; fi
+        done || true)
+    pg_old_ifs=$IFS
+    IFS='
+'
+    set -f
+    for pg_entry in $pg_entries; do
+        [ -n "$pg_entry" ] || continue
+        pg_entry=$(printf '%s' "$pg_entry" | tr '[:upper:]' '[:lower:]')
+        pg_entry=${pg_entry#*://}
+        pg_entry="${pg_entry%/}/"
+        case "$pg_norm" in
+            "$pg_entry"*)
+                set +f
+                IFS=$pg_old_ifs
+                return 0
+                ;;
+        esac
+    done
+    set +f
+    IFS=$pg_old_ifs
+    if [ -z "$pg_entries" ]; then
+        printf '%s\n' "[pushguard] 拒否: push 先 '$pg_url' を判定する許可リスト（git config pushguard.allow）が未設定です。利用者が ~/.config/git/config.local に [pushguard] allow = <host>/<owner>/ を足してください" >&2
+    else
+        printf '%s\n' "[pushguard] 拒否: push 先 '$pg_url'（$pg_norm）は、保有する範囲（git config pushguard.allow）にありません。保有する repo なら、利用者が ~/.config/git/config.local に [pushguard] allow = <host>/<owner>/ を足してください" >&2
+    fi
+    return 1
+}
+pushguard "$@" || exit 1
 
 git_dir=$(git rev-parse --git-dir 2>/dev/null || true)
 common_dir=$(git rev-parse --git-common-dir 2>/dev/null || true)

@@ -10,6 +10,8 @@ description: "GitHub の issue・PR・Projects v2 を gh CLI で管理する。�
 
 操作はすべて `gh` の直接呼び出しで行う（書き込みをスクリプトに包まない。権限層がコマンドを見て判定できるようにするため）。T3 Code 環境で組み込みの `pull_request_*` / `ci_logs` / `ci_rerun` 等が使える場面ではそちらを優先し、Projects v2 や `gh` 固有操作・CLI 指定時に本スキルを使う。`gh <cmd> --help` に無い注意点だけを記す。
 
+個人の Gitea・GitHub repo（Bot なし）で、変更を CI が緑になってから取り込む（PR 作成・待機・マージ・枝の削除）ときは、この手順ではなく `ai-pr-pipeline` の着地コマンド `gitea_flow.py pr` を使う（確認なし）。以下の `gh pr create` の確認と 3 色検問は、会社 PC・組織の repo 向け。
+
 ## 書き込み前（権限確認との分担）
 
 - 権限の正本は `home/.chezmoitemplates/pi-permission-policy.json`（変更系 `gh` は ask、token 取得・ラベル変更・保護規則操作は deny）。拒否時は迂回せず報告して止まり、`gh auth refresh` が必要な場合は利用者に案内する。

@@ -213,6 +213,20 @@ def test_git_flow_worktrees_are_made_under_the_repository_tmp(tmp_path, os_name)
     assert "[gitflow]\n\tworktreePath = .tmp/worktrees/{{ branch }}\n" in rendered
 
 
+@pytest.mark.parametrize(
+    ("username", "data", "personal"),
+    [("applejxd", {}, True), ("applejxd", {"work": True}, False), ("worker", {}, False)],
+)
+def test_git_config_has_a_pushguard_default_only_on_personal_machines(tmp_path, username, data, personal):
+    """push 先ガードの既定の許可リスト（自分の GitHub）は、個人の機だけ。会社の機は config.local に足すまで空（ADR-0047 §2）。"""
+    context = {"chezmoi": {"os": "linux", "destDir": str(tmp_path), "username": username}, **data}
+    rendered = execute_with_context(ROOT / "home" / "dot_config" / "git" / "config.tmpl", context, dict(os.environ))
+    has_section = "\n[pushguard]\n\tallow = github.com/applejxd/\n" in rendered
+    assert has_section is personal
+    assert "\n[pushguard]\n" not in rendered or personal  # 会社の機は、組織名などの具体を一切持たない
+    assert ".config/git/config.local" in rendered  # 機ごとの許可リストを足す config.local の include が残る
+
+
 def test_git_user_is_still_rendered_once_on_windows(tmp_path):
     """Windows でも、BW_SESSION が無い間と展開済みの後は user を描画しない。"""
     assert ".config/git/user" in render(home=str(tmp_path), os_name="windows")
