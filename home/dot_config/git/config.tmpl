@@ -54,11 +54,31 @@
 
 # push 先のガード（全リポジトリ共通の pre-push。see docs/spec/security.md#全リポジトリ共通の-git-hook, ADR-0047 §2）。
 # 「保有する範囲」以外の repo への push を止める。許可リストは `allow = <host>/<owner>/`（host 全体は `<host>/`）で、
-# 機ごとの値（NAS の Gitea、会社の org など公開 repo に書かない値）は ~/.config/git/config.local の [pushguard] に足す。
-# 会社の機（is-work）は共通の既定を持たない。config.local に会社の org を足すまで、ネットワーク宛の push はすべて拒否される。
+# 機ごとの値（NAS の Gitea、会社の org など公開 repo に書かない値）は、会社の機なら `chezmoi init` の質問（[data] pushguard_allow）か、
+# ~/.config/git/config.local の [pushguard] に足す。個人の機は github.com/applejxd/ を既定で持ち、会社の機は共通の既定を持たない
+# （どちらかで org を足すまで、ネットワーク宛の push はすべて拒否される）。
+# pushguard_allow は、空白かカンマ区切りで `<org>`（github.com の org。小文字化する）か `<host>/<owner>` を受け付ける。形の違うものは警告して捨てる。
+{{- $pushguard := list }}
 {{- if ne (includeTemplate "is-work" .) "true" }}
+{{-   $pushguard = append $pushguard "github.com/applejxd/" }}
+{{- end }}
+{{- if and (hasKey . "pushguard_allow") (kindIs "string" (index . "pushguard_allow")) }}
+{{-   range $raw := regexSplit "[,\\s]+" (index . "pushguard_allow") -1 }}
+{{-     $entry := lower (trim $raw) }}
+{{-     if regexMatch "^[a-z0-9][a-z0-9-]*$" $entry }}
+{{-       $pushguard = append $pushguard (printf "github.com/%s/" $entry) }}
+{{-     else if regexMatch "^[a-z0-9][a-z0-9.-]*(:[0-9]+)?/[a-z0-9][a-z0-9._-]*/?$" $entry }}
+{{-       $pushguard = append $pushguard (printf "%s/" (trimSuffix "/" $entry)) }}
+{{-     else if ne $entry "" }}
+{{-       warnf "pushguard_allow の %q は、<org> か <host>/<owner> の形ではないため無視します（chezmoi init --prompt で直せます）" $raw }}
+{{-     end }}
+{{-   end }}
+{{- end }}
+{{- if $pushguard }}
 [pushguard]
-	allow = github.com/applejxd/
+{{-   range $pushguard }}
+	allow = {{ . }}
+{{-   end }}
 {{- end }}
 
 # for overwriting by local config

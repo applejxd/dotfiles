@@ -85,7 +85,7 @@ python3 $G issues          # ラベル ai:ready の open な Issue を、着手�
 - 定期タスクの巡回は、登録した repo ごとに `issues --json` を実行し、未着手の Issue だけを 1 件ずつ、T3 のそのプロジェクトのスレッドで実装させ、`pr --wait` で着地させる、という手順を想定する。タスクの登録は別承認（権限ポリシーの変更と同じ段）で、未実施。
 
 - 終了コード: 0=マージ / 1=エラー（予約失敗を含む）/ 3=待機タイムアウト / 4=CI 失敗・PR クローズ / 5=CI なし。長い待機は `bg_run` で実行する。
-- push は git を通るため、全 repo 共通の `pre-push` ガードの対象になる。push 先が許可リスト（`git config pushguard.allow`）に無いと `[pushguard] 拒否` で止まる。個人の機の既定は自分の GitHub だけなので、NAS の Gitea へ着地するには、利用者がその機の `~/.config/git/config.local` に `[pushguard]` の `allow = http://<ホスト>:<ポート>/` を足す（会社の機は、会社の org を同様に足す）。許可リストは AI からは書けない（配布元リポジトリの `docs/spec/security.md` の「全リポジトリ共通の Git hook」）。
+- push は git を通るため、全 repo 共通の `pre-push` ガードの対象になる。push 先が許可リスト（`git config pushguard.allow`）に無いと `[pushguard] 拒否` で止まる。個人の機の既定は自分の GitHub だけなので、NAS の Gitea へ着地するには、利用者がその機の `~/.config/git/config.local` に `[pushguard]` の `allow = http://<ホスト>:<ポート>/` を足す（会社の機は、`chezmoi init` の質問で会社の org を答えるか、同様に足す）。許可リストは AI からは書けない（配布元リポジトリの `docs/spec/security.md` の「全リポジトリ共通の Git hook」）。
 - トークンは標準出力・標準エラー・引数・ログに出さない（Gitea の push は環境変数経由のヘッダで渡す。GitHub は `gh` と git の認証に任せ、トークンを扱わない）。
 
 ## 準拠の契約

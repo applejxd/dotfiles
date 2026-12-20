@@ -227,6 +227,34 @@ def test_git_config_has_a_pushguard_default_only_on_personal_machines(tmp_path, 
     assert ".config/git/config.local" in rendered  # 機ごとの許可リストを足す config.local の include が残る
 
 
+@pytest.mark.parametrize(
+    ("username", "data", "allows"),
+    [
+        # 会社の機: 答えが無ければ何も出さず（全拒否）、答えは [pushguard] allow へ展開する
+        ("worker", {}, []),
+        ("worker", {"pushguard_allow": "Acme"}, ["github.com/acme/"]),
+        (
+            "worker",
+            {"pushguard_allow": "acme, ghe.example.com/team/ other"},
+            ["github.com/acme/", "ghe.example.com/team/", "github.com/other/"],
+        ),
+        # 形の違うもの・host 全体・型違いは捨てる（許可リストを広げない）
+        ("worker", {"pushguard_allow": "bad!, ghe.example.com, evil/../x, https://github.com/acme/, a_b"}, []),
+        ("worker", {"pushguard_allow": "one\ntwo"}, ["github.com/one/", "github.com/two/"]),  # 改行は区切り（設定の注入にはならない）
+        ("worker", {"pushguard_allow": ""}, []),
+        ("worker", {"pushguard_allow": 5}, []),
+        # 個人の機の既定は残り、答えは足される
+        ("applejxd", {"pushguard_allow": "acme"}, ["github.com/applejxd/", "github.com/acme/"]),
+    ],
+)
+def test_git_config_expands_the_pushguard_allow_answer(tmp_path, username, data, allows):
+    """会社機が chezmoi init で答えた pushguard_allow は、検証してから [pushguard] allow へ展開する（org 名を repo に書かない）。"""
+    context = {"chezmoi": {"os": "linux", "destDir": str(tmp_path), "username": username}, **data}
+    rendered = execute_with_context(ROOT / "home" / "dot_config" / "git" / "config.tmpl", context, dict(os.environ))
+    assert re.findall(r"^\tallow = (.+)$", rendered, re.MULTILINE) == allows
+    assert ("\n[pushguard]\n" in rendered) is bool(allows)
+
+
 def test_git_user_is_still_rendered_once_on_windows(tmp_path):
     """Windows でも、BW_SESSION が無い間と展開済みの後は user を描画しない。"""
     assert ".config/git/user" in render(home=str(tmp_path), os_name="windows")
@@ -1322,6 +1350,83 @@ def test_config_work_init_prompt_supports_no_sudo_and_work_pi_profile(tmp_path, 
     assert data_home["work"] is False
     assert "no_sudo" not in data_home
     assert "work_pi_profile" not in data_home
+    assert "pushguard_allow" not in data_home
+
+
+PUSHGUARD_PROMPT = (
+    "Allowed push targets (pushguard_allow) "
+    "[GitHub org or host/owner; separate several with spaces; empty: ask again next time]"
+)
+
+
+def test_config_work_init_asks_pushguard_allow_once(tmp_path, monkeypatch):
+    """会社機の chezmoi init は pushguard_allow を 1 問だけ尋ね、答えを [data] に保存する。非対話では尋ねず、空欄は保存しない。"""
+    monkeypatch.delenv("no_proxy", raising=False)
+    chezmoi = chezmoi_bin()
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    cfg = tmp_path / "chezmoi.toml"
+    state = tmp_path / "state.boltdb"
+
+    def run_init(*extra_args: str, tty: bool = False, defaults: bool = True) -> dict:
+        """tty=True は、疑似端末を stdin にして、尋ねられる状況（stdinIsATTY）を作る。答えは --promptString で与える。
+
+        defaults=False は --promptDefaults を付けない（質問の条件 stdinIsATTY だけで、尋ねないことを確かめる）。
+        """
+        master = slave = None
+        if tty:
+            import pty
+
+            master, slave = pty.openpty()
+        try:
+            res = subprocess.run(
+                [chezmoi, "--source", str(ROOT), "--destination", str(dest), "--config", str(cfg),
+                 "--persistent-state", str(state), "init", "--force", *(["--promptDefaults"] if defaults else []), *extra_args],
+                stdin=slave if tty else subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+                timeout=30,  # 尋ねる状況で答えが無いと、入力待ちで止まる（止まったら失敗にする）
+            )
+        finally:
+            for fd in (master, slave):
+                if fd is not None:
+                    os.close(fd)
+        assert res.returncode == 0, res.stderr
+        return tomllib.loads(cfg.read_text(encoding="utf-8"))["data"]
+
+    # 1. 非対話の初回（safe-update など）は尋ねず、保存もしない（このとき push はすべて拒否される）
+    cfg.write_text("[data]\nwork = true\n", encoding="utf-8")
+    assert "pushguard_allow" not in run_init("--no-tty")
+    # 1b. --promptDefaults も無い非対話でも、質問の条件（stdinIsATTY）が尋ねさせず、入力待ち・EOF で落ちない
+    assert "pushguard_allow" not in run_init("--no-tty", defaults=False)
+
+    # 2〜4 は疑似端末が要る（POSIX のみ。Windows は分岐で飛ばす）
+    if os.name == "posix":
+        # 2a. 端末から safe-update 相当（--no-tty）や既定のまま（--promptDefaults）で呼んでも、入力待ちで止まらず、保存もしない
+        assert "pushguard_allow" not in run_init("--no-tty", tty=True)
+        assert "pushguard_allow" not in run_init(tty=True)
+        # 2b. 型違いの既存値があっても、止まらず、捨てる
+        cfg.write_text("[data]\nwork = true\npushguard_allow = 5\n", encoding="utf-8")
+        assert "pushguard_allow" not in run_init(tty=True)
+        # 2c. 端末で初めて init すると尋ねられ、答えが保存される
+        cfg.write_text("[data]\nwork = true\n", encoding="utf-8")
+        data = run_init(f"--promptString={PUSHGUARD_PROMPT}=Acme", tty=True)
+        assert data["pushguard_allow"] == "Acme"
+        # 3. 保存後は、尋ねずに維持する（非対話でも消えない）
+        assert run_init("--no-tty")["pushguard_allow"] == "Acme"
+        assert run_init("--no-tty", tty=True)["pushguard_allow"] == "Acme"
+        # 4. --prompt の Enter 連打（--promptDefaults）は現在値を維持し、答えれば直せる。
+        #    空欄は保存せず、キーごと消える（次の対話 init でまた尋ねる）
+        assert run_init("--prompt", tty=True)["pushguard_allow"] == "Acme"
+        assert run_init("--prompt", f"--promptString={PUSHGUARD_PROMPT}=acme-two", tty=True)["pushguard_allow"] == "acme-two"
+        assert "pushguard_allow" not in run_init("--prompt", f"--promptString={PUSHGUARD_PROMPT}=", tty=True)
+
+    # 5. 自宅機は、端末でも尋ねない
+    cfg.write_text("[data]\nwork = false\n", encoding="utf-8")
+    if os.name == "posix":
+        assert "pushguard_allow" not in run_init("--prompt", tty=True)
 
 
 # ─── 自宅 Gitea 用 tachy 認証（~/.config/ai-pr/、Bitwarden 初回展開） ────
