@@ -17,6 +17,7 @@
 
 | 文書 | 日付 | 要点 |
 | --- | --- | --- |
+| [PR の CI を「何を待てば緑と言えるか」の実測（Gitea 28.5.0 の実 Runner と GitHub の読み取り）](agents/ci-wait-target-measurement-2026-12.md) | 2026-12-20 | `needs` の後続 job の context は先行完了後に現れるためチェック単位は早まる。run 単位（`head_sha`・全イベント）で待てば保護なし repo も判定でき、保護あり repo の導出名は実発行名と一致 |
 | [コンテキスト圧縮・常駐引き算・planner 委譲の一次調査と 21 ラン発火実測](agents/context-strategy-and-planner-2026-12.md) | 2026-12-13 | 40 モデル閾値と親移行の形式検証（10,962 件）・未使用 2 拡張撤去・`planner`/`/plan` 発火実測（20/20 一致） |
 | [予防的・形式的検証スキル formal-verify の一次調査と複数モデル実測監査](agents/formal-verify-design-2026-12.md) | 2026-12-10 | 公開スキル・論文調査と 3 モデル比較で Z3/Quint/Kani/Dafny ルーティング・Canary 0/3→3/3・誤発火 0/3 を確認 |
 | [multi-lens-brainstorm スキルの発動境界とスキル有無の行動比較実測](agents/multi-lens-brainstorm-audit-2026-12.md) | 2026-12-09 | 3 モデル 9 ランでルーティング 27/27 一致・スキルなしでの並列発散 0/3→3/3 を確認 |

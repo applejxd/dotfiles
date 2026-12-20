@@ -13,6 +13,7 @@
 | --- | --- | --- | --- | --- | --- |
 | [0021](0021-windows-admin-consolidation.md) | Windows の管理者権限作業を 1 回の UAC に集約する | In progress | クリーンな Windows 11 実機での UAC 承認通し検証（段 6）が未実施 | クリーン実機で `chezmoi apply` を通し UAC 回数と初回導入を実測 | 2026-10-18 |
 | [0022](0022-windows11-settings-review.md) | Windows 11 の設定見直しと体験改善 | In progress | 9 段中 7 段完了。scoop の `gow` と通常 WSL ディストロ配置が保留 | PowerShell 履歴の再集計と WSL 配置方針の決定 | 2026-10-17 |
+| [0068](0068-fast-pr-landing-command.md) | 全 repo 共通の高速 PR（着地コマンド 1 本）を実装・検証する | In progress | 段 1〜5 は実装済み。段 6（権限・説明文）と GitHub 実機、ADR-0047 の Accepted と未決 Q3〜Q7 が未承認 | GitHub 使い捨て repo の作成を承認し実機確認。段 6 の範囲を決める | 2026-12-20 |
 
 ## 保留
 

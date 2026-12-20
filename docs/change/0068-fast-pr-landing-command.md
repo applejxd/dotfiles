@@ -1,0 +1,66 @@
+# CHG-0068: 全 repo 共通の高速 PR（着地コマンド 1 本）を実装・検証する
+
+- **状態**: In progress
+- **更新日**: 2026-12-20
+- **基準**: [ADR-0047](../adr/0047-fast-pr-conformance-contract-and-single-skill-ssot.md)（Proposed）、Gitea 28.4.0 の使い捨て環境、`develop` の 6cacec6e
+
+## 要約
+
+- 結論: 着地コマンド（`gitea_flow.py`）は、段 1〜5 を実装した。Gitea は使い捨て環境（28.5.0・実 Runner）で、client 着地・`--fix`・auto の切り替え・`cleanup`・`issues` が通る。GitHub は読み取りの API だけ実在の repo で確認し、書き込みは偽の応答での単体試験にとどまる。
+- いまの判断: 利用者の指示（2026-12-20）で段 5 まで実装した。ADR-0047 は Proposed のまま。
+- 次の一手: GitHub の使い捨て private repo を作る承認（実機確認）、段 6（権限ポリシー・スキル説明文・個人用 AGENTS.md のポインタ。別承認）、ADR の Accepted と未決 Q3〜Q7。
+
+## 目的と非目的
+
+- 目的: CI が通った変更だけが、AI の 1 コマンドで人手 0 のまま取り込まれる運用を、全 repo の既定にする。
+- 非目的: AI の権限分離。サーバ側の権限強化。第三者の repo と remote なしの repo。`dotfiles` 自身の運用変更（ADR-0046 の Phase 3 で再評価）。
+
+## 実施計画
+
+| 段 | 解決したいこと | 内容 | 状態 |
+| --- | --- | --- | --- |
+| 1 | Gitea で保護済みの repo を 1 コマンドで着地させる | `gitea_flow.py` の取り込み・単体・E2E・`verify` 登録 | 完了 |
+| 2 | 保護を張れない repo でも CI を待ってマージする | client 方式（`pr --mode`）: 対象 HEAD の run を全イベントで数え、すべて成功したら確認した HEAD を指定して squash マージし、枝を消す。auto は server を試して使えなければ client に切り替える。仕様は[実測記録](../research/agents/ci-wait-target-measurement-2026-12.md)の 5.2 | 完了（Gitea で実機確認） |
+| 3 | CI 未整備の repo が設定 0 で緑になる | `pr --fix`: 言語（python-uv・python-pip・node・go・rust）を検出した最小 CI を、同じ PR の 1 コミットとして足す。検出できなければ何も足さず止まる。CI 準備 PR と機能 PR の分割と、実発行名の採用は、client 方式で要らなくなったので見送り | 完了（Gitea・node で実機確認。他の言語は構文検査のみ） |
+| 4 | GitHub の repo を同じ入口で扱う | `gh api` 経由で `pr`・`status`・`cleanup`・`issues`・`doctor`。保護・予約は使わず常に client。認証は `gh` を再利用 | 実装済み（実機は承認待ち） |
+| 5 | 後片付けと Issue 起点を人手 0 にする | `cleanup`（マージ済みの枝・worktree。T3 管理は触らない）、`issues`（着手済み判定つきの列挙・ラベル作成）。定期タスクの登録は未実施 | コマンドは完了、定期タスクは未着手 |
+| 6 | 確認なしで通る権限にする | 権限ポリシー・スキル説明文・個人用 AGENTS.md のポインタ（別承認） | 未着手 |
+
+状態: 未着手 / 進行中 / 完了 / 保留 / 見送り / 消滅
+
+## 現在地
+
+- 段 1 は、使い捨て Gitea 28.4.0 の E2E 31 項目（Runner なし・server 経路）で確認済み。段 2〜5 は、単体 119 件（Python 3.14.6・3.11.13・素の `python3`）と、使い捨て Gitea 28.5.0＋実 Runner の E2E 24 項目で確認した（2026-12-20）。実 Runner の E2E は、1 回目に C8 の `issues` が空を返す実バグ（Gitea の Issue は `pull_request: null` を持つ）を見つけ、修正後に 24/24 になった。`on:` の読み取りは、PyYAML との無作為照合 6 万件・壊れた入力 5 万件で、不一致 0・停止なし。
+- 実装済みの挙動（段 1）: 保護が無い repo では `pr` が先に `protect` を適用する。この CLI が自動設定した必須チェック名が満たせなくなったときは差分で張り直し、明示した名前は書き換えない。予約に失敗したら終了コード 1 で返す。ssh の `origin` から owner/repo を導出する。
+- 段 2 の調査（2026-12-20）: 待ち対象は、チェック単位ではなく **run 単位**（`head_sha` で全イベントの run を列挙し、全部が完了して成功系）にする。`needs` の後続 job の context は先行完了後に現れるため、チェック単位では早まってマージする（Gitea 28.5.0 の実 Runner と GitHub の既存 run の両方で確認）。保護あり repo では現行の `pr --wait` が正しく動き、必須チェックの導出名は実 Runner の発行名と一致した。詳細は[実測記録](../research/agents/ci-wait-target-measurement-2026-12.md)。
+- 本番 Gitea での `doctor` 成功は、別 repo（dockers）のスレッドの報告で、本 repo では再現していない。
+
+## 未解決点
+
+| 未解決点 | 再開条件 |
+| --- | --- |
+| NAS 本番 Runner（docker モード）でのチェック名の一致と生成 CI の動作 | NAS の Runner（変更しない範囲）か、`runner-images` ベースの使い捨て Runner で 1 本 CI を実行する。matrix 付き job の発行名も測る |
+| GitHub の実機（`pr` の PR 作成・merge の `sha` 固定・枝の削除・run の判定、`cleanup`、`issues`） | 使い捨て private repo の作成が要る。作成の承認が 300 秒以内に得られなかった（`gh repo create` の確認）ため未実施。生成 CI（`actions/checkout`・各 setup）の動作も同時に確かめる |
+| reusable workflow・`workflow_run`・再実行・同一 HEAD の cancel で、「全 run 完了＋3 秒増えない」が成り立つか | 使い捨て Gitea と GitHub の使い捨て repo で観測する |
+| 生成 CI の python-uv・python-pip・go・rust の実動作（node だけ実 Runner で確認） | 各言語の道具を入れた使い捨て Runner で `--fix` を通す |
+| `on:` 読み取り（約 170 行）と状態ファイルの撤去 | client 着地の直後に実発行名で保護を張る方式へ変える案。直 push 拒否の利点は保てる（推測・未実装） |
+| 囲い（`pib`）の中での認証 | 囲いを有効にした環境で `doctor` を実行する |
+| `watch_pull_request`・`pull_request_read` の Gitea 動作 | Gitea プロジェクトのスレッドから実行する |
+| T3 が注入する指示とスキル入口の優先関係 | 別 repo のスレッドで AI の選ぶ経路を観測する |
+| 権限確認の件数 | `friction_scan.py --approvals` で測る |
+
+## 次の調査・実験
+
+- GitHub の使い捨て private repo で、段 2〜5 の実機確認を行う（承認待ち）。
+- Windows 実機での動作（POSIX の権限警告は Windows では出さない設計）を、CI の Windows ジョブで確かめる。
+
+## 実装・検証
+
+- 単体: `python3 -m unittest discover -s test -p 'test_gitea_flow*.py'`。E2E（2 本）の手順は [gitea-flow.md](../../home/dot_agents/skills/ai-pr-pipeline/references/gitea-flow.md) の「検証」に従う。
+
+## 重要な更新
+
+| 日付 | 更新 | 理由 |
+| --- | --- | --- |
+| 2026-12-20 | 案件を作成 | ADR-0047 の実装の進捗を ADR から分けるため |
+| 2026-12-20 | 段 2 の調査を完了 | 待ち対象を run 単位に決めるため。保護あり repo の導出名の一致も確認 |

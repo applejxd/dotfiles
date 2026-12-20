@@ -309,7 +309,7 @@ RULES: tuple[Rule, ...] = (
             "home/dot_local/bin/executable_tachy",
             "home/dot_local/bin/tachy.cmd",
         ),
-        ("test_ai_pr_pipeline_skill", "test_fast_merge_gate", "test_fast_merge_gate_formal", "test_chezmoi_templates"),
+        ("test_ai_pr_pipeline_skill", "test_fast_merge_gate", "test_fast_merge_gate_formal", "test_gitea_flow*", "test_chezmoi_templates"),
     ),
     # Claude Code (予備のハーネス) は、利用者の決定で、専用の試験を置かない (docs/spec/claude-code.md#試験の対象外)。
     # この規則が無いと、規則に当たらないパスとして全件に回る。
