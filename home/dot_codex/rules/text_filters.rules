@@ -1,0 +1,28 @@
+# rules for grep (and sed)
+# see https://learn.chatgpt.com/docs/agent-configuration/rules
+# This is the Starlark syntax
+
+# Allow read-only search commands.
+# allow はサンドボックスの外で承認なしに実行する。引数で別のコマンドを起動できる rg（--pre）と
+# awk（system()）は許可しない（読み取りだけならサンドボックスの中でそのまま動くので、規則は要らない）。
+prefix_rule(
+    pattern = ["grep"],
+    decision = "allow",
+    justification = "grep only reads files and prints matches; it does not modify anything",
+    match = [
+        "grep -r 'TODO' src/",
+        "grep -n 'def main' main.py",
+        "grep --include='*.py' -rl 'import os' .",
+    ],
+)
+
+# Prompt before in-place sed edits that modify files.
+prefix_rule(
+    pattern = ["sed"],
+    decision = "prompt",
+    justification = "sed with -i modifies files in place; even without -i it can be part of a pipeline that overwrites files",
+    match = [
+        "sed -i 's/foo/bar/g' config.txt",
+        "sed 's/old/new/' file.txt",
+    ],
+)

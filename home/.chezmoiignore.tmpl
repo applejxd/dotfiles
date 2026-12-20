@@ -181,7 +181,7 @@ Documents/**
 .claude.json
 {{- end }}
 
-# Codex (家の機の AI CLI。導入は 128 / 316) の設定 (~/.codex/config.toml) は、家の機 (is-work でない) の Linux / Windows だけに配る。
+# Codex (家の機の AI CLI。導入は 128 / 316) の設定 (~/.codex/config.toml)・指示 (AGENTS.md)・実行規則 (rules/) は、家の機 (is-work でない) の Linux / Windows だけに配る。
 # 会社 PC と macOS には Codex を入れない (cli-management.md#家の機だけの-ai-cli)。~/.codex は認証・履歴と同居するので、他の中身は配らない
 # see docs/spec/cli-management.md#codex-の設定
 {{- if or (eq (includeTemplate "is-work" .) "true") (eq .chezmoi.os "darwin") }}

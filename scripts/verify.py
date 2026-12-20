@@ -163,6 +163,7 @@ RULES: tuple[Rule, ...] = (
             ".pi/extensions/pi-permission-system/*",
             "home/.chezmoitemplates/modify_pi_stock_settings.py.tmpl",
             "home/.chezmoitemplates/agent-instructions-stock.md",
+            "home/.chezmoitemplates/agent-instructions-common.md",
             "home/.chezmoitemplates/agent-instructions-home.md",
             "home/dot_pi/agent/AGENTS.md.tmpl",
             "home/.chezmoiremove",
@@ -281,9 +282,13 @@ RULES: tuple[Rule, ...] = (
         ("templates",),
     ),
     Rule(
-        "Codex の設定 (部分管理)",
-        ("home/dot_codex/**",),
-        ("test_codex_config_modify", "test_chezmoi_templates"),
+        "Codex の設定 (config の部分管理・AGENTS.md・rules)",
+        (
+            "home/dot_codex/**",
+            "home/.chezmoitemplates/agent-instructions-common.md",
+            "home/.chezmoitemplates/agent-instructions-home.md",
+        ),
+        ("test_codex_config_modify", "test_codex_instructions", "test_chezmoi_templates"),
         ("templates",),
     ),
     Rule(
