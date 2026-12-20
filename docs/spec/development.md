@@ -364,6 +364,7 @@ CHEZMOI_NO_SUDO=0 chezmoi apply     # 会社機の既定 no-sudo を一時解除
 
 - Linux かつ `sudo` あり（または既存 `no_sudo` あり）: `no_sudo`（`promptBoolOnce`、初回既定 `true`）
 - 全 OS: `work_pi_profile`（`promptChoiceOnce`: `copilot` / `bedrock`、初回既定 `copilot`）
+- 全 OS: `pushguard_allow`（`promptStringOnce`。push してよい GitHub の org を、空白かカンマ区切りで答える。`<org>` は `github.com/<org>/` に、`<host>/<owner>` はそのまま許可リストにする。[push 先のガード](security.md#全リポジトリ共通の-git-hook)の許可リストで、`config.tmpl` が git の `[pushguard] allow` へ展開する。org 名を公開リポジトリに書かないための置き場）。空欄は保存せず、次の端末からの `chezmoi init` でまた尋ねる。答えが無い間は、ネットワーク宛の push はすべて拒否される。`mise run safe-update` は質問しないため、既存の会社機は、端末で `chezmoi init` を 1 回実行して答える（`chezmoi apply` は別に要る）
 
 一度設定した値は `[data]` に保存され、2 回目以降の `chezmoi init` や `mise run safe-update`（`--no-tty --promptDefaults`）では質問せずに維持される。非対話実行（`stdinIsATTY == false`）で未設定のまま呼ばれた場合もプロンプトを飛ばし安全側既定値で完了する。再設定したいときだけ `chezmoi init --prompt` を実行する（現在値がデフォルト表示されるため、変えない項目は Enter でそのまま維持できる）。
 

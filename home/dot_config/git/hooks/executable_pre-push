@@ -84,9 +84,9 @@ pushguard() {
     set +f
     IFS=$pg_old_ifs
     if [ -z "$pg_entries" ]; then
-        printf '%s\n' "[pushguard] 拒否: push 先 '$pg_url' を判定する許可リスト（git config pushguard.allow）が未設定です。利用者が ~/.config/git/config.local に [pushguard] allow = <host>/<owner>/ を足してください" >&2
+        printf '%s\n' "[pushguard] 拒否: push 先 '$pg_url' を判定する許可リスト（git config pushguard.allow）が未設定です。利用者が ~/.config/git/config.local に [pushguard] allow = <host>/<owner>/ を足してください（会社の機は chezmoi init の質問でも設定できる）" >&2
     else
-        printf '%s\n' "[pushguard] 拒否: push 先 '$pg_url'（$pg_norm）は、保有する範囲（git config pushguard.allow）にありません。保有する repo なら、利用者が ~/.config/git/config.local に [pushguard] allow = <host>/<owner>/ を足してください" >&2
+        printf '%s\n' "[pushguard] 拒否: push 先 '$pg_url'（$pg_norm）は、保有する範囲（git config pushguard.allow）にありません。保有する repo なら、利用者が ~/.config/git/config.local に [pushguard] allow = <host>/<owner>/ を足してください（会社の機は chezmoi init の質問でも設定できる）" >&2
     fi
     return 1
 }
