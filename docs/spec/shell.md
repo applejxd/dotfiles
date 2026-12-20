@@ -283,7 +283,7 @@ Linux 側の定義（`shellrc.sh`・`fzf/*.sh`・`functions/*.sh`・`.zshrc.d/`�
 | `runcpp` | 同名の関数（フラグ・環境変数 `RUNCPP_*` は同じ） | `ShellCpp`。差は下の「差が出るもの」 |
 | `drypi` / `superpi` | 同名の関数。`superpi` は Windows の `sudo` で、ドライブの根から起動 | `ShellPi`（[詳細](#pi-の特殊な起動-drypi-と-superpi)） |
 | `krun` | `krun`（`~/.local/bin/krun.cmd` が Python 本体 `~/.local/bin/krun` を呼び、`sh` 未設定時は本体が Git for Windows の `sh.exe` を補完する） | `tachy` と同じ `.cmd` ラッパー配布（PowerShell 専用モジュールは不要） |
-| `code-exam`・`audio-dl`・`video-dl`（個人 PC） | 同名の関数 | モジュール `PersonalShell`（個人 PC だけに配る） |
+| `code-exam`・`audio-dl`・`video-dl`（個人 PC） | 同名の関数 | モジュール `PersonalShell`（個人 PC だけに配る。`.chezmoiignore.tmpl` は `!.config/powershell/` でディレクトリだけを戻す。`/**` で戻すと、この除外が打ち消される） |
 | `setopt auto_cd` / `shopt -s autocd`・`cdpath=(.. ~)` | ディレクトリ名だけの入力で cd（カレント → 親 → `~` の順。`..`・`...`・`~`・`./x` も） | `CommandNotFoundAction`（`interactive.ps1`）。**入力された**コマンド（`CommandOrigin` が Runspace）の、**引数なしの 1 語**だけ（`build --help` は移動せず、通常のコマンドの未検出のエラー）。関数・スクリプトの中と、ファイルシステム以外の場所は何もしない |
 | `chpwd()`（cd のたびに `ls`） | cd のたびに一覧（eza の格子、無ければ名前の格子）。標準出力が端末のときだけ | `LocationChangedAction`（PowerShell 6 以降） |
 | `HISTSIZE`・`hist_ignore_space`・`hist_ignore_all_dups` | `-MaximumHistoryCount 100000`・先頭が空白の行は残さない・重複なし | PSReadLine（`interactive.ps1`）。秘密らしい語を含む行は、既定どおりメモリだけ |

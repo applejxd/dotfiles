@@ -23,6 +23,7 @@
 - パターンは**ターゲットのパス**。`dot_foo` と書くと一致しない（`.foo` と書く）。[docs・実測]
 - テンプレートとして描画される。`{{ if }}` の外に出るパターンを意図せず書いていないか。`chezmoi ignored` で実際の無視の一覧を見る。
 - 除外（`!`）は包含より優先。ディレクトリ自体（`dir/`）と中身（`dir/**`）は別のパターン。
+- **`!` の戻しは、後ろに書いた通常の除外も打ち消す**（順序は無関係）。Windows の `.config/*` の除外から戻す行を無条件に書くと、後ろの `is-work` 限定の除外が効かず会社の機に配られる。戻す行は同じ条件（`if ne is-work`）で囲む。`!X/**` で中身まで戻すと、X の下にある個人用の除外（`X/Personal/` など）まで打ち消されるので、ディレクトリだけ（`!X/`）を戻す。`test_no_unignore_line_is_cancelled_by_a_plain_ignore_line` が、全 OS・全ユーザー種で「完全に同じ行」と「`!X/**` の下位の除外」を検出する。ワイルドカードの除外（`**/__pycache__` など）との重なりは見ないので、守りたい対象は `test_agents_scripts_are_managed_by_real_chezmoi_only_where_intended`（実機の chezmoi の `managed`）の表に足す。[実測]
 - サブディレクトリの `.chezmoiignore` はそのディレクトリにだけ効く。
 
 ## scripts が走らない / 走りすぎる

@@ -12,16 +12,19 @@
 !.config/agents/
 !.config/agents/agentcore_websearch_mcp.py
 !.config/agents/env_check.py
-# agy を pi-subagents から呼ぶ変換 (自宅機限定)。`!` の戻しは、後ろの通常の除外より優先される (chezmoi の仕様。後ろに書いても打ち消せない)ので、is-work の機には戻さない
+# 次の 3 つは自宅機 (is-work でない機) だけに配る。`!` の戻しは、後ろに書いた通常の除外より優先される (chezmoi の仕様。実機の chezmoi で確認)。
+# 戻しを無条件に書くと、下の is-work の除外が打ち消されて会社の Windows 機にも配られるので、戻し自体を is-work の機には書かない
+# see docs/spec/web-search.md#配る範囲、docs/spec/cli-management.md#agy-を-pi-subagents-から呼ぶ
 {{- if ne (includeTemplate "is-work" .) "true" }}
+# agy を pi-subagents から呼ぶ変換
 !.config/agents/agy_exec.py
-{{- end }}
 # 検索の核と MCP サーバ (スキル web-search の外の中立な場所)。鍵の同期 (349) も呼ぶので Windows にも配る
 !.config/agents/websearch/
 !.config/agents/websearch/**
-# X 検索・取得の MCP サーバ (自宅機限定。is-work の機は下で除外)
+# X 検索・取得の MCP サーバ
 !.config/agents/xsearch/
 !.config/agents/xsearch/**
+{{- end }}
 # Git の user (Bitwarden 由来)・global ignore・共通 hooks ディスパッチャ。~/.config/git/config が読む。
 # ディレクトリだけを戻す。/** で戻すと、下の「一度だけ展開する」除外まで打ち消す
 !.config/git/
@@ -29,7 +32,9 @@
 !.config/git/hooks/**
 # 専用 GitHub App（applejxd-dotfiles-ai）の設定と秘密鍵（Bitwarden 由来・初回のみ展開）
 # ディレクトリだけを戻す（/** で戻すと下の初回除外を打ち消す）
+{{- if regexMatch "(?i)(^|\\\\)applejxd$" .chezmoi.username }}
 !.config/dotfiles-ai/
+{{- end }}
 # 自宅 Gitea 用 tachy 認証設定とトークン（Bitwarden 由来・個人 PC のみ初回展開）
 # ディレクトリだけを戻す（/** で戻すと下の初回除外を打ち消す）
 {{- if and (regexMatch "(?i)(^|\\\\)applejxd$" .chezmoi.username) (ne (includeTemplate "is-work" .) "true") }}
@@ -39,8 +44,8 @@
 !.config/mise/
 !.config/mise/config.toml
 # PowerShell プロファイルの実体 (Documents 配下は 1 行のローダーのみ)
+# ディレクトリだけを戻す。/** で戻すと、下の PersonalShell の除外 (個人 PC 限定) まで打ち消され、会社の Windows 機にも配られる
 !.config/powershell/
-!.config/powershell/**
 .config/tmuxinator/
 .config/tmuxinator/**
 .bash_profile
