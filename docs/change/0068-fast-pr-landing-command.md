@@ -8,7 +8,7 @@
 
 - 結論: 着地コマンド（`gitea_flow.py`）は、段 1〜5 を実装した。Gitea は使い捨て環境（28.5.0・実 Runner）で、client 着地・`--fix`・auto の切り替え・`cleanup`・`issues` が通る。GitHub は読み取りの API だけ実在の repo で確認し、書き込みは偽の応答での単体試験にとどまる。
 - いまの判断: 利用者の指示（2026-12-20）で段 5 まで実装した。ADR-0047 は Proposed のまま。
-- 次の一手: GitHub の使い捨て private repo を作る承認（実機確認）、会社の機の `config.local` への許可リスト（org）の追記と着地の確認、ADR の Accepted と未決 Q3〜Q7。段 6 は 2026-12-20 に適用済み（PR #154）。
+- 次の一手: GitHub の使い捨て private repo を作る承認（実機確認）、会社の機の `config.local` への許可リスト（org）の追記と着地の確認、ADR の Accepted と未決 Q3〜Q7、T3 fork の次の定期リリース後に Full access 未満のスレッドで `pull_request_create` が失敗することの実機確認。段 6 は 2026-12-20 に適用済み（PR #154）。
 
 ## 目的と非目的
 
@@ -24,7 +24,7 @@
 | 3 | CI 未整備の repo が設定 0 で緑になる | `pr --fix`: 言語（python-uv・python-pip・node・go・rust）を検出した最小 CI を、同じ PR の 1 コミットとして足す。検出できなければ何も足さず止まる。CI 準備 PR と機能 PR の分割と、実発行名の採用は、client 方式で要らなくなったので見送り | 完了（Gitea・node で実機確認。他の言語は構文検査のみ） |
 | 4 | GitHub の repo を同じ入口で扱う | `gh api` 経由で `pr`・`status`・`cleanup`・`issues`・`doctor`。保護・予約は使わず常に client。認証は `gh` を再利用 | 実装済み（実機は承認待ち） |
 | 5 | 後片付けと Issue 起点を人手 0 にする | `cleanup`（マージ済みの枝・worktree。T3 管理は触らない）、`issues`（着手済み判定つきの列挙・ラベル作成）。定期タスクの登録は未実施 | コマンドは完了、定期タスクは未着手 |
-| 6 | 確認なしで通る権限にする | 権限（着地コマンドは既定の `allow` で通ると実エンジンで確認し、判定表に `allow` 12 件と連結の `ask` 1 件を固定。T3 の `pull_request_create/merge` を `allow` にし、条件として全 repo 共通の `pre-push` に push 先のガードを足した）、スキル説明文（forge 非依存の既定を先頭に、`tachy` を旧経路と明記）、自宅機の指示 `agent-instructions-home.md` のポインタ（会社 PC には出さない） | 完了（2026-12-20 に適用）。T3 の push は Full access でガードを通って止まり、Full access 未満ではガードが飛ばされる（実測）。T3 fork に fail closed の修正を入れた（fork の枝にコミット済み・独立レビュー済み。配置までは、Full access の常用で受容） |
+| 6 | 確認なしで通る権限にする | 権限（着地コマンドは既定の `allow` で通ると実エンジンで確認し、判定表に `allow` 12 件と連結の `ask` 1 件を固定。T3 の `pull_request_create/merge` を `allow` にし、条件として全 repo 共通の `pre-push` に push 先のガードを足した）、スキル説明文（forge 非依存の既定を先頭に、`tachy` を旧経路と明記）、自宅機の指示 `agent-instructions-home.md` のポインタ（会社 PC には出さない） | 完了（2026-12-20 に適用）。T3 の push は Full access でガードを通って止まり、Full access 未満ではガードが飛ばされる（実測）。T3 fork に fail closed の修正を入れた（fork の `stable` に取り込み済み・独立レビュー済み。次の定期リリースで配置するまでは、Full access の常用で受容） |
 
 状態: 未着手 / 進行中 / 完了 / 保留 / 見送り / 消滅
 
