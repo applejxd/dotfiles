@@ -55,8 +55,8 @@
 ### 2. 権限: PR の経路に `ask` を置かない
 
 - 着地コマンドの全サブコマンド（`create`・`protect`・`pr` など）は確認なしにする。保護の解除も確認なしにする。保護は次の着地時に自動で張り直される。
-- T3 MCP の `pull_request_create`・`pull_request_merge` も `allow` にする。本道では使わないが、T3 の指示で MCP の経路に入っても止めない。保護が張られる前の repo で MCP の即マージが通ることは受容する。
-- 現行ポリシーは `bash` の既定が `allow` で、`gh`・`gt` の書込と保護変更だけが個別に `ask`・`deny` になっている。着地コマンドはその列挙外なので、全サブコマンドが確認なしで通る（実エンジンで測定、2026-12-20）。この状態を意図として明示規則に書く。
+- T3 MCP の `pull_request_create`・`pull_request_merge` も `allow` にする（段 6 では未実施。共通ポリシーで会社 PC の ADR-0046 の経路にも及ぶため、別に判断する）。本道では使わないが、T3 の指示で MCP の経路に入っても止めない。保護が張られる前の repo で MCP の即マージが通ることは受容する。
+- 現行ポリシーは `bash` の既定が `allow` で、`gh`・`gt` の書込と保護変更だけが個別に `ask`・`deny` になっている。着地コマンドはその列挙外なので、全サブコマンドが確認なしで通る（実エンジンで測定、2026-12-20）。この状態を意図として判定表（`test/agents/pi_stock/permission_cases.json`）に固定した（`pr`・`--fix`・`--mode client|server`・`cleanup`・`issues`・`protect`・`create` など。後ろに `gh pr merge` を連結すると、その部分は `ask` のまま）。ポリシー本体の規則は足さない（既定の `allow` が正で、明示規則は後勝ちの並びを乱す）。
 - 認証は repo ごとに作らない。forge と実行環境ごとに、認証済みの実行主体を再利用する（Gitea は `~/.config/gitea-flow/token`、GitHub は既存の `gh` 認証）。未配置の環境まで「設定 0」とは数えない。
 - トークンの置き場 `~/.config/gitea-flow` は、ファイルの道具の `path` 拒否にも、サンドボックスの `hide` にも加えない。隠すと囲いの中の着地コマンドが認証できなくなり、摩擦が増えるため。
 - 権限ポリシーの変更は別承認で行う。`gt`・`gh` の保護変更 `deny`（「AI から行わない」）とは方針が食い違う。
@@ -131,7 +131,7 @@ Accepted にする前に決める。推奨は下の表のとおり。
 - [x] 使い捨て Gitea 28.4.0 で E2E 31 項目が通る: 直 push 拒否、CI 未報告・失敗でマージ不可、予約が初回の `pr` で成立して成功ステータスだけで自動 squash、`force_merge` 拒否、保護なしの repo や自動設定した必須チェック名が満たせなくなった repo で `pr` が保護を張り直す、明示した名前は書き換えない（2026-12-20）
 - [x] 保護なしの対照で、直 push と CI なしマージが通る（2026-12-20、`--control`）
 - [x] 単体 68 件が Python 3.11.13 と 3.14.6 で通る（2026-12-20）
-- [x] 現行ポリシーを実エンジンに通すと、`gitea_flow.py` の全サブコマンドが `allow`（2026-12-20、本 repo の worktree で測定）
+- [x] 現行ポリシーを実エンジンに通すと、`gitea_flow.py` の全サブコマンドが `allow`（2026-12-20、本 repo の worktree で測定。`cleanup`・`issues` を含む `allow` 12 件と、連結した `gh pr merge` の `ask` 1 件を判定表に固定し、期待値を変えると落ちることも確認した）
 - [ ] 本番の Gitea で `doctor` が成功する（dockers スレッドの報告のみ。本 repo では未再現）
 - [x] 実 Runner が発行するチェック名と、`protect` の導出名が一致する（2026-12-20、Gitea 28.5.0・host モード・`needs` の連鎖で一致し、E2E 相当の着地が通った。matrix・`actions/checkout`・NAS 本番 Runner は未測定。[実測記録](../research/agents/ci-wait-target-measurement-2026-12.md)）
 - [ ] 別 repo のスレッドで、権限確認なしに `doctor` が通る。T3 が注入する指示と、スキル入口の優先関係も確かめる

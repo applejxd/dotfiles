@@ -1,13 +1,13 @@
 ---
 name: ai-pr-pipeline
-description: "GitHub / Gitea リポジトリへ AI 駆動の自律 PR・CODEOWNERS 0 承認ゲート・Auto-Merge・workflow 改ざん物理防御のパイプラインを一括セットアップ・運用する（tachy CLI・Issue ai:ready ラベル自律消化・複数 remote 併用・専用 Docker Gitea 無人立ち上げ＆スモークを含む）。「AI の自動マージ環境をセットアップして」「Gitea に ai/* PR パイプラインを入れて」「ai:ready を消化して」「Issue #N を tachy で進めて」「GitHub と並行して Gitea リモートを立ち上げて」「ローカル Gitea でスモークテストして」「tachy の使い方」「ai-pr-pipeline」で使う。単発の既存 Issue/PR 操作は github-operations を使う。"
+description: "個人の Gitea・GitHub リポジトリで、CI が緑になってからだけ変更を取り込む高速 PR 運用（着地コマンド gitea_flow.py）を回す。PR を出して CI を待ちマージする、CI の無い repo に最小 CI を足す、マージ済みの枝を片付ける、ai:ready の Issue を消化する、が対象。保護を張れない repo と GitHub は CI の完了を待つ方式へ自動で切り替える。専用 App / Bot 運用の repo（dotfiles など）は旧経路の tachy CLI（CODEOWNERS 0 承認ゲート・Auto-Merge・workflow 改ざん防御・専用 Docker Gitea の無人立ち上げ＆スモーク・複数 remote 併用）、会社 PC・組織の GitHub は T3 MCP＋3 色検問を使う。「PR を出して」「CI が通ったら取り込んで」「CI を足して PR を出して」「ai:ready を消化して」「Issue #N を tachy で進めて」「AI の自動マージ環境をセットアップして」「Gitea に PR パイプラインを入れて」「ローカル Gitea でスモークテストして」「tachy の使い方」「ai-pr-pipeline」で使う。単発の既存 Issue/PR 操作（コメント・ラベル等）は github-operations を使う。"
 ---
 
 # ai-pr-pipeline
 
 **振り分け（ADR-0047）**: 個人の repo（Gitea・GitHub。Bot・`CODEOWNERS` を使わない）は、着地コマンド `scripts/gitea_flow.py`（`pr` で CI が緑になってから着地、`pr --fix` で CI の無い repo にも対応、`cleanup`・`issues`）と [`references/gitea-flow.md`](references/gitea-flow.md) を使う。会社 PC・組織の GitHub repo は、組織の規則に従って下の T3 MCP＋`merge_gate.py`。`dotfiles` と専用 App / Bot 運用の repo は、下の `tachy`。第三者の repo と remote なしは対象外。
 
-新規リポジトリ・会社 PC（専用 Bot 不可・単一 `main` の GitHub Flow）では **T3 Code 標準 MCP ＋ 決定論的 3 色検問 `scripts/merge_gate.py`** を第一選択とし、実行前に [`references/t3-github-flow.md`](references/t3-github-flow.md) を読む。既存の専用 App / Bot 運用リポジトリ（`dotfiles`・Gitea 並列検証等）では引き続き `tachy` を使い、実行前に [`references/cli-and-ops.md`](references/cli-and-ops.md) を読む（`tachy` は段階縮退対象、後方互換維持）。
+会社 PC・組織の GitHub repo（専用 Bot 不可・単一 `main` の GitHub Flow）では **T3 Code 標準 MCP ＋ 決定論的 3 色検問 `scripts/merge_gate.py`** を第一選択とし、実行前に [`references/t3-github-flow.md`](references/t3-github-flow.md) を読む。既存の専用 App / Bot 運用リポジトリ（`dotfiles`・Gitea 並列検証等）では引き続き `tachy` を使い、実行前に [`references/cli-and-ops.md`](references/cli-and-ops.md) を読む（`tachy` は段階縮退対象、後方互換維持）。
 
 | 入口 | 用途 |
 | --- | --- |
@@ -35,7 +35,7 @@ description: "GitHub / Gitea リポジトリへ AI 駆動の自律 PR・CODEOWNE
 ## 読む手順
 
 - **個人の repo（Gitea・GitHub。Bot なし）で CI が通った変更だけ取り込む**: [高速 PR 運用](references/gitea-flow.md)。
-- **新規リポ・会社 PC・単一 `main`（推奨）**: [GitHub Flow ＋ T3 MCP ＋ 3 色検問](references/t3-github-flow.md)。
+- **会社 PC・組織の repo・単一 `main`**: [GitHub Flow ＋ T3 MCP ＋ 3 色検問](references/t3-github-flow.md)。
 - 既存 `tachy` 本番セットアップ: [GitHub](references/github-setup.md) / [Gitea](references/gitea-setup.md)。`CODEOWNERS` は共用しない。
 - ローカル Docker・並列 remote・E2E: [Gitea 専用環境](references/gitea-parallel-sandbox.md) を最初に読む。
 - `ai:ready` または明示 `#N` のみ着手: [Issue 駆動の手順](references/issue-driven-workflow.md)。

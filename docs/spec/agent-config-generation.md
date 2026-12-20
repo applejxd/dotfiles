@@ -24,7 +24,7 @@ home/.chezmoitemplates/
     modify_pi_permission_config.py.tmpl      permission-system の config.json の変換
     modify_json.py.tmpl                      generate.py を呼ぶ modify_ の共通ラッパー（Python 3.11 以上を選び直す）
     agent-instructions-stock.md              ~/.pi/agent/AGENTS.md の本文（ツール非依存の指示）
-    agent-instructions-home.md               家の機（is-work でない）だけに足す節（開発中の Web サービスは tailnet だけに公開する）
+    agent-instructions-home.md               家の機（is-work でない）だけに足す節（開発中の Web サービスは tailnet だけに公開する・個人の repo の取り込みは着地コマンド）
     is-work                                  会社 PC かどうかの判定（検索 MCP の出し分け）
 scripts/agents/
     generate.py                              pi-mcp-servers.toml から mcp.json を生成する（pi の MCP だけ）
@@ -106,7 +106,7 @@ pi の設定は、1 か所にまとまっていない。これは pi の標準�
 
 | 対象 | 配り方 |
 | --- | --- |
-| `~/.pi/agent/AGENTS.md` | `agent-instructions-stock.md`（ツール非依存の短い指示）。委譲の常設の指示、出発点への固着（アンカリング・サンクコスト）防止、複雑な不具合の修正が膠着したときの診断手順、および人間ゲートの手順案内を 1 ターン最大 1 コードブロック・待ちターンはコードなし・`.tmp/inbox/` 固定に絞る「ハンドオフ札」4 原則を含む。**家の機（`is-work` が `false`）だけ**、末尾に `agent-instructions-home.md` を足す（開発中の Web サービスを tailnet だけに公開する指示）。会社 PC には出さない。`AGENTS.md.tmpl` が出し分ける。`tailscale serve` の手順・WSL での扱いも家の機の指示に含める（[tailscale.md](tailscale.md)）。経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#tailscale-の指示の経緯) |
+| `~/.pi/agent/AGENTS.md` | `agent-instructions-stock.md`（ツール非依存の短い指示）。委譲の常設の指示、出発点への固着（アンカリング・サンクコスト）防止、複雑な不具合の修正が膠着したときの診断手順、および人間ゲートの手順案内を 1 ターン最大 1 コードブロック・待ちターンはコードなし・`.tmp/inbox/` 固定に絞る「ハンドオフ札」4 原則を含む。**家の機（`is-work` が `false`）だけ**、末尾に `agent-instructions-home.md` を足す（開発中の Web サービスを tailnet だけに公開する指示と、個人の repo の変更を着地コマンド `gitea_flow.py pr` で取り込む数行の案内。[ADR-0047](../adr/0047-fast-pr-conformance-contract-and-single-skill-ssot.md)）。会社 PC には出さない。`AGENTS.md.tmpl` が出し分ける。`tailscale serve` の手順・WSL での扱いも家の機の指示に含める（[tailscale.md](tailscale.md)）。経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#tailscale-の指示の経緯) |
 | `~/.pi/agent/settings.json` | `modify_pi_stock_settings.py.tmpl`。`packages` を `pi-stock-packages` にし、`defaultTools` を `["+grep", "+find", "+ls"]`（pi の既定 read・bash・edit・write に読み取り専用の探索ツールを足す増分指定。利用者が `+`/`-` だけの増分指定にしたら保つ）にする。撤去した自作ハーネスの `extensions`・`skills` の項目は取り除く。`skills` には、Orca が入れたスキル 3 本の除外（`!computer-use`・`!orca-cli`・`!orchestration`）を毎回そろえる（利用者の他の項目は保つ。戻すときは `+skills/<名前>`。[手動起動と除外](skill-frontmatter.md#手動起動disable-model-invocation)）。テーマなど利用者のキーは保つ。起動モデルと子の既定配分は[プロファイルの説明](#pi-subagents-の設定)を参照。自宅の `enabledModels` は未設定なら `["github-copilot/*"]` を補う。これは起動・モデル循環の候補であり、別プロバイダの手動選択や Pi 本体のフォールバックを禁止しない。 |
 | `~/.pi/agent/mcp.json` | `modify_mcp.json.py.tmpl` が `generate.py --target pi-mcp` で配る（下の「MCP 設定」） |
 | `~/.pi/agent/extensions/pi-permission-system/config.json` | `modify_` で配る（下の「permission-system の設定」） |
@@ -194,6 +194,7 @@ package `cc-safety-net` は、破壊的なコマンド（`git reset --hard`・`r
 
 - `pi-permission-system` の判定エンジンを、auto-approve なし（既定）の状態で直接呼ぶ（`test/agents/pi_stock/permission_check.mjs`。Windows standalone `pi.exe` 環境でも最小スタブと `win32PathFlavor` で動作し、バックスラッシュ・大文字小文字揺らぎ・`..\` トラバーサル・`py -3 -X utf8` も検査する）。bash は複合コマンドの分解とラッパーの床（`<opaque-bash-wrapper>` など）を含む。`cc-safety-net` は `explain` に、リポジトリの規則を `CC_SAFETY_NET_HOME` で渡して通す。
 - 方針の bash の規則は、表のどれかの例が当たること（当たらない規則は書き間違いか、表の不足）を検査する。
+- 規則が無い（既定の `allow` で通る）ことを意図として固定する例も表に置く。着地コマンド `gitea_flow.py` の全サブコマンドを `allow`、後ろに連結した `gh pr merge` を `ask` とする（[ADR-0047](../adr/0047-fast-pr-conformance-contract-and-single-skill-ssot.md)）。
 - プロジェクト単位の設定（下の節）が、グローバルの方針と合成されることも確かめる。
 - **範囲外**: bash のトークンを `path` と `external_directory` へ投影するゲート（`cat <秘密のパス>` など。規則の評価だけは surface の表で見る）。エンジンの内部 API を直接呼ぶので、package の版を上げたときに壊れることがある（版は `pi-stock-packages` で固定）。pi の package が無い環境では skip する（skip は通過ではない）。
 - **ゲートに見えない出力先**（2026-11-16）: bash のトークンの投影は、コマンドに**明示したパス**（引数とリダイレクト先）を取り出す。出力先が設定や既定で決まるコマンドは、推定しない。`git flow feature start x --worktree` は、`gitflow.worktreePath` の既定が作業ツリーの外（`../<repo>-worktrees/`）で、別の repo で実際に外へ作られた。判定表の `access` で確かめたのは、**外部パスの投影結果**だけである（`git worktree add /opt/wt/x` は外のパス 1 件が `unproven`、引数にパスが無い `git flow feature start x --worktree` と内部のパスの `git worktree add .tmp/worktrees/x` は、外部パスが 0 件）。`[]` は「外部パスとして出ない」の意味で、実ゲートで確認が出ないことまでは証明しない（実ゲートは判定表の範囲外）。対策は、パスを引数に出させることではなく、**設定の既定を作業ツリーの中にすること**（`home/dot_config/git/config.tmpl` の `[gitflow] worktreePath`。主 worktree のルート基準。[ブランチモデル](development.md#ブランチモデルai-pr--develop-auto-merge)）と、常設の指示で「出力先が既定で決まるコマンドは、実行前に確かめる」こと。`git flow * start` を「引数に `.tmp/` が無ければ deny」にする案は、この repo の通常の操作（引数にパスが無い）を止めるので採らない。
