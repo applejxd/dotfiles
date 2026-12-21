@@ -45,6 +45,7 @@
 | 良い結果 | Windows / Linux / macOS のどこからでも 3 OS 検証・自動統合・片付けを同じ流れで回せる |
 | 悪い結果 | `ai/*` PR の履歴が公開リポジトリに残り、App 秘密鍵の他端末配布（Bitwarden）が要る |
 | 中立 | 統合先が GitHub Squash になったことで、未 push マージコミットと `chezmoi update` の衝突が解消した |
+| 悪い結果（2026-12-21 追記） | GitHub ホストの macOS ランナーの割り当て失敗（直近 50 run のうち 3 run 以上。連続することもある）で PR が止まる。対応として、`ci-gate` は `macos` の `abandoned` だけを未検証のまま通す（[testing.md](../spec/testing.md#3-os-の-github-actionsciyml-と-ci-gate)、[実測](../research/agents/ci-macos-runner-abandoned-2026-12.md)）。この間、その PR の macOS 検証は省かれる |
 
 ## 関連 ADR
 

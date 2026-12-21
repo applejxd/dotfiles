@@ -54,7 +54,9 @@ Python の Windows 環境変数復元処理は空文字列を削除してしま�
 | `linux` | `ubuntu-24.04` | `chezmoi`・`zsh` 導入後に `test/` 全件の pytest |
 | `windows` | `windows-2025` | `PYTHONUTF8=1` で共通コア + `test_windows_assets`・`test_powershell_functions`・`test_windows_terminal_settings`・`test_t3code_remote_access`・`test_krun`（`ci.yml` は当面 `test_pk` 互換シム経由で実行） |
 | `macos` | `macos-latest` | 共通コア + `test_bootstrap_scripts`（BSD `date` 含む）・`test_shell_*`・`test_zshenv_tmpdir`・`test_krun`（`ci.yml` は当面 `test_pk` 互換シム経由で実行） |
-| `ci-gate` | `ubuntu-24.04` | `if: always()` で全ジョブの `success` を検証（依存失敗による `skipped` 通過を禁止）。保護パスの人手承認は Ruleset `28273156` ＋ `.github/CODEOWNERS`（通常 PR Approve）が担う |
+| `ci-gate` | `ubuntu-24.04` | `if: always()` で全ジョブの `success` を検証（依存失敗による `skipped` 通過を禁止。例外は下の `macos` の `abandoned` だけ）。保護パスの人手承認は Ruleset `28273156` ＋ `.github/CODEOWNERS`（通常 PR Approve）が担う |
+
+**`macos` の割り当て失敗（`abandoned`）だけは、未検証のまま通す**: GitHub ホストの macOS ランナーは容量が逼迫しがちで、割り当てられないままジョブが見放される（直近 50 run のうち 3 run、再実行で救われた分を除いた下限。連続することもある。[記録](../research/agents/ci-macos-runner-abandoned-2026-12.md)）。これは失敗ではなく「実行されなかった」ので、`scripts/ci_policy.py` の `evaluate_gate` は `macos` の `abandoned` に限って通し、Actions の画面に注釈（`::warning`）を出す。`failure`・`cancelled`（後続 push による取り消しを含む）・`skipped`、および `macos` 以外の `abandoned`、保護パスの承認ジョブの `abandoned` は、従来どおり不合格。割り当て失敗の PR は macOS の検証を経ずに通るため、取り込み後の `develop` への push の CI と、`main` 昇格の 3 OS スモークが確認の機会になる。
 
 未マージのまま close された同一リポジトリ内の `ai/*` 枝は `.github/workflows/cleanup-closed-ai-branch.yml` が自動削除する。
 

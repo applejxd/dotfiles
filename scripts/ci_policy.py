@@ -162,21 +162,40 @@ def validate_pr_title(title: str) -> str | None:
     return None
 
 
+# runner が割り当てられず、実行されなかったジョブの結果（`needs.<job>.result == 'abandoned'`）。
+# 失敗ではなく「検証されなかった」だけなので、GitHub ホストの macOS ランナーの容量逼迫で頻発する macOS に限って許容する。
+# 注意: 公式の値の一覧（success / failure / cancelled / skipped）には無い値で、2026-12-21 の macOS で観測した。
+# 後続 push による取り消し（全ジョブが 'cancelled'）・テスト失敗（'failure'）・タイムアウトは、許容しない。
+JOB_ABANDONED = "abandoned"
+ABANDON_TOLERATED_JOBS: frozenset[str] = frozenset({"macos"})
+
+
+def abandoned_tolerated(
+    job_results: dict[str, str], tolerated: frozenset[str] = ABANDON_TOLERATED_JOBS
+) -> list[str]:
+    """runner が割り当てられず、未検証のまま通過を許容したジョブ名（警告の表示用）。"""
+    return sorted(n for n, r in job_results.items() if r == JOB_ABANDONED and n in tolerated)
+
+
 def evaluate_gate(
     job_results: dict[str, str],
     *,
     protected_required: bool,
     approval_result: str | None = None,
+    tolerated: frozenset[str] = ABANDON_TOLERATED_JOBS,
 ) -> tuple[bool, list[str]]:
     """ci-gate の合否を判定する。
 
     - 全必須ジョブが厳密に 'success' でなければ不合格（'skipped' / 'cancelled' / 'failure' を通過させない）。
-    - 保護パス変更がある場合は承認ジョブ結果も厳密に 'success' を要求する。
+      例外は、runner が割り当てられず実行されなかった 'abandoned' の `tolerated`（既定は macOS だけ）。未検証のまま通過する。
+    - 保護パス変更がある場合は承認ジョブ結果も厳密に 'success' を要求する（'abandoned' も許容しない）。
     """
     reasons: list[str] = []
     if not job_results:
         return False, ["必須ジョブの結果が空です"]
     for name, result in sorted(job_results.items()):
+        if result == JOB_ABANDONED and name in tolerated:
+            continue
         if result != "success":
             reasons.append(f"必須ジョブ '{name}' が success ではありません（result={result!r}）")
     if protected_required and approval_result != "success":
@@ -309,6 +328,12 @@ def _cmd_check_gate(args: argparse.Namespace) -> int:
         approval_result=args.approval,
     )
     if ok:
+        for name in abandoned_tolerated(results):
+            # Actions の画面に注釈として出す。この PR は、そのジョブの検証を経ずに通過する
+            print(
+                f"::warning title=ci-gate::{name} は runner が割り当てられず実行されませんでした（abandoned）。"
+                "この変更は未検証のまま通過します（develop への push の CI で動けば、そこで確認されます）"
+            )
         print("ci-gate: PASS")
         return 0
     for reason in reasons:
