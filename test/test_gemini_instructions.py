@@ -29,6 +29,7 @@ AGY_RULE_FILE_LIMIT_BYTES = 24_000
 PI_ONLY_WORDS = (
     "## 委譲",
     "subagent",
+    "agy-exec",
     "oracle",
     "scout",
     "worker",

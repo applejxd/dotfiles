@@ -2,4 +2,8 @@
 {{- if ne (includeTemplate "is-work" .) "true" }}
 
 {{ includeTemplate "agent-instructions-home.md" . | trim }}
+{{- if ne .chezmoi.os "darwin" }}
+
+{{ includeTemplate "agent-instructions-home-pi.md" . | trim }}
+{{- end }}
 {{- end }}

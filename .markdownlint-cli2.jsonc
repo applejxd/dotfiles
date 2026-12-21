@@ -26,6 +26,8 @@
     "home/dot_pi/agent/agents/**",
     // pi・Codex・Gemini の指示の本文へ取り込む断片。先頭は H2 の節で、H1 は取り込み側（stock・Codex の AGENTS.md.tmpl・Gemini の GEMINI.md.tmpl）が持つ
     "home/.chezmoitemplates/agent-instructions-common.md",
+    // pi の家の機の AGENTS.md だけに足す断片（agy-exec の呼び出し条件）。先頭は H2 の節で、H1 は取り込み側（agent-instructions-home.md の見出し）が持つ
+    "home/.chezmoitemplates/agent-instructions-home-pi.md",
     // pi の prompt template。先頭は frontmatter で、見出しから始まらない（コマンドの本文そのもの）
     "home/dot_pi/agent/prompts/**",
     // Claude Code のカスタムコマンド（pi の prompt template の写し）。同じく先頭は frontmatter
