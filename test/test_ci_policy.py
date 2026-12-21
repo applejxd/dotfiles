@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import itertools
 import json
 import sys
 from pathlib import Path
@@ -166,6 +167,66 @@ def test_evaluate_gate_requires_strict_success_and_blocks_skipped():
 
     ok, _ = policy.evaluate_gate(base, protected_required=True, approval_result="success")
     assert ok is True
+
+
+GATE_JOBS = ("policy", "static", "linux", "windows", "macos")
+GATE_RESULTS = ("success", "failure", "cancelled", "skipped", "abandoned", "")
+
+
+def _gate_oracle(jobs: dict[str, str], protected: bool, approval: str | None) -> bool:
+    """実装と独立に書いた期待値: 全ジョブが success（macos だけは abandoned も可）、保護パスなら承認が success。"""
+    jobs_ok = all(r == "success" or (r == "abandoned" and n == "macos") for n, r in jobs.items())
+    return jobs_ok and (not protected or approval == "success")
+
+
+def test_evaluate_gate_exhaustive_small_scope_matches_the_oracle():
+    """5 ジョブ × 6 結果 × （保護なし / 保護あり × 承認 6 結果）を全数で確かめる（約 5.4 万通り）。"""
+    approvals = [(False, None)] + [(True, a) for a in GATE_RESULTS]
+    count = 0
+    for combo in itertools.product(GATE_RESULTS, repeat=len(GATE_JOBS)):
+        jobs = dict(zip(GATE_JOBS, combo, strict=True))
+        for protected, approval in approvals:
+            ok, reasons = policy.evaluate_gate(jobs, protected_required=protected, approval_result=approval)
+            assert ok is _gate_oracle(jobs, protected, approval), (jobs, protected, approval)
+            assert (not reasons) is ok  # 合格なら理由なし、不合格なら必ず理由がある
+            count += 1
+    assert count == len(GATE_RESULTS) ** len(GATE_JOBS) * len(approvals)
+
+
+def test_gate_tolerates_only_an_abandoned_macos():
+    base = {"policy": "success", "static": "success", "linux": "success", "windows": "success"}
+    # macOS の runner が割り当てられなかった（abandoned）だけなら通す。未検証なので、警告の対象にもなる
+    jobs = dict(base, macos="abandoned")
+    assert policy.evaluate_gate(jobs, protected_required=False)[0] is True
+    assert policy.abandoned_tolerated(jobs) == ["macos"]
+    # 他の OS・静的検査・policy の割り当て失敗は通さない（主力の検証が欠けるため）
+    for name in ("policy", "static", "linux", "windows"):
+        ok, reasons = policy.evaluate_gate(dict(jobs, **{name: "abandoned"}), protected_required=False)
+        assert ok is False
+        assert any(name in r for r in reasons)
+    # macOS でも、本物の失敗・取り消し・skipped は通さない
+    for bad in ("failure", "cancelled", "skipped", ""):
+        assert policy.evaluate_gate(dict(base, macos=bad), protected_required=False)[0] is False
+    # 後続の push による取り消し（全ジョブが cancelled）は、割り当て失敗ではない
+    assert policy.evaluate_gate(dict.fromkeys(GATE_JOBS, "cancelled"), protected_required=False)[0] is False
+    # 保護パスの承認ジョブは、abandoned でも通さない
+    ok, _ = policy.evaluate_gate(jobs, protected_required=True, approval_result="abandoned")
+    assert ok is False
+    # success だけの結果は、警告の対象にならない
+    assert policy.abandoned_tolerated(dict(base, macos="success")) == []
+
+
+def test_cli_check_gate_warns_about_an_abandoned_macos(capsys):
+    argv = ["check-gate", "--job", "linux=success", "--job", "macos=abandoned", "--protected", "false"]
+    assert policy.main(argv) == 0
+    out = capsys.readouterr().out
+    assert "::warning title=ci-gate::macos" in out
+    assert "ci-gate: PASS" in out
+    assert policy.main(["check-gate", "--job", "linux=abandoned", "--job", "macos=success", "--protected", "false"]) == 1
+    # 全部 success なら、警告は出さない
+    capsys.readouterr()
+    assert policy.main(["check-gate", "--job", "linux=success", "--job", "macos=success", "--protected", "false"]) == 0
+    assert "::warning" not in capsys.readouterr().out
 
 
 def test_cli_check_paths_writes_github_output(tmp_path, monkeypatch, capsys):
