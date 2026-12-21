@@ -80,6 +80,7 @@
 - 専用スレッド（親）が、利用者と対話して依頼を固め、T3 の `create_issue` で Issue を登録し（ラベルは要らない。`create_issue` はラベルを自動で作らないため。2026-12-21）、`t3_thread_launch`（worktree）で 1 件ごとに子スレッドを起動する。子は `link_issue` で紐づけ、着地コマンドで着地し、`Closes #N` で Issue を閉じる。手順は `ai-pr-pipeline` スキルの「Issue の消化」。
 - 登録の摩擦を消すため、`create_issue` を `allow` にした。対象はそのプロジェクト自身の tracker で、`pull_request_merge` の `repository` 引数と同様に、名前単位の判定では引数の中身を区別できない（受容）。
 - 二重着手は、起動前に `t3_thread_list`（題の `#N`）と `read_issue`（紐づく PR）で確かめる。着地コマンドの `issues`（着手済み判定つきの列挙）は、T3 で足りるため撤去した。
+- 重い CI は、bundle（短命の `bundle/<id>`）で 1 回にまとめられる（2026-12-21）。子の PR は `pr --base bundle/<id>`、締めは `bundle land <id>`。新しい構文は `bundle land` の 1 つだけで、既存の `pr` の `--base` を使う。`bundle land` は常に client 方式（保護の必須チェックに入っていない重い CI も待つため）。標準機能の評価: GitHub の merge queue は個人所有 repo では使えず、Gitea に同等の機能は無い。撤去の条件は、重い CI を分ける運用をやめたとき。
 
 ### 5. 置き場（SSOT）
 
@@ -133,7 +134,7 @@
 - [x] 使い捨て Gitea 28.4.0 で E2E 31 項目が通る: 直 push 拒否、CI 未報告・失敗でマージ不可、予約が初回の `pr` で成立して成功ステータスだけで自動 squash、`force_merge` 拒否、保護なしの repo や自動設定した必須チェック名が満たせなくなった repo で `pr` が保護を張り直す、明示した名前は書き換えない（2026-12-20）
 - [x] 保護なしの対照で、直 push と CI なしマージが通る（2026-12-20、`--control`）
 - [x] 単体 68 件が Python 3.11.13 と 3.14.6 で通る（2026-12-20）
-- [x] 現行ポリシーを実エンジンに通すと、`gitea_flow.py` の全サブコマンドが `allow`（2026-12-20、本 repo の worktree で測定。`cleanup` を含む `allow` 10 件と、連結した `gh pr merge` の `ask` 1 件を判定表に固定し、期待値を変えると落ちることも確認した）
+- [x] 現行ポリシーを実エンジンに通すと、`gitea_flow.py` の全サブコマンドが `allow`（2026-12-20、本 repo の worktree で測定。`cleanup` を含む `allow` 10 件と、連結した `gh pr merge` の `ask` 1 件を判定表に固定し〈2026-12-21 に bundle の 3 件を足して `allow` 13 件〉、期待値を変えると落ちることも確認した）
 - [x] 本番の Gitea で `doctor` が成功する（2026-12-21、NAS の本番 Gitea に対し、この機から接続・認証と、使い捨て repo の管理者権限・push 権限・Actions 有効を確認。dockers スレッドの報告と合う）
 - [x] 実 Runner が発行するチェック名と、`protect` の導出名が一致する（2026-12-20、Gitea 28.5.0・host モード・`needs` の連鎖で一致し、E2E 相当の着地が通った。matrix・`actions/checkout` は未測定。NAS 本番 Runner では、2026-12-21 に単純な job（`CI / ci (pull_request)`）の導出名が実チェックと一致し、サーバ側の自動マージ予約まで通った。[実測記録](../research/agents/ci-wait-target-measurement-2026-12.md)）
 - [x] push 先のガード: 判定表 46 件（許可・対象外・ループバック・偽装・判定不能）と、空の許可リスト・include・repo 側設定の無視・チェインの停止・`pushInsteadOf` 後の URL が `$2` に渡ること、実機の構成（空の `~/.gitconfig` と XDG の config）で許可リストが読めること、`-c` で足した許可は読まないことを試験した（2026-12-20、`test/test_git_global_hooks.py`。ガードを無効化すると 4 件が落ちることも確認した）

@@ -45,6 +45,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from flow_bundle import BUNDLE_SETTLE_SEC, build_land_text, bundle_ref, is_bundle_ref
 from flow_client import ForgeClient, GhApi, PrGone
 from flow_common import (
     EXIT_CI_FAILED,
@@ -931,7 +932,7 @@ def land_client(
     while True:
         try:
             res = wait_for_runs(fc.poll(number, expect_sha), grace=grace, timeout=max(deadline - clock(), 0.0),
-                                interval=args.interval, sleep=sleep, clock=clock)
+                                interval=args.interval, settle=float(getattr(args, "settle", 3.0)), sleep=sleep, clock=clock)
         except PrGone as gone:
             if gone.merged:
                 print(f"[pr] マージ完了: #{number}（待機中に他の手段でマージされた）")
@@ -968,7 +969,8 @@ def cmd_pr(api: Any, target: Target, args: argparse.Namespace) -> int:
     mode = getattr(args, "mode", "auto")
     fc = ForgeClient(kind, api, target.owner, target.repo)
     info = fc.repo_info()
-    base = args.base or info.get("default_branch") or "main"
+    default_branch = info.get("default_branch") or "main"
+    base = args.base or default_branch
     head = args.head or current_branch(target.cwd)
     if head == base:
         raise FlowError(f"現在のブランチが base '{base}' と同じです。作業ブランチ（例: ai/<題>）で実行してください")
@@ -978,6 +980,24 @@ def cmd_pr(api: Any, target: Target, args: argparse.Namespace) -> int:
         mode = "client"
     if args.no_automerge:
         mode = "none"
+    if is_bundle_ref(base):
+        # bundle 向け: 保護も自動マージ予約も使わず、CI の完了を待って HEAD を指定して squash する（重い CI は bundle → 既定の枝で 1 回）
+        base = bundle_ref(base)
+        if mode == "server":
+            raise FlowError("bundle 向けの PR は --mode server（保護＋自動マージ予約）に対応しません。client（既定）で着地します")
+        if mode == "auto":
+            mode = "client"
+        if fc.ensure_branch(base, default_branch):
+            landed, scan_cut = fc.prs_into(base, "merged")
+            if scan_cut and not landed:
+                print(f"[pr] 警告: 着地済みの PR の走査を上限で打ち切りました。'{base}' が過去に着地済みの名前でないかは確認できていません")
+            if landed:  # 着地済みの名前を使い回すと、古い PR を取り込み済みと数えて、別の Issue を閉じうる
+                # いま作った空の枝は消す（残すと、次の実行で「既存の bundle」と見なされて、この確認が素通りする）
+                removed = fc.delete_branch(base)
+                raise FlowError(
+                    f"bundle '{base}' は、すでに着地した PR（#{landed[0]['number']} など）が向いていた名前です。別の名前を使ってください"
+                    + ("" if removed else f"（いま作った空の '{base}' を消せませんでした。手で消してください）"))
+            print(f"[pr] bundle '{base}' を '{default_branch}' の先端から作成しました")
 
     if mode in ("auto", "server"):
         try:
@@ -996,7 +1016,7 @@ def cmd_pr(api: Any, target: Target, args: argparse.Namespace) -> int:
     if mode == "client":
         if getattr(args, "fix", False):
             apply_fix(target, kind, base, head, getattr(args, "runs_on", "ubuntu-latest"))
-        else:
+        elif not getattr(args, "skip_ci_check", False):
             top = run_git(["rev-parse", "--show-toplevel"], cwd=target.cwd).stdout.strip()
             if top and ci_missing(Path(top), _on_events):
                 print("[pr] CI（push・pull_request で動く workflow）が作業ツリーにありません。"
@@ -1032,6 +1052,48 @@ def cmd_pr(api: Any, target: Target, args: argparse.Namespace) -> int:
             raise FlowError(f"自動マージを予約できません: {result}。保護（必須チェック）を `protect` で確認してください")
         print(f"[pr] 自動マージを予約できないため、CI の完了を待ってからマージします: {result}")
     return land_client(fc, number, head, args, expect_sha=pushed_sha)
+
+
+def cmd_bundle_land(api: Any, target: Target, args: argparse.Namespace) -> int:
+    """bundle に取り込み済みの PR を集め、bundle → 既定の枝の PR を作って、CI が緑になったら squash する。
+
+    子の PR は `pr --base bundle/<id>` で着地済みであること。`Closes #N` は子の PR の題・本文から集約して本文に入れる
+    （forge は、既定の枝へのマージでしか Issue を閉じない）。
+    """
+    kind = _forge_kind(args)
+    fc = ForgeClient(kind, api, target.owner, target.repo)
+    default_branch = fc.repo_info().get("default_branch") or "main"
+    ref = bundle_ref(args.id)
+    prs, truncated = fc.prs_into(ref, "merged")
+    if not prs:
+        raise FlowError(f"{ref} に取り込み済みの PR がありません。子の PR を `pr --base {ref}` で先に着地させてください")
+    title, body = build_land_text(ref, prs)
+    title = args.title or title
+    body = args.body if args.body is not None else body
+    waiting, _ = fc.prs_into(ref, "open")
+    print(f"[bundle] {ref} → {default_branch}: 取り込み済み {len(prs)} 件（" + "、".join(f"#{p['number']}" for p in sorted(
+        prs, key=lambda p: int(p["number"]))) + "）")
+    if truncated:
+        print("[bundle] 警告: PR の走査を上限で打ち切りました。古い PR の `Closes #N` が本文に入っていない可能性があります")
+    if waiting:
+        print(f"[bundle] 警告: {ref} 向けに open な PR が {len(waiting)} 件あります（" +
+              "、".join(f"#{p['number']}" for p in waiting) + "）。着地を待つなら、先にそれらを着地させてください")
+    if args.dry_run:
+        print(f"[bundle] dry-run: 題: {title}\n{body}", end="")
+        return EXIT_OK
+    existing = fc.find_pr(ref, default_branch)
+    if existing:  # 赤のあとに子を足して再実行したとき、既存の PR の本文（Closes #N）を最新にする
+        fc.update_pr(int(existing["number"]), title, body)
+    # 常に client: 既定の枝の保護の必須チェックに、後から足した重い CI が入っていなくても、その HEAD の run をすべて待ってから、
+    # 確認した HEAD を指定してマージする（server の自動マージ予約は、必須チェックだけを待つ）
+    pr_args = argparse.Namespace(
+        head=ref, base=default_branch, title=title, body=body, no_push=True, no_automerge=False, mode="client", fix=False,
+        runs_on="ubuntu-latest", grace=args.grace, wait=args.wait, interval=args.interval, forge_kind=kind,
+        skip_ci_check=True,
+        # bundle の先端には、子の着地で動いた push の run（軽い CI）が完了済みで残る。PR 作成直後に重い CI の run が登録されるまでの
+        # 窓で「全 run 完了」と見誤らないよう、緑の確定までの待ちを通常（3 秒）より長くする
+        settle=BUNDLE_SETTLE_SEC)
+    return cmd_pr(api, target, pr_args)
 
 
 def cmd_create(api: Api, target: Target, args: argparse.Namespace, git: GitRunner = run_git) -> int:
@@ -1178,6 +1240,19 @@ def build_parser() -> argparse.ArgumentParser:
                     help="マージ・失敗が確定するまで最大 SEC 秒待つ（client は待たないと着地できないため、未指定なら 1800 秒）")
     pr.add_argument("--interval", type=float, default=5.0, help="待機中のポーリング間隔秒（既定 5）")
     pr.set_defaults(func=cmd_pr)
+
+    pb = sub.add_parser("bundle", help="子の PR を bundle/<id> にまとめ、重い CI を 1 回にして既定の枝へ着地する")
+    pbs = pb.add_subparsers(dest="bundle_command", required=True)
+    pl = pbs.add_parser("land", help="bundle/<id> に取り込み済みの PR をまとめて、既定の枝へ着地する（子は `pr --base bundle/<id>`）")
+    pl.add_argument("id", help="bundle の名前（`x` か `bundle/x`）")
+    pl.add_argument("--title", help="PR タイトル（既定: 最初の PR の題 ほか N 件）")
+    pl.add_argument("--body", help="PR 本文（既定: 取り込み済みの PR の一覧と、集約した `Closes #N`）")
+    pl.add_argument("--dry-run", action="store_true", help="PR を作らず、まとめる内容だけ表示する")
+    pl.add_argument("--grace", type=float, default=30.0, help="client: run が 1 件も現れなければ CI なしとみなすまでの秒（既定 30）")
+    pl.add_argument("--wait", type=float, default=0, metavar="SEC",
+                    help="マージ・失敗が確定するまで最大 SEC 秒待つ（bundle の着地は常に client のため、未指定なら 1800 秒）")
+    pl.add_argument("--interval", type=float, default=5.0, help="待機中のポーリング間隔秒（既定 5）")
+    pl.set_defaults(func=cmd_bundle_land)
 
     ps = sub.add_parser("status", help="現在ブランチの PR と CI の状態を表示する")
     ps.add_argument("--head")

@@ -85,6 +85,24 @@ python3 $G cleanup         # マージ済みの作業ブランチを消す（--w
 - push は git を通るため、全 repo 共通の `pre-push` ガードの対象になる。push 先が許可リスト（`git config pushguard.allow`）に無いと `[pushguard] 拒否` で止まる。個人の機の既定は自分の GitHub だけなので、NAS の Gitea へ着地するには、利用者がその機の `~/.config/git/config.local` に `[pushguard]` の `allow = http://<ホスト>:<ポート>/` を足す（会社の機は、`chezmoi init` の質問で会社の org を答えるか、同様に足す）。許可リストは AI からは書けない（配布元リポジトリの `docs/spec/security.md` の「全リポジトリ共通の Git hook」）。
 - トークンは標準出力・標準エラー・引数・ログに出さない（Gitea の push は環境変数経由のヘッダで渡す。GitHub は `gh` と git の認証に任せ、トークンを扱わない）。
 
+### bundle（重いテストを、PR ごとではなくまとまりごとに 1 回にする）
+
+重いテストを PR のたびに回さず、いい単位でまとめてから 1 回だけ回す。子の PR は短命の `bundle/<id>` へ着地し（軽い CI だけ）、bundle → 既定の枝の PR 1 本で重い CI を回して、緑なら squash する。
+
+```bash
+python3 $G pr --base bundle/<id> --wait 900   # 子: bundle へ着地。bundle が無ければ既定の枝の先端から作る（保護も自動マージ予約も使わない）
+python3 $G bundle land <id> --dry-run         # 締め: まとめる内容（取り込み済みの PR と、集約した Closes #N）を確認
+python3 $G bundle land <id> --wait 900        # 締め: bundle → 既定の枝の PR を作り、その HEAD の run がすべて緑なら squash（常に client 方式。--wait を付ける）
+```
+
+- **単位と締めどき**は、オーケストレータ（T3 の専用スレッド）が決める。目安は 1 回の分配（5〜10 件）。同じファイルを触る子は、順に着地させる。
+- **CI の分け方**は repo 側の設定: 軽い CI は `on: pull_request`（全 PR）、重い CI は `on: pull_request: branches: [main]`。子 → bundle では軽い CI だけが動き、bundle → 既定の枝では両方が動く。**`bundle land` は常に client 方式**: 既定の枝の保護の必須チェックに重い CI が入っていなくても（`protect` を重い CI の追加より前に適用した場合など）、その HEAD の run をすべて待ち、緑を確認した HEAD を指定して squash する（server の自動マージ予約は必須チェックしか待たない）。重い CI の追加後は `protect` を再実行すると、直 push・手動マージにも効く。
+- **Issue の閉鎖**: forge は既定の枝へのマージでしか Issue を閉じない。子の PR（bundle 向け）では閉じず、`bundle land` が子の題・本文の `Closes #N` を集めて bundle → 既定の枝の本文へ入れる。
+- **注意**: `bundle land` の最中に別の子を bundle へ入れない（head が動くと CI を取り直す）。bundle 向けに open な PR が残っていると、警告を出す。bundle の CI が赤なら、直す PR を bundle へ足して `bundle land` を再実行する（既存の PR を再利用し、題と本文を最新の内容に更新する）。squash のため、既定の枝には bundle 1 コミットになる。
+- 名前は英数字・`.`・`_`・`-`（64 文字まで）。`pr --base` は `bundle/<id>` の完全形で書く（`bundle land` は `<id>` だけ）。**id は使い回さない**: 着地済みの id で子の PR を出すと、古い PR を取り込み済みと数えて別の Issue を閉じうるため、新規作成の時点で、作った空の枝を消して止める（`<日付>-<連番>` などにする）。他の枝（`release` など）向けの PR は従来どおり。
+- 対象外: `dotfiles` と専用 Bot 運用（`develop` が束ね役）。
+- 実測: 2026-12-21、NAS の本番 Gitea の使い捨て repo。(1) 子 2 本（軽い CI 1 件ずつ）→ bundle → `main`（軽い CI と重い CI の 2 件）が通り、`main` は 1 コミット増え、枝はすべて消えた（この回の `bundle land` は、修正前の server 方式）。(2) 修正後の client 方式で、重い CI だけが赤になる子を入れると、子の PR は軽い CI だけで着地し、`bundle land` は終了コード 4 でマージせず止まった。直す子を足して再実行すると、既存の PR を再利用し、2 件の run が成功してから squash された。GitHub は単体試験のみ。
+
 ## 準拠の契約
 
 契約は 2 段。段 0（全 repo）は、CI が実在すること・CI が緑になってからマージして枝を消すこと・AI が手順を知って止まらないこと。
@@ -134,4 +152,5 @@ python3 ~/.agents/skills/ai-pr-pipeline/scripts/gitea_sandbox.py down --state-di
 - 別 repo のスレッドで、権限確認なしに `doctor` が通ること。
 - T3 Code の Forgejo ドライバでの Issue 読取（`list_issues` はエラーなしで空を返したが、0 件か対応済みかは未区別）と `watch_pull_request`。
 - 囲い（`pib`）の中での認証、Windows 実機での動作（POSIX の権限警告は Windows では出さない設計）。
-- T3 での Issue の消化（`create_issue` の登録、`t3_thread_launch` での分配、`Closes #N` での閉鎖。SKILL.md の「Issue の消化」）の実機。
+- bundle の、GitHub での実機、使い捨て Gitea の E2E への追加、オーケストレータによる単位決めと締めの実運用、赤の bundle の復旧。
+- T3 での Issue の消化の GitHub の repo での一巡（Gitea は 2026-12-21 に通った。SKILL.md の「Issue の消化」）。
