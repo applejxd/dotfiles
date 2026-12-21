@@ -8,7 +8,7 @@
 
 - 結論: 着地コマンド（`gitea_flow.py`）は、段 1〜5 を実装した。Gitea は使い捨て環境（28.5.0・実 Runner）で、client 着地・`--fix`・auto の切り替え・`cleanup` が通る。GitHub は使い捨て private repo で、`--fix`（python-pip）・PR 作成・run の待機・HEAD 固定の squash マージ・枝の削除・赤 CI での停止（終了コード 4、マージなし）・`status`・`cleanup` が通ることを実機で確認した（2026-12-20。ラベル作成は `issues` と共に撤去した）。実機で見つけた不具合（`--fix` の CI コミットの件名が PR の題と履歴になる）は、既定の題・本文を CI コミットの前の先端から読むよう直した。`issues`（ラベル付き Issue の列挙と、枝・PR による着手済み判定）も実機で確認したが、Issue の消化は T3 のスレッドで行う方針（2026-12-20、ADR-0047 §4）にしたため、`issues` は撤去した。
 - いまの判断: 利用者の指示（2026-12-20）で段 5 まで実装した。ADR-0047 は同日に Accepted にした（Q3〜Q6 は推奨どおり、Q7 の改名は将来に回した）。GitHub の使い捨て repo は、利用者が削除した（`gh repo view` で解決不能を確認）。
-- 次の一手: 会社の機で、反映後に端末で `chezmoi init` を 1 回実行して許可する org を答え（質問は 2026-12-20 に足した。`config.local` への手書きでも足りる）、着地できることの確認（利用者が行う）、T3 fork の次の定期リリース後に Full access 未満のスレッドで `pull_request_create` が失敗することの実機確認、T3 での Issue 消化の一巡（会社機の確認が済んでから。使い捨ての GitHub repo は利用者がブラウザで作る）。段 6 は 2026-12-20 に適用済み（PR #154）。
+- 次の一手: 会社の機で、まず `develop` を `main` へ昇格し（`tachy promote`。人間専用。2026-12-21 時点で `main` は 2026-11-29 のまま、`develop` が 112 コミット先）、反映後に端末で `chezmoi init` を 1 回実行して許可する org を答え（質問は 2026-12-20 に足した。`config.local` への手書きでも足りる）、`pre-push` ガードと T3 経由の PR 作成が通ることの確認（利用者が行う。会社の repo は `gitea_flow.py` ではなく T3 MCP＋`merge_gate.py`）、T3 fork の次の定期リリース後に Full access 未満のスレッドで `pull_request_create` が失敗することの実機確認、T3 での Issue 消化の一巡（会社機の確認が済んでから。使い捨ての GitHub repo は利用者がブラウザで作る）。段 6 は 2026-12-20 に適用済み（PR #154）。
 
 ## 目的と非目的
 
@@ -49,6 +49,7 @@
 | `watch_pull_request`・`pull_request_read` の Gitea 動作 | Gitea プロジェクトのスレッドから実行する |
 | T3 が注入する指示とスキル入口の優先関係 | 別 repo のスレッドで AI の選ぶ経路を観測する |
 | 権限確認の件数 | `friction_scan.py --approvals` で測る |
+| bundle マージ: 重いテストを PR ごとではなく、まとまり（bundle）ごとに 1 回で済ませたい（利用者の要望、2026-12-21）。案: 短命の `bundle/<id>` を PR の base にし、子は `pr --base bundle/<id>` で軽い CI だけで着地、bundle→main の PR 1 本で重い CI を回して緑でマージする。単位と締めどきはオーケストレータ（T3 の専用スレッド）、枝の作成と本文の集約（`Closes #N` は既定の枝へのマージでしか Issue を閉じないため、bundle→main の本文に全員分を集める）は着地コマンドの `bundle open`・`bundle land`（約 150 行の見込み）、重い CI は repo ごとに `on: pull_request: branches: [main]` で切る。GitHub の merge queue は個人所有 repo では使えない（公式 docs、2026-12-21 取得）。Gitea で bundle を base にするときは `--mode client` に固定する（auto は bundle に保護を張ろうとする）。`--head` が現在の枝と違うときは `--title`・`--body` の明示が要る（題・本文の既定は cwd の HEAD を読む） | 利用者が着手を決めたとき。決めること: bundle の単位（既定は 1 回の分配、5〜10 件）、重い CI の切り方、`dotfiles` は対象外（`develop` が束ねの役目を持つ）か。T3 での Issue 消化の一巡が通ってから |
 | 着地コマンドの改名（名前に Gitea が残る。当初案は `ship`） | **Phase 3〜4 まで据え置く**（利用者の決定、2026-12-20）。旧方式（`tachy`）を撤去できる見込みが立ったときに、`tachy` の名前を引き継ぐか別名かを決める。スキル・自宅用の指示・権限の判定表・試験・docs を一括で書き換える。トークンの置き場 `~/.config/gitea-flow/` は dockers との約束なので変えない |
 | T3 での Issue 消化の実機（専用スレッドの `create_issue` → `t3_thread_launch` の子スレッド → `Closes #N` での閉鎖）。`create_issue` のラベル自動作成、`list_issues` のラベル絞り込み、Gitea の repo での T3 の Issue 対応は未確認 | 使い捨ての GitHub repo（利用者がブラウザで作る）で 1 回通す。通れば ADR-0047 の確認項目を `[x]` にする |
 
