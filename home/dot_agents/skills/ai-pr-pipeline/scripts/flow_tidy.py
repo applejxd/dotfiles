@@ -1,21 +1,18 @@
-"""`cleanup`（マージ済みの作業ブランチ・worktree の掃除）と `issues`（着手できる Issue の列挙）。標準ライブラリのみ。
+"""`cleanup`（マージ済みの作業ブランチ・worktree の掃除）。標準ライブラリのみ。
 
-どちらも forge の API が正本。squash マージは `git branch --merged` で検出できないので、「その head の PR が merged で、
+forge の API が正本。squash マージは `git branch --merged` で検出できないので、「その head の PR が merged で、
 PR の head と手元の先頭が同じ」ことを確かめたブランチだけを消す（未マージのコミットを持つ枝は残す）。
 """
 from __future__ import annotations
 
-import re
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from flow_client import ForgeClient
 
 GitRunner = Callable[..., subprocess.CompletedProcess]
-DEFAULT_LABEL = "ai:ready"
 # T3 Code が管理する worktree は T3 の `storageCleanup` に任せる（外から消すと T3 側の状態と食い違う）
 T3_WORKTREE_MARK = "/.t3/"
 
@@ -146,62 +143,3 @@ def _delete_branch(git: GitRunner, cwd: str | None, name: str, *, dry_run: bool)
     if res.returncode != 0:
         return [f"[cleanup] 残す: {name}（削除に失敗: {(res.stderr or res.stdout).strip()[-200:]}）"]
     return [f"[cleanup] ブランチを削除: {name}"]
-
-
-# ---------------------------------------------------------------------------
-# issues
-# ---------------------------------------------------------------------------
-
-def slugify(title: str, limit: int = 30) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:limit].strip("-")
-    return slug or "issue"
-
-
-def claims_for(number: int, branches: list[str], prs: list[dict[str, Any]]) -> list[str]:
-    """既にその Issue に着手している痕跡（`ai/<N>-…` の枝、枝名か本文・題名が `#N` を指す open な PR）。"""
-    branch_re = re.compile(rf"^ai/(?:issue-)?{number}(?:[-/_].*)?$")
-    ref_re = re.compile(rf"(?<![\w/]){re.escape('#' + str(number))}(?!\d)")
-    found = [f"branch:{b}" for b in branches if branch_re.match(b)]
-    for pr in prs:
-        head = ((pr.get("head") or {}).get("ref")) or ""
-        text = f"{pr.get('title') or ''}\n{pr.get('body') or ''}"
-        if branch_re.match(head) or ref_re.search(text):
-            tag = f"pr:#{pr.get('number')}"
-            if tag not in found:
-                found.append(tag)
-    return found
-
-
-def issue_report(fc: ForgeClient, label: str = DEFAULT_LABEL) -> list[dict[str, Any]]:
-    """ラベル付きの open な Issue を、着手済みかどうか（二重着手の回避）つきで返す。PR は含めない。"""
-    issues = fc.issues(label)
-    if not issues:
-        return []
-    branches, prs = fc.branches(), fc.open_prs()
-    report = []
-    for issue in sorted(issues, key=lambda i: int(i.get("number") or 0)):
-        number = int(issue["number"])
-        claims = claims_for(number, branches, prs)
-        report.append({
-            "number": number,
-            "title": issue.get("title") or "",
-            "url": issue.get("html_url") or issue.get("url") or "",
-            "claimed_by": claims,
-            "suggested_branch": f"ai/{number}-{slugify(str(issue.get('title') or ''))}",
-        })
-    return report
-
-
-def format_report(report: list[dict[str, Any]], label: str) -> list[str]:
-    if not report:
-        return [f"[issues] ラベル '{label}' の open な Issue はありません"]
-    lines = []
-    for r in report:
-        state = "着手済み(" + ", ".join(r["claimed_by"]) + ")" if r["claimed_by"] else "未着手"
-        lines.append(f"[issues] #{r['number']} {r['title']} -> {state}" + ("" if r["claimed_by"] else f" / 枝名: {r['suggested_branch']}"))
-    return lines
-
-
-def init_label(fc: ForgeClient, label: str = DEFAULT_LABEL) -> str:
-    created = fc.ensure_label(label, "0e8a16", "AI が自律で着手してよい Issue")
-    return f"[issues] ラベル '{label}': {'作成' if created else '既にある'}"

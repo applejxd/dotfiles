@@ -1,4 +1,4 @@
-"""gitea_flow の着地（client モード）・GitHub・`--fix`・`cleanup`・`issues` の単体テスト（ネットワークは偽物、git は一時 repo か偽物）。
+"""gitea_flow の着地（client モード）・GitHub・`--fix`・`cleanup` の単体テスト（ネットワークは偽物、git は一時 repo か偽物）。
 
     python3 -m unittest discover -s test -p 'test_gitea_flow_land.py'
 """
@@ -313,15 +313,6 @@ class ClientTests(unittest.TestCase):
             c.poll(7)()
         self.assertTrue(cm.exception.merged)
 
-    def test_ensure_label_uses_each_forges_color_format(self):
-        c, api = self.github({("GET", "/repos/owner/repo/labels?limit=100&per_page=100"): [(200, [])],
-                              ("POST", "/repos/owner/repo/labels"): [(201, {})]})
-        self.assertTrue(c.ensure_label("ai:ready", "0e8a16", "d"))
-        self.assertEqual(api.calls[1][2]["color"], "0e8a16")
-        c, api = self.gitea({("GET", "/repos/owner/repo/labels?limit=100&per_page=100"): [(200, [{"name": "ai:ready"}])]})
-        self.assertFalse(c.ensure_label("ai:ready", "0e8a16", "d"))
-        self.assertEqual(api.writes(), [])
-
 
 # ---------------------------------------------------------------------------
 # flow_fix
@@ -547,42 +538,6 @@ class CleanupTests(unittest.TestCase):
             git = FakeGit({"main": "m", "ai/a": "sa"}, current="main", worktrees=wts)
             self.run_cleanup(git, pr_route("ai/a", "sa"), remove_worktrees=True)
             self.assertTrue(git.ran("worktree", "remove", tmp))
-
-
-class IssueTests(unittest.TestCase):
-    def test_claims(self):
-        prs = [{"number": 3, "head": {"ref": "ai/12-fix"}, "title": "t", "body": ""},
-               {"number": 4, "head": {"ref": "feature/y"}, "title": "refs #7", "body": ""},
-               {"number": 5, "head": {"ref": "feature/z"}, "title": "t", "body": "fixes #123"}]
-        self.assertEqual(ftd.claims_for(12, ["ai/12-fix", "ai/120-other"], prs), ["branch:ai/12-fix", "pr:#3"])
-        self.assertEqual(ftd.claims_for(7, [], prs), ["pr:#4"])
-        self.assertEqual(ftd.claims_for(12, [], prs[2:]), [])  # #123 は #12 ではない
-        self.assertEqual(ftd.claims_for(1, ["ai/issue-1", "ai/10-x"], []), ["branch:ai/issue-1"])
-
-    def test_report_excludes_prs_and_marks_claimed(self):
-        issues = [{"number": 12, "title": "Fix the bug!", "html_url": "u12", "pull_request": None},  # Gitea は null を持つ
-                  {"number": 9, "title": "日本語のみ", "html_url": "u9"},
-                  {"number": 50, "title": "a pr", "pull_request": {}}]
-        client = fcl.ForgeClient("github", FakeGh({
-            ("GET", "/repos/owner/repo/issues?state=open&labels=ai%3Aready&limit=100&per_page=100"): [(200, issues)],
-            ("GET", "/repos/owner/repo/branches?limit=100&per_page=100"): [(200, [{"name": "ai/12-fix-the-bug"}, {"name": "main"}])],
-            ("GET", "/repos/owner/repo/pulls?state=open&limit=100&per_page=100"): [(200, [])],
-        }), "owner", "repo")
-        report = ftd.issue_report(client)
-        self.assertEqual([r["number"] for r in report], [9, 12])
-        self.assertEqual(report[0]["claimed_by"], [])
-        self.assertEqual(report[0]["suggested_branch"], "ai/9-issue")
-        self.assertEqual(report[1]["claimed_by"], ["branch:ai/12-fix-the-bug"])
-        lines = ftd.format_report(report, "ai:ready")
-        self.assertIn("未着手", lines[0])
-        self.assertIn("着手済み", lines[1])
-
-    def test_empty(self):
-        client = fcl.ForgeClient("gitea", FakeApi({
-            ("GET", "/repos/owner/repo/issues?state=open&labels=ai%3Aready&limit=100&per_page=100&type=issues"): [(200, [])],
-        }), "owner", "repo")
-        self.assertEqual(ftd.issue_report(client), [])
-        self.assertIn("ありません", ftd.format_report([], "ai:ready")[0])
 
 
 # ---------------------------------------------------------------------------

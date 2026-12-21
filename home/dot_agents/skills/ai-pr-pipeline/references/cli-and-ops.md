@@ -42,7 +42,7 @@ GitHub と Gitea（v28.0.0 以上、推奨 v28.4.0+）のリポジトリへ、**
 - **本番の既存リモート（GitHub / 共用 Gitea）**: 下のセットアップ手順に従い、`tachy init --apply` や workflow push は人間に委ねる。
 - **エージェントがローカル Docker で立ち上げる専用 Gitea（E2E スモークや、メインの GitHub `origin` と並走させる検証用第 2 リモート `gitea`）**: 人間にユーザー作成・トークン設定・`tachy init --apply` を要求してはならない。必ず [`references/gitea-parallel-sandbox.md`](gitea-parallel-sandbox.md) と `scripts/gitea_sandbox.py`（`smoke` / `up` + `attach` / `down`）を使い、`.tmp/` 内の一時プロファイルで 100% 無人完走すること。
 - **GitHub との `CODEOWNERS` 共存**: GitHub（`.github/CODEOWNERS`）と Gitea を同一リポで並列運用するときは、Gitea 用を `.gitea/CODEOWNERS` に分離し、ルート `CODEOWNERS` と `docs/CODEOWNERS` を置かない（`tachy init --remote gitea` は自動で `.gitea/CODEOWNERS` を選択する）。
-- **Issue 駆動の 3 レーン原則（[`references/issue-driven-workflow.md`](issue-driven-workflow.md)）**:
+- **Issue 駆動の 3 レーン原則（[`references/issue-driven-workflow.md`](issue-driven-workflow.md)。`tachy` の repo 向けの旧手順。標準は T3 の MCP が使えるときの [SKILL.md](../SKILL.md#issue-の消化t3-の-mcp-が使えるときだけ)）**:
   - **ラベルなし Issue は既定で不活性**（雑メモを書けるようコード変更・PR 作成は一切行わない）。発注スイッチは **`ai:ready` ラベル** またはセッションからの明示 `#N` 指定のみ。
   - 「`ai:ready` を消化して」と言われたら `tachy issues --json` で未着手キューを取り、**WIP 上限最大 3 件**で実行する。**仕様が曖昧・workflow 変更が必要・公開リポで作成者（`author`）がオーナー以外** の Issue は無理に実装せず `needs-human` に振り分け（Refusal 原則）、最後に **「完了 / 要確認 / 失敗」のサマリ 1 通だけ** を返す。
 

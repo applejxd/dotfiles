@@ -788,6 +788,7 @@
       "t3-code:unwatch_pull_request": "allow",
       "t3-code:link_issue": "allow",
       "t3-code:unlink_issue": "allow",
+      "t3-code:create_issue": "allow",
       "t3-code:t3_background_wait": "allow",
       "t3-code:t3_thread_launch": "allow",
       "t3-code:create_threads": "allow",

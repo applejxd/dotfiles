@@ -33,7 +33,7 @@
 
 - 人間が触る回数は、従来 B が 1 PR あたり `ask` 2 回、従来 A が通常 0 回（初回の TTY と保護パスの Approve を除く）、新案が 0 回。
 - 保護を張れない repo（GitHub Free の private など）でも動く。コマンドが対象 HEAD の run がすべて成功するのを待ち、その HEAD を指定してマージする（client）。
-- Issue ラベルを起点にした自動化は、定期タスク 1 本が T3 のプロジェクトごとの経路へ振り分けて巡回する案。コマンド側の部品（`issues`）は実装済み。タスクの登録（`schedule_task` は現行で `ask`）は未実施。
+- Issue の消化は、T3 の MCP が使えるときだけ、T3 のスレッドで行う（[SKILL.md](../SKILL.md#issue-の消化t3-の-mcp-が使えるときだけ)）。このコマンドに Issue の機能は無い（2026-12-20 に撤去）。
 
 ## 使い方
 
@@ -49,7 +49,6 @@ python3 $G pr --wait 900   # push → PR → CI が緑になったら squash マ
 python3 $G pr --fix        # CI が無ければ、言語を検出した最小 CI を足してから同じ PR で着地
 python3 $G status          # 現在ブランチの PR と CI の状態
 python3 $G cleanup         # マージ済みの作業ブランチを消す（--worktrees で worktree も。--dry-run で確認）
-python3 $G issues          # ラベル ai:ready の open な Issue を、着手済みかどうかつきで列挙（--json、--init-labels）
 ```
 
 ### 着地方式（`pr --mode`）
@@ -78,11 +77,9 @@ python3 $G issues          # ラベル ai:ready の open な Issue を、着手�
 - 予約に失敗したら、auto は client に切り替える（`--mode server` は終了コード 1。`--no-automerge` では予約もしない）。
 - PR 自体が CI の名前（workflow 名・job 名）を変えると、server では base の導出名の必須チェックが満たされず着地できない。CI の改名は、改名だけの PR にして `protect` を更新するか、`--mode client` で着地する。
 
-### `cleanup` と `issues`
+### `cleanup`
 
 - `cleanup`: 手元のブランチのうち、「その head の PR が merged で、PR の head と手元の先頭が同じ」ものだけを消す（squash マージは `git branch --merged` で検出できないため forge の PR が正本）。未 push のコミットがある枝・PR が無い枝・未マージの枝は残す。現在のブランチがマージ済みなら、未コミットの変更が無いときに base へ切り替え、`git pull --ff-only` で更新してから消す（`--no-switch` で切り替えない）。`--worktrees` は、マージ済みブランチの worktree を、未コミットの変更が無く、`.tmp/keep/`（gitignore される計画・レビュー資料の置き場）に実ファイルが無く、主 worktree でも T3 管理（パスに `/.t3/` を含む）でもないものに限って消す。`--dry-run` は何も変えない。
-- `issues`: ラベル（既定 `ai:ready`）の付いた open な Issue（PR は除く）を列挙し、`ai/<N>-…` か `ai/issue-<N>-…` の枝、または枝名・題名・本文が `#N` を指す open な PR があれば着手済みとして示す（二重着手の回避）。未着手には枝名の候補 `ai/<N>-<slug>` を付ける。`--init-labels` でラベルを作る（巡回する repo にだけ使う）。
-- 定期タスクの巡回は、登録した repo ごとに `issues --json` を実行し、未着手の Issue だけを 1 件ずつ、T3 のそのプロジェクトのスレッドで実装させ、`pr --wait` で着地させる、という手順を想定する。タスクの登録は別承認（権限ポリシーの変更と同じ段）で、未実施。
 
 - 終了コード: 0=マージ / 1=エラー（予約失敗を含む）/ 3=待機タイムアウト / 4=CI 失敗・PR クローズ / 5=CI なし。長い待機は `bg_run` で実行する。
 - push は git を通るため、全 repo 共通の `pre-push` ガードの対象になる。push 先が許可リスト（`git config pushguard.allow`）に無いと `[pushguard] 拒否` で止まる。個人の機の既定は自分の GitHub だけなので、NAS の Gitea へ着地するには、利用者がその機の `~/.config/git/config.local` に `[pushguard]` の `allow = http://<ホスト>:<ポート>/` を足す（会社の機は、`chezmoi init` の質問で会社の org を答えるか、同様に足す）。許可リストは AI からは書けない（配布元リポジトリの `docs/spec/security.md` の「全リポジトリ共通の Git hook」）。
@@ -122,19 +119,19 @@ python3 test/gitea_flow_e2e.py --state-dir $S              # 31 項目。予約�
 python3 test/gitea_flow_e2e.py --state-dir $S --control    # 対照: 保護なしだと素通りすることを示す（検証が空虚でない証拠）
 python3 ~/.agents/skills/ai-pr-pipeline/scripts/gitea_sandbox.py down --state-dir $S
 
-# E2E 2: 使い捨て Gitea 28.5.0 と実 Runner（host モード）。client・--fix・auto の切り替え・cleanup・issues（要 docker・ネットワーク）
+# E2E 2: 使い捨て Gitea 28.5.0 と実 Runner（host モード）。client・--fix・auto の切り替え・cleanup（要 docker・ネットワーク）
 S=.tmp/gitea-flow-e2e-r/sandbox
 python3 ~/.agents/skills/ai-pr-pipeline/scripts/gitea_sandbox.py up --state-dir $S --container gitea-flow-e2e-r --image docker.gitea.com/gitea:28.5.0
-python3 test/gitea_flow_e2e_runner.py --state-dir $S       # 24 項目。Runner の起動（node・npm 入りの派生イメージをその場で作る）と後始末まで
+python3 test/gitea_flow_e2e_runner.py --state-dir $S       # 21 項目（C8 の issues 3 項目は撤去）。Runner の起動（node・npm 入りの派生イメージをその場で作る）と後始末まで
 python3 ~/.agents/skills/ai-pr-pipeline/scripts/gitea_sandbox.py down --state-dir $S
 ```
 
 ## 未検証
 
-- GitHub での `pr`・`cleanup`・`issues` の実機（読み取りの GET は実在の repo で確認済み。書き込み系は偽の応答での単体試験のみ）。
+- 生成 CI の python-uv・go・rust の実動作（node は Gitea の実 Runner、python-pip は GitHub のホスト Runner で確認済み）。
 - client の判定が崩れうる形: reusable workflow（`uses:`）・`workflow_run`・再実行・同一 HEAD の `cancel-in-progress`。
 - NAS 本番 Runner（実 Runner での確認は使い捨て Gitea の host モードのみ）。matrix 付きの job が発行するチェック名。
 - 別 repo のスレッドで、権限確認なしに `doctor` が通ること。
 - T3 Code の Forgejo ドライバでの Issue 読取と `watch_pull_request`。
 - 囲い（`pib`）の中での認証、Windows 実機での動作（POSIX の権限警告は Windows では出さない設計）。
-- 定期タスクによる Issue 巡回（`issues` の部品のみ。登録は未実施）。
+- T3 での Issue の消化（`create_issue` の登録、`t3_thread_launch` での分配、`Closes #N` での閉鎖。SKILL.md の「Issue の消化」）の実機。
