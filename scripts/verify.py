@@ -165,6 +165,7 @@ RULES: tuple[Rule, ...] = (
             "home/.chezmoitemplates/agent-instructions-stock.md",
             "home/.chezmoitemplates/agent-instructions-common.md",
             "home/.chezmoitemplates/agent-instructions-home.md",
+            "home/.chezmoitemplates/agent-instructions-home-pi.md",
             "home/dot_pi/agent/AGENTS.md.tmpl",
             "home/.chezmoiremove",
             "home/dot_pi/agent/**",

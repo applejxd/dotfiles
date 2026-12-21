@@ -677,6 +677,31 @@ def test_stock_agents_md_includes_debug_stalemate_guidance_at_home_and_work(tmp_
     assert heading not in home_only
 
 
+@pytest.mark.parametrize("os_name", ["linux", "windows"])
+def test_agy_exec_trigger_is_in_the_pi_instructions_only_where_the_agent_is_deployed(tmp_path, os_name):
+    """agy-exec を自然文で呼ぶ指示は、agent 定義を配る機 (家の機の Linux / Windows) の pi の AGENTS.md だけに入る。
+    Codex・Gemini と共有する家の節 (agent-instructions-home.md) には入れない (pi 固有のツール名が漏れる)。"""
+    personal = render_file("dot_pi/agent/AGENTS.md.tmpl", tmp_path, os_name=os_name, username="applejxd")
+    work = render_file("dot_pi/agent/AGENTS.md.tmpl", tmp_path, os_name=os_name, username="tester")
+    mac = render_file("dot_pi/agent/AGENTS.md.tmpl", tmp_path, os_name="darwin", username="applejxd")
+    heading = "## agy（Antigravity）に別視点を頼むとき"
+    assert heading in personal
+    section = personal.split(heading, 1)[1].split("\n## ", 1)[0].split("\n# ", 1)[0]
+    for marker in (
+        "「agy」「Antigravity」「Neon」のいずれかを**名指しして**", "ときだけ", "「Neon に〜させて」", "親自身が Neon でも",
+        "親への「Neon で考えて」", "Carbon など他のモデル名は対象外", '`subagent({ agent: "agy-exec", async: true, task: "…" })`',
+        "Neon 固定", "名指しの無い計画は従来どおり `planner`", "`planner` を重ねない", "必須の独立監査（`reviewer`）",
+        "膠着時の診断（`oracle`）は `agy-exec` で代替しない", "読み取り専用・非同期のみ", "会話を引き継がず", "作業ツリーの外は読めない",
+        "`$HOME` かその親でない", "解決後も cwd 配下のものだけ渡す", "`.tmp/<話題>/` のファイルで渡す",
+        "共有してよい要約だけを `task` に入れ", "起動せずに報告", "完了通知で再開", "採否は親が判断",
+    ):
+        assert marker in section, marker
+    assert personal.index("# 自宅の機だけの指示") < personal.index(heading)  # 家の節の中に置く
+    assert "agy-exec" not in work and "agy-exec" not in mac  # 会社と macOS には agent 定義が無い
+    for shared in ("agent-instructions-home.md", "agent-instructions-common.md"):
+        assert "agy-exec" not in (HOME_SRC / ".chezmoitemplates" / shared).read_text(encoding="utf-8"), shared
+
+
 def test_tailscale_serve_skill_is_removed_without_an_ignore_conflict(tmp_path):
     assert not (HOME_SRC / "dot_agents/skills/tailscale-serve").exists()
     target = ".agents/skills/tailscale-serve"

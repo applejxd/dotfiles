@@ -28,6 +28,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "home/dot_config/agents/agy_exec.py"
+AGY_MODEL = "gemini-4-neon-high"  # agent 定義で固定するモデル (agy models の ID)
 AGENT_TEMPLATE = ROOT / "home/dot_pi/agent/agents/agy-exec.md.tmpl"
 
 # agy の代役。標準入力の 1 行を検査して記録し、環境変数でなく引数の先頭 (モード) で出力を変える (子プロセスにするため、状態は引数だけ)。
@@ -289,9 +290,21 @@ def test_the_agent_points_at_the_deployed_script_with_a_literal_path(home):
     assert runner["promptDelivery"] == "stdin"
     assert "adapter" not in runner  # 既製のアダプタは agy に無い。汎用の command の形
     assert runner["command"] == "uv"
-    assert runner["args"] == ["run", "--no-project", "--quiet", f"{home}/.config/agents/agy_exec.py"]
+    assert runner["args"] == ["run", "--no-project", "--quiet", f"{home}/.config/agents/agy_exec.py", "--model", AGY_MODEL]
     assert meta["async"] is True  # 汎用の command は非同期だけ
     assert "read-only" in body.lower()
+
+
+def test_the_agent_pins_the_model_and_the_script_passes_it_through(agy_exec):
+    """モデルは agent 定義の args で固定する。ラインナップが変わったら `agy models` で ID を見て、ここ 1 行を直す。
+    変換スクリプトは `--model` だけを受け付け (権限に関わる引数は拒否)、agy の `--model` へそのまま渡す。"""
+    meta, _ = load_frontmatter(render_agent("/home/applejxd"))
+    tail = meta["runner"]["args"][4:]
+    assert tail == ["--model", AGY_MODEL]
+    args = agy_exec.parse_args(tail)
+    assert args.model == AGY_MODEL and args.effort is None
+    command = agy_exec.build_command(["agy"], args.model, args.effort)
+    assert command[command.index("--model") + 1] == AGY_MODEL
 
 
 def test_the_script_the_agent_points_at_exists_in_the_source_tree():

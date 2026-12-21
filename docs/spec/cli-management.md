@@ -319,8 +319,9 @@ pi-subagents（`external-cli`）には、既製のアダプタが `codex-exec`�
 | --- | --- | --- |
 | agent 定義 | `home/dot_pi/agent/agents/agy-exec.md.tmpl` | `~/.pi/agent/agents/agy-exec.md`（`homeDir` を差し込む） |
 | 変換スクリプト | `home/dot_config/agents/agy_exec.py` | `~/.config/agents/agy_exec.py` |
+| 呼ぶ条件の指示（pi だけ） | `home/.chezmoitemplates/agent-instructions-home-pi.md` | `~/.pi/agent/AGENTS.md` の末尾（家の機の Linux / Windows だけ） |
 
-いずれも家の機（`is-work` が `false`）の Linux / Windows だけに配ります（agy を入れる範囲と同じ。会社 PC と macOS は `.chezmoiignore.tmpl` で除外）。
+agent 定義と変換スクリプトは、家の機（`is-work` が `false`）の Linux / Windows だけに配ります（agy を入れる範囲と同じ。会社 PC と macOS は `.chezmoiignore.tmpl` で除外）。呼ぶ条件の指示は除外ではなく、`home/dot_pi/agent/AGENTS.md.tmpl` の中で、同じ範囲（`is-work` でない・`darwin` でない）だけに足します。
 
 **仕組み**: agent 定義は `uv run --no-project --quiet <homeDir>/.config/agents/agy_exec.py` を起動する（検索の MCP と同じ形。`uv` は Linux / Windows とも入っている）。
 スクリプトは、標準入力のプロンプトを agy の stream-json 入力 1 行（`{"event":"user","message":{"content":…}}`）に包み、`agy --input-format stream-json --output-format stream-json --no-server --settings <deny>` を呼び、出力の最後の `result` イベントの `response` だけを標準出力へ出す。
@@ -338,14 +339,21 @@ agy の `-p` / `--print` は標準入力を読まず、`--print` の直後に別
 - **改変から守る**: 変換スクリプトは、deny の唯一の置き場なので、保護パスにした。`.github/CODEOWNERS`・`scripts/ci_policy.py`（無承認の自動統合の対象外）に、変換スクリプトと `test/test_agy_exec.py` を足し、pi-permission-policy の `path_write` で `~/.config/agents/agy_exec.py` への書き込みを拒否した（agent 定義 `agents/` は元から保護パス）。
 - **agy の探し方**: 公式インストーラーの既定の置き場所（Linux は `~/.local/bin/agy`、Windows は `%LOCALAPPDATA%\agy\bin\agy.exe`）を先に見て、無ければ PATH を探す。PATH で見つけたものが cwd の中なら捨てる（Windows の `shutil.which` は cwd を先に探しうる。作業ツリーに置かれた偽の `agy.exe` を、囲いの外で動かさない）。
 
-**使い方**: `subagent({ agent: "agy-exec", task: "…", async: true })`。非同期だけで、モデル上書き・steer・resume・ネストは使えない（pi-subagents の `external-cli` の制約）。
-モデルを変えるときは、`agy-exec.md.tmpl` の `args` へ `"--model", "<id>"` を足す（未指定なら agy の既定）。agy の利用枠（Gemini の週・5 時間の枠）を使い、会話が `~/.gemini/antigravity-cli/` に残る。
+**使い方**: 利用者が「agy」「Antigravity」「Neon」のいずれかを**名指しして**、読み取り専用の別視点（分析・計画・レビュー）を頼んだときだけ、親が `subagent({ agent: "agy-exec", task: "…", async: true })` で呼ぶ（2026-12-22。利用者の依頼: コマンドを覚えず自然文で呼びたい）。
+0.91.0 では、親のプロンプトに agent の一覧が載らない（`advertise` の廃止。`docs/agents.md`「Parent discovery」）ので、呼ぶ条件は `home/.chezmoitemplates/agent-instructions-home-pi.md` の指示に書いた。Codex・Gemini と共有する `agent-instructions-home.md` には入れない（pi 固有のツール名が漏れる）。
+agent 定義を配る範囲と同じ家の機の Linux / Windows だけに、`AGENTS.md.tmpl` が出す。名指しの無い計画は、従来どおり `planner`（Carbon）へ行く（明示された別視点に `planner` は重ねない）。委譲の禁止・必須の独立監査（`reviewer`）・膠着時の診断（`oracle`）は `agy-exec` で代替しない。
+指示は、親に起動前の cwd の確認と、参照先を cwd 配下に限ること（`..` で外へ出ない。外部の資料は共有してよい要約だけを `task` に入れ、満たせなければ起動せず報告）も求める。agy は作業ツリー外の読み取りが 1 回拒否されると実行全体が空になるため（上の権限の節）。
+非同期だけで、モデル上書き・steer・resume・ネストは使えない（pi-subagents の `external-cli` の制約）。
+**モデルは Neon に固定**した（`agy-exec.md.tmpl` の `args` の `"--model", "gemini-4-neon-high"`。ID は `agy models` の一覧から。2026-12-22 に `gemini-4-neon-{low,medium,high,xhigh}` を確認）。ラインナップが変わって ID が合わなくなったら、`agy models` を見て、この 1 行（と `test/test_agy_exec.py` の `AGY_MODEL`）を直す。
+名前ベースの自動解決（`agy models` から最新世代の Neon を選ぶ）は見送った。出力に能力の階層の情報が無く、追随できるのは世代番号・段階名の変更までで、コードネームの改名には追随できない。1 回 約 3.8 秒かかり、deny の唯一の置き場の `agy_exec.py`（保護パス）にコマンド実行を足すことにもなるため、維持費が見合わない。
+agy の利用枠（Gemini の週・5 時間の枠）を使い、会話が `~/.gemini/antigravity-cli/` に残る。
 
 **検証**（2026-12-20）:
 
-- `test/test_agy_exec.py`（23 件）: agy の代役の子プロセスで、入出力（日本語・引用符・改行）・deny の内容・権限を緩める引数の拒否・失敗の 4 経路（status 異常・回答が空・result なし・終了コード非 0）・cwd が `$HOME` のときの拒否・agy の探し方（既定の置き場所が先、cwd の中の偽物は捨てる）を確かめる。agent 定義は、実機の chezmoi で `\` や `'` を含む homeDir で描画し、YAML として読み直す。
+- `test/test_agy_exec.py`（2026-12-20 に 23 件。2026-12-22 にモデル固定の検査を 1 件足した）: agy の代役の子プロセスで、入出力（日本語・引用符・改行）・deny の内容・権限を緩める引数の拒否・失敗の 4 経路（status 異常・回答が空・result なし・終了コード非 0）・cwd が `$HOME` のときの拒否・agy の探し方（既定の置き場所が先、cwd の中の偽物は捨てる）を確かめる。agent 定義は、実機の chezmoi で `\` や `'` を含む homeDir で描画し、YAML として読み直す。
 - `test/test_chezmoi_templates.py`: 除外の行と、実機の chezmoi（`managed`）の結果。Windows の `!` の戻しが、会社の機で除外を打ち消さないことを含む（変異で落ちることを確認）。
 - 実機（Linux）: 実際の agy を変換スクリプト経由で呼び、日本語の応答・拒否・読み取りを確認した。さらに pi-subagents の `subagent({ agent: "agy-exec" })`（project agent として置いた同じ定義）で、非同期の run が最後まで走り、回答を受け取った。
+- **未確認**: 固定した ID が agy から消えたとき、agy が明示的に失敗するのか、黙って別のモデルへ落ちるのか。指示（自然文での発火）が実機の pi で期待どおり `agy-exec` を呼ぶか（"Neon に〜させて" を親が Neon のときも別の窓への依頼として扱う指示を入れたが、発火の実測はしていない）。
 - **未実行**: Windows の実機（`uv run` からの起動・`agy.exe` の探索。`agy.exe` は PATH に無いときだけ `%LOCALAPPDATA%\agy\bin\agy.exe` を見る）。実機の `chezmoi apply` 後に確かめる。
 
 **限界**:
@@ -359,7 +367,7 @@ agy の `-p` / `--print` は標準入力を読まず、`--print` の直後に別
 
 - 評価した代案: pi-subagents に組み込みアダプタを足してもらう（上流への依頼。時間がかかり、安全の記録の設計も上流のもの）。当面は薄い変換（約 180 行）で足りるので、自作とした。
 - 維持費: agy の stream-json の形式変更への追従、`--settings` の権限構文の変更への追従。pi-subagents の `external-cli` の仕様変更（引数・環境変数の扱い）の確認。
-- 撤去条件: pi-subagents が agy のアダプタを持ったとき、または agy を使わなくなったとき。`home/dot_pi/agent/agents/agy-exec.md.tmpl`・`home/dot_config/agents/agy_exec.py`・`.chezmoiignore.tmpl` の該当行・2 つの試験（`test/test_agy_exec.py` と `test_chezmoi_templates.py` の該当）・`scripts/verify.py` の規則・保護パス（`.github/CODEOWNERS`・`scripts/ci_policy.py`・`test/test_ci_policy.py`・pi-permission-policy の `path_write` と `permission_cases.json`）・この節を消す。
+- 撤去条件: pi-subagents が agy のアダプタを持ったとき、または agy を使わなくなったとき。`home/dot_pi/agent/agents/agy-exec.md.tmpl`・`home/dot_config/agents/agy_exec.py`・`home/.chezmoitemplates/agent-instructions-home-pi.md` と `AGENTS.md.tmpl` のその include・`.chezmoiignore.tmpl` の該当行・試験（`test/test_agy_exec.py`・`test_chezmoi_templates.py` の該当・`test_pi_stock_config.py` の agy の節の試験）（`test/test_agy_exec.py` と `test_chezmoi_templates.py` の該当）・`scripts/verify.py` の規則・保護パス（`.github/CODEOWNERS`・`scripts/ci_policy.py`・`test/test_ci_policy.py`・pi-permission-policy の `path_write` と `permission_cases.json`）・この節を消す。
 
 ## GEMINI.md（指示）
 

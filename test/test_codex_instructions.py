@@ -29,6 +29,7 @@ AGENTS_MD_LIMIT_BYTES = 32 * 1024
 PI_ONLY_WORDS = (
     "## 委譲",
     "subagent",
+    "agy-exec",
     "oracle",
     "scout",
     "worker",

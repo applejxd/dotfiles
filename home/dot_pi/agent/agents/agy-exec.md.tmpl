@@ -4,7 +4,7 @@ description: Read-only one-shot analysis through the installed Antigravity CLI (
 runner:
   type: external-cli
   command: uv
-  args: ["run", "--no-project", "--quiet", '{{ .chezmoi.homeDir | replace "'" "''" }}/.config/agents/agy_exec.py']
+  args: ["run", "--no-project", "--quiet", '{{ .chezmoi.homeDir | replace "'" "''" }}/.config/agents/agy_exec.py', "--model", "gemini-4-neon-high"]
   promptDelivery: stdin
 async: true
 timeoutMs: 900000
