@@ -130,8 +130,8 @@ python3 ~/.agents/skills/ai-pr-pipeline/scripts/gitea_sandbox.py down --state-di
 
 - 生成 CI の python-uv・go・rust の実動作（node は Gitea の実 Runner、python-pip は GitHub のホスト Runner で確認済み）。
 - client の判定が崩れうる形: reusable workflow（`uses:`）・`workflow_run`・再実行・同一 HEAD の `cancel-in-progress`。
-- NAS 本番 Runner（実 Runner での確認は使い捨て Gitea の host モードのみ）。matrix 付きの job が発行するチェック名。
+- NAS 本番 Runner の matrix 付き job が発行するチェック名と、docker・host のどちらのモードか（単純な job は、2026-12-21 に本番 NAS で、`create`・`pr --fix`・赤 CI での停止・再実行・サーバ側の保護と自動マージ予約・`cleanup` まで通った）。
 - 別 repo のスレッドで、権限確認なしに `doctor` が通ること。
-- T3 Code の Forgejo ドライバでの Issue 読取と `watch_pull_request`。
+- T3 Code の Forgejo ドライバでの Issue 読取（`list_issues` はエラーなしで空を返したが、0 件か対応済みかは未区別）と `watch_pull_request`。
 - 囲い（`pib`）の中での認証、Windows 実機での動作（POSIX の権限警告は Windows では出さない設計）。
 - T3 での Issue の消化（`create_issue` の登録、`t3_thread_launch` での分配、`Closes #N` での閉鎖。SKILL.md の「Issue の消化」）の実機。
