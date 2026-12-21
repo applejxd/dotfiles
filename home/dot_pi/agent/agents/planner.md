@@ -1,7 +1,6 @@
 ---
 name: planner
 aliases: plan
-advertise: true
 description: Read-only implementation planner for multi-file design, architecture tradeoffs, and step-by-step execution plans
 tools: read, grep, find, ls, contact_supervisor
 acceptanceRole: read-only

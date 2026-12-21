@@ -615,9 +615,9 @@ def test_stock_agents_md_has_the_same_delegation_policy_at_home_and_work(tmp_pat
             "計画・設計の依頼（`/plan` 含む）",
             "複数ファイルにまたがる方針・I/F・影響範囲を先に整理するとき",
             "重大な未決事項だけ親が先に確認",
-            '読み取り専用の `planner`（`options.context: "fresh"`）',
+            '読み取り専用の `planner`（`context: "fresh"`）',
             "計画だけの依頼は編集せず提示で止める",
-            '方針の点検・セカンドオピニオンは `oracle`（`options.context: "fresh"`）',
+            '方針の点検・セカンドオピニオンは `oracle`（`context: "fresh"`）',
             "互いの結果を待たずに進められる場合だけ",
             "1 worktree 1 書き手。依存する作業は順に起動",
             "問いが 1 件でも、複数モジュールの依存・挙動は `scout`、複数の一次資料の照合は `researcher`",
@@ -654,14 +654,15 @@ def test_stock_agents_md_includes_debug_stalemate_guidance_at_home_and_work(tmp_
         for marker in (
             "2 回",
             "新しい証拠",
-            'agentScope: "user", capabilities: true',
+            'subagent_agents({ agent: "oracle", agentScope: "user" })',
             "読み取り専用の Pi の子",
+            "`Runner:` の行が無い",
             "確認できなければ起動しない",
             "確認を通った場合だけ",
             "`oracle` を 1 回だけ",
             "`async: true`",
             '`options.agentScope: "user"`',
-            '`options.context: "fresh"`',
+            '`context: "fresh"`',
             "仮説を区別できる最小の実験",
             "承認待ち",
             "親がその実験を行い",
@@ -670,6 +671,8 @@ def test_stock_agents_md_includes_debug_stalemate_guidance_at_home_and_work(tmp_
         ):
             assert marker in section
         assert "Astra" not in section
+        assert "capabilities: true" not in section  # 0.91.0 で `subagent` の action は廃止された
+        assert 'subagent({ action' not in section
     home_only = personal.split("# 自宅の機だけの指示", 1)[1]
     assert heading not in home_only
 
@@ -1278,8 +1281,14 @@ def test_permission_policy_matches_the_contract():
         "todo",
         "ask_user_question",
         "subagent",
-        "subagents_enable",
-        "bg_wait",
+        "subagent_agents",
+        "subagent_status",
+        "subagent_steer",
+        "subagent_resume",
+        "subagent_stop",
+        "subagent_wait",
+        "subagent_reply",
+        "subagent_workflow",
         "tool_search",  # pi 組み込み。tool を宣言するだけで、宣言された各ツールの呼び出しは個別の規則で判定される
         "list_mcp_resources",  # pi 組み込み。読み取り専用の一覧 (資源のメタデータだけ)。本文を読む read_mcp_resource は ask のまま
         "list_mcp_resource_templates",  # 同上
@@ -1474,7 +1483,7 @@ def test_plan_prompt_delegates_read_only_planning_and_stops_before_implementatio
     assert 'argument-hint: "[依頼]"' in frontmatter.splitlines()
     for marker in (
         "$ARGUMENTS", "`planner`", "子を起動せず親自身が読み取りだけで計画を作る",
-        '`async: true`', '`options.context: "fresh"`', "実装に進むか確認して止まる",
+        '`async: true`', '`context: "fresh"`', "実装に進むか確認して止まる",
     ):
         assert marker in body, marker
 

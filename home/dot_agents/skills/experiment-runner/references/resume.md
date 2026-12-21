@@ -6,7 +6,7 @@ experiment-runner の無人シフトは離席時間いっぱい動くため、�
 | --- | --- | --- |
 | 子を起動する | `subagent`（`async: true`、`cwd` = worktree） | ツールが使える |
 | 再開 | **子の完了通知**（親は自動で再開する） | 標準の動作（下の実測） |
-| 停止 | `subagent({ action: "stop", id })` と `audit --kill` | 標準の動作（下の実測） |
+| 停止 | `subagent_stop({ ids: [id] })` と `audit --kill` | 標準の動作（下の実測） |
 | 復帰 | 利用者のメッセージが届いた時点で、サイクルを打ち切る | [停止・復帰対応](away-worktree.md#3-停止復帰対応) |
 
 ## 再開: 子の完了通知（既定）
@@ -18,10 +18,10 @@ experiment-runner の無人シフトは離席時間いっぱい動くため、�
 - 起動できる子は既定で同時に 6 つまで（`maxActiveAsyncRunsPerSession: 6`）。無人シフトは **worktree への書き手を 1 つにする**ので、1 つずつ起動する。
 - 実測（2026-11-10、リハーサル）: 5 サイクルで、起動から完了通知まで 30〜45 秒。毎回、通知で親が再開した。
 
-## 停止: `subagent stop` と `audit --kill`
+## 停止: `subagent_stop` と `audit --kill`
 
 ```text
-subagent({ action: "stop", id: "<子の id>" })
+subagent_stop({ ids: ["<子の id>"] })
 python3 ~/.agents/skills/experiment-runner/scripts/away_guard.py audit <run_id> --kill --write
 ```
 
@@ -46,7 +46,7 @@ python3 ~/.agents/skills/experiment-runner/scripts/away_guard.py audit <run_id> 
 
 ## 復帰
 
-利用者のメッセージが届いたら、親は今のサイクルを打ち切る。実行中の子を `subagent stop` し、`audit --kill --write` を実行して、レポートを提示する。
+利用者のメッセージが届いたら、親は今のサイクルを打ち切る。実行中の子を `subagent_stop` で止め、`audit --kill --write` を実行して、レポートを提示する。
 
 ## 手段 B: `/goal` の `goal_wait`（不採用・撤去済み。2026-11-10 に評価）
 

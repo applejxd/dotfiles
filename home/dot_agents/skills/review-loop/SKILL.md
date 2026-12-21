@@ -50,7 +50,7 @@ subagent({
   agent: "reviewer", async: true, cwd: "<作業ツリー>",
   output: "./.tmp/review-loop/<run-id>/r<N>/review.md",
   task: "<下のフェーズ別依頼文>",
-  options: { timeoutMs: 900000, checkpointBeforeDeadlineMs: 120000 }
+  timeoutMs: 900000, options: { checkpointBeforeDeadlineMs: 120000 }
 })
 ```
 

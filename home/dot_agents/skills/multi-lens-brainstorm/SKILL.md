@@ -14,9 +14,9 @@ description: "解きたい課題に対し、例示への固着（アンカリン
 ### 1. メンバー解決（`roster.toml` と実在モデル確認）
 
 1. スキルと同じディレクトリの `roster.local.toml`（管理外の端末固有上書き。存在する場合のみ優先）または `roster.toml`（`~/.agents/skills/multi-lens-brainstorm/roster.toml`、リポジトリ内検証時はスキル相対パス）を `read` する。
-2. `subagent({ action: "models" })` で現在セッションのプロバイダと利用可能モデル一覧を確認し、`roster` 内の該当プロバイダ（無い場合は `default_provider`）の `lenses` 配列を選ぶ（`model` の `:high` / `:xhigh` 等の思考レベル接尾辞は `subagent` の `model` 引数へそのまま渡せる）。
+2. システム指示のモデル欄から現在セッションのプロバイダを確認し、`roster` 内の該当プロバイダ（無い場合は `default_provider`）の `lenses` 配列を選ぶ（`model` の `:high` / `:xhigh` 等の思考レベル接尾辞は `subagent` の `model` 引数へそのまま渡せる）。実在するモデルの一覧を返すツールは pi-subagents 0.91 で廃止されたので、一覧が要るときは利用者に `/subagents-models` を案内する。
    - 利用者がモデル名やレンズ数を明示した場合はその指定を優先する（超高額モデル `fable`・`astra` 等は利用者明示時のみ）。
-   - 定義モデルが現在セッションのレジストリに存在しない場合は、登録済みの同系統モデルへ置き換えて報告に明記する。
+   - 定義モデルが現在セッションのレジストリに存在しない場合は、登録済みの同系統モデルへ置き換えて報告に明記する（未知・曖昧なモデルの起動は、最も近い実在 ID（最大 5 件）つきのエラーで失敗するので、その候補から選ぶ）。
 
 ### 2. アンチ・アンカリング・ブリーフの作成（親）
 
@@ -28,23 +28,20 @@ description: "解きたい課題に対し、例示への固着（アンカリン
 ### 3. 直交レンズの並列起動（`delegate`・読み取り専用）
 
 - **`oracle` ではなく `agent: "delegate"` を使う**: `oracle` は固有の system prompt により保守的・懐疑的に振る舞い発散案が縮こまるため、新規コンテキストの `delegate` に各レンズの役割を直接与える。
-- 1 回の `subagent` 呼び出しで全レンズを並列起動し、応答を終えて完了通知で再開する（ポーリングしない。`args` 合計は 16 KiB 未満に収める）:
+- 1 回の `subagent` 呼び出しの `tasks` で全レンズを並列起動し、応答を終えて完了通知で再開する（ポーリングしない。`tasks` 合計は 16 KiB 未満に収める）:
 
 ```js
 subagent({
-  workflow: "parallel",
   async: true,
-  args: {
-    tasks: [
-      {
-        agent: "delegate",
-        model: "<lens.model>",
-        label: "Lens structure",
-        task: "【制約】ツールによるファイル作成・編集・コマンド実行は一切禁止（テキスト提案のみ出力）。\n\n<brief>\n...\n</brief>\n\nあなたの専任レンズ: <lens.label>（<lens.focus>）\n無難な折衷を避け、このレンズに振り切った打開案を2つと、導入に伴い廃止・削減できる既存要素を1つ以上提案せよ。"
-      }
-      // 残りの lenses を同様に展開（他レンズの存在や出力は見せず独立発散させる）
-    ]
-  }
+  tasks: [
+    {
+      agent: "delegate",
+      model: "<lens.model>",
+      label: "Lens structure",
+      task: "【制約】ツールによるファイル作成・編集・コマンド実行は一切禁止（テキスト提案のみ出力）。\n\n<brief>\n...\n</brief>\n\nあなたの専任レンズ: <lens.label>（<lens.focus>）\n無難な折衷を避け、このレンズに振り切った打開案を2つと、導入に伴い廃止・削減できる既存要素を1つ以上提案せよ。"
+    }
+    // 残りの lenses を同様に展開（他レンズの存在や出力は見せず独立発散させる）
+  ]
 })
 ```
 

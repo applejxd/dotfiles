@@ -477,7 +477,8 @@ def _format_model_id(provider: str, model: str) -> str:
 
 
 def _extract_subagent_spawns(args: dict) -> list[tuple[str, str]]:
-    """`subagent` ツール引数から `[(agent_name, explicit_model), ...]` を取り出す。管理アクションは空。"""
+    """`subagent` ツール引数から `[(agent_name, explicit_model), ...]` を取り出す。管理アクションは空。
+    旧版 (0.90 以前) の `action` / `workflow` 付きの呼び出しも、過去ログのために読む。"""
     if args.get("action"):
         return []
     top_model = str(args.get("model") or "") if isinstance(args.get("model"), str) else ""
@@ -502,9 +503,30 @@ def _extract_subagent_spawns(args: dict) -> list[tuple[str, str]]:
     if agent_name:
         return [(agent_name, top_model)]
     if workflow is True or (isinstance(workflow, str) and workflow.strip()):
-        label = "workflow:inline" if workflow is True else f"workflow:{workflow.strip()}"
-        return [(label, top_model)]
+        return [(WORKFLOW_NOTICE_AGENT, top_model)]
     return []
+
+
+SUBAGENT_LAUNCH_TOOLS = ("subagent", "subagent_workflow")
+# pi-subagents の workflow の完了通知 (`Background task completed: **workflow**`) が名乗る名前。
+# 起動をこの名前で数えて、通知と同じキーで突き合わせる (workflow の名前ごとの内訳は出さない)
+WORKFLOW_NOTICE_AGENT = "workflow"
+# 背景起動の応答の目印 (行頭)。単発: `Async: <agent> [id]`、workflow: `Async workflow [id]`、
+# 対話あり: `Detached.`、対話なし (`pi -p` など): `Detached non-interactive run`。
+# 同期で返った出力の本文に同じ語が混じっても背景起動と取り違えないよう、行頭だけを見る。
+# なお完了通知との突き合わせは agent 名ごとの先入れ先出し (従来どおり)。同名の起動が複数あり、
+# 起動順と完了順が逆になると、モデル別の完了・失敗の帰属がずれうる (通知に起動を特定する id が無い単発も同じ)。
+ASYNC_LAUNCH_RE = re.compile(r"^(?:Async: |Async workflow \[|Detached\.|Detached non-interactive run)", re.MULTILINE)
+
+
+def _extract_workflow_launch(args: dict) -> list[tuple[str, str]]:
+    """`subagent_workflow` ツール引数 (pi-subagents 0.91 以降) から `[("workflow", model)]` を取り出す。
+    `validate: true` は検査だけで子を起こさないので空。"""
+    if args.get("validate") is True:
+        return []
+    options = args.get("options") if isinstance(args.get("options"), dict) else {}
+    model = options.get("model") if isinstance(options.get("model"), str) else ""
+    return [(WORKFLOW_NOTICE_AGENT, model)]
 
 
 def _parse_subagent_notices(text: str) -> list[tuple[str, str]]:
@@ -740,10 +762,10 @@ def scan_models_session(
 
             for c in calls:
                 cname = str(c.get("name") or "")
-                if cname != "subagent":
+                if cname not in SUBAGENT_LAUNCH_TOOLS:
                     continue
                 args = call_args(c)
-                spawns = _extract_subagent_spawns(args)
+                spawns = _extract_workflow_launch(args) if cname == "subagent_workflow" else _extract_subagent_spawns(args)
                 if not spawns:
                     continue
                 cid = str(c.get("id") or "")
@@ -828,7 +850,7 @@ def scan_models_session(
                         )
                 if "not approved" in rtext or "Denied by policy" in rtext or "Nobody answered" in rtext:
                     b["not_approved"] += 1
-                if tname == "subagent" and cid in subagent_call_map:
+                if tname in SUBAGENT_LAUNCH_TOOLS and cid in subagent_call_map:
                     for skey in subagent_call_map[cid]:
                         subagents[skey]["tool_errors"] += 1
                         # 起動自体が失敗したので async 完了待ちキューから取り除く
@@ -839,10 +861,9 @@ def scan_models_session(
                 streak_by_model_tool[(owner_model, tname)] = 0
                 # 同期完了 (async でない直接返却) の場合、Detached 表示が無ければ completed として扱う
                 if (
-                    tname == "subagent"
+                    tname in SUBAGENT_LAUNCH_TOOLS
                     and cid in subagent_call_map
-                    and "Detached." not in rtext
-                    and "Async:" not in rtext
+                    and not ASYNC_LAUNCH_RE.search(rtext)
                 ):
                     for skey in subagent_call_map[cid]:
                         q = pending_async_by_agent.get(skey[0])

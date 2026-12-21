@@ -1101,10 +1101,40 @@ def test_settings_is_idempotent(settings_script):
 
 def test_permission_policy_for_subagents():
     permission = json.loads(POLICY.read_text(encoding="utf-8"))["permission"]
-    assert permission["subagent_supervisor"] == "allow"
     assert permission["subagent_launch"] == "allow"  # workflow の子の起動。当面は許可 (ask へ戻せば、子ごとに内容を見られる)
-    for name in ("subagent", "subagents_enable", "bg_wait"):
-        assert permission[name] == "allow"
+    # pi-subagents 0.91.0 の 9 本 (起動・一覧・状況・誘導・再開・停止・待機・返信・workflow) と、常時登録の 2 本は許可
+    for name in (
+        "subagent",
+        "subagent_agents",
+        "subagent_status",
+        "subagent_steer",
+        "subagent_resume",
+        "subagent_stop",
+        "subagent_wait",
+        "subagent_reply",
+        "subagent_workflow",
+        "subagent_child_command",
+        "subagent_dismiss",
+    ):
+        assert permission[name] == "allow", name
+    # 0.91.0 で廃止されたツールの規則は残さない (残すと存在しない道具を許可し続ける)
+    for retired in ("subagents_enable", "subagent_supervisor", "bg_wait"):
+        assert retired not in permission, retired
+    # 稀用の 10 本 (予約・ミッション・agent 定義の編集・worktree 掃除など、親の外へ残る変更) は個別の allow を置かず、既定の ask に落とす
+    for rare in (
+        "subagent_schedule",
+        "subagent_mission",
+        "subagent_lane",
+        "subagent_worktree",
+        "subagent_agent_edit",
+        "subagent_refine",
+        "subagent_watchdog",
+        "subagent_inspector",
+        "subagent_project",
+        "subagent_spawn_budget",
+    ):
+        assert rare not in permission, rare
+    assert permission["*"] == "ask"
 
 
 # --- agent 定義 (組み込みの写し + permission) --------------------------------
@@ -1152,10 +1182,10 @@ def test_agent_permission_is_valid_for_pi_subagents(name):
         assert tool != "bash"
 
 
-def test_planner_is_advertised_and_starts_fresh_with_read_only_tools():
+def test_planner_starts_fresh_with_read_only_tools():
     meta, _ = split_agent((AGENTS_DIR / "planner.md").read_text(encoding="utf-8"))
     assert meta["aliases"] == "plan"
-    assert meta["advertise"] == "true"
+    assert "advertise" not in meta  # 0.91.0 で廃止 (subagent_agents が有効な agent を全て列挙する。残すと意味のない項目になる)
     assert meta["acceptanceRole"] == "read-only"
     assert meta["defaultContext"] == "fresh"
     tools = {tool.strip() for tool in meta["tools"].split(",")}
