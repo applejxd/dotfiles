@@ -1,4 +1,4 @@
-"""forge（Gitea・GitHub）を同じ形で扱う client。run 単位の CI 待ち・ピン留めマージ・後片付け・Issue 取得に使う。
+"""forge（Gitea・GitHub）を同じ形で扱う client。run 単位の CI 待ち・ピン留めマージ・後片付けに使う。
 
 Gitea と GitHub は、PR・actions/runs・branches・issues の REST がほぼ同形なので、差分（PR の探し方・マージの動詞・
 ブランチ削除）だけを `kind` で分ける。GitHub は `gh api` 経由（`gh` の認証をそのまま使う。トークンは扱わない）。
@@ -196,39 +196,6 @@ class ForgeClient:
             if now and now != sha:
                 return "head-moved", f"HTTP 409 {message}（PR の HEAD が {sha[:8]} から {now[:8]} に変わった）"
         return "failed", f"HTTP {status} {message}"
-
-    # --- 後片付け・Issue ---
-    def branches(self) -> list[str]:
-        status, data = self.api.request("GET", f"{self.root}/branches?limit=100&per_page=100")
-        if status != 200 or not isinstance(data, list):
-            raise FlowError(f"ブランチ一覧を取得できません: HTTP {status} {_message(data)}")
-        return [str(b.get("name")) for b in data if isinstance(b, dict) and b.get("name")]
-
-    def open_prs(self) -> list[dict[str, Any]]:
-        status, data = self.api.request("GET", f"{self.root}/pulls?state=open&limit=100&per_page=100")
-        if status != 200 or not isinstance(data, list):
-            raise FlowError(f"PR 一覧を取得できません: HTTP {status} {_message(data)}")
-        return [p for p in data if isinstance(p, dict)]
-
-    def issues(self, label: str) -> list[dict[str, Any]]:
-        q = urllib.parse.quote(label, safe="")
-        extra = "&type=issues" if self.kind == "gitea" else ""
-        status, data = self.api.request(
-            "GET", f"{self.root}/issues?state=open&labels={q}&limit=100&per_page=100{extra}")
-        if status != 200 or not isinstance(data, list):
-            raise FlowError(f"Issue 一覧を取得できません: HTTP {status} {_message(data)}")
-        # Gitea の Issue は `"pull_request": null` を持つ。PR は（空でも）オブジェクト
-        return [i for i in data if isinstance(i, dict) and i.get("pull_request") is None]
-
-    def ensure_label(self, name: str, color: str, description: str) -> bool:
-        """ラベルが無ければ作る。戻り値: 作成したか。"""
-        status, data = self.api.request("GET", f"{self.root}/labels?limit=100&per_page=100")
-        if status == 200 and isinstance(data, list) and any(isinstance(x, dict) and x.get("name") == name for x in data):
-            return False
-        self.api.call("POST", f"{self.root}/labels",
-                      {"name": name, "color": color if self.kind == "github" else f"#{color}", "description": description},
-                      expect=(201,))
-        return True
 
 
 class PrGone(Exception):

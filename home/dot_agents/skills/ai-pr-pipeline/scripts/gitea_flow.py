@@ -10,7 +10,6 @@
   gitea_flow.py pr --fix            # CI が無い repo に、言語を検出した最小 CI を足してから同じ PR で着地
   gitea_flow.py status              # 現在ブランチの PR と CI の状態
   gitea_flow.py cleanup             # マージ済みの作業ブランチ（と --worktrees で worktree）を消す
-  gitea_flow.py issues              # ラベル ai:ready の open な Issue を、着手済みかどうかつきで列挙
 
 `pr` の着地方式（--mode）: server＝保護＋サーバ側の自動マージ予約（Gitea で保護を張れるとき）、
 client＝コマンドが対象 HEAD の run の完了を待ち、緑ならその HEAD を指定してマージ（保護を張れない repo・GitHub）。
@@ -59,7 +58,7 @@ from flow_common import (
     wait_for_runs,
 )
 from flow_fix import ci_missing, detect_stack, render_ci, write_and_commit_ci
-from flow_tidy import cleanup, format_report, init_label, issue_report
+from flow_tidy import cleanup
 
 DEFAULT_TOKEN_FILE = "~/.config/gitea-flow/token"
 DEFAULT_STATE_DIR = "~/.config/gitea-flow/state"
@@ -1130,19 +1129,6 @@ def cmd_cleanup(api: Any, target: Target, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def cmd_issues(api: Any, target: Target, args: argparse.Namespace) -> int:
-    fc = ForgeClient(_forge_kind(args), api, target.owner, target.repo)
-    if args.init_labels:
-        print(init_label(fc, args.label))
-    report = issue_report(fc, args.label)
-    if args.json:
-        print(json.dumps(report, ensure_ascii=False, indent=2))
-    else:
-        for line in format_report(report, args.label):
-            print(line)
-    return EXIT_OK
-
-
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -1205,12 +1191,6 @@ def build_parser() -> argparse.ArgumentParser:
                     help="マージ済みブランチの worktree も消す（未コミットの変更が無く、T3 管理でないものだけ）")
     pk.add_argument("--no-switch", action="store_true", help="現在のブランチがマージ済みでも base へ切り替えない")
     pk.set_defaults(func=cmd_cleanup)
-
-    pi = sub.add_parser("issues", help="ラベル付きの open な Issue を、着手済みかどうかつきで列挙する")
-    pi.add_argument("--label", default="ai:ready", help="対象ラベル（既定 ai:ready）")
-    pi.add_argument("--json", action="store_true", help="JSON で出力する")
-    pi.add_argument("--init-labels", action="store_true", help="ラベルが無ければ作る")
-    pi.set_defaults(func=cmd_issues)
     return p
 
 

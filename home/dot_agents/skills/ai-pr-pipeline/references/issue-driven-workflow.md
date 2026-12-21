@@ -1,5 +1,7 @@
 # Issue 駆動ワークフローと `ai:ready` 自律消化指針（`ai-pr-pipeline`）
 
+> 本書は `tachy` の repo（`dotfiles`・Bot 運用）向けの旧手順。標準は、T3 の MCP が使えるときの T3 のスレッドによる消化（[SKILL.md](../SKILL.md#issue-の消化t3-の-mcp-が使えるときだけ)）で、T3 の外では Issue を消化しない（2026-12-20、ADR-0047 §4）。
+
 `0 Approve` 自動 Squash Merge（`tachy finish`）がある環境で、「雑なアイデアメモを安心して Issue に書ける状態」と「発注した Issue を最小の認知負荷で一気に片付ける体験」を両立するための 3 レーン運用仕様。
 
 ---

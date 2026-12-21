@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""gitea_flow の E2E（使い捨て Gitea＋実 Runner）。client 着地・`--fix`・auto の切り替え・cleanup・issues を実機で確かめる。
+"""gitea_flow の E2E（使い捨て Gitea＋実 Runner）。client 着地・`--fix`・auto の切り替え・cleanup を実機で確かめる。
 本番には一切触れない。
 
 保護＋自動マージ予約の経路（server）は gitea_flow_e2e.py が、Runner なしで確かめる。ここは Actions が実際に動く環境が要る。
@@ -16,7 +16,6 @@ Runner は host モード（ラベル ubuntu-latest:host）。`--fix` の生成 
   C5 client: 待機中に PR の HEAD が変わったら、新しい HEAD の CI を待ち直して、その HEAD をマージする
   C6 --fix: CI の無い repo に最小 CI（node）が足され、実 Runner で緑になって着地する。2 回目は保護を張って server で着地する
   C7 cleanup: マージ済みの現在ブランチから base へ戻り、マージ済みブランチだけを消す
-  C8 issues: ラベル付きの open な Issue を、着手済み（ai/<N>-… の枝）かどうかつきで列挙する
 """
 from __future__ import annotations
 
@@ -247,28 +246,6 @@ def main() -> int:
             g.api("DELETE", f"/repos/{owner}/{name2}")
             import shutil
             shutil.rmtree(work2, ignore_errors=True)
-
-        print("[C8] issues: 着手済みかどうかつきで列挙する")
-        r = flow("issues", "--init-labels")
-        check("ラベルを作成", r.returncode == 0 and "作成" in r.stdout, r.stdout + r.stderr)
-        _, labels = g.api("GET", f"/repos/{owner}/{name}/labels")
-        lid = next(x["id"] for x in labels if x["name"] == "ai:ready")
-        numbers = []
-        for title in ("Do the first thing", "Second thing"):
-            _, issue = g.api("POST", f"/repos/{owner}/{name}/issues", {"title": title, "labels": [lid]})
-            numbers.append(issue["number"])
-        g.api("POST", f"/repos/{owner}/{name}/issues", {"title": "no label"})
-        n1, n2 = numbers
-        branch(f"ai/{n1}-do-the-first-thing")  # Gitea の Issue と PR は番号を共有する
-        commit("feat: i1", **{"i1.txt": "i\n"})
-        ge.git(work, "push", "-q", "origin", f"ai/{n1}-do-the-first-thing", env=env)
-        r = flow("issues", "--json")
-        report = json.loads(r.stdout) if r.returncode == 0 else []
-        by = {x["number"]: x for x in report}
-        check("ラベル付きの 2 件だけ（ラベルなしは含まない）", sorted(by) == sorted(numbers), r.stdout + r.stderr)
-        check("1 件目は ai/<N>-… の枝で着手済み、2 件目は未着手",
-              by.get(n1, {}).get("claimed_by") == [f"branch:ai/{n1}-do-the-first-thing"] and by.get(n2, {}).get("claimed_by") == [],
-              json.dumps(report))
     finally:
         g.api("DELETE", f"/repos/{owner}/{name}")
         import shutil
