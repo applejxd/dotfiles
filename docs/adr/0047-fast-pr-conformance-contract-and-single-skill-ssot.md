@@ -81,6 +81,7 @@
 - 登録の摩擦を消すため、`create_issue` を `allow` にした。対象はそのプロジェクト自身の tracker で、`pull_request_merge` の `repository` 引数と同様に、名前単位の判定では引数の中身を区別できない（受容）。
 - 二重着手は、起動前に `t3_thread_list`（題の `#N`）と `read_issue`（紐づく PR）で確かめる。着地コマンドの `issues`（着手済み判定つきの列挙）は、T3 で足りるため撤去した。
 - 重い CI は、bundle（短命の `bundle/<id>`）で 1 回にまとめられる（2026-12-21）。子の PR は `pr --base bundle/<id>`、締めは `bundle land <id>`。新しい構文は `bundle land` の 1 つだけで、既存の `pr` の `--base` を使う。`bundle land` は常に client 方式（保護の必須チェックに入っていない重い CI も待つため）。標準機能の評価: GitHub の merge queue は個人所有 repo では使えず、Gitea に同等の機能は無い。撤去の条件は、重い CI を分ける運用をやめたとき。
+- 使用場面（新規構築、大きな更新、既存 Issue のまとめ実装）は、仕組みを増やさず、親の計画の型で分ける（2026-12-21）。Issue は受け入れ条件（CI で確かめられる試験）を持ち、同じ波の中は互いに独立にし、依存は次の波へ回す。波ごとに短命の bundle を作り、長命のリリース枝は作らない。型は `references/use-cases.md`。実測済みの範囲と未検証は同文書の 5 に書く。
 
 ### 5. 置き場（SSOT）
 
