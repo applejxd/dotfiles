@@ -9,10 +9,28 @@ description: "個人の Gitea・GitHub リポジトリで、CI が緑になっ�
 
 会社 PC・組織の GitHub repo（専用 Bot 不可・単一 `main` の GitHub Flow）では **T3 Code 標準 MCP ＋ 決定論的 3 色検問 `scripts/merge_gate.py`** を第一選択とし、実行前に [`references/t3-github-flow.md`](references/t3-github-flow.md) を読む。既存の専用 App / Bot 運用リポジトリ（`dotfiles`・Gitea 並列検証等）では引き続き `tachy` を使い、実行前に [`references/cli-and-ops.md`](references/cli-and-ops.md) を読む（`tachy` は段階縮退対象、後方互換維持）。
 
+## 入口（経路ごと）
+
+**個人の repo（Gitea・GitHub。標準）**: `scripts/gitea_flow.py`。使い方・着地方式・終了コードは [`references/gitea-flow.md`](references/gitea-flow.md)。Linux / macOS / WSL は `python3`、Windows は `py -3`。
+
+| 入口 | 用途 |
+| --- | --- |
+| `gitea_flow.py pr --wait 900` | push → PR 作成 → CI が緑になったら squash マージ → 結果待ち。同じ PR は再実行で続きから。確認なしで通る。長い待機は `bg_run` |
+| `gitea_flow.py pr --fix` | CI が無い repo に、言語を検出した最小 CI（python-uv・python-pip・node・go・rust）を足して、同じ PR で着地する |
+| `gitea_flow.py status` / `cleanup` | 現在の枝の PR と CI の状態 / マージ済みの枝（`--worktrees` で worktree も）の片付け |
+| `gitea_flow.py doctor` / `create` / `protect` | 接続・認証・権限の診断 / （Gitea）repo の作成と初回 push / （Gitea）保護と必須チェックの適用 |
+
+**会社 PC・組織の GitHub repo**: T3 MCP ＋ `scripts/merge_gate.py`（[`references/t3-github-flow.md`](references/t3-github-flow.md)）。
+
 | 入口 | 用途 |
 | --- | --- |
 | `merge_gate.py stamp-verify` / `record-review` | クリーンな `HEAD^{tree}` の検証印と独立 `reviewer` 証跡を `.tmp/review/evidence.json` へ原子記録 |
 | `merge_gate.py pre-open` / `pre-merge` | 出口 2 扉の決定論 3 色検問（🟢緑 `0` / 🟡黄 `10` / 🔴赤 `20`、fail-closed・会社 PC 含む全 OS 対応） |
+
+**`dotfiles` と専用 App / Bot 運用の repo（旧経路。`tachy` は段階縮退の対象で、完全移行できたら廃止する）**: [`references/cli-and-ops.md`](references/cli-and-ops.md)。
+
+| 入口（`tachy`） | 用途 |
+| --- | --- |
 | `tachy detect` / `doctor` / `doctor --sandbox` | 対象リモートの判別・診断 / 隔離 Opt-In 前 5 点実機プローブ |
 | `init --emit-only` / `init` / `init --profile <...>` | remote 非依存の `CODEOWNERS`+CI 生成（AI 可・`ask` 0 回） / ローカル初期化 / 標準プロファイル初期化 |
 | `bootstrap` | 専用 App / Bot 運用の経路で、新規 Gitea を 0→1 開通（remote 推論→空リポ作成→初回 push→保護適用・人間 TTY 専用）。個人の Gitea repo は `gitea_flow.py create` |
