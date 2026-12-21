@@ -6,9 +6,9 @@
 
 ## 要約
 
-- 結論: 着地コマンド（`gitea_flow.py`）は、段 1〜5 を実装した。Gitea は使い捨て環境（28.5.0・実 Runner）で、client 着地・`--fix`・auto の切り替え・`cleanup`・`issues` が通る。GitHub は使い捨て private repo で、`--fix`（python-pip）・PR 作成・run の待機・HEAD 固定の squash マージ・枝の削除・赤 CI での停止（終了コード 4、マージなし）・`status`・`cleanup`・ラベル作成が通ることを実機で確認した（2026-12-20）。実機で見つけた不具合（`--fix` の CI コミットの件名が PR の題と履歴になる）は、既定の題・本文を CI コミットの前の先端から読むよう直した。`issues`（ラベル付き Issue の列挙と、枝・PR による着手済み判定）も実機で確認した。
+- 結論: 着地コマンド（`gitea_flow.py`）は、段 1〜5 を実装した。Gitea は使い捨て環境（28.5.0・実 Runner）で、client 着地・`--fix`・auto の切り替え・`cleanup` が通る。GitHub は使い捨て private repo で、`--fix`（python-pip）・PR 作成・run の待機・HEAD 固定の squash マージ・枝の削除・赤 CI での停止（終了コード 4、マージなし）・`status`・`cleanup` が通ることを実機で確認した（2026-12-20。ラベル作成は `issues` と共に撤去した）。実機で見つけた不具合（`--fix` の CI コミットの件名が PR の題と履歴になる）は、既定の題・本文を CI コミットの前の先端から読むよう直した。`issues`（ラベル付き Issue の列挙と、枝・PR による着手済み判定）も実機で確認したが、Issue の消化は T3 のスレッドで行う方針（2026-12-20、ADR-0047 §4）にしたため、`issues` は撤去した。
 - いまの判断: 利用者の指示（2026-12-20）で段 5 まで実装した。ADR-0047 は同日に Accepted にした（Q3〜Q6 は推奨どおり、Q7 の改名は将来に回した）。GitHub の使い捨て repo は、利用者が削除した（`gh repo view` で解決不能を確認）。
-- 次の一手: 会社の機で、反映後に端末で `chezmoi init` を 1 回実行して許可する org を答え（質問は 2026-12-20 に足した。`config.local` への手書きでも足りる）、着地できることの確認（利用者が行う）、T3 fork の次の定期リリース後に Full access 未満のスレッドで `pull_request_create` が失敗することの実機確認。段 6 は 2026-12-20 に適用済み（PR #154）。
+- 次の一手: 会社の機で、反映後に端末で `chezmoi init` を 1 回実行して許可する org を答え（質問は 2026-12-20 に足した。`config.local` への手書きでも足りる）、着地できることの確認（利用者が行う）、T3 fork の次の定期リリース後に Full access 未満のスレッドで `pull_request_create` が失敗することの実機確認、T3 での Issue 消化の一巡（会社機の確認が済んでから。使い捨ての GitHub repo は利用者がブラウザで作る）。段 6 は 2026-12-20 に適用済み（PR #154）。
 
 ## 目的と非目的
 
@@ -22,15 +22,15 @@
 | 1 | Gitea で保護済みの repo を 1 コマンドで着地させる | `gitea_flow.py` の取り込み・単体・E2E・`verify` 登録 | 完了 |
 | 2 | 保護を張れない repo でも CI を待ってマージする | client 方式（`pr --mode`）: 対象 HEAD の run を全イベントで数え、すべて成功したら確認した HEAD を指定して squash マージし、枝を消す。auto は server を試して使えなければ client に切り替える。仕様は[実測記録](../research/agents/ci-wait-target-measurement-2026-12.md)の 5.2 | 完了（Gitea で実機確認） |
 | 3 | CI 未整備の repo が設定 0 で緑になる | `pr --fix`: 言語（python-uv・python-pip・node・go・rust）を検出した最小 CI を、同じ PR の 1 コミットとして足す。検出できなければ何も足さず止まる。CI 準備 PR と機能 PR の分割と、実発行名の採用は、client 方式で要らなくなったので見送り | 完了（Gitea・node で実機確認。他の言語は構文検査のみ） |
-| 4 | GitHub の repo を同じ入口で扱う | `gh api` 経由で `pr`・`status`・`cleanup`・`issues`・`doctor`。保護・予約は使わず常に client。認証は `gh` を再利用 | 完了（GitHub の実機で確認） |
-| 5 | 後片付けと Issue 起点を人手 0 にする | `cleanup`（マージ済みの枝・worktree。T3 管理は触らない）、`issues`（着手済み判定つきの列挙・ラベル作成）。定期タスクの登録は未実施 | コマンドは完了、定期タスクは未着手 |
+| 4 | GitHub の repo を同じ入口で扱う | `gh api` 経由で `pr`・`status`・`cleanup`・`doctor`。保護・予約は使わず常に client。認証は `gh` を再利用 | 完了（GitHub の実機で確認） |
+| 5 | 後片付けと Issue 起点を人手 0 にする | `cleanup`（マージ済みの枝・worktree。T3 管理は触らない）。Issue は T3 のスレッドで登録・分配する（`create_issue` を `allow`、スキルに手順。コマンドの `issues` と定期タスクは作らない・撤去） | `cleanup` は完了、T3 での Issue 消化は実機未確認 |
 | 6 | 確認なしで通る権限にする | 権限（着地コマンドは既定の `allow` で通ると実エンジンで確認し、判定表に `allow` 12 件と連結の `ask` 1 件を固定。T3 の `pull_request_create/merge` を `allow` にし、条件として全 repo 共通の `pre-push` に push 先のガードを足した）、スキル説明文（forge 非依存の既定を先頭に、`tachy` を旧経路と明記）、自宅機の指示 `agent-instructions-home.md` のポインタ（会社 PC には出さない） | 完了（2026-12-20 に適用）。T3 の push は Full access でガードを通って止まり、Full access 未満ではガードが飛ばされる（実測）。T3 fork に fail closed の修正を入れた（fork の `stable` に取り込み済み・独立レビュー済み。次の定期リリースで配置するまでは、Full access の常用で受容） |
 
 状態: 未着手 / 進行中 / 完了 / 保留 / 見送り / 消滅
 
 ## 現在地
 
-- 段 1 は、使い捨て Gitea 28.4.0 の E2E 31 項目（Runner なし・server 経路）で確認済み。段 2〜5 は、単体 119 件（Python 3.14.6・3.11.13・素の `python3`）と、使い捨て Gitea 28.5.0＋実 Runner の E2E 24 項目で確認した（2026-12-20）。実 Runner の E2E は、1 回目に C8 の `issues` が空を返す実バグ（Gitea の Issue は `pull_request: null` を持つ）を見つけ、修正後に 24/24 になった。`on:` の読み取りは、PyYAML との無作為照合 6 万件・壊れた入力 5 万件で、不一致 0・停止なし。
+- 段 1 は、使い捨て Gitea 28.4.0 の E2E 31 項目（Runner なし・server 経路）で確認済み。段 2〜5 は、撤去前の単体 119 件（Python 3.14.6・3.11.13・素の `python3`）と、使い捨て Gitea 28.5.0＋実 Runner の E2E 24 項目で確認した（2026-12-20。のち C8 の `issues` 3 項目は撤去し、21 項目）。実 Runner の E2E は、1 回目に C8 の `issues` が空を返す実バグ（Gitea の Issue は `pull_request: null` を持つ）を見つけ、修正後に 24/24 になった。`on:` の読み取りは、PyYAML との無作為照合 6 万件・壊れた入力 5 万件で、不一致 0・停止なし。
 - 実装済みの挙動（段 1）: 保護が無い repo では `pr` が先に `protect` を適用する。この CLI が自動設定した必須チェック名が満たせなくなったときは差分で張り直し、明示した名前は書き換えない。予約に失敗したら終了コード 1 で返す。ssh の `origin` から owner/repo を導出する。
 - 段 2 の調査（2026-12-20）: 待ち対象は、チェック単位ではなく **run 単位**（`head_sha` で全イベントの run を列挙し、全部が完了して成功系）にする。`needs` の後続 job の context は先行完了後に現れるため、チェック単位では早まってマージする（Gitea 28.5.0 の実 Runner と GitHub の既存 run の両方で確認）。保護あり repo では現行の `pr --wait` が正しく動き、必須チェックの導出名は実 Runner の発行名と一致した。詳細は[実測記録](../research/agents/ci-wait-target-measurement-2026-12.md)。
 - 本番 Gitea での `doctor` 成功は、別 repo（dockers）のスレッドの報告で、本 repo では再現していない。
@@ -41,7 +41,6 @@
 | 未解決点 | 再開条件 |
 | --- | --- |
 | NAS 本番 Runner（docker モード）でのチェック名の一致と生成 CI の動作 | NAS の Runner（変更しない範囲）か、`runner-images` ベースの使い捨て Runner で 1 本 CI を実行する。matrix 付き job の発行名も測る |
-| GitHub で、Issue の作成直後に `issues` を実行すると 1 回目は空だった（再実行で出た。要求も実装も同一で、GitHub 側の一覧の反映の遅れと推定。未確認） | 定期実行で消化する用途では、次の周期で拾えるため実害は小さい。再現するなら作成直後の一覧を間隔をおいて数回観測する |
 | `--fix` が CI コミットを足した後に push・PR 作成が失敗した再実行で、PR の題が CI コミットの件名になる（先端が CI コミットのまま、CI が既にあるため `apply_fix` は何もしない）。独立レビューの P2 で、頻度が低く `--title` で回避できるため受容 | 直すなら、先端が `--fix` の CI コミットなら 1 つ前の件名・本文を読む。必要になったら対応する |
 | reusable workflow・`workflow_run`・再実行・同一 HEAD の cancel で、「全 run 完了＋3 秒増えない」が成り立つか | 使い捨て Gitea と GitHub の使い捨て repo で観測する |
 | 生成 CI の python-uv・go・rust の実動作（node は Gitea の実 Runner、python-pip は GitHub のホスト Runner で確認） | 各言語の道具を入れた使い捨て Runner で `--fix` を通す |
@@ -50,8 +49,8 @@
 | `watch_pull_request`・`pull_request_read` の Gitea 動作 | Gitea プロジェクトのスレッドから実行する |
 | T3 が注入する指示とスキル入口の優先関係 | 別 repo のスレッドで AI の選ぶ経路を観測する |
 | 権限確認の件数 | `friction_scan.py --approvals` で測る |
-| 着地コマンドの改名（名前に Gitea が残る。当初案は `ship`） | 利用者が時期と名称を決めたとき。スキル・自宅用の指示・権限の判定表・試験・docs を一括で書き換える |
-| Issue の消化の運用（見送り中）。案: 専用スレッドで利用者と対話して `ai:ready` の Issue を大量に登録し、T3 のスレッド分配（`delegate_task`・`t3_thread_launch`）で他スレッドへ割り当てる。定期タスクは使わない | 利用者が Issue を溜める使い方を始めたとき。`issues` の「着手済み判定」で二重着手を避けられるかを、複数スレッドの並行で確かめる |
+| 着地コマンドの改名（名前に Gitea が残る。当初案は `ship`） | **Phase 3〜4 まで据え置く**（利用者の決定、2026-12-20）。旧方式（`tachy`）を撤去できる見込みが立ったときに、`tachy` の名前を引き継ぐか別名かを決める。スキル・自宅用の指示・権限の判定表・試験・docs を一括で書き換える。トークンの置き場 `~/.config/gitea-flow/` は dockers との約束なので変えない |
+| T3 での Issue 消化の実機（専用スレッドの `create_issue` → `t3_thread_launch` の子スレッド → `Closes #N` での閉鎖）。`create_issue` のラベル自動作成、`list_issues` のラベル絞り込み、Gitea の repo での T3 の Issue 対応は未確認 | 使い捨ての GitHub repo（利用者がブラウザで作る）で 1 回通す。通れば ADR-0047 の確認項目を `[x]` にする |
 
 ## 次の調査・実験
 
@@ -67,5 +66,6 @@
 | --- | --- | --- |
 | 2026-12-20 | 案件を作成 | ADR-0047 の実装の進捗を ADR から分けるため |
 | 2026-12-20 | 段 2 の調査を完了 | 待ち対象を run 単位に決めるため。保護あり repo の導出名の一致も確認 |
+| 2026-12-20 | Issue の消化を T3 のスレッドに一本化し、`issues` を撤去 | 利用者の決定（T3 の機能でやる。T3 を使わない場合は消化しない）。`create_issue` を `allow`、スキルに「Issue の消化」、ADR-0047 §4 を改定、定期タスクは作らない |
 | 2026-12-20 | 段 6 を実装 | 利用者の指示。権限は規則を足さず判定表で固定、説明文とポインタを足した。発火ルーティングは未実測 |
 | 2026-12-20 | T3 の `pull_request_create/merge` を `allow` にし、push 先のガードを足す | 利用者の決定（意図しない push を塞げれば許容。自宅は自分の保有しない repo、会社は会社の org でない repo への push を止める）。🟡 の人間の関門は会話での確認に移した |
