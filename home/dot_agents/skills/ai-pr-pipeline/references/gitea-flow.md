@@ -152,5 +152,5 @@ python3 ~/.agents/skills/ai-pr-pipeline/scripts/gitea_sandbox.py down --state-di
 - 別 repo のスレッドで、権限確認なしに `doctor` が通ること。
 - T3 Code の Forgejo ドライバでの Issue 読取（`list_issues` はエラーなしで空を返したが、0 件か対応済みかは未区別）と `watch_pull_request`。
 - 囲い（`pib`）の中での認証、Windows 実機での動作（POSIX の権限警告は Windows では出さない設計）。
-- bundle の、GitHub での実機、使い捨て Gitea の E2E への追加、オーケストレータによる単位決めと締めの実運用、赤の bundle の復旧。
+- bundle の、GitHub での実機、使い捨て Gitea の E2E への追加、オーケストレータによる単位決めと締めの実運用、T3 の子スレッド経由での赤の bundle の復旧（手動の `pr`・`bundle land` では実測済み）。
 - T3 での Issue の消化の GitHub の repo での一巡（Gitea は 2026-12-21 に通った。SKILL.md の「Issue の消化」）。
