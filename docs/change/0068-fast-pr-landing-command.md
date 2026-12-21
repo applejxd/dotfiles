@@ -8,7 +8,7 @@
 
 - 結論: 着地コマンド（`gitea_flow.py`）は、段 1〜5 を実装した。Gitea は使い捨て環境（28.5.0・実 Runner）で、client 着地・`--fix`・auto の切り替え・`cleanup` が通る。GitHub は使い捨て private repo で、`--fix`（python-pip）・PR 作成・run の待機・HEAD 固定の squash マージ・枝の削除・赤 CI での停止（終了コード 4、マージなし）・`status`・`cleanup` が通ることを実機で確認した（2026-12-20。ラベル作成は `issues` と共に撤去した）。実機で見つけた不具合（`--fix` の CI コミットの件名が PR の題と履歴になる）は、既定の題・本文を CI コミットの前の先端から読むよう直した。`issues`（ラベル付き Issue の列挙と、枝・PR による着手済み判定）も実機で確認したが、Issue の消化は T3 のスレッドで行う方針（2026-12-20、ADR-0047 §4）にしたため、`issues` は撤去した。
 - いまの判断: 利用者の指示（2026-12-20）で段 5 まで実装した。ADR-0047 は同日に Accepted にした（Q3〜Q6 は推奨どおり、Q7 の改名は将来に回した）。GitHub の使い捨て repo は、利用者が削除した（`gh repo view` で解決不能を確認）。
-- 次の一手: 会社の機で、まず `develop` を `main` へ昇格し（`tachy promote`。人間専用。2026-12-21 時点で `main` は 2026-11-29 のまま、`develop` が 112 コミット先）、反映後に端末で `chezmoi init` を 1 回実行して許可する org を答え（質問は 2026-12-20 に足した。`config.local` への手書きでも足りる）、`pre-push` ガードと T3 経由の PR 作成が通ることの確認（利用者が行う。会社の repo は `gitea_flow.py` ではなく T3 MCP＋`merge_gate.py`）、T3 fork の次の定期リリース後に Full access 未満のスレッドで `pull_request_create` が失敗することの実機確認、T3 での Issue 消化の GitHub の repo での一巡（会社機の確認が済んでから。使い捨ての GitHub repo は利用者がブラウザで作る）。段 6 は 2026-12-20 に適用済み（PR #154）。
+- 次の一手: 会社の機で、まず `develop` を `main` へ昇格し（`tachy promote`。人間専用。2026-12-21 時点で `main` は 2026-11-29 のまま、`develop` が 112 コミット先）、反映後に端末で `chezmoi init` を 1 回実行して許可する org を答え（質問は 2026-12-20 に足した。`config.local` への手書きでも足りる）、`pre-push` ガードと T3 経由の PR 作成が通ることの確認（利用者が行う。会社の repo は `gitea_flow.py` ではなく T3 MCP＋`merge_gate.py`）（T3 fork の修正は 2026-12-21 に配置し、Full access 未満の `pull_request_create` が失敗することを実機で確認済み）、T3 での Issue 消化の GitHub の repo での一巡（会社機の確認が済んでから。使い捨ての GitHub repo は利用者がブラウザで作る）。段 6 は 2026-12-20 に適用済み（PR #154）。
 
 ## 目的と非目的
 
@@ -56,7 +56,7 @@
 | 権限確認の件数 | `friction_scan.py --approvals` で測る |
 | bundle の残り: GitHub での実機、使い捨て Gitea の E2E（`gitea_flow_e2e_runner.py`）への追加、オーケストレータによる単位決めと締めの実運用（親の手順は SKILL.md の「Issue の消化」6）、赤の bundle の復旧、Gitea の squash 本文が空になる件の影響（bundle の本文は PR に残り、履歴には題だけ入る） | 利用者が bundle を使い始めたとき。`dotfiles` は対象外（`develop` が束ね役） |
 | 着地コマンドの改名（名前に Gitea が残る。当初案は `ship`） | **Phase 3〜4 まで据え置く**（利用者の決定、2026-12-20）。旧方式（`tachy`）を撤去できる見込みが立ったときに、`tachy` の名前を引き継ぐか別名かを決める。スキル・自宅用の指示・権限の判定表・試験・docs を一括で書き換える。トークンの置き場 `~/.config/gitea-flow/` は dockers との約束なので変えない |
-| T3 での Issue 消化の残りの確認: GitHub の repo での一巡、Full access 未満の子スレッド（T3 fork の修正の配置待ち）、5 件を超える分配、同じファイルを触る Issue の順次起動。`create_issue` はラベルを自動で作らない（ラベルなしで運用する）。`list_issues` にラベルで絞る引数は無い（返り値の `labels` で選ぶ） | 使い捨ての GitHub repo（利用者がブラウザで作る）で 1 回通す。fork の配置後に Full access 未満の子で通す |
+| T3 での Issue 消化の残りの確認: GitHub の repo での一巡、Full access 未満の子スレッド（`pull_request_create` は fork.2 で失敗することを確認済み。子が `gitea_flow.py` で通せるかは未実施）、5 件を超える分配、同じファイルを触る Issue の順次起動。`create_issue` はラベルを自動で作らない（ラベルなしで運用する）。`list_issues` にラベルで絞る引数は無い（返り値の `labels` で選ぶ） | 使い捨ての GitHub repo（利用者がブラウザで作る）で 1 回通す。Full access 未満の子でも通す |
 
 ## 次の調査・実験
 
@@ -78,3 +78,4 @@
 | 2026-12-21 | 本番 NAS で一巡を実測し、スキルの Issue 消化の手順を直した | 利用者の「昇格の前に、ここで回るか確認したい」。サーバ側経路まで通った。`list_issues` にラベルの引数が無いことを手順へ反映した。T3 での Issue 消化の実機は、`t3_project_create` の承認が無回答で未実施 |
 | 2026-12-21 | T3 での Issue 消化の一巡を実測し、ラベルを使わない手順にした | 利用者の指示。NAS の Gitea で 2 件を並列に着地。`create_issue` がラベルを自動で作らないため、ラベル必須を外した |
 | 2026-12-21 | bundle マージを実装し、NAS の本番 Gitea で実測した | 利用者の「やれる？」。重い CI を bundle → 既定の枝の 1 回にまとめられるようにした。新しい構文は `bundle land` の 1 つ |
+| 2026-12-21 | T3 fork.2 を配置し、Full access 未満の `pull_request_create` が push せず失敗することを実機で確認した | 利用者が `t3 update` で切り替え（稼働中のサーバが fork.2 になったことを `ps` で確認）。ADR-0047・`security.md` の「配置まで穴が残る」を更新 |
