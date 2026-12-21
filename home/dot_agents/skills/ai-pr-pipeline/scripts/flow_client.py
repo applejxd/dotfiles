@@ -139,6 +139,58 @@ class ForgeClient:
                 return existing, False
         raise FlowError(f"PR を作成できません: HTTP {status} {_message(data)}")
 
+    # --- bundle（短命の枝にまとめる） ---
+    def ensure_branch(self, name: str, source: str) -> bool:
+        """name のブランチが無ければ、source の先端から作る。作ったら True、既にあれば False。"""
+        if self.kind == "gitea":
+            status, data = self.api.request(
+                "POST", f"{self.root}/branches", {"new_branch_name": name, "old_branch_name": source})
+            exists = status == 409
+        else:
+            status, data = self.api.request("GET", f"{self.root}/git/ref/heads/{urllib.parse.quote(source, safe='/')}")
+            sha = ((data or {}).get("object") or {}).get("sha") if status == 200 and isinstance(data, dict) else ""
+            if not sha:
+                raise FlowError(f"ブランチ '{source}' の先端を取得できません: HTTP {status} {_message(data)}")
+            status, data = self.api.request("POST", f"{self.root}/git/refs", {"ref": f"refs/heads/{name}", "sha": sha})
+            exists = status == 422 and "already exists" in _message(data).lower()
+        if status == 201:
+            return True
+        if exists:
+            return False
+        raise FlowError(f"ブランチ '{name}' を作成できません: HTTP {status} {_message(data)}")
+
+    def delete_branch(self, name: str) -> bool:
+        """name のブランチを消す（いま作った bundle を、使えないと分かったときに戻すため）。消せたら True。"""
+        quoted = urllib.parse.quote(name, safe="/")
+        path = f"{self.root}/branches/{quoted}" if self.kind == "gitea" else f"{self.root}/git/refs/heads/{quoted}"
+        status, _ = self.api.request("DELETE", path)
+        return status in (200, 204)
+
+    def update_pr(self, number: int, title: str, body: str) -> None:
+        """PR の題と本文を更新する（再利用した PR に、後から足した内容を反映するため）。"""
+        status, data = self.api.request("PATCH", f"{self.root}/pulls/{number}", {"title": title, "body": body})
+        if status not in (200, 201):
+            raise FlowError(f"PR #{number} を更新できません: HTTP {status} {_message(data)}")
+
+    def prs_into(self, base: str, state: str, *, pages: int = 10) -> tuple[list[dict[str, Any]], bool]:
+        """base 向けの PR（新しい順。state は open か merged）と、走査を上限で打ち切ったか。
+
+        Gitea の一覧には base での絞り込みが無いため、新しい順に走査して base で絞る（merged は closed のうち merged のもの）。
+        """
+        per_page, found, truncated = 50, [], False
+        listed = "open" if state == "open" else "closed"
+        for page in range(1, pages + 1):
+            query = f"state={listed}&base={urllib.parse.quote(base, safe='')}&page={page}&limit={per_page}&per_page={per_page}"
+            status, data = self.api.request("GET", f"{self.root}/pulls?{query}")
+            if status != 200 or not isinstance(data, list):
+                raise FlowError(f"PR の一覧を取得できません: HTTP {status} {_message(data)}")
+            found += [p for p in data if isinstance(p, dict) and (p.get("base") or {}).get("ref") == base
+                      and (state == "open" or p.get("merged") or p.get("merged_at"))]
+            if not data:
+                break
+            truncated = page == pages
+        return found, truncated
+
     # --- CI ---
     def runs_for(self, sha: str) -> list[Run]:
         """対象 HEAD の全 run（イベントは絞らない）。取得できない（古い Gitea・権限なし）ときは FlowError。"""

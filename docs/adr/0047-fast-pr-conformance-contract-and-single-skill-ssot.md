@@ -77,9 +77,10 @@
 ### 4. Issue 起点: T3 のスレッドで登録・分配する（定期タスクは使わない）
 
 - 2026-12-20 に改定した（当初案は、全 repo 共通の定期タスク 1 本が `ai:ready` を巡回する形）。利用者の決定は、「Issue の消化は T3 の機能でやる。T3 を使わない場合は、消化自体をやらない」。
-- 専用スレッド（親）が、利用者と対話して依頼を固め、T3 の `create_issue` で `ai:ready` の Issue を登録し、`t3_thread_launch`（worktree）で 1 件ごとに子スレッドを起動する。子は `link_issue` で紐づけ、着地コマンドで着地し、`Closes #N` で Issue を閉じる。手順は `ai-pr-pipeline` スキルの「Issue の消化」。
+- 専用スレッド（親）が、利用者と対話して依頼を固め、T3 の `create_issue` で Issue を登録し（ラベルは要らない。`create_issue` はラベルを自動で作らないため。2026-12-21）、`t3_thread_launch`（worktree）で 1 件ごとに子スレッドを起動する。子は `link_issue` で紐づけ、着地コマンドで着地し、`Closes #N` で Issue を閉じる。手順は `ai-pr-pipeline` スキルの「Issue の消化」。
 - 登録の摩擦を消すため、`create_issue` を `allow` にした。対象はそのプロジェクト自身の tracker で、`pull_request_merge` の `repository` 引数と同様に、名前単位の判定では引数の中身を区別できない（受容）。
 - 二重着手は、起動前に `t3_thread_list`（題の `#N`）と `read_issue`（紐づく PR）で確かめる。着地コマンドの `issues`（着手済み判定つきの列挙）は、T3 で足りるため撤去した。
+- 重い CI は、bundle（短命の `bundle/<id>`）で 1 回にまとめられる（2026-12-21）。子の PR は `pr --base bundle/<id>`、締めは `bundle land <id>`。新しい構文は `bundle land` の 1 つだけで、既存の `pr` の `--base` を使う。`bundle land` は常に client 方式（保護の必須チェックに入っていない重い CI も待つため）。標準機能の評価: GitHub の merge queue は個人所有 repo では使えず、Gitea に同等の機能は無い。撤去の条件は、重い CI を分ける運用をやめたとき。
 
 ### 5. 置き場（SSOT）
 
@@ -133,9 +134,9 @@
 - [x] 使い捨て Gitea 28.4.0 で E2E 31 項目が通る: 直 push 拒否、CI 未報告・失敗でマージ不可、予約が初回の `pr` で成立して成功ステータスだけで自動 squash、`force_merge` 拒否、保護なしの repo や自動設定した必須チェック名が満たせなくなった repo で `pr` が保護を張り直す、明示した名前は書き換えない（2026-12-20）
 - [x] 保護なしの対照で、直 push と CI なしマージが通る（2026-12-20、`--control`）
 - [x] 単体 68 件が Python 3.11.13 と 3.14.6 で通る（2026-12-20）
-- [x] 現行ポリシーを実エンジンに通すと、`gitea_flow.py` の全サブコマンドが `allow`（2026-12-20、本 repo の worktree で測定。`cleanup` を含む `allow` 10 件と、連結した `gh pr merge` の `ask` 1 件を判定表に固定し、期待値を変えると落ちることも確認した）
-- [ ] 本番の Gitea で `doctor` が成功する（dockers スレッドの報告のみ。本 repo では未再現）
-- [x] 実 Runner が発行するチェック名と、`protect` の導出名が一致する（2026-12-20、Gitea 28.5.0・host モード・`needs` の連鎖で一致し、E2E 相当の着地が通った。matrix・`actions/checkout`・NAS 本番 Runner は未測定。[実測記録](../research/agents/ci-wait-target-measurement-2026-12.md)）
+- [x] 現行ポリシーを実エンジンに通すと、`gitea_flow.py` の全サブコマンドが `allow`（2026-12-20、本 repo の worktree で測定。`cleanup` を含む `allow` 10 件と、連結した `gh pr merge` の `ask` 1 件を判定表に固定し〈2026-12-21 に bundle の 3 件を足して `allow` 13 件〉、期待値を変えると落ちることも確認した）
+- [x] 本番の Gitea で `doctor` が成功する（2026-12-21、NAS の本番 Gitea に対し、この機から接続・認証と、使い捨て repo の管理者権限・push 権限・Actions 有効を確認。dockers スレッドの報告と合う）
+- [x] 実 Runner が発行するチェック名と、`protect` の導出名が一致する（2026-12-20、Gitea 28.5.0・host モード・`needs` の連鎖で一致し、E2E 相当の着地が通った。matrix・`actions/checkout` は未測定。NAS 本番 Runner では、2026-12-21 に単純な job（`CI / ci (pull_request)`）の導出名が実チェックと一致し、サーバ側の自動マージ予約まで通った。[実測記録](../research/agents/ci-wait-target-measurement-2026-12.md)）
 - [x] push 先のガード: 判定表 46 件（許可・対象外・ループバック・偽装・判定不能）と、空の許可リスト・include・repo 側設定の無視・チェインの停止・`pushInsteadOf` 後の URL が `$2` に渡ること、実機の構成（空の `~/.gitconfig` と XDG の config）で許可リストが読めること、`-c` で足した許可は読まないことを試験した（2026-12-20、`test/test_git_global_hooks.py`。ガードを無効化すると 4 件が落ちることも確認した）
 - [x] T3 の `pull_request_create` の push が、この `pre-push` を通る: **Full access のスレッドでは通り、ガードが止める。Full access 未満では通らず、ガードが飛ばされる**（2026-12-20、T3 0.1.17-fork.1・provider pi、ローカルの `git daemon` を使い、許可リスト外の宛先 `127.0.0.2` へ push して観測）。Full access では `The pre-push hook exited with status 1 (push_hook_failed)` で失敗し、bare repo に枝は届かなかった。`auto-accept-edits` では承認の質問（題名と本文だけで push 先は出ない）の後に push が成功し、枝が届いた（フックが実行されなかった）。原因は T3 の仕様で、pi の MCP クライアントは承認の質問を出せない（`capabilities: {}` で初期化）ため、T3 が `core.hooksPath=/dev/null` でフックを無効にして push する（fork のソース `handlers.ts` の `create("off")`。T3 の試験とユーザ文書にも明記。実機のバイナリに同じ分岐があることを文字列照合で確認し、観測とも整合）。ガードが効く条件は、Full access かつ default モード。fork の `handlers.ts` で、承認を求められないとき push せず失敗させる（fail closed。分岐 1 つ・約 10 行。Full access の経路は変えない）修正を入れる（2026-12-20、利用者の決定。fork の `stable` に取り込み済み（コミット `246b890000`、2026-12-20 に push）。独立レビューで P0・P1 なし、試験 49 件中 49 件 pass。リリースは次の upstream 取り込みの定期リリースに載せる。リリースして配置するまでは穴が残り、実機の確認も配置後。独自パッチの意図と撤去条件は、applejxd/t3code の fork-maintenance 文書に記録する）。利用者は Full access を常用するため、fork の修正を配置するまでの間は受容する
 - [ ] 会社の機で org を設定して（`chezmoi init` の質問か `config.local`）着地できる
@@ -146,7 +147,7 @@
 - [x] GitHub で `issues`（Issue がある場合の列挙と着手済み判定）が通った（2026-12-20、使い捨て repo。のち、T3 で足りるため撤去した。Issue #3 は「未着手 / 枝名: ai/3-bye」と出て、枝 `ai/3-bye` と `#3` を指す PR #4 を作ると「着手済み(branch:ai/3-bye, pr:#4)」になった。Issue の作成直後の 1 回目は空だった）
 - [x] `--fix` が、未整備の repo に最小 CI を足して実 Runner で緑にし、次の PR で保護を自動適用して server 方式で着地する（2026-12-20、Gitea 28.5.0・node の repo。他の言語の生成 CI は構文検査のみ）
 - [ ] `watch_pull_request`・`pull_request_read` が Gitea の PR で動く（Gitea プロジェクトのスレッドから実行する。GitHub のスレッドからは Gitea の PR を読めない）
-- [ ] T3 の専用スレッドで、`create_issue` の登録から、子スレッドの分配・`Closes #N` での閉鎖までが通る（使い捨て repo で 1 回確かめる）
+- [x] T3 の専用スレッドで、`create_issue` の登録から、子スレッドの分配・`Closes #N` での閉鎖までが通る（2026-12-21、NAS の Gitea の使い捨て repo。Issue 2 件を並列に着地。GitHub の repo と Full access 未満の子スレッドは未確認）
 - [ ] 権限確認の件数を測る（`friction_scan.py --approvals`。基準値は未設定）
 
 ## 結果
