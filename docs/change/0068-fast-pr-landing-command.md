@@ -1,7 +1,7 @@
 # CHG-0068: 全 repo 共通の高速 PR（着地コマンド 1 本）を実装・検証する
 
 - **状態**: In progress
-- **更新日**: 2026-12-20
+- **更新日**: 2026-12-21
 - **基準**: [ADR-0047](../adr/0047-fast-pr-conformance-contract-and-single-skill-ssot.md)（Accepted）、Gitea 28.4.0 の使い捨て環境、`develop` の 6cacec6e
 
 ## 要約
@@ -33,14 +33,16 @@
 - 段 1 は、使い捨て Gitea 28.4.0 の E2E 31 項目（Runner なし・server 経路）で確認済み。段 2〜5 は、撤去前の単体 119 件（Python 3.14.6・3.11.13・素の `python3`）と、使い捨て Gitea 28.5.0＋実 Runner の E2E 24 項目で確認した（2026-12-20。のち C8 の `issues` 3 項目は撤去し、21 項目）。実 Runner の E2E は、1 回目に C8 の `issues` が空を返す実バグ（Gitea の Issue は `pull_request: null` を持つ）を見つけ、修正後に 24/24 になった。`on:` の読み取りは、PyYAML との無作為照合 6 万件・壊れた入力 5 万件で、不一致 0・停止なし。
 - 実装済みの挙動（段 1）: 保護が無い repo では `pr` が先に `protect` を適用する。この CLI が自動設定した必須チェック名が満たせなくなったときは差分で張り直し、明示した名前は書き換えない。予約に失敗したら終了コード 1 で返す。ssh の `origin` から owner/repo を導出する。
 - 段 2 の調査（2026-12-20）: 待ち対象は、チェック単位ではなく **run 単位**（`head_sha` で全イベントの run を列挙し、全部が完了して成功系）にする。`needs` の後続 job の context は先行完了後に現れるため、チェック単位では早まってマージする（Gitea 28.5.0 の実 Runner と GitHub の既存 run の両方で確認）。保護あり repo では現行の `pr --wait` が正しく動き、必須チェックの導出名は実 Runner の発行名と一致した。詳細は[実測記録](../research/agents/ci-wait-target-measurement-2026-12.md)。
-- 本番 Gitea での `doctor` 成功は、別 repo（dockers）のスレッドの報告で、本 repo では再現していない。
+- 本番 Gitea での実測（2026-12-21、この機。`mise run safe-update` で反映した配備先を使用）: NAS の本番 Gitea に使い捨て repo を作り、`doctor`・`create`・`pr --fix`（python-pip の最小 CI を追加）を通した。1 本目は生成 CI が赤（試験用 `pyproject.toml` に `py-modules` が無く、`pip install .` が失敗。手元で再現して確認）で、**マージされずに終了コード 4 で止まった**。修正を足して `pr` を再実行すると、既存の PR を再利用し、緑を確認して HEAD 固定で squash マージした。2 本目は `main` に CI がある状態で、サーバ側の経路（保護の適用 → 自動マージ予約 → マージ）が通った。どちらも、リモートの枝は消え、`cleanup` が通った。PR の題は作業コミットの件名どおり。本番 Runner は `ubuntu-latest` の job を完走した（docker・host のモードは未確認）。保護された `main` への直 push の拒否は、この機では試していない（使い捨て Gitea の E2E では確認済み）。
 - 会社機の許可リスト（2026-12-20）: 会社の機は `chezmoi init` の質問（`pushguard_allow`。org を空白かカンマ区切りで答える）で、push 先ガードの許可リストを設定できる。`config.tmpl` が検証して `[pushguard] allow` へ展開する。空欄は保存せず、次の端末からの `chezmoi init` で再び尋ねる。試験は、疑似端末で初回の質問・維持・答え直し・空欄・型違いの既存値と、非対話（`--promptDefaults` 無しを含む）で入力待ちにならないことを確かめ、展開の検証 8 件を通した。変異（質問を外す・既定値の引数を外す・質問の条件 `stdinIsATTY` を外す）で、それぞれ落ちることを確認した。既定値の引数を外すと、端末では `--promptDefaults` でも入力待ちで止まる（実測）。会社の機での実動作は未確認。
 
 ## 未解決点
 
 | 未解決点 | 再開条件 |
 | --- | --- |
-| NAS 本番 Runner（docker モード）でのチェック名の一致と生成 CI の動作 | NAS の Runner（変更しない範囲）か、`runner-images` ベースの使い捨て Runner で 1 本 CI を実行する。matrix 付き job の発行名も測る |
+| Gitea の squash マージのコミット本文が空（題に `(#N)` が付くだけ。PR の本文は残る。2026-12-21、本番 NAS で観察。GitHub は PR の本文が入る見込みだが未確認）。履歴の見た目だけの問題 | 要るなら、`merge_pinned` の Gitea 側の要求に `MergeMessageField` で PR の本文を渡す（小さな変更） |
+| `--fix` が python-pip の repo に生成する `pip install .` は、インストール可能でない構成（flat-layout で複数モジュール、など）では赤になる（2026-12-21、本番 NAS で観察）。赤で止まるので安全側で、AI が直す前提 | 利用者が不便に感じたとき。`pyproject.toml` があっても `[build-system]`・パッケージ指定が無ければ `pip install -r` 系に落とす案がある |
+| NAS 本番 Runner の、matrix 付き job が発行するチェック名と、docker・host のどちらのモードか（単純な job のチェック名の一致と、生成 CI〈python-pip〉の完走は 2026-12-21 に実測済み） | NAS の使い捨て repo に matrix 付き CI を置いて 1 本通す。モードは Runner の設定（dockers 側）で確かめる |
 | `--fix` が CI コミットを足した後に push・PR 作成が失敗した再実行で、PR の題が CI コミットの件名になる（先端が CI コミットのまま、CI が既にあるため `apply_fix` は何もしない）。独立レビューの P2 で、頻度が低く `--title` で回避できるため受容 | 直すなら、先端が `--fix` の CI コミットなら 1 つ前の件名・本文を読む。必要になったら対応する |
 | reusable workflow・`workflow_run`・再実行・同一 HEAD の cancel で、「全 run 完了＋3 秒増えない」が成り立つか | 使い捨て Gitea と GitHub の使い捨て repo で観測する |
 | 生成 CI の python-uv・go・rust の実動作（node は Gitea の実 Runner、python-pip は GitHub のホスト Runner で確認） | 各言語の道具を入れた使い捨て Runner で `--fix` を通す |
@@ -51,7 +53,7 @@
 | 権限確認の件数 | `friction_scan.py --approvals` で測る |
 | bundle マージ: 重いテストを PR ごとではなく、まとまり（bundle）ごとに 1 回で済ませたい（利用者の要望、2026-12-21）。案: 短命の `bundle/<id>` を PR の base にし、子は `pr --base bundle/<id>` で軽い CI だけで着地、bundle→main の PR 1 本で重い CI を回して緑でマージする。単位と締めどきはオーケストレータ（T3 の専用スレッド）、枝の作成と本文の集約（`Closes #N` は既定の枝へのマージでしか Issue を閉じないため、bundle→main の本文に全員分を集める）は着地コマンドの `bundle open`・`bundle land`（約 150 行の見込み）、重い CI は repo ごとに `on: pull_request: branches: [main]` で切る。GitHub の merge queue は個人所有 repo では使えない（公式 docs、2026-12-21 取得）。Gitea で bundle を base にするときは `--mode client` に固定する（auto は bundle に保護を張ろうとする）。`--head` が現在の枝と違うときは `--title`・`--body` の明示が要る（題・本文の既定は cwd の HEAD を読む） | 利用者が着手を決めたとき。決めること: bundle の単位（既定は 1 回の分配、5〜10 件）、重い CI の切り方、`dotfiles` は対象外（`develop` が束ねの役目を持つ）か。T3 での Issue 消化の一巡が通ってから |
 | 着地コマンドの改名（名前に Gitea が残る。当初案は `ship`） | **Phase 3〜4 まで据え置く**（利用者の決定、2026-12-20）。旧方式（`tachy`）を撤去できる見込みが立ったときに、`tachy` の名前を引き継ぐか別名かを決める。スキル・自宅用の指示・権限の判定表・試験・docs を一括で書き換える。トークンの置き場 `~/.config/gitea-flow/` は dockers との約束なので変えない |
-| T3 での Issue 消化の実機（専用スレッドの `create_issue` → `t3_thread_launch` の子スレッド → `Closes #N` での閉鎖）。`create_issue` のラベル自動作成、`list_issues` のラベル絞り込み、Gitea の repo での T3 の Issue 対応は未確認 | 使い捨ての GitHub repo（利用者がブラウザで作る）で 1 回通す。通れば ADR-0047 の確認項目を `[x]` にする |
+| T3 での Issue 消化の実機（専用スレッドの `create_issue` → `t3_thread_launch` の子スレッド → `Closes #N` での閉鎖）。`create_issue` のラベル自動作成と、Gitea の repo での T3 の Issue 操作は未確認。`list_issues` にラベルで絞る引数は無い（ツール定義、2026-12-21。返り値の `labels` で選ぶ）。T3 は NAS の repo を `forgejo` として認識し、`list_issues` はエラーなしで空を返した（Issue 0 件か対応済みかは区別できていない）。2026-12-21 は、NAS の使い捨て repo を T3 のプロジェクトに登録する `t3_project_create` の承認が無回答（300 秒）で止まり、未実施 | 承認が得られたとき、NAS の使い捨て repo（利用者が削除する前）で 2 件を登録し、子スレッド 2 本で 1 回通す。通れば ADR-0047 の確認項目を `[x]` にする |
 
 ## 次の調査・実験
 
@@ -70,3 +72,4 @@
 | 2026-12-20 | Issue の消化を T3 のスレッドに一本化し、`issues` を撤去 | 利用者の決定（T3 の機能でやる。T3 を使わない場合は消化しない）。`create_issue` を `allow`、スキルに「Issue の消化」、ADR-0047 §4 を改定、定期タスクは作らない |
 | 2026-12-20 | 段 6 を実装 | 利用者の指示。権限は規則を足さず判定表で固定、説明文とポインタを足した。発火ルーティングは未実測 |
 | 2026-12-20 | T3 の `pull_request_create/merge` を `allow` にし、push 先のガードを足す | 利用者の決定（意図しない push を塞げれば許容。自宅は自分の保有しない repo、会社は会社の org でない repo への push を止める）。🟡 の人間の関門は会話での確認に移した |
+| 2026-12-21 | 本番 NAS で一巡を実測し、スキルの Issue 消化の手順を直した | 利用者の「昇格の前に、ここで回るか確認したい」。サーバ側経路まで通った。`list_issues` にラベルの引数が無いことを手順へ反映した。T3 での Issue 消化の実機は、`t3_project_create` の承認が無回答で未実施 |
