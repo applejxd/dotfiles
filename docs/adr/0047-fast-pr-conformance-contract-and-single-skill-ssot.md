@@ -77,7 +77,7 @@
 ### 4. Issue 起点: T3 のスレッドで登録・分配する（定期タスクは使わない）
 
 - 2026-12-20 に改定した（当初案は、全 repo 共通の定期タスク 1 本が `ai:ready` を巡回する形）。利用者の決定は、「Issue の消化は T3 の機能でやる。T3 を使わない場合は、消化自体をやらない」。
-- 専用スレッド（親）が、利用者と対話して依頼を固め、T3 の `create_issue` で `ai:ready` の Issue を登録し、`t3_thread_launch`（worktree）で 1 件ごとに子スレッドを起動する。子は `link_issue` で紐づけ、着地コマンドで着地し、`Closes #N` で Issue を閉じる。手順は `ai-pr-pipeline` スキルの「Issue の消化」。
+- 専用スレッド（親）が、利用者と対話して依頼を固め、T3 の `create_issue` で Issue を登録し（ラベルは要らない。`create_issue` はラベルを自動で作らないため。2026-12-21）、`t3_thread_launch`（worktree）で 1 件ごとに子スレッドを起動する。子は `link_issue` で紐づけ、着地コマンドで着地し、`Closes #N` で Issue を閉じる。手順は `ai-pr-pipeline` スキルの「Issue の消化」。
 - 登録の摩擦を消すため、`create_issue` を `allow` にした。対象はそのプロジェクト自身の tracker で、`pull_request_merge` の `repository` 引数と同様に、名前単位の判定では引数の中身を区別できない（受容）。
 - 二重着手は、起動前に `t3_thread_list`（題の `#N`）と `read_issue`（紐づく PR）で確かめる。着地コマンドの `issues`（着手済み判定つきの列挙）は、T3 で足りるため撤去した。
 
@@ -146,7 +146,7 @@
 - [x] GitHub で `issues`（Issue がある場合の列挙と着手済み判定）が通った（2026-12-20、使い捨て repo。のち、T3 で足りるため撤去した。Issue #3 は「未着手 / 枝名: ai/3-bye」と出て、枝 `ai/3-bye` と `#3` を指す PR #4 を作ると「着手済み(branch:ai/3-bye, pr:#4)」になった。Issue の作成直後の 1 回目は空だった）
 - [x] `--fix` が、未整備の repo に最小 CI を足して実 Runner で緑にし、次の PR で保護を自動適用して server 方式で着地する（2026-12-20、Gitea 28.5.0・node の repo。他の言語の生成 CI は構文検査のみ）
 - [ ] `watch_pull_request`・`pull_request_read` が Gitea の PR で動く（Gitea プロジェクトのスレッドから実行する。GitHub のスレッドからは Gitea の PR を読めない）
-- [ ] T3 の専用スレッドで、`create_issue` の登録から、子スレッドの分配・`Closes #N` での閉鎖までが通る（使い捨て repo で 1 回確かめる）
+- [x] T3 の専用スレッドで、`create_issue` の登録から、子スレッドの分配・`Closes #N` での閉鎖までが通る（2026-12-21、NAS の Gitea の使い捨て repo。Issue 2 件を並列に着地。GitHub の repo と Full access 未満の子スレッドは未確認）
 - [ ] 権限確認の件数を測る（`friction_scan.py --approvals`。基準値は未設定）
 
 ## 結果
