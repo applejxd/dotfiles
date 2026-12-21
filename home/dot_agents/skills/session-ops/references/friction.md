@@ -31,7 +31,7 @@ python3 ~/.agents/skills/session-ops/scripts/friction_scan.py --models [--json] 
 - 親セッションと subagent 子セッション（`run-*/session.jsonl`）を走査し、以下をファイル書き込みなしで標準出力へ出す（通常の `report.md` / `report.json` にも `models` セクションとして同梱される）:
   - **モデル別指標**: 親/子セッション数、`thinkingLevel` 内訳、`assistant` ターン数、ツール呼出数・エラー数（率）・3連続失敗回数、利用者手戻り手がかり（`CUES`）件数（率）、途中切替離脱数（うち直前摩擦あり）、良好完了セッション数。
   - **モデル切替遷移**: `model_change` イベントによる `from → to` の回数（および直前にエラーや手戻り発話があった件数）。
-  - **subagent 役×モデル別**: `subagent` 呼び出し（単発・`parallel`）と完了通知（`subagent-notify`）から、役名・解決モデル（明示指定または `settings.json` の `subagents.agentOverridesByProvider` / `agentOverrides` 既定、`--settings none` で無効化）ごとの起動回数・同一セッション内再呼出回数・完了通知数・失敗/ツールエラー数（率）を集計。
+  - **subagent 役×モデル別**: `subagent` 呼び出し（単発・`tasks`・旧版の `parallel`）と `subagent_workflow` 呼び出し（pi-subagents 0.91 以降。`validate: true` は数えない）、完了通知（`subagent-notify`）から、役名・解決モデル（明示指定または `settings.json` の `subagents.agentOverridesByProvider` / `agentOverrides` 既定、`--settings none` で無効化）ごとの起動回数・同一セッション内再呼出回数・完了通知数・失敗/ツールエラー数（率）を集計。
   - **代表事例**: モデル切替・手戻り/連続失敗・良好完了（ツール呼出 10 回以上かつエラー 1 回以下・手戻り 0・途中切替なし）の伏せ字（`redact()`）済み抜粋。
 - **サンプル数の注意**: `--approvals` と同様、モデルあたり `assistant` 20 ターン未満・subagent 役あたり起動 10 回未満は「参考値（少数）」であり、**少数件だけでモデルの優劣やラインナップ変更を断定しない**（タスク難易度の偏りや一時的な API 障害も考慮し、傾向把握と仮説出しに留める）。
 

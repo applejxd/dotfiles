@@ -7,7 +7,8 @@ subagent({
   agent: "worker",
   cwd: "<worktree の絶対パス>",
   async: true,
-  options: { timeoutMs: 1800000, checkpointBeforeDeadlineMs: 300000 },
+  timeoutMs: 1800000,
+  options: { checkpointBeforeDeadlineMs: 300000 },
   task: "契約 .tmp/keep/plan/<名前>.md（cwd からの相対パス）を読み、その指示どおりに実装する。"
 })
 ```
@@ -23,6 +24,6 @@ subagent({
 
 ## 権限・終了の落とし穴
 
-- 子の `stop` はサブプロセスを止めないため、長時間処理には `timeout -k 10 <秒> <cmd>` を付けさせる。
+- 子の `subagent_stop` はサブプロセスを止めないため、長時間処理には `timeout -k 10 <秒> <cmd>` を付けさせる。
 - **無人実行で確認（ask: 5 分待ち→拒否）が出ない書き方**: `env VAR=1 cmd` → `VAR=1 cmd`、`bash -c '…'` / `eval` → 直接書く、`nohup` は拒否されるので使わない。詳細: `experiment-runner/references/child-brief.md`。
 - 子の自己申告は信じず、親が同じ検査を再実行する。確認の有無は審査ログ（`~/.pi/agent/extensions/pi-permission-system/logs/pi-permission-system-permission-review.jsonl`）が正。

@@ -683,3 +683,69 @@ def test_redaction_patterns_linear_time_and_report_integration(tmp_path):
     assert report_json["models"]["subagents"]["scout@github-copilot/gemini-4-neon"]["completed"] == 3
     assert not any("窓外起動" in k for k in report_json["models"]["subagents"])
     assert report_json["models"]["models"]["github-copilot/gemini-4-neon"]["cued_user_turns"] == 1
+
+
+def test_workflow_launch_joins_its_completion_notice(tmp_path):
+    """`subagent_workflow` の起動 (対話あり・なし) と、完了・失敗の通知 (`**workflow**`) が同じ行に集計される。
+    検査だけの `validate: true` は数えず、同期で返った起動は起動時点で完了扱いになる。"""
+    scan = _load()
+    sessions_root = tmp_path / "sessions"
+    proj = sessions_root / "--p--"
+    proj.mkdir(parents=True)
+    model = ("github-copilot", "gemini-4-neon")
+
+    def wf_call(cid, **arguments):
+        return {"type": "toolCall", "id": cid, "name": "subagent_workflow", "arguments": arguments}
+
+    def notice(status, run_id, stamp):
+        return {
+            "type": "custom_message",
+            "customType": "subagent-notify",
+            "timestamp": stamp,
+            "content": f"Background task {status}: **workflow**\n\nWorkflow run: {run_id}\n\nresult",
+        }
+
+    _write(
+        proj,
+        [
+            _assistant_turn(*model, [wf_call("w1", name="review"), wf_call("w2", file="./b.js")]),
+            _result("w1", "subagent_workflow", "Async workflow [r1]\n\nDetached. Completion wakes you."),
+            _result("w2", "subagent_workflow", "Async workflow [r2]\n\nDetached non-interactive run: Pi auto-drains."),
+            notice("completed", "r1", "2026-12-06T01:01:00.000Z"),
+            notice("failed", "r2", "2026-12-06T01:02:00.000Z"),
+            _assistant_turn(*model, [wf_call("w3", file="./c.js", validate=True)], stamp="2026-12-06T01:03:00.000Z"),
+            _result("w3", "subagent_workflow", "valid", False),
+            _assistant_turn(*model, [wf_call("w4", name="sync", **{"async": False})], stamp="2026-12-06T01:04:00.000Z"),
+            # 同期で返った出力の本文に起動応答と同じ語が混じっても (行頭でなければ)、背景起動とは扱わない
+            _result("w4", "subagent_workflow", "workflow finished: ok (the Async workflow [x] note is quoted)"),
+        ],
+    )
+    out_dir = tmp_path / "out"
+    assert scan.main(["--root", str(sessions_root), "--settings", "none", "--out", str(out_dir)]) == 0
+    report_json = json.loads(next(out_dir.iterdir()).joinpath("report.json").read_text(encoding="utf-8"))
+    subagents = report_json["models"]["subagents"]
+    assert not any("窓外起動" in k for k in subagents)
+    bucket = subagents["workflow@github-copilot/gemini-4-neon"]
+    # 起動 3 件 (validate は除く)。通知で completed 1・failed 1、同期の 1 件は起動時点で completed
+    assert (bucket["launches"], bucket["completed"], bucket["failed"]) == (3, 2, 1)
+
+
+def test_extract_spawns_reads_pi_subagents_0_91_tool_shapes():
+    """0.91 の `subagent` は `tasks` を最上位に持ち、workflow は独立ツール `subagent_workflow` になった。
+    旧版 (0.90 以前) の過去ログの形も読み続ける。"""
+    scan = _load()
+    assert scan._extract_subagent_spawns({"agent": "worker", "task": "t", "model": "a/b"}) == [("worker", "a/b")]
+    assert scan._extract_subagent_spawns(
+        {"tasks": [{"agent": "scout", "task": "a", "model": "a/c"}, {"agent": "reviewer", "task": "b"}], "model": "a/b"}
+    ) == [("scout", "a/c"), ("reviewer", "a/b")]
+    # 旧版: workflow: "parallel" と action 付きの管理呼び出し
+    assert scan._extract_subagent_spawns({"workflow": "parallel", "args": {"tasks": [{"agent": "scout", "task": "a"}]}}) == [
+        ("scout", "")
+    ]
+    assert scan._extract_subagent_spawns({"action": "status", "id": "x"}) == []
+    # workflow は完了通知の名前 (`**workflow**`) と同じキーで数える
+    assert scan._extract_workflow_launch({"name": "review"}) == [("workflow", "")]
+    assert scan._extract_workflow_launch({"file": "./a.js", "options": {"model": "a/b"}}) == [("workflow", "a/b")]
+    assert scan._extract_workflow_launch({"script": "return 1;"}) == [("workflow", "")]
+    assert scan._extract_workflow_launch({"file": "./a.js", "validate": True}) == []  # 検査だけで子は起きない
+    assert "subagent_workflow" in scan.SUBAGENT_LAUNCH_TOOLS

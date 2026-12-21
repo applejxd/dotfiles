@@ -350,7 +350,7 @@ def test_multi_lens_brainstorm_skill_defines_boundaries_and_roster_workflow():
         "roster.local.toml",
         "roster.toml",
         'agent: "delegate"',
-        'workflow: "parallel"',
+        "tasks: [",
         "足し算",
         "掛け算",
         "引き算",

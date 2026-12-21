@@ -11,8 +11,8 @@
    - Windows には `/tmp` がない。以下の `cwd: "/tmp"` の例では、`$env:TEMP` を展開した先など、`AGENTS.md` の自動読込が起きない実在の隔離 Temp ディレクトリの絶対パス（例: `C:/Users/<user>/AppData/Local/Temp`）を指定する。
 3. **読み取り専用・自己完結プロンプト**: `delegate` は編集・コマンド実行ツールを持つため、依頼文の先頭に「ツールは一切呼ばず、応答文面・計画・差分案だけを出力せよ。ファイル作成・編集・コマンド実行は禁止」と明記し、対象コード断片や前提条件は依頼文内に含めて自己完結させる。依頼文にルール名や正解のヒントを入れない。
 4. **異系統モデルと並列制限**: 傾向の異なる複数モデル（例: `github-copilot/gpt-6.2-sol`・`github-copilot/claude-sonnet-5.5`・`github-copilot/gemini-4-carbon`）を `provider/id` 完全名で指定する。超高額モデル（`fable`・`astra` 等）は利用者が明示したとき以外は使わない。
-   - 少数ラン（`args` 合計 16 KiB 未満）は `subagent({ workflow: "parallel", async: true, args: { tasks: [{ agent: "delegate", cwd: "/tmp", model: "<provider/id>", label: "<短い名>", task: "..." }, ...] } })` を使う（`parallel` の `tasks` 要素は `agent, task, cwd, model, label` のみ受け付ける）。
-   - 多セクション一括監査（16 KiB 以上や `context: "fresh"` 明示時）は作業ツリー直下の `.tmp/<話題>/audit.js` にトップレベルの statement body（`export default` や `async function` で囲むと構文拒否されるため、`const results = await runs.all([{ key, label, agent: "delegate", cwd: "/tmp", model: "<provider/id>", context: "fresh", task: "..." }, ...]); return results;` の形）を書き、`subagent({ action: "validate", workflow: "./.tmp/<話題>/audit.js" })` で検査してから `subagent({ workflow: "./.tmp/<話題>/audit.js", async: true })` で起動する（完了後に `.tmp/<話題>/` を消す）。起動後は応答を終え、完了通知で再開する。
+   - 少数ラン（`tasks` 合計 16 KiB 未満）は `subagent({ async: true, tasks: [{ agent: "delegate", cwd: "/tmp", model: "<provider/id>", label: "<短い名>", task: "..." }, ...] })` を使う（`tasks` の要素は `agent, task, cwd, model, label` のみ受け付ける）。
+   - 多セクション一括監査（16 KiB 以上や `context: "fresh"` 明示時）は作業ツリー直下の `.tmp/<話題>/audit.js` にトップレベルの statement body（`export default` や `async function` で囲むと構文拒否されるため、`const results = await runs.all([{ key, label, agent: "delegate", cwd: "/tmp", model: "<provider/id>", context: "fresh", task: "..." }, ...]); return results;` の形）を書き、`subagent_workflow({ file: "./.tmp/<話題>/audit.js", validate: true })` で検査してから `subagent_workflow({ file: "./.tmp/<話題>/audit.js", async: true })` で起動する（完了後に `.tmp/<話題>/` を消す）。起動後は応答を終え、完了通知で再開する。
 
 ## 手順 1: `AGENTS.md` のセクション単位 Ablation 監査
 

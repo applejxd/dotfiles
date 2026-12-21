@@ -47,13 +47,13 @@
 | 親の再開 | 完了通知で自動。`sleep` 不要 |
 | 親の再検証 | 毎回一致（15 件一致・21 passed・33 passed） |
 | 引き継ぎ | 子は `notes.md` を読み、前の結果（`uv run --with pytest`・`conftest.py` の知見）を使った |
-| `subagent stop` | 子は数秒で `stopped`。**子の実行中のサブプロセスは残った**（孤児になる） |
+| 停止（旧版の `stop` で実測。版は記録なし。0.91.0 の `subagent_stop` は未再測定） | 子は数秒で `stopped`。**子の実行中のサブプロセスは残った**（孤児になる） |
 | `checkpointBeforeDeadlineMs` | `timeoutMs` 90 秒・チェックポイント 45 秒で、44 秒に要求・57 秒に子へ到達（実行中のコマンドが終わる境）・70 秒で正常終了。ハードキルの前 |
 | 子の `sleep` の端末 | 端末なし（`ps` の TT が `?`）。pi の画面は `pts/0` → `audit --kill` は端末つきを止めない |
 
 ## 判断（標準を先に使う: [ADR-0031](../adr/0031-evaluate-existing-extensions-first.md)）
 
-- **子の起動・停止・期限は `pi-subagents` の標準機能**（`async`・`cwd`・`timeoutMs`・`checkpointBeforeDeadlineMs`・`stop`）。自作したのは、準備と事後監査と停止判定（`away_guard.py`）だけ。
+- **子の起動・停止・期限は `pi-subagents` の標準機能**（`async`・`cwd`・`timeoutMs`・`checkpointBeforeDeadlineMs`・`subagent_stop`）。自作したのは、準備と事後監査と停止判定（`away_guard.py`）だけ。
 - **`prepare` は `git worktree add -b`** を使う（`git flow feature start` に依存しない。どのリポジトリでも動く）。枝名は `feature/away-<run_id>`。
 - **`audit --kill` は、cwd が worktree の中のプロセスだけを止める**。端末つき（利用者の操作）と、run より前に起動したプロセスは止めない。
   `/proc` を読むので Linux だけ。`stop` が子のサブプロセスを止めない実測が理由。

@@ -18,6 +18,7 @@
 | 文書 | 日付 | 要点 |
 | --- | --- | --- |
 | [GitHub ホストの macOS ランナーの割り当て失敗（abandoned）と ci-gate の扱い](agents/ci-macos-runner-abandoned-2026-12.md) | 2026-12-21 | 直近 50 run で macOS は動けば全成功（中央値 1.8 分）、3 run 以上が 15 分待っても割り当てられず見放された（連続することもある）。`ci-gate` は `macos` の `abandoned` だけ未検証で通す |
+| [pi-subagents 0.91.0 への追従（9 ツール化と Pi 1.10 の MCP 起動失敗の修正）](agents/pi-subagents-0-91-migration-2026-12.md) | 2026-12-21 | #3489 は未マージで #3506 が 0.91.0 に入ったこと、破壊的変更の対応表、影響が無いと確認した範囲、未確認 |
 | [PR の CI を「何を待てば緑と言えるか」の実測（Gitea 28.5.0 の実 Runner と GitHub の読み取り）](agents/ci-wait-target-measurement-2026-12.md) | 2026-12-20 | `needs` の後続 job の context は先行完了後に現れるためチェック単位は早まる。run 単位（`head_sha`・全イベント）で待てば保護なし repo も判定でき、保護あり repo の導出名は実発行名と一致 |
 | [コンテキスト圧縮・常駐引き算・planner 委譲の一次調査と 21 ラン発火実測](agents/context-strategy-and-planner-2026-12.md) | 2026-12-13 | 40 モデル閾値と親移行の形式検証（10,962 件）・未使用 2 拡張撤去・`planner`/`/plan` 発火実測（20/20 一致） |
 | [予防的・形式的検証スキル formal-verify の一次調査と複数モデル実測監査](agents/formal-verify-design-2026-12.md) | 2026-12-10 | 公開スキル・論文調査と 3 モデル比較で Z3/Quint/Kani/Dafny ルーティング・Canary 0/3→3/3・誤発火 0/3 を確認 |
