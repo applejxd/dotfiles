@@ -3,10 +3,10 @@
 
 前提: gitea_sandbox.py で Gitea を起動済み（Runner 不在）。CI の結果は Commit Status API で模擬する。
 
-  python3 ~/.agents/skills/ai-pr-pipeline/scripts/gitea_sandbox.py up \\
+  python3 test/helpers/gitea_sandbox.py up \\
       --state-dir .tmp/gitea-flow-e2e/sandbox --container gitea-flow-e2e --disable-actions
   python3 test/gitea_flow_e2e.py --state-dir .tmp/gitea-flow-e2e/sandbox
-  python3 ~/.agents/skills/ai-pr-pipeline/scripts/gitea_sandbox.py down --state-dir .tmp/gitea-flow-e2e/sandbox
+  python3 test/helpers/gitea_sandbox.py down --state-dir .tmp/gitea-flow-e2e/sandbox
 
 検証する性質:
   1. protect が冪等（2 回目は変更なし）

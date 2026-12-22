@@ -54,6 +54,7 @@ PROTECTED_EXACT_CASED: frozenset[str] = frozenset(
         "scripts/isolated_smoke.py",
         "scripts/lint_templates.py",
         "scripts/pi_sandbox_selftest.py",
+        "scripts/promote_main.py",
         "test/conftest.py",
         "test/agents/agents_common.py",
         "test/agents/conftest.py",

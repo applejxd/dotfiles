@@ -61,6 +61,7 @@
 /scripts/isolated_smoke.py @applejxd
 /scripts/lint_templates.py @applejxd
 /scripts/pi_sandbox_selftest.py @applejxd
+/scripts/promote_main.py @applejxd
 /scripts/verify*.py @applejxd
 /test/conftest.py @applejxd
 /test/agents/agents_common.py @applejxd

@@ -3,7 +3,7 @@
 自前ホストの既存共用 Gitea（OSS 版 v28.0.0 以上、`block_on_codeowner_reviews` 対応）で、CODEOWNERS 0 承認ゲート＋Squash Auto-Merge＋`pre-receive` hook を導入する手順。
 
 > **ローカル検証・並列第 2 リモート用 Gitea を Docker で新しく立ち上げる場合**:
-> この文書の人間向け手順（`~/.config/ai-pr/profiles.json` 編集や `tachy init --apply` 依頼）を使わず、[`gitea-parallel-sandbox.md`](gitea-parallel-sandbox.md) と `scripts/gitea_sandbox.py` で無人実行すること。
+> この文書の人間向け手順（`~/.config/ai-pr/profiles.json` 編集や `tachy init --apply` 依頼）を使わず、[`gitea-parallel-sandbox.md`](gitea-parallel-sandbox.md) と `test/helpers/gitea_sandbox.py` で無人実行すること。
 
 ## 1. 1 度きり共通設定（Gitea インスタンス単位で初回のみ）
 

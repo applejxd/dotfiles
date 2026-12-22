@@ -132,16 +132,16 @@ python3 -m unittest discover -s test -p 'test_gitea_flow*.py' -q
 
 # E2E 1: 使い捨てローカル Gitea（Runner なし。CI 結果は Commit Status API で模擬）。server の経路。本番には触れない
 S=.tmp/gitea-flow-e2e/sandbox
-python3 ~/.agents/skills/ai-pr-pipeline/scripts/gitea_sandbox.py up --state-dir $S --container gitea-flow-e2e --disable-actions
+python3 test/helpers/gitea_sandbox.py up --state-dir $S --container gitea-flow-e2e --disable-actions
 python3 test/gitea_flow_e2e.py --state-dir $S              # 31 項目。予約は初回の pr で成立させ、以降はマージ API を再発行しない
 python3 test/gitea_flow_e2e.py --state-dir $S --control    # 対照: 保護なしだと素通りすることを示す（検証が空虚でない証拠）
-python3 ~/.agents/skills/ai-pr-pipeline/scripts/gitea_sandbox.py down --state-dir $S
+python3 test/helpers/gitea_sandbox.py down --state-dir $S
 
 # E2E 2: 使い捨て Gitea 28.5.0 と実 Runner（host モード）。client・--fix・auto の切り替え・cleanup（要 docker・ネットワーク）
 S=.tmp/gitea-flow-e2e-r/sandbox
-python3 ~/.agents/skills/ai-pr-pipeline/scripts/gitea_sandbox.py up --state-dir $S --container gitea-flow-e2e-r --image docker.gitea.com/gitea:28.5.0
+python3 test/helpers/gitea_sandbox.py up --state-dir $S --container gitea-flow-e2e-r --image docker.gitea.com/gitea:28.5.0
 python3 test/gitea_flow_e2e_runner.py --state-dir $S       # 21 項目（C8 の issues 3 項目は撤去）。Runner の起動（node・npm 入りの派生イメージをその場で作る）と後始末まで
-python3 ~/.agents/skills/ai-pr-pipeline/scripts/gitea_sandbox.py down --state-dir $S
+python3 test/helpers/gitea_sandbox.py down --state-dir $S
 ```
 
 ## 未検証

@@ -31,9 +31,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gitea_flow_e2e as ge
 
-SCRIPTS = ge.FLOW.parent
-sys.path.insert(0, str(SCRIPTS))
-import gitea_sandbox as sandbox  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent / "helpers"))
+import gitea_sandbox as sandbox
 
 check = ge.check
 RUNNER_IMAGE = "gitea-flow-e2e-runner:local"

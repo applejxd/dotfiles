@@ -398,7 +398,7 @@ chezmoi apply --exclude=scripts
 
 ### `main` への昇格と旧 `git flow` について
 
-- **`main` 昇格**: 手動起動の `.github/workflows/promote-main.yml` で 3 OS 隔離スモーク（`scripts/isolated_smoke.py`）を通し、オーナー承認を経て更新する（[ADR-0045](../adr/0045-stage3-smoke-promotion-and-safe-update.md)）。各端末の反映は `mise run safe-update` を使う。
+- **`main` 昇格**: 人間端末の `mise run promote`（`scripts/promote_main.py`）から起動する `.github/workflows/promote-main.yml` で 3 OS 隔離スモーク（`scripts/isolated_smoke.py`）を通し、オーナー承認を経て更新する（[ADR-0045](../adr/0045-stage3-smoke-promotion-and-safe-update.md)）。各端末の反映は `mise run safe-update` を使う。
 - **旧 `git flow` の扱い**: ローカルの `git flow feature finish` による `develop` 直統合は廃止（誤実行防止の `ask` ガードは維持）。旧 `feature/*` 枝から移行する場合は `tachy start <slug>` で作った `ai/*` 枝へ `git cherry-pick` して PR 化する。共有 `.gitflow` と `home/dot_config/git/config.tmpl` の `[gitflow] worktreePath = .tmp/worktrees/{{ branch }}` は他リポジトリ互換・作業ツリー外出力防止のため維持する。
 - **worktree 運用上の制約**: linked worktree 内から操作すると本体は作業ツリー外になるため、worktree 内で完結させ本体参照は `git show develop:<パス>` を使う。検証スタンプは worktree ごとに独立する。
 

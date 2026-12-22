@@ -14,7 +14,7 @@
 | 2. PR 提出 | `tachy finish`（専用 GitHub App `applejxd-dotfiles-ai`、`gitleaks` 走査＋`ai/*` 非強制 push＋Auto-Merge 予約） | 不要 |
 | 3. 3 OS CI と権限境界 | `.github/workflows/ci.yml`（`policy`・`static`・`linux`・`windows`・`macos` → `ci-gate`）＋ Ruleset `28273156` ＋ `.github/CODEOWNERS` | 通常パスは**無承認**／保護パスは通常の **PR Approve**／`.github/workflows/**` は**人手 push** |
 | 4. 終了後の自動片付け | リモート: `delete_branch_on_merge` ＋ `cleanup-closed-ai-branch.yml` ／ ローカル: `tachy cleanup --verify` | 不要 |
-| 5. `main` 昇格と端末反映 | 昇格: `.github/workflows/promote-main.yml`（手動起動 → 3 OS `isolated_smoke.py` → 人承認 → `main` 更新） ／ 端末: `mise run safe-update`（`scripts/chezmoi_safe_update.py`） | 昇格開始・承認と端末実行は人操作（失敗時のファイル切り戻しは自動） |
+| 5. `main` 昇格と端末反映 | 昇格: `.github/workflows/promote-main.yml`（`mise run promote` で手動起動 → 3 OS `isolated_smoke.py` → 人承認 → `main` 更新） ／ 端末: `mise run safe-update`（`scripts/chezmoi_safe_update.py`） | 昇格開始・承認と端末実行は人操作（失敗時のファイル切り戻しは自動） |
 
 ## 隔離スモーク検査（`scripts/isolated_smoke.py`）
 
@@ -50,7 +50,7 @@ uv run --no-project python scripts/isolated_smoke.py check-dest "$HOME"
 
 他端末の更新先である `main` は、日常統合ブランチ `develop` から以下のゲートを通して昇格させる。
 
-1. 人間端末から `tachy promote`（確認のみは `tachy promote --dry-run`）または GitHub Actions UI の `promote-main` を `workflow_dispatch` で起動する。
+1. 人間端末から `mise run promote`（確認のみは `mise run promote -- --dry-run`。実昇格・dry-run とも `applejxd/dotfiles` の手入力確認を毎回求め、省略手段は設けない）または GitHub Actions UI の `promote-main` を `workflow_dispatch` で起動する。`mise run promote` は `scripts/promote_main.py`（`applejxd/dotfiles` 固定・人間 TTY 専用・起動前に `develop` と `main` の差分コミット数と件名を表示）を呼ぶ。従来の `tachy promote` も Phase 4（[CHG-0069](../change/0069-tachy-v2.md)）まで併記して残る。
 2. `ubuntu-24.04`・`windows-2025`・`macos-latest` の 3 OS で、`develop` 先端に対する既存テストと `scripts/isolated_smoke.py isolate` を並列実行する。
 3. 3 OS すべてが成功した場合のみ、Environment `protected-path-approval`（`deployment: false`）でオーナー承認待ちに入る。
 4. 承認後、`main` を検証済みの `develop` SHA へ更新する（Fast-Forward 優先、不可時は merge commit）。

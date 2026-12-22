@@ -65,6 +65,7 @@ _spec.loader.exec_module(policy)
         "scripts/gitleaks_prepush.py",
         "scripts/lint_templates.py",
         "scripts/pi_sandbox_selftest.py",
+        "scripts/promote_main.py",
         "scripts/verify.py",
         "scripts/verify_stamp.py",
         "scripts/ci_policy.py",
