@@ -34,7 +34,6 @@
 /home/.chezmoitemplates/pi-mcp-servers.toml @applejxd
 /home/.chezmoitemplates/pi-permission-policy.json @applejxd
 /home/dot_cc-safety-net/ @applejxd
-/home/dot_config/agents/agy_exec.py @applejxd
 /home/dot_config/pi-sandbox/ @applejxd
 /home/dot_local/bin/executable_pi-sandbox-runner @applejxd
 /home/dot_local/bin/executable_pib @applejxd
@@ -67,7 +66,6 @@
 /test/agents/agents_common.py @applejxd
 /test/agents/conftest.py @applejxd
 /test/agents/pi_stock/permission_cases.json @applejxd
-/test/test_agy_exec.py @applejxd
 /test/test_ai_pr.py @applejxd
 /test/test_ai_pr_pipeline_skill.py @applejxd
 /test/test_chezmoi_safe_update.py @applejxd
