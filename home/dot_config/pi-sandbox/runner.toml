@@ -85,6 +85,8 @@ files = [
   "~/.config/git/credentials",
   "~/.pypirc",
   "~/.npmrc",
+  "~/.cargo/credentials",
+  "~/.cargo/credentials.toml",
   "~/.vault-token",
   "~/.cache/huggingface/token",
   "~/.cache/huggingface/stored_tokens",
