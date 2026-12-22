@@ -1,9 +1,12 @@
 # GitHub Flow（単一 main）＋ T3 Code 標準 MCP ＋ 決定論的 3 色検問へ移行し、tachy を段階縮退する
 
-- **ステータス**: Accepted（2026-12-20 に [ADR-0047](0047-fast-pr-conformance-contract-and-single-skill-ssot.md) が、「Gitea は Phase 3 で確定」と「書込 MCP の `ask` を最終担保として維持」の 2 点を改めた）
+- **ステータス**: Accepted（2026-12-20 に [ADR-0047](0047-fast-pr-conformance-contract-and-single-skill-ssot.md) が Gitea 方針と `ask` 維持を改め、2026-12-22 に [ADR-0048](0048-tachy-v2-tiered-pipeline.md) が `tachy` 段階縮退を一括総入れ替えへ改めた）
 - **日付**: 2026-12-18
 - **決定者**: applejxd
 - **結論**: 一般リポジトリおよび会社 PC（専用 Bot・保護規則変更不可）では、GitHub Flow（単一 `main`）＋ T3 Code 標準 MCP ＋ 独立 Python CLI `merge_gate.py`（出口 2 扉の決定論的 3 色信号機検問・標準ライブラリのみ）を標準とする。自作 Pi 拡張は増やさず現行権限ポリシーを維持し、約 1.1 万行に肥大した `tachy` 群は後方互換を保ったまま 4 段階で縮退・解体する。
+
+> **部分改定（2026-12-22）**: `tachy` の 4 段階後方互換縮退を「後方互換なしの `tachy v2` 一括総入れ替え（3 色検問は `checked` ティアへ統合）」へ [ADR-0048](0048-tachy-v2-tiered-pipeline.md) で改めた。
+> `merge_gate.py` の決定論的 3 色検問コアの仕様は有効。以下の本文は決定当時のまま残している。
 
 ## コンテキスト
 
