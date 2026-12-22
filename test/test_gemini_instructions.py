@@ -1,9 +1,9 @@
 """`~/.gemini/GEMINI.md` (Gemini CLI・agy の全体の指示) の生成 (`home/dot_gemini/GEMINI.md.tmpl`) の試験。
 
-pi・Codex と共有する汎用の節 (`agent-instructions-common.md`) と、家の機の節 (`agent-instructions-home.md`) から生成する。
+pi・Codex と共有する汎用の節に、家の機だけ共通の家向け指示と T3 Code 向けの委譲指示を足す。
 守ることは次の 3 つ。
 
-1. 共通の節が 1 回だけ入り、家の機の節は家の機 (is-work でない) だけに入る (会社の機へ tailnet の指示を出さない)。
+1. 共通の節が 1 回だけ入り、tailnet と T3 Code の指示は家の機 (is-work でない) だけに入る。
 2. pi 固有の指示 (委譲・膠着時の診断・ハンドオフ札など) を出さない。
 3. agy の 1 ファイルあたりの上限 (24,000 バイト。超えると行の境界で切られる) に収まる。
 see docs/spec/cli-management.md#geminimd指示
@@ -76,6 +76,21 @@ def test_common_section_is_in_every_machine_and_the_home_section_only_at_home(os
         assert text.count("## 応答・書式・検証") == 1
     assert section("agent-instructions-home.md") in home
     assert "tailscale" not in work  # 会社の機へ家の機の節 (tailnet) を出さない
+
+
+@pytest.mark.parametrize("os_name", ["linux", "windows"])
+def test_t3_delegation_instructions_are_only_in_the_home_profile(os_name):
+    home = render(os_name=os_name, username="applejxd")
+    work = render(os_name=os_name, username="worker")
+    heading = "## T3 Code での委譲と役割分担"
+
+    assert home.count(heading) == 1
+    assert home.index(heading) > home.index(section("agent-instructions-home.md"))
+    t3_section = home.split(heading, 1)[1]
+    assert heading not in work
+    for marker in ("delegate_task", "github-copilot/claude-sonnet-5.5", "github-copilot/gpt-6.2-sol", "gpt-6.3-astra"):
+        assert marker in t3_section
+        assert marker not in work
 
 
 @pytest.mark.parametrize("username", ["applejxd", "worker"])

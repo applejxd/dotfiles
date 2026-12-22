@@ -771,35 +771,9 @@ def test_codex_config_is_deployed_only_to_personal_linux_and_windows(tmp_path, o
     assert (".codex/**" in rendered) is ignored
 
 
-@pytest.mark.parametrize(
-    ("os_name", "username", "data", "ignored"),
-    [
-        ("linux", "applejxd", None, False),
-        ("windows", "applejxd", None, False),
-        ("darwin", "applejxd", None, True),
-        ("linux", "worker", None, True),
-        ("windows", "worker", None, True),
-        ("linux", "applejxd", {"work": True}, True),
-        ("linux", "worker", {"work": False}, False),
-    ],
-)
-def test_agy_subagent_files_are_deployed_only_to_personal_linux_and_windows(tmp_path, os_name, username, data, ignored):
-    """agy を pi-subagents から呼ぶ agent 定義と変換スクリプトは、agy を入れる機 (家の Linux / Windows) だけに配る。
-
-    Windows は `.config/*` を除外してから変換スクリプトだけを戻す。chezmoi は `!` の戻しを、順序に関わらず通常の除外より優先する
-    (実機の chezmoi で確認)。会社の Windows に戻しを残すと除外が効かないので、戻す行 (`!`) は家の Windows だけにある。
-    """
-    rendered = render(home=str(tmp_path), username=username, os_name=os_name, data=data)
-
-    assert (".config/agents/agy_exec.py" in rendered) is ignored
-    assert (".pi/agent/agents/agy-exec.md" in rendered) is ignored
-    assert ("!.config/agents/agy_exec.py" in rendered) is (os_name == "windows" and not ignored)
-
-
 # 実機の chezmoi に読ませる除外の一覧の対象。(置く場所) -> (os, 会社の機か, applejxd のユーザー名か) から「配るべきか」を返す。
-# 期待は docs の仕様 (検索の核は is-work でない機、PersonalShell は applejxd の Windows、agy は家の Linux / Windows) から導く
+# 期待は docs の仕様 (検索の核は is-work でない機、PersonalShell は applejxd の Windows、Gemini の指示は家の Linux / Windows) から導く
 REAL_CHEZMOI_TARGETS = {
-    ".config/agents/agy_exec.py": lambda os_name, work, personal: not work and os_name != "darwin",
     ".config/agents/websearch/mcp_server.py": lambda os_name, work, personal: not work,
     ".config/agents/xsearch/mcp_server.py": lambda os_name, work, personal: not work,
     # Gemini / agy の指示は、agy を入れる家の機 (Linux / Windows) だけ
@@ -821,6 +795,44 @@ OS_USERS = [
     ("darwin", "worker", None),
 ]
 PERSONAL_USERNAME = re.compile(r"(?i)(^|\\)applejxd$")
+
+
+@pytest.mark.parametrize(("os_name", "username", "data"), OS_USERS)
+def test_retired_agy_files_are_scheduled_for_removal(tmp_path, os_name, username, data):
+    """Windows の `.config/*` を含む実際の除外の一覧で、旧配備先が削除対象になることを確認する。"""
+    targets = {
+        ".pi/agent/agents/agy-exec.md": "dot_pi/agent/agents/agy-exec.md.tmpl",
+        ".config/agents/agy_exec.py": "dot_config/agents/agy_exec.py",
+    }
+    source = tmp_path / "src"
+    source.mkdir()
+    destination = tmp_path / "dst"
+    home_source = ROOT / "home"
+    for target, old_source in targets.items():
+        assert not (home_source / old_source).exists()
+        path = destination / target
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("old", encoding="utf-8")
+    shutil.copyfile(home_source / ".chezmoiremove", source / ".chezmoiremove")
+    (source / ".chezmoiignore").write_text(
+        "\n".join(sorted(render(home=str(destination), username=username, os_name=os_name, data=data))) + "\n", encoding="utf-8"
+    )
+    config = tmp_path / "chezmoi.toml"
+    config.touch()
+
+    done = subprocess.run(
+        [
+            chezmoi_bin(), "--source", str(source), "--destination", str(destination),
+            "--config", str(config), "--persistent-state", str(tmp_path / "state.boltdb"), "status",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    deleted = {line[3:] for line in done.stdout.splitlines() if line[1:3] == "D "}
+    assert deleted == set(targets)
 
 
 @pytest.mark.parametrize(("os_name", "username", "data"), OS_USERS)

@@ -210,3 +210,7 @@
 # ソースから撤去した旧 references/ と scripts/converge.py の配備済み残骸を片付ける。
 .agents/skills/review-loop/references
 .agents/skills/review-loop/scripts/converge.py
+
+# pi から Antigravity CLI を呼ぶ自作の経路を撤去。配備済みの agent 定義と変換スクリプトを片付ける。
+.pi/agent/agents/agy-exec.md
+.config/agents/agy_exec.py

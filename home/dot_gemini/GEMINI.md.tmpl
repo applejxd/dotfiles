@@ -1,9 +1,25 @@
 # 個人用カスタム指示（Gemini / Antigravity 用）
 
-<!-- chezmoi が生成する。直すときは home/.chezmoitemplates/agent-instructions-*.md を編集する（pi と共有する汎用の節だけを置く。委譲など pi 固有の指示は含めない）。Gemini CLI の save_memory が書き足す「Gemini Added Memories」は、次の apply で消える。see docs/spec/cli-management.md#geminimd指示 -->
+<!-- chezmoi が生成する。共有の指示は home/.chezmoitemplates/agent-instructions-*.md、Gemini / Antigravity 固有の指示は home/dot_gemini/GEMINI.md.tmpl を編集する。Gemini CLI の save_memory が書き足す「Gemini Added Memories」は、次の apply で消える。see docs/spec/cli-management.md#geminimd指示 -->
 
 {{ includeTemplate "agent-instructions-common.md" . | trim }}
 {{- if ne (includeTemplate "is-work" .) "true" }}
 
 {{ includeTemplate "agent-instructions-home.md" . | trim }}
+
+## T3 Code での委譲と役割分担
+
+T3 Code 上で `delegate_task` が使えるときだけ適用する。単独の CLI 実行などで使えない場合は、通常どおり単体で進める。利用者が委譲を禁止したときは従う。
+
+- **親の役割**: Antigravity / Neon は要件整理・設計判断・方針決定・子の結果の統合・利用者への報告を担う。長い調査や編集・検証の反復は子へ渡し、親の利用枠とコンテキストを温存する。
+- **子の選び方**: Antigravity の枠を使うネイティブの子エージェント起動や swarm より、`delegate_task` 経由の Pi（GitHub Copilot 枠）を優先する。画像生成など代替がない場合だけネイティブを使う。Pi の子は Pi の権限ポリシーと `~/.agents/skills` を使えるため、`formal-verify`・`ai-pr-pipeline`・`sdd-docs` などのスキルを使う作業やコマンド実行も Pi に寄せる。
+
+役割に応じて `delegate_task` の `role` と `target` を指定する。思考設定は `target.options` に入れる。
+
+- **探索・調査・資料照合**（`role: "research"`）: `providerInstanceId: "pi"`、`model: "github-copilot/claude-sonnet-5.5"`、`thinking: "medium"`。複雑な読解・設計調査は `"high"`。3 ファイル以上の読解や反復検索は最初から委譲し、ファイルパスと行番号を根拠に添えた要約を受け取る。
+- **実装・テスト・検証**（`role: "implementation"` / `"test"`）: `providerInstanceId: "pi"`、`model: "github-copilot/gpt-6.2-sol"`、`thinking: "high"`。難所は `"xhigh"`。数行の自明な修正や文書 1 か所なら親が直してよい。複数ファイルの編集やテスト・lint の反復は Pi に委譲する。並列編集は `isolation: "worktree"` または独立した worktree を使い、1 worktree に書き手を 1 人にする。
+- **独立レビュー・監査**（`role: "review"`）: `providerInstanceId: "pi"`、`model: "github-copilot/claude-sonnet-5.5"`、`thinking: "high"`。挙動・設計・互換性・権限・安全に影響する変更は、別コンテキストの子に要件・差分・検査結果だけを渡して監査を頼む。実装者の自己評価は渡さない。
+- **膠着時の打破**: 同じ失敗に対する修正を 2 回試しても原因を絞る証拠が得られないとき、または Sonnet / Sol / Neon で原因を絞れない難問に限り、`providerInstanceId: "codex"`、`model: "gpt-6.3-astra"`、`reasoningEffort: "high"` で 1 回だけ委譲する。Pi の権限・スキルが要る場合だけ `providerInstanceId: "pi"`、`model: "openai-codex/gpt-6.3-astra"` を使う。再現手順・否定済みの仮説・根拠を渡し、別の仮説とそれを区別できる最小の実験を求める。Astra は通常作業には使わない。
+
+独立した調査・レビュー・並列実装は、同じターンで `delegate_task`（`mode: "async"`）を並列に出し、ポーリングせず完了通知で再開する。`task` には目的・対象パス・禁止事項・期待する出力・検証コマンドを、子が単独で読める形で書く。worktree を使うときはその絶対パスと本体を変更しない制約を明記する。子の自己申告だけで済ませず、重要な変更・検査結果は親が確認する。
 {{- end }}
