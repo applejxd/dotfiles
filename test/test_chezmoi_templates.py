@@ -715,6 +715,28 @@ def test_agents_skills_are_deployed_except_the_orca_store(tmp_path):
     assert ".agents/.skill-lock.json" in lines
 
 
+@pytest.mark.parametrize("username", ["applejxd", r"DOMAIN\applejxd", "worker"])
+def test_tachy_v2_package_is_deployed_with_the_skill_for_every_user(tmp_path, username):
+    """tachy v2（`scripts/tachy_cli.py` と `scripts/tachy/` パッケージ）は ai-pr-pipeline スキルの一部として配備される。
+
+    スキル配下は ignore に載らず、パッケージの中身は変換を要さない素の `.py`（`.tmpl`・属性接頭辞なし）で、
+    `__pycache__` だけが配備から外れる。
+    """
+    lines = render(home=str(tmp_path), username=username)
+    for pattern in (".agents/skills/ai-pr-pipeline", ".agents/skills/ai-pr-pipeline/**", ".agents/skills/ai-pr-pipeline/scripts",
+                    ".agents/skills/ai-pr-pipeline/scripts/tachy", ".agents/skills/ai-pr-pipeline/scripts/tachy/**",
+                    ".agents/skills/ai-pr-pipeline/scripts/tachy_cli.py"):
+        assert pattern not in lines, pattern
+    assert "**/__pycache__" in lines
+
+    scripts = ROOT / "home" / "dot_agents" / "skills" / "ai-pr-pipeline" / "scripts"
+    names = sorted(p.name for p in (scripts / "tachy").iterdir() if p.is_file())
+    for required in ("__init__.py", "cli.py", "common.py", "config.py", "forge.py", "auth.py", "gate.py", "bundle.py", "onboard.py"):
+        assert required in names, required
+    assert all(n.endswith(".py") for n in names), names  # `.tmpl` や `executable_` 接頭辞のファイルが混ざらない
+    assert (scripts / "tachy_cli.py").is_file()
+
+
 # ─── 会社 PC の判定 (is-work) ───────────────────────────────────────────
 
 

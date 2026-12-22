@@ -331,7 +331,14 @@ RULES: tuple[Rule, ...] = (
             "home/dot_local/bin/executable_tachy",
             "home/dot_local/bin/tachy.cmd",
         ),
-        ("test_ai_pr_pipeline_skill", "test_fast_merge_gate", "test_fast_merge_gate_formal", "test_gitea_flow*", "test_chezmoi_templates"),
+        (
+            "test_ai_pr_pipeline_skill",
+            "test_fast_merge_gate",
+            "test_fast_merge_gate_formal",
+            "test_gitea_flow*",
+            "test_tachy_v2*",
+            "test_chezmoi_templates",
+        ),
     ),
     Rule(
         "Gitea E2E ヘルパー（test/ へ移設した gitea_sandbox.py と E2E 入口）",
