@@ -12,12 +12,10 @@
 !.config/agents/
 !.config/agents/agentcore_websearch_mcp.py
 !.config/agents/env_check.py
-# 次の 3 つは自宅機 (is-work でない機) だけに配る。`!` の戻しは、後ろに書いた通常の除外より優先される (chezmoi の仕様。実機の chezmoi で確認)。
+# 次の 2 つは自宅機 (is-work でない機) だけに配る。`!` の戻しは、後ろに書いた通常の除外より優先される (chezmoi の仕様。実機の chezmoi で確認)。
 # 戻しを無条件に書くと、下の is-work の除外が打ち消されて会社の Windows 機にも配られるので、戻し自体を is-work の機には書かない
-# see docs/spec/web-search.md#配る範囲、docs/spec/cli-management.md#agy-を-pi-subagents-から呼ぶ
+# see docs/spec/web-search.md#配る範囲
 {{- if ne (includeTemplate "is-work" .) "true" }}
-# agy を pi-subagents から呼ぶ変換
-!.config/agents/agy_exec.py
 # 検索の核と MCP サーバ (スキル web-search の外の中立な場所)。鍵の同期 (349) も呼ぶので Windows にも配る
 !.config/agents/websearch/
 !.config/agents/websearch/**
@@ -203,13 +201,6 @@ Documents/**
 {{- if or (eq (includeTemplate "is-work" .) "true") (eq .chezmoi.os "darwin") }}
 .gemini
 .gemini/**
-{{- end }}
-
-# agy (Antigravity CLI) を pi-subagents から呼ぶ agent 定義と変換スクリプトは、agy を入れる家の機 (is-work でない) の Linux / Windows だけに配る
-# see docs/spec/cli-management.md#agy-を-pi-subagents-から呼ぶ
-{{- if or (eq (includeTemplate "is-work" .) "true") (eq .chezmoi.os "darwin") }}
-.config/agents/agy_exec.py
-.pi/agent/agents/agy-exec.md
 {{- end }}
 
 # T3 Code サーバーの設定 (~/.t3/userdata/settings.json) は、既に ~/.t3/userdata が存在する機だけに適用する。

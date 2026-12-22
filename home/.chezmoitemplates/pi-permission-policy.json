@@ -233,8 +233,6 @@
       "~/.agents/skills/*": { "action": "deny", "reason": "囲いの中で読み取り専用に見せている共通スキル（visible.read）は、配備先を直接書き換えない。編集は chezmoi の source state で行い、反映は利用者が行う" },
       "~/.config/agents/env_check.py": { "action": "deny", "reason": "囲いの中で読み取り専用に見せている環境変数確認スクリプト（visible.read）は、配備先を直接書き換えない。編集は chezmoi の source state で行い、反映は利用者が行う" },
       "~/.config/agents/env_check.py/*": { "action": "deny", "reason": "囲いの中で読み取り専用に見せている環境変数確認スクリプト（visible.read）は、配備先を直接書き換えない。編集は chezmoi の source state で行い、反映は利用者が行う" },
-      "~/.config/agents/agy_exec.py": { "action": "deny", "reason": "agy を呼ぶ変換スクリプトは、囲いの外で動き、agy の権限（deny）を持つ。配備先を直接書き換えない。編集は chezmoi の source state で行い、反映は利用者が行う" },
-      "~/.config/agents/agy_exec.py/*": { "action": "deny", "reason": "agy を呼ぶ変換スクリプトは、囲いの外で動き、agy の権限（deny）を持つ。配備先を直接書き換えない。編集は chezmoi の source state で行い、反映は利用者が行う" },
       "~/.config/mise": { "action": "deny", "reason": "囲いの中で読み取り専用に見せている道具・設定（visible.read）は、ファイルの道具でも書き換えない。ホストで実行・読み込みされる。変えるのは利用者（chezmoi・mise・uv など）" },
       "~/.config/mise/*": { "action": "deny", "reason": "囲いの中で読み取り専用に見せている道具・設定（visible.read）は、ファイルの道具でも書き換えない。ホストで実行・読み込みされる。変えるのは利用者（chezmoi・mise・uv など）" },
       "~/.config/uv": { "action": "deny", "reason": "囲いの中で読み取り専用に見せている道具・設定（visible.read）は、ファイルの道具でも書き換えない。ホストで実行・読み込みされる。変えるのは利用者（chezmoi・mise・uv など）" },

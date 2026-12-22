@@ -13,7 +13,7 @@ Web 検索・ページ取得・論文検索を、自作 MCP サーバ `websearch
 - 核と MCP の配布: `home/.chezmoiignore.tmpl` が、`is-work` のとき `.config/agents/websearch/` を除く（skill `web-search` は廃止したので、スキルの配布は無い）
   - **Windows の戻し**: Windows は `.config/*` を除外してから `!.config/agents/websearch/**`・`!.config/agents/xsearch/**` で戻す。`!` は後ろの通常の除外より優先される（実機の chezmoi で確認）ので、戻し自体を `is-work` の機には書かない。
     以前は戻しが無条件で、会社の Windows 機にも websearch・xsearch が配られていた（2026-12-20 に修正。同じ原因で、個人 PC 以外の Windows に空の `.config/dotfiles-ai/` が作られる件と、個人用の PowerShell モジュール `PersonalShell` が配られる件も直した。後者は `!.config/powershell/**` をやめ、ディレクトリだけを戻す形にした）。
-    検査は、実機の chezmoi の `managed` の結果（`test_agents_scripts_are_managed_by_real_chezmoi_only_where_intended`。検索の核・agy・PowerShell を 8 通りの機で見る）と、戻しが通常の除外と同じ一覧に並ばないこと（`test_no_unignore_line_is_cancelled_by_a_plain_ignore_line`。完全に同じ行と `!X/**` の下位の除外だけを見る）。
+    検査は、実機の chezmoi の `managed` の結果（`test_agents_scripts_are_managed_by_real_chezmoi_only_where_intended`。検索の核・Gemini の指示・PowerShell を 8 通りの機で見る）と、戻しが通常の除外と同じ一覧に並ばないこと（`test_no_unignore_line_is_cancelled_by_a_plain_ignore_line`。完全に同じ行と `!X/**` の下位の除外だけを見る）。
 - 他の CLI で検索が要るなら、その CLI の MCP 宣言（`[[mcp]]`）で足す（スキルの CLI は戻さない）
 - 鍵ファイルの作成（441 / 349）: `applejxd` の機械だけ
 - 判定は `is-work`（会社 PC の判定が正本）。検査は `test/test_chezmoi_templates.py`

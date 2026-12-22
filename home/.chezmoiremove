@@ -211,6 +211,10 @@
 .agents/skills/review-loop/references
 .agents/skills/review-loop/scripts/converge.py
 
+# pi から Antigravity CLI を呼ぶ自作の経路を撤去。配備済みの agent 定義と変換スクリプトを片付ける。
+.pi/agent/agents/agy-exec.md
+.config/agents/agy_exec.py
+
 # 2026-12: gitea_sandbox.py をテスト専用ヘルパーとして test/helpers/ へ移設（ADR-0048）。
 # スキルへ配備済みの旧ファイルを片付ける。
 .agents/skills/ai-pr-pipeline/scripts/gitea_sandbox.py

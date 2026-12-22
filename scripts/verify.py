@@ -165,7 +165,6 @@ RULES: tuple[Rule, ...] = (
             "home/.chezmoitemplates/agent-instructions-stock.md",
             "home/.chezmoitemplates/agent-instructions-common.md",
             "home/.chezmoitemplates/agent-instructions-home.md",
-            "home/.chezmoitemplates/agent-instructions-home-pi.md",
             "home/dot_pi/agent/AGENTS.md.tmpl",
             "home/.chezmoiremove",
             "home/dot_pi/agent/**",
@@ -189,6 +188,7 @@ RULES: tuple[Rule, ...] = (
         "chezmoi データ・mise・git 設定",
         (
             "home/.chezmoiignore.tmpl",
+            "home/.chezmoiremove",
             "home/.chezmoi.toml.tmpl",
             "home/dot_config/mise/config.toml.tmpl",
             "home/dot_config/git/config.tmpl",
@@ -319,12 +319,6 @@ RULES: tuple[Rule, ...] = (
         ("test_pi_worktree_trust",),
     ),
     Rule("env-check", ("home/dot_config/agents/env_check.py",), ("test_env_check",)),
-    Rule(
-        "agy を pi-subagents から呼ぶ変換",
-        ("home/dot_config/agents/agy_exec.py", "home/dot_pi/agent/agents/agy-exec.md.tmpl"),
-        ("test_agy_exec", "test_chezmoi_templates"),
-        ("templates",),
-    ),
     Rule(
         "formal-verify",
         ("home/dot_agents/skills/formal-verify/**",),

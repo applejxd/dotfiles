@@ -26,7 +26,6 @@ home/.chezmoitemplates/
     agent-instructions-stock.md              ~/.pi/agent/AGENTS.md の本文（ツール非依存の指示。先頭に common を取り込む）
     agent-instructions-common.md             pi・Codex・Gemini が共有する汎用の節（応答・書式・検証・コミットの規約。~/.codex/AGENTS.md・~/.gemini/GEMINI.md にも入る）
     agent-instructions-home.md               家の機（is-work でない）だけに足す節（開発中の Web サービスは tailnet だけに公開する・個人の repo の取り込みは着地コマンド）
-    agent-instructions-home-pi.md            pi の AGENTS.md だけに足す家の機の節（agy-exec を自然文で呼ぶ条件。Linux / Windows だけ。Codex・Gemini には出さない）
     is-work                                  会社 PC かどうかの判定（検索 MCP の出し分け）
 scripts/agents/
     generate.py                              pi-mcp-servers.toml から mcp.json を生成する（pi の MCP だけ）
@@ -108,7 +107,7 @@ pi の設定は、1 か所にまとまっていない。これは pi の標準�
 
 | 対象 | 配り方 |
 | --- | --- |
-| `~/.pi/agent/AGENTS.md` | `agent-instructions-stock.md`（ツール非依存の短い指示）。委譲の常設の指示、出発点への固着（アンカリング・サンクコスト）防止、複雑な不具合の修正が膠着したときの診断手順、および人間ゲートの手順案内を 1 ターン最大 1 コードブロック・待ちターンはコードなし・`.tmp/inbox/` 固定に絞る「ハンドオフ札」4 原則を含む。**家の機（`is-work` が `false`）だけ**、末尾に `agent-instructions-home.md` を足す（開発中の Web サービスを tailnet だけに公開する指示と、個人の repo の変更を着地コマンド `gitea_flow.py pr` で取り込む数行の案内。[ADR-0047](../adr/0047-fast-pr-conformance-contract-and-single-skill-ssot.md)）。会社 PC には出さない。家の機の Linux / Windows には、さらに `agent-instructions-home-pi.md`（`agy-exec` を名指しなしで呼ぶ条件）を足す（Codex・Gemini と共有する `agent-instructions-home.md` には入れない）。`AGENTS.md.tmpl` が出し分ける。`tailscale serve` の手順・WSL での扱いも家の機の指示に含める（[tailscale.md](tailscale.md)）。経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#tailscale-の指示の経緯) |
+| `~/.pi/agent/AGENTS.md` | `agent-instructions-stock.md`（ツール非依存の短い指示）。委譲の常設の指示、出発点への固着（アンカリング・サンクコスト）防止、複雑な不具合の修正が膠着したときの診断手順、および人間ゲートの手順案内を 1 ターン最大 1 コードブロック・待ちターンはコードなし・`.tmp/inbox/` 固定に絞る「ハンドオフ札」4 原則を含む。**家の機（`is-work` が `false`）だけ**、末尾に `agent-instructions-home.md` を足す（開発中の Web サービスを tailnet だけに公開する指示と、個人の repo の変更を着地コマンド `gitea_flow.py pr` で取り込む数行の案内。[ADR-0047](../adr/0047-fast-pr-conformance-contract-and-single-skill-ssot.md)）。`AGENTS.md.tmpl` が出し分ける。`tailscale serve` の手順・WSL での扱いも家の機の指示に含める（[tailscale.md](tailscale.md)）。経緯・実測は [research](../research/agents/permission-policy-rationale-2026-11.md#tailscale-の指示の経緯) |
 | `~/.pi/agent/settings.json` | `modify_pi_stock_settings.py.tmpl`。`packages` を `pi-stock-packages` にし、`defaultTools` を `["+grep", "+find", "+ls"]`（pi の既定 read・bash・edit・write に読み取り専用の探索ツールを足す増分指定。利用者が `+`/`-` だけの増分指定にしたら保つ）にする。撤去した自作ハーネスの `extensions`・`skills` の項目は取り除く。`skills` には、Orca が入れたスキル 3 本の除外（`!computer-use`・`!orca-cli`・`!orchestration`）を毎回そろえる（利用者の他の項目は保つ。戻すときは `+skills/<名前>`。[手動起動と除外](skill-frontmatter.md#手動起動disable-model-invocation)）。テーマなど利用者のキーは保つ。起動モデルと子の既定配分は[プロファイルの説明](#pi-subagents-の設定)を参照。自宅の `enabledModels` は未設定なら `["github-copilot/*"]` を補う。これは起動・モデル循環の候補であり、別プロバイダの手動選択や Pi 本体のフォールバックを禁止しない。 |
 | `~/.pi/agent/mcp.json` | `modify_mcp.json.py.tmpl` が `generate.py --target pi-mcp` で配る（下の「MCP 設定」） |
 | `~/.pi/agent/extensions/pi-permission-system/config.json` | `modify_` で配る（下の「permission-system の設定」） |
@@ -449,7 +448,6 @@ pi の配色テーマ `iceberg`（暗色）を配る。目的は配色の読み�
     - 先に詰まりやすいのは、全件検査の CPU（**推測**）と、親の確認の手間。
   - 利用者が足した他のキーは保つ。壊れた JSON は触らない。何度流しても同じ。
 - **settings の `subagents.agentOverrides`**（`modify_pi_stock_settings.py.tmpl`）: 組み込みの `scout`（`read`・`grep`・`find`・`ls`・`contact_supervisor`）と `oracle`（`read`・`grep`・`find`・`ls`）の `tools` を読み取り専用に絞る（組み込みの既定は `bash`・`write` を持つ）。`reviewer`（読み取り専用）・`worker` は変えない。検索の子 `researcher`（`read`・`write`）・`evidence-auditor`（`read`）には、機の検索・取得の MCP を `mcp:websearch`（家）・`mcp:agentcore-websearch` と `mcp:webfetch`（会社 PC）で足し、組み込みの prompt の食い違いを直す `systemPrompt` を置く（[理由と会社 PC の設定](mcp-servers.md#子のエージェントへの検索-mcp-の渡し方)）。利用者が同じ役の `tools` を書いていれば保つ（無いときだけ補う）。`systemPrompt` だけは repo が管理し、毎回揃える。他の `subagents` のキー・他の役の上書きも保つ。
-- **`agy-exec`（家の機だけ。agy を呼ぶ外部 CLI の子）**: `home/dot_pi/agent/agents/agy-exec.md.tmpl` と変換 `home/dot_config/agents/agy_exec.py`。読み取り専用で、pi の囲いの外で動く。モデルは Neon（`gemini-4-neon-high`）に固定し、呼ぶ条件は `agent-instructions-home-pi.md` に書く。権限・検証・撤去条件は [agy を pi-subagents から呼ぶ](cli-management.md#agy-を-pi-subagents-から呼ぶ)。
 - **役割ごとのモデル**: 起動時の親と子の既定は、自宅 Copilot・会社 Copilot（既定・従量課金）・会社 Bedrock（サブ）の 3 プロファイルで異なる。会社では [`work_pi_profile`](#会社の-pi-のモデルプロファイルを切り替える) で選ぶ。表の `:` の後ろは思考の深さを示す。
 
   | 役割 | 自宅 Copilot (`github-copilot`) | 会社 Copilot（既定・従量課金） | 会社 Bedrock（サブ） |
