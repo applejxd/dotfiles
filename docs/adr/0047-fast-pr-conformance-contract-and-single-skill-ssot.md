@@ -5,6 +5,9 @@
 - **決定者**: applejxd（2026-12-20 承認）
 - **結論**: 全 repo 共通の既定を、コマンド 1 本（push → PR → CI 待ち → squash マージ → 後片付け）にする。サーバ側の保護は前提にせず、張れる forge で自動適用する追加の強化とする。PR の経路に `ask` を置かない。手順・コード・試験は dotfiles の `ai-pr-pipeline` スキルに集約する。
 
+> **部分改定（2026-12-22）**: コマンド名（Q7）と 3 経路振り分けを「単一 CLI `tachy`（v2）＋ 3 ティア設定」へ [ADR-0048](0048-tachy-v2-tiered-pipeline.md) で改めた。
+> 段 0/1 の着地契約・push 先ガード・T3 Issue 消化・bundle の決定は `fast` ティアの基盤として有効。以下の本文は決定当時のまま残している。
+
 着地コマンドは、当面 `gitea_flow.py pr`（Gitea と GitHub に対応）のままとする。名前に Gitea が残る点は将来改名する（時期・名称は未定。Q7）。実装の範囲と進捗は案件 [CHG-0068](../change/0068-fast-pr-landing-command.md) が持つ。
 
 [ADR-0046](0046-github-flow-t3-mcp-and-three-color-merge-gate.md) の標準経路は変えず、「Gitea は Phase 3 で確定」と「書込 MCP の `ask` を最終担保として維持」の 2 点を改める。最終担保の置き場が変わるため、部分改定ではなく新規 ADR とする。Accepted にしたら、0046 の冒頭へ部分改定の案内を足す。
