@@ -1605,8 +1605,11 @@ class RecordingRealGate(tgate.ThreeColorGate):
         return r
 
 
-def make_green_ready_repo(tmp_path: Path) -> Path:
-    """main に 2 コミット（初期構築扱いを避ける）、作業ブランチに 1 コミット。実物の stamp-verify・record-review で証跡を記録済み。"""
+def make_green_ready_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """main に 2 コミット（初期構築扱いを避ける）、作業ブランチに 1 コミット。実物の stamp-verify・record-review で証跡を記録済み。
+
+    CI ランナーには gitleaks が入っていないことがあるため、実 merge_gate の gitleaks 呼び出しだけを clean に差し替える。
+    """
     repo = make_repo(tmp_path, branch=None)
     (repo / "second.txt").write_text("2\n", encoding="utf-8")
     git(repo, "add", "-A")
@@ -1616,13 +1619,14 @@ def make_green_ready_repo(tmp_path: Path) -> Path:
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "feat: x")
     real = tgate.load_merge_gate()
+    monkeypatch.setattr(real, "_run_gitleaks", lambda *_a, **_kw: ("clean", None))
     assert real.run_stamp_verify(cwd=repo, command="pytest")[0] == 0
     assert real.run_record_review(cwd=repo, verdict="approve", reviewed_commit="HEAD")[0] == 0
     return repo
 
 
-def test_real_merge_gate_goes_green_at_both_doors_for_a_normal_pr_into_main(tmp_path, capsys):
-    repo = make_green_ready_repo(tmp_path)
+def test_real_merge_gate_goes_green_at_both_doors_for_a_normal_pr_into_main(tmp_path, monkeypatch, capsys):
+    repo = make_green_ready_repo(tmp_path, monkeypatch)
     forge = FakeForge(head_sha(repo))
     env = Env(repo, forge, tier="checked")  # mg なし: 実物の merge_gate.py（FakeMG ではない）
     env.ctx.gate = gate = RecordingRealGate()
@@ -1631,8 +1635,8 @@ def test_real_merge_gate_goes_green_at_both_doors_for_a_normal_pr_into_main(tmp_
     assert len(forge.merges()) == 1 and forge.pr["merged"] is True
 
 
-def test_real_merge_gate_goes_green_for_the_first_child_pr_of_a_brand_new_bundle(tmp_path, capsys):
-    repo = make_green_ready_repo(tmp_path)
+def test_real_merge_gate_goes_green_for_the_first_child_pr_of_a_brand_new_bundle(tmp_path, monkeypatch, capsys):
+    repo = make_green_ready_repo(tmp_path, monkeypatch)
     forge = FakeForge(head_sha(repo))
     env = Env(repo, forge, tier="checked")
     env.ctx.gate = gate = RecordingRealGate()
@@ -1641,9 +1645,9 @@ def test_real_merge_gate_goes_green_for_the_first_child_pr_of_a_brand_new_bundle
     assert "bundle/x" in forge.branch_shas and forge.pr["base"]["ref"] == "bundle/x"
 
 
-def test_a_sha_as_the_gate_base_would_fail_pre_merge_with_a_base_mismatch(tmp_path):
+def test_a_sha_as_the_gate_base_would_fail_pre_merge_with_a_base_mismatch(tmp_path, monkeypatch):
     """merge_gate は base_ref から SHA 解決と期待 base ブランチ名の両方を導く。SHA を渡す実装は、正常な PR でも必ず落ちる。"""
-    repo = make_green_ready_repo(tmp_path)
+    repo = make_green_ready_repo(tmp_path, monkeypatch)
     real = tgate.load_merge_gate()
     head = head_sha(repo)
     pr_json = tgate.pr_to_gate_json(
@@ -2016,7 +2020,7 @@ def test_visibility_prefers_the_visibility_string_over_the_private_bool(repo_inf
     assert tgate.visibility_of(repo_info) == expected
 
 
-def test_internal_visibility_reaches_pre_open_and_the_real_gate_turns_it_yellow(tmp_path):
+def test_internal_visibility_reaches_pre_open_and_the_real_gate_turns_it_yellow(tmp_path, monkeypatch):
     repo = make_repo(tmp_path)
     forge = FakeForge(head_sha(repo))
     forge.visibility = "internal"
@@ -2026,7 +2030,7 @@ def test_internal_visibility_reaches_pre_open_and_the_real_gate_turns_it_yellow(
     assert mg.calls[0]["visibility"] == "internal"
     repo2_dir = tmp_path / "real"
     repo2_dir.mkdir()
-    repo2 = make_green_ready_repo(repo2_dir)
+    repo2 = make_green_ready_repo(repo2_dir, monkeypatch)
     forge2 = FakeForge(head_sha(repo2))
     forge2.visibility = "internal"
     env2 = Env(repo2, forge2, tier="checked")
