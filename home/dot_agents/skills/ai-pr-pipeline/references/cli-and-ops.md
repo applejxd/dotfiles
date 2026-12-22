@@ -14,7 +14,7 @@ GitHub と Gitea（v28.0.0 以上、推奨 v28.4.0+）のリポジトリへ、**
 | [`references/t3-github-flow.md`](t3-github-flow.md) | **新規リポ・会社 PC（専用 Bot 不可）で T3 Code 標準 MCP ＋ `merge_gate.py` 2 扉運用を行うときに最初に読む** |
 | `scripts/ai_pr_cli.py` | GitHub / Gitea 両対応の汎用 CLI（`tachy` の本体：`detect` / `doctor` / `issues` / `list` / `status` / `init` / `bootstrap` / `start` / `submit` (`finish`) / `ship-tree` / `cleanup` / `promote`）。標準ライブラリのみ（Python 3.11+、段階縮退予定） |
 | `scripts/surprise_gate.py` | Reasoning-blind「驚きカード」独立判定器（元依頼文＋`git diff --no-ext-diff` のみをランダムノンス隔離で別モデル判定・fail-closed・`off`/`observe`/`enforce`） |
-| `scripts/gitea_sandbox.py` | ローカル Docker 上で専用 Gitea を無人起動（`up`）・既存リポへ並列 remote 接続（`attach`）・全境界 E2E スモーク（`smoke`）・片付け（`down`）するハーネス CLI |
+| `test/helpers/gitea_sandbox.py`（dotfiles リポジトリの作業ツリー内。スキルには配備しない） | ローカル Docker 上で専用 Gitea を無人起動（`up`）・既存リポへ並列 remote 接続（`attach`）・全境界 E2E スモーク（`smoke`）・片付け（`down`）するハーネス CLI |
 | [`references/issue-driven-workflow.md`](issue-driven-workflow.md) | **「`ai:ready` を消化して」「Issue `#N` を進めて」と言われたときに読む**（3 レーン HOTL 指針・重複着手防止・Refusal 原則・サマリ報告） |
 | [`references/gitea-parallel-sandbox.md`](gitea-parallel-sandbox.md) | **ローカル/検証用 Docker Gitea を立ち上げてスモークまたは並列リモート運用するときに必ず最初に読む**（人間への操作要求ゼロで自律完走する手順） |
 | [`references/github-setup.md`](github-setup.md) | 本番 GitHub 向けセットアップ（1 度きり App 準備・Ruleset JSON・`.github/CODEOWNERS`・`codeowners/errors` CI チェック・疎通確認） |
@@ -40,7 +40,7 @@ GitHub と Gitea（v28.0.0 以上、推奨 v28.4.0+）のリポジトリへ、**
 ### 本番リモートとローカル専用 Gitea（並列リモート・スモーク）の境界
 
 - **本番の既存リモート（GitHub / 共用 Gitea）**: 下のセットアップ手順に従い、`tachy init --apply` や workflow push は人間に委ねる。
-- **エージェントがローカル Docker で立ち上げる専用 Gitea（E2E スモークや、メインの GitHub `origin` と並走させる検証用第 2 リモート `gitea`）**: 人間にユーザー作成・トークン設定・`tachy init --apply` を要求してはならない。必ず [`references/gitea-parallel-sandbox.md`](gitea-parallel-sandbox.md) と `scripts/gitea_sandbox.py`（`smoke` / `up` + `attach` / `down`）を使い、`.tmp/` 内の一時プロファイルで 100% 無人完走すること。
+- **エージェントがローカル Docker で立ち上げる専用 Gitea（E2E スモークや、メインの GitHub `origin` と並走させる検証用第 2 リモート `gitea`）**: 人間にユーザー作成・トークン設定・`tachy init --apply` を要求してはならない。必ず [`references/gitea-parallel-sandbox.md`](gitea-parallel-sandbox.md) と `test/helpers/gitea_sandbox.py`（`smoke` / `up` + `attach` / `down`）を使い、`.tmp/` 内の一時プロファイルで 100% 無人完走すること。
 - **GitHub との `CODEOWNERS` 共存**: GitHub（`.github/CODEOWNERS`）と Gitea を同一リポで並列運用するときは、Gitea 用を `.gitea/CODEOWNERS` に分離し、ルート `CODEOWNERS` と `docs/CODEOWNERS` を置かない（`tachy init --remote gitea` は自動で `.gitea/CODEOWNERS` を選択する）。
 - **Issue 駆動の 3 レーン原則（[`references/issue-driven-workflow.md`](issue-driven-workflow.md)。`tachy` の repo 向けの旧手順。標準は T3 の MCP が使えるときの [SKILL.md](../SKILL.md#issue-の消化t3-の-mcp-が使えるときだけ)）**:
   - **ラベルなし Issue は既定で不活性**（雑メモを書けるようコード変更・PR 作成は一切行わない）。発注スイッチは **`ai:ready` ラベル** またはセッションからの明示 `#N` 指定のみ。

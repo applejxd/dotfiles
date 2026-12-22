@@ -17,7 +17,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SKILL_DIR = ROOT / "home" / "dot_agents" / "skills" / "ai-pr-pipeline"
 SCRIPT = SKILL_DIR / "scripts" / "ai_pr_cli.py"
-SANDBOX_SCRIPT = SKILL_DIR / "scripts" / "gitea_sandbox.py"
+SANDBOX_SCRIPT = ROOT / "test" / "helpers" / "gitea_sandbox.py"
 HOOK_SCRIPT = SKILL_DIR / "assets" / "pre-receive-block-workflows.sh"
 
 _spec = importlib.util.spec_from_file_location("ai_pr_cli", SCRIPT)

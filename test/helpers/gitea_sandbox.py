@@ -38,8 +38,10 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-SKILL_DIR = SCRIPT_DIR.parent
+# test/helpers/ へ移設済み（ADR-0048）。被テスト側のスクリプトと assets は ai-pr-pipeline スキルの source にある。
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SKILL_DIR = REPO_ROOT / "home" / "dot_agents" / "skills" / "ai-pr-pipeline"
+SCRIPT_DIR = SKILL_DIR / "scripts"
 AI_PR_CLI = SCRIPT_DIR / "ai_pr_cli.py"
 PRE_RECEIVE_HOOK = SKILL_DIR / "assets" / "pre-receive-block-workflows.sh"
 

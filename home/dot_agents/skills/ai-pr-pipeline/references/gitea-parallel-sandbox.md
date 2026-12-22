@@ -1,7 +1,7 @@
 # 専用 Gitea の無人 Docker 立ち上げ・並列リモート運用・全自動スモーク（エージェント自律実行用）
 
 **重要（エージェントへの行動指針）**:
-利用者が「Gitea を立ち上げてスモークして」「GitHub と並行してローカル/検証用 Gitea リモートを用意して」と依頼したとき、**エージェント自身で管理するローカル Docker Gitea に対しては、人間への手動操作依頼（Web 初期設定・ユーザー作成・`tachy init --apply` 依頼・`~/.config/ai-pr/profiles.json` 手動編集）を出さず、同梱の `scripts/gitea_sandbox.py` で 100% 無人完走すること。**
+利用者が「Gitea を立ち上げてスモークして」「GitHub と並行してローカル/検証用 Gitea リモートを用意して」と依頼したとき、**エージェント自身で管理するローカル Docker Gitea に対しては、人間への手動操作依頼（Web 初期設定・ユーザー作成・`tachy init --apply` 依頼・`~/.config/ai-pr/profiles.json` 手動編集）を出さず、dotfiles リポジトリの `test/helpers/gitea_sandbox.py`（スキルには配備されない。作業ツリーのルートで実行する） で 100% 無人完走すること。**
 
 - 本番の既存リモート（GitHub 本番リポや共用 Gitea 本番サーバ）に対する保護変更だけが人間専用（`tachy init --apply` deny）。
 - エージェントがローカル `127.0.0.1` に立ち上げた専用 Gitea は、すべての状態ファイルを作業ツリー内 `.tmp/` に閉じ込めることで権限確認（`ask` / `deny`）に一切引っかからず自律制御できる。
@@ -37,7 +37,8 @@
 5. 保護パス変更 PR が CI 成功後も CODEOWNERS 未承認でブロック（Bot 直接マージも拒否）され、**`owner` Approve 直後に自動 Squash Merge** されること
 
 ```bash
-python3 ~/.agents/skills/ai-pr-pipeline/scripts/gitea_sandbox.py smoke \
+# dotfiles リポジトリの作業ツリーのルートで実行する（一時リポジトリは --work-dir 配下に自動生成。対象リポジトリは不要）
+python3 test/helpers/gitea_sandbox.py smoke \
   --work-dir .tmp/gitea-smoke
 ```
 
@@ -50,13 +51,22 @@ python3 ~/.agents/skills/ai-pr-pipeline/scripts/gitea_sandbox.py smoke \
 メインの `origin`（GitHub 等）を維持したまま、ローカル Docker 上に専用 Gitea を立ち上げて第 2 リモート `gitea` として並走させる手順：
 
 ```bash
-# 1. 専用 Gitea コンテナを無人起動（owner / ai-bot / .tmp/gitea-sandbox/profiles.json を自動生成）
+# 実行場所の整理: ヘルパー gitea_sandbox.py は dotfiles リポジトリの作業ツリーにある（スキルには配備されない）。
+# 並列 Gitea を足す対象リポジトリ（TARGET）は別のディレクトリ。ヘルパーは絶対パスで呼び、
+# 状態ファイルは TARGET の .tmp/ に置く（TARGET で作業するエージェントの囲いの内側に閉じる）。
+DOTFILES=/path/to/dotfiles      # test/helpers/gitea_sandbox.py を含む dotfiles の作業ツリー
+TARGET=/path/to/target-repo     # 第 2 リモート `gitea` を並走させる対象リポジトリ
+STATE="$TARGET/.tmp/gitea-sandbox"
+cd "$TARGET"                    # 以降のコマンドはすべて TARGET を作業ディレクトリにして実行する
+
+# 1. 専用 Gitea コンテナを無人起動（owner / ai-bot / $STATE/profiles.json を自動生成）
 #    ランナー不在のローカル検証コンテナ全体で Actions を切るなら `--disable-actions` を付与可能
-python3 ~/.agents/skills/ai-pr-pipeline/scripts/gitea_sandbox.py up \
-  --state-dir .tmp/gitea-sandbox \
+python3 "$DOTFILES/test/helpers/gitea_sandbox.py" up \
+  --state-dir "$STATE" \
   --container tachy-gitea-dev
 
-# 2. 既存リポジトリに第 2 リモート `gitea` を追加し、初回設定を 1 コマンドで完結させる
+# 2. TARGET に第 2 リモート `gitea` を追加し、初回設定を 1 コマンドで完結させる
+#    - `--cwd "$TARGET"`: 対象は dotfiles ではなく TARGET（`--cwd` の既定はカレントなので、TARGET で実行すれば `.` と同じ）
 #    - `--init-profile {sterile,raw-data,daemon,scheduled}`:
 #        ベース枝へゴールポスト 4 種の `.gitea/CODEOWNERS` を初期配置・コミット → `gitea` 登録＆push →
 #        pre-receive hook・Branch Protection 適用 → ローカル `tachy.sandboxProfile` / `tachy.surpriseMode`
@@ -65,32 +75,33 @@ python3 ~/.agents/skills/ai-pr-pipeline/scripts/gitea_sandbox.py up \
 #        Gitea リポジトリ設定 API で `has_actions: false` を設定する。ランナー不在のローカル Gitea で
 #        リポジトリに `.gitea/workflows/*.yml` が既にある場合の Actions `pending` と Commit Status API の
 #        衝突による Auto-Merge 停止を防ぐ
-python3 ~/.agents/skills/ai-pr-pipeline/scripts/gitea_sandbox.py attach \
-  --state-dir .tmp/gitea-sandbox \
-  --cwd . \
+python3 "$DOTFILES/test/helpers/gitea_sandbox.py" attach \
+  --state-dir "$STATE" \
+  --cwd "$TARGET" \
   --remote gitea \
   --base develop \
   --init-profile sterile \
   --disable-actions
 
-# 3. 診断と日常の tachy 操作（--profiles で .tmp 内のプロファイルを渡し、--remote gitea を指定）
-GITEA_OWNER_TOKEN="$(cat .tmp/gitea-sandbox/owner.token)" \
-  tachy --profiles .tmp/gitea-sandbox/profiles.json doctor --remote gitea
+# 3. 診断と日常の tachy 操作（対象は TARGET。`--cwd "$TARGET"` を明示するか、TARGET で実行する。
+#    --profiles で TARGET/.tmp 内のプロファイルを渡し、--remote gitea を指定）
+GITEA_OWNER_TOKEN="$(cat "$STATE/owner.token")" \
+  tachy --profiles "$STATE/profiles.json" doctor --cwd "$TARGET" --remote gitea
 
-tachy --profiles .tmp/gitea-sandbox/profiles.json start my-task --remote gitea
+tachy --profiles "$STATE/profiles.json" start my-task --cwd "$TARGET" --remote gitea
 # （worktree 内での実装・コミット後、worktree には gitea が記録済みなのでそのまま提出可能）
-tachy --profiles .tmp/gitea-sandbox/profiles.json finish \
-  --cwd .tmp/worktrees/my-task \
+tachy --profiles "$STATE/profiles.json" finish \
+  --cwd "$TARGET/.tmp/worktrees/my-task" \
   --title "feat: ..." \
   --summary "..."
 
-# 4. 使い終えたらコンテナと一時プロファイルを削除（必要なら `git remote remove gitea`）
-python3 ~/.agents/skills/ai-pr-pipeline/scripts/gitea_sandbox.py down \
-  --state-dir .tmp/gitea-sandbox
+# 4. 使い終えたらコンテナと一時プロファイルを削除（必要なら TARGET で `git remote remove gitea`）
+python3 "$DOTFILES/test/helpers/gitea_sandbox.py" down \
+  --state-dir "$STATE"
 ```
 
 - **ポイント**:
-  - `~/.config/ai-pr/`（pi の `path` deny 保護対象）を一切触らず、`--profiles .tmp/gitea-sandbox/profiles.json` で完結するため、エージェントは 1 回も権限プロンプトを出さずに並列 Gitea リモートを運用できる。
+  - `~/.config/ai-pr/`（pi の `path` deny 保護対象）を一切触らず、`--profiles "$STATE/profiles.json"`（`$TARGET/.tmp/gitea-sandbox/profiles.json`）で完結するため、エージェントは 1 回も権限プロンプトを出さずに並列 Gitea リモートを運用できる。
   - `--init-profile` なし（従来どおり `.gitea/CODEOWNERS` を事前にコミットしてから `attach` のみ実行）もそのまま後方互換で使える。
   - `--init-profile` は初回配置時にベースブランチへ `.gitea/CODEOWNERS` を単独コミットする。未配置リポではベースブランチをチェックアウトした本体リポジトリ（linked worktree から呼ぶ場合は `--cwd <本体ルート>`）で実行すること。`block-protected-branch` 等の `pre-commit` hook でベース枝への直コミットを禁止しているリポジトリでは hook を迂回せずロールバック停止するため、先に PR 経由等で `.gitea/CODEOWNERS` をベース枝へ配置してから `--init-profile` を再実行する（配置済みなら自動で `skipped_existing` になり他ブランチ上でもそのまま完走する）。
   - `--init-profile` は `tachy` と同じ単調非弱体化ルール（既存の `tachy.sandboxProfile=raw-data` からの変更拒否、`tachy.surpriseMode` の `enforce -> observe/off`・`observe -> off` 格下げ拒否）を副作用の前に fail-closed で検証する。`enforce` 維持で再実行する場合は `--surprise enforce` を明示する。

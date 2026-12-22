@@ -210,3 +210,7 @@
 # ソースから撤去した旧 references/ と scripts/converge.py の配備済み残骸を片付ける。
 .agents/skills/review-loop/references
 .agents/skills/review-loop/scripts/converge.py
+
+# 2026-12: gitea_sandbox.py をテスト専用ヘルパーとして test/helpers/ へ移設（ADR-0048）。
+# スキルへ配備済みの旧ファイルを片付ける。
+.agents/skills/ai-pr-pipeline/scripts/gitea_sandbox.py
