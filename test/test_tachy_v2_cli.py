@@ -367,7 +367,8 @@ def test_fast_pr_client_lands_with_pinned_head(tmp_path, capsys):
     assert env.run("pr", "--mode", "client", "--interval", "1") == 0
     out = capsys.readouterr().out
     assert "PR 作成: #7" in out and "マージ完了: #7" in out
-    assert env.pushes and env.pushes[0] == ["push", "--set-upstream", "--", "origin", f"{forge.sha}:refs/heads/ai/x"]
+    assert env.pushes and env.pushes[0] == [
+        "push", "--no-recurse-submodules", "--no-follow-tags", "--set-upstream", "--", "origin", f"{forge.sha}:refs/heads/ai/x"]
     (merge,) = forge.merges()
     assert merge[2] == {"Do": "squash", "head_commit_id": forge.sha, "delete_branch_after_merge": True}
     assert forge.pr and forge.pr["title"] == "feat: x" and forge.pr["body"] == "本文" and forge.pr["base"]["ref"] == "main"
@@ -726,34 +727,27 @@ def test_doctor_reports_missing_ci(tmp_path, capsys):
     assert "CI（作業ツリー）: なし" in capsys.readouterr().out
 
 
-# --- strict（fail-closed のスタブ）----------------------------------------------------------------------------------
+# --- strict（アダプタの選択。実動作は test_tachy_v2_strict.py）------------------------------------------------------
 
-def test_strict_gate_and_github_app_auth_are_fail_closed_stubs():
-    gate = tgate.make_gate(make_config("strict"))
-    assert gate.name == "codeowners"
-    ctx = tgate.GateContext(None, "ai/x", "main", "origin", "a" * 40)
-    for call in (lambda: gate.check_branch(head="ai/x", base="main", default_branch="main"), lambda: gate.pre_open(ctx),
-                 lambda: gate.pre_merge(ctx, 1, {}, {})):
-        with pytest.raises(FlowError, match="Phase 3"):
-            call()
-    adapter = tauth.make_auth(make_config("strict"))
-    assert adapter.name == "github-app"
-    with pytest.raises(FlowError, match="Phase 3"):
-        adapter.make_api("github", "https://github.com")
-    with pytest.raises(FlowError, match="Phase 3"):
-        adapter.git_env(None, Target("https://github.com", "o", "r"))
+def test_strict_selects_codeowners_gate_and_github_app_auth():
+    gate = tgate.make_gate(make_config("strict", branch_prefix="ai/"))
+    assert gate.name == "codeowners" and gate.branch_prefix == "ai/"
+    adapter = tauth.make_auth(make_config("strict", app_profile="dotfiles-ai"))
+    assert adapter.name == "github-app" and adapter.app_profile == "dotfiles-ai"
+    with pytest.raises(FlowError, match="GitHub"):
+        adapter.make_api("gitea", "http://gitea.test")  # strict は GitHub 専用（トークンの発行より先に拒否）
     assert tauth.make_auth(make_config("fast")).name == "user"
 
 
-def test_strict_pr_and_doctor_with_real_context_fail_closed(tmp_path, capsys):
+def test_strict_pr_and_doctor_on_a_gitea_remote_fail_closed(tmp_path, capsys):
     repo = make_repo(tmp_path)
     (repo / ".github").mkdir()
     (repo / ".github" / "tachy.toml").write_text('tier = "strict"\n', encoding="utf-8")
     assert cli.main(["pr", "--cwd", str(repo)]) == 1
-    assert "Phase 3" in capsys.readouterr().err
+    assert "GitHub" in capsys.readouterr().err
     assert cli.main(["doctor", "--cwd", str(repo)]) == 1
     out = capsys.readouterr().out
-    assert "ティア: strict" in out and "ゲート: codeowners / 認証: github-app" in out and "Phase 3" in out
+    assert "ティア: strict" in out and "ゲート: codeowners / 認証: github-app" in out and "GitHub" in out
 
 
 def test_real_context_loads_two_layer_config_from_local_repos_toml(tmp_path, isolated_env, monkeypatch, capsys):
@@ -922,15 +916,15 @@ def test_init_strict_default_mode_is_emit_only(tmp_path):
     assert (repo / ".github" / "tachy.toml").is_file()
 
 
-def test_init_strict_apply_requires_human_tty_and_is_otherwise_fail_closed(tmp_path, capsys):
+def test_init_strict_apply_requires_human_tty_and_a_github_remote(tmp_path, capsys):
     repo = make_repo(tmp_path, branch=None)
     # 非 TTY（pytest の標準入出力・CI・AI）は使い方エラー（終了コード 2）で拒否し、何も書かない
     assert cli.main(["init", "--cwd", str(repo), "--tier", "strict", "--apply"], context_factory=no_factory) == 2
     assert "TTY" in capsys.readouterr().err
     assert not (repo / ".github" / "tachy.toml").exists()
-    # TTY でも Phase 3 までは fail-closed
+    # TTY でも、GitHub 以外の remote（Gitea）では適用しない
     args = init_args("--cwd", str(repo), "--tier", "strict", "--apply")
-    with pytest.raises(FlowError, match="Phase 3"):
+    with pytest.raises(FlowError, match="GitHub"):
         onboard.cmd_init(args, context_factory=no_factory, env={}, is_tty=lambda: True)
     assert not (repo / ".github" / "tachy.toml").exists()
 
@@ -976,13 +970,13 @@ def commit_on_main(repo: Path, rel: str, text: str) -> None:
 # --- P1-1: strict の forge 操作の拒否と、base の設定からの格下げ禁止 ----------------------------------------------------------
 
 @pytest.mark.parametrize("argv", [["pr"], ["bundle", "land", "x"], ["status"], ["cleanup"], ["doctor"]])
-def test_strict_forge_operations_are_all_refused_in_phase_2(tmp_path, capsys, argv):
+def test_strict_operations_on_a_non_github_remote_fail_closed(tmp_path, capsys, argv):
     repo = make_repo(tmp_path)
     (repo / ".github").mkdir()
     (repo / ".github" / "tachy.toml").write_text('tier = "strict"\n', encoding="utf-8")
     assert cli.main([*argv, "--cwd", str(repo)]) == 1
     captured = capsys.readouterr()
-    assert "Phase 3" in captured.err + captured.out
+    assert "GitHub" in captured.err + captured.out
 
 
 @pytest.mark.parametrize(

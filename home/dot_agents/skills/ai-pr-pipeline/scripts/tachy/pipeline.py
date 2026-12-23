@@ -18,12 +18,16 @@ import argparse
 import json
 import os
 import re
+import sys
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
 from .bundle import BUNDLE_SETTLE_SEC, build_land_text, bundle_ref, is_bundle_ref
+from .codeowners import CODEOWNERS_CANDIDATES, classify_at
 from .common import (
     EXIT_CI_FAILED,
+    EXIT_ERROR,
     EXIT_NO_CI,
     EXIT_OK,
     EXIT_RED,
@@ -36,17 +40,28 @@ from .common import (
     require_branch,
     wait_for_runs,
 )
-from .config import REPO_CONFIG_REL, TachyConfig, config_from_text, resolve_machine_tier
+from .config import (
+    REPO_CONFIG_REL,
+    TachyConfig,
+    config_from_text,
+    local_entry,
+    local_repos_path,
+    resolve_machine_tier,
+    validate_entry,
+)
 from .context import Context
 from .forge import (
+    ForgeClient,
     PrGone,
     current_branch,
     ensure_remote_matches_target,
     head_commit_message,
+    protection_problems,
     push_branch,
+    redact_json,
     remote_branch_sha,
 )
-from .gate import GateContext, GateResult, visibility_of
+from .gate import PROTECTED_BRANCHES, GateContext, GateResult, require_branch_prefix, visibility_of
 from .onboard import apply_fix, ci_missing
 from .protect import ensure_gate, read_protection, schedule_automerge
 from .tidy import cleanup
@@ -72,23 +87,125 @@ def _head_sha(ctx: Context) -> str:
     return sha
 
 
+def _auth_trusted(ctx: Context) -> bool:
+    """認証アダプタが、信頼済みの base 設定との照合を終えている（鍵の署名・トークン発行をしてよい）か。App 以外は常に True。"""
+    return bool(getattr(ctx.auth, "trusted", True))
+
+
+def _plain_git_env() -> tuple[dict[str, str], list[str]]:
+    """tachy 自身は認証を足さない git の環境（本人の git の設定どおり。プロンプトは出さない）。"""
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env, []
+
+
+def remote_default_branch(ctx: Context) -> str:
+    """remote の既定の枝（`git ls-remote --symref <remote> HEAD`）。API（トークン）を使わずに知る。取得できなければ FlowError。"""
+    env, _ = _plain_git_env()
+    res = ctx.git(["ls-remote", "--symref", "--", ctx.target.remote, "HEAD"], cwd=ctx.target.cwd, env=env)
+    if res.returncode == 0:
+        for line in res.stdout.splitlines():
+            m = re.fullmatch(r"ref: refs/heads/(\S+)\tHEAD", line.strip())
+            if m:
+                return require_branch(m.group(1), "remote の既定の枝")
+    raise FlowError(f"remote '{ctx.target.remote}' の既定の枝を取得できないため停止します（信頼済みの base 設定を読めません）")
+
+
+def establish_trust(ctx: Context, base_arg: str | None = None) -> None:
+    """作業ブランチ由来の設定で GitHub App を使う前に、信頼済みの base の `.github/tachy.toml` と照合する。
+
+    repo 内設定（作業ブランチで書き換えられうる）が指す `app_profile` の秘密鍵で署名・トークン発行を行う前に、
+    トークンなし（tachy は認証を足さない）で base（既定の枝と対象の枝）を fetch し、単調非弱体化（tier・gate・auth_mode・
+    app_profile の格下げ禁止）を確かめる。通ってはじめて `auth.trust()` で署名・トークン発行を許す。
+    設定の出所がローカル設定・既定のとき（信頼済み）と、App 以外の認証では何もしない。
+    """
+    auth = ctx.auth
+    if _auth_trusted(ctx):
+        return
+    ensure_remote_matches_target(ctx.target, ctx.git)
+    default_branch = remote_default_branch(ctx)
+    base = require_branch(base_arg or ctx.config.base_branch or default_branch, "base")
+    shas = {default_branch: fetch_trusted(ctx, default_branch)}
+    if base != default_branch:
+        shas[base] = fetch_trusted(ctx, base)
+    enforce_base_policy(ctx, shas)
+    if not _base_vouches_for_app(ctx, base, shas[base], default_branch):
+        # base が同じ App を名指しで認めていない（設定が無い初回導入・base が App 未指定・別の枝だけが App 設定を持つ等）:
+        # 作業ブランチの `.github/tachy.toml` が指す App を、そのまま信用してはいけない
+        # （PR 1 本で任意の App 鍵の署名・トークン発行を起こせてしまう）。本人の明示承認があるときだけ進む
+        _require_bootstrap_approval(ctx)
+    auth.trust()  # type: ignore[attr-defined]
+    if ctx.fc is not None:
+        api_default = ctx.fc.repo_info().get("default_branch") or ""
+        if api_default != default_branch:
+            raise FlowError(f"git の remote の既定の枝（{default_branch}）と API の既定の枝（{api_default or '無し'}）が違うため停止します")
+
+
+BOOTSTRAP_ENV = "TACHY_ALLOW_BOOTSTRAP_APP"
+
+
+def _base_vouches_for_app(ctx: Context, base: str, sha: str, default_branch: str) -> bool:
+    """base の設定を根拠に、作業ブランチ指定の `app_profile` を信用してよいか。
+
+    次をすべて満たすときだけ True: ① base に `.github/tachy.toml` がある ② その `auth_mode` が github-app で、`app_profile` が
+    作業ブランチ側と同じ ③ 取得した base 枝が、設定上の `base_branch` か forge の既定の枝である（作業ブランチが選んだ
+    任意の未保護の枝に App 設定を置いて、信頼の根拠にさせない）。
+    """
+    text = _base_config_text(ctx, base, sha)
+    if text is None:
+        return False
+    if base not in {ctx.config.base_branch, default_branch}:
+        return False
+    machine, _ = resolve_machine_tier(os.environ, Path.home())
+    base_cfg = config_from_text(text, where=f"base '{base}' の {REPO_CONFIG_REL}", machine_tier=machine)
+    return base_cfg.auth_mode == "github-app" and bool(base_cfg.app_profile) and base_cfg.app_profile == ctx.config.app_profile
+
+
+def _require_bootstrap_approval(ctx: Context) -> None:
+    """base が作業ブランチ指定の App を認めていないとき、その使用が本人に承認されていなければ FlowError。
+
+    承認は次のどちらか: ① ローカル設定（~/.config/tachy/repos.toml）のこの repo のエントリが同じ `app_profile` を明示している
+    （`app_config` と `app_pem` を明示している場合は、その明示パスの鍵を使う）／② 環境変数 TACHY_ALLOW_BOOTSTRAP_APP=<app_profile>。
+    """
+    profile = ctx.config.app_profile
+    if os.environ.get(BOOTSTRAP_ENV) and profile and os.environ[BOOTSTRAP_ENV] == profile:
+        return
+    path = local_repos_path(os.environ)
+    entry = local_entry(path, ctx.target.slugs, explicit=bool(os.environ.get("TACHY_REPOS_CONFIG")))
+    if entry is not None:
+        raw = validate_entry(f"ローカル repo 設定（{path}）", entry[1], layer="local")
+        if profile and raw.get("app_profile") == profile:
+            return
+        if raw.get("app_config") and raw.get("app_pem"):
+            ctx.auth.app_config, ctx.auth.app_pem = raw["app_config"], raw["app_pem"]  # type: ignore[attr-defined]
+            return
+    raise FlowError(
+        f"base が {REPO_CONFIG_REL} で同じ GitHub App（app_profile={profile!r}）を認めていない初回導入（設定なし・App 未指定・"
+        "既定の枝や設定上の base_branch 以外の枝など）では、作業ブランチが指定する App で署名・"
+        "トークン発行をしません（PR で任意の App 鍵を使わせないため）。使うなら、ローカル設定 ~/.config/tachy/repos.toml の"
+        f"この repo のエントリに同じ app_profile（か app_config / app_pem）を明示するか、環境変数 {BOOTSTRAP_ENV}=<app_profile> で"
+        "承認してください")
+
+
 def fetch_trusted(ctx: Context, branch: str) -> str:
     """remote の `branch` の最新コミット（SHA）を取得して返す。fetch に失敗したら FlowError（fail-closed）。
 
     古い追跡ブランチやローカルの枝へはフォールバックしない。検問の比較元と base の設定は、いま remote にある内容だけを信頼する。
     """
     ensure_remote_matches_target(ctx.target, ctx.git)  # 取得元（git の remote）と操作先（API）が同じ repo であること
-    env, secrets = ctx.auth.git_env(ctx.api, ctx.target, ctx.git)
+    trusted = _auth_trusted(ctx)
+    env, secrets = ctx.auth.git_env(ctx.api, ctx.target, ctx.git) if trusted else _plain_git_env()
     remote = ctx.target.remote
     tracking = f"refs/remotes/{remote}/{branch}"
-    res = ctx.git(["fetch", "--no-tags", "--quiet", "--", remote, f"+refs/heads/{branch}:{tracking}"], cwd=ctx.target.cwd, env=env)
+    res = ctx.git(["fetch", "--no-tags", "--quiet", "--no-recurse-submodules", "--", remote, f"+refs/heads/{branch}:{tracking}"],
+                  cwd=ctx.target.cwd, env=env)
     if res.returncode != 0:
         raise FlowError(f"remote '{remote}' の '{branch}' を fetch できないため停止します（古い追跡ブランチでは検問しません）: "
                         + redact((res.stderr or res.stdout).strip(), secrets)[-300:])
     sha = _resolve_commit(ctx, "FETCH_HEAD")
     if _resolve_commit(ctx, tracking) != sha:
         raise FlowError(f"fetch した '{branch}' の FETCH_HEAD と追跡ブランチ {tracking} の SHA が一致しないため停止します")
-    if ctx.fc is not None:
+    if ctx.fc is not None and trusted:  # 未信頼のうちは API（トークン）を使わない。信頼確立後の再取得で照合する
         api_tip = ctx.fc.branch_sha(branch)
         if api_tip != sha:  # 取得元と API の操作先で、同じ枝の先端が違う（別の repo を指している・fetch 後に push された）
             raise FlowError(
@@ -136,6 +253,8 @@ TIER_RANK = {"fast": 0, "checked": 1, "strict": 2}
 def weakening(current: TachyConfig, base: TachyConfig) -> list[str]:
     """current が base より弱くなっている点（単調非弱体化の違反）。"""
     problems: list[str] = []
+    if base.auth_mode == "github-app" and current.auth_mode != "github-app":
+        problems.append(f"auth_mode が github-app から {current.auth_mode} に下がっています（提出主体の差し替え）")
     if TIER_RANK[current.tier] < TIER_RANK[base.tier]:
         problems.append(f"tier が {base.tier} から {current.tier} に下がっています")
     if GATE_RANK.get(current.gate, 0) < GATE_RANK.get(base.gate, 0):
@@ -144,6 +263,11 @@ def weakening(current: TachyConfig, base: TachyConfig) -> list[str]:
         problems.append("auto_merge が false から true に変わっています")
     if base.require_peer_review and not current.require_peer_review:
         problems.append("require_peer_review が true から false に変わっています")
+    if base.branch_prefix and current.branch_prefix != base.branch_prefix:
+        shown = "撤去" if not current.branch_prefix else f"{current.branch_prefix!r} に変更"
+        problems.append(f"branch_prefix {base.branch_prefix!r} が{shown}されています")
+    if base.app_profile and current.app_profile != base.app_profile:
+        problems.append(f"app_profile {base.app_profile!r} が変更・撤去されています（提出主体の差し替え）")
     return problems
 
 
@@ -166,13 +290,16 @@ def _base_config_text(ctx: Context, branch: str, sha: str) -> str | None:
     return shown.stdout
 
 
-def enforce_base_policy(ctx: Context, bases: dict[str, str]) -> None:
+def enforce_base_policy(ctx: Context, bases: dict[str, str]) -> str | None:
     """作業ブランチの設定が、base（と既定の枝）の `.github/tachy.toml` より弱くなっていたら fail-closed で止める。
 
     bases は {ブランチ名: fetch 済みの最新コミット SHA}。ティア・ゲート・自動マージ・同僚レビュー必須の格下げで、
     作業ブランチ自身が検問を緩めて着地するのを防ぐ。
+
+    戻り値: 信頼済みの base 設定が定める `branch_prefix`（無ければ None）。cleanup などは作業ブランチ側の値ではなくこれを使う。
     """
     machine, _ = resolve_machine_tier(os.environ, Path.home())
+    trusted_prefix: str | None = None
     for branch, sha in bases.items():
         text = _base_config_text(ctx, branch, sha)
         if text is None:
@@ -182,16 +309,18 @@ def enforce_base_policy(ctx: Context, bases: dict[str, str]) -> None:
         if problems:
             raise FlowError(f"作業ブランチの設定が base '{branch}' の {REPO_CONFIG_REL} より弱くなっているため停止します: "
                             + "；".join(problems) + "。設定の格下げは base 側（レビューを通した変更）で行ってください")
+        trusted_prefix = trusted_prefix or base_cfg.branch_prefix
+    return trusted_prefix
 
 
-def recheck_base_policy(ctx: Context, base: str) -> None:
+def recheck_base_policy(ctx: Context, base: str) -> str | None:
     """base（と既定の枝）を fetch し直して、最新の `.github/tachy.toml` に対する単調非弱体化を再評価する。"""
     assert ctx.fc is not None
     default_branch = ctx.fc.repo_info().get("default_branch") or "main"
     shas = {default_branch: fetch_trusted(ctx, default_branch)}
     if base != default_branch:
         shas[base] = fetch_trusted(ctx, base)
-    enforce_base_policy(ctx, shas)
+    return enforce_base_policy(ctx, shas)
 
 
 def summarize_checks(combined: dict[str, Any]) -> str:
@@ -331,6 +460,8 @@ def _prepare_bundle(ctx: Context, base: str, default_branch: str, source_sha: st
 
 def cmd_pr(ctx: Context, args: Any) -> int:
     assert ctx.fc is not None
+    if ctx.config.tier == "strict":
+        return cmd_pr_strict(ctx, args)
     fc, cfg, gate, log = ctx.fc, ctx.config, ctx.gate, ctx.log
     kind = ctx.kind
     dry_run = bool(getattr(args, "dry_run", False))
@@ -345,6 +476,7 @@ def cmd_pr(ctx: Context, args: Any) -> int:
     if bundle_base:
         base = bundle_ref(base)
     gate.check_branch(head=head, base=base, default_branch=default_branch)
+    require_branch_prefix(head, cfg.branch_prefix)
 
     # base の最新を fetch して信頼する（失敗は停止）。設定の単調非弱体化と、検問の比較元は、この SHA だけを使う
     default_sha = fetch_trusted(ctx, default_branch)
@@ -486,6 +618,218 @@ def cmd_pr(ctx: Context, args: Any) -> int:
 
 
 # ---------------------------------------------------------------------------
+# strict（GitHub App 名義・CODEOWNERS 検問・サーバ側 Auto-Merge）
+# ---------------------------------------------------------------------------
+
+def _say(message: str) -> None:
+    """strict の `pr` は標準出力を JSON 結果だけにするため、経過は標準エラーへ出す。"""
+    print(message, file=sys.stderr)
+
+
+def _emit(ctx: Context, result: dict[str, Any]) -> None:
+    """結果の JSON（標準出力）。認証アダプタが知るトークン・JWT は、念のため全文字列から伏せ字にしてから出す。"""
+    secrets = list(getattr(ctx.auth, "known_secrets", []) or [])
+    print(json.dumps(redact_json(result, secrets), ensure_ascii=False, indent=2))
+
+
+def _await_pr_head(ctx: Context, number: int, base: str, head: str, sha: str) -> dict[str, Any]:
+    """PR の head が push した SHA に追いつくまで取り直す（push 直後は遅れうる）。追いつかなければ FlowError。"""
+    assert ctx.fc is not None
+    for attempt in range(4):
+        pull = ctx.fc.verify_pr(number, base, head)
+        if (pull.get("head") or {}).get("sha") == sha:
+            return pull
+        if attempt < 3:
+            ctx.sleep(2.0)
+    raise FlowError(f"PR #{number} の head が push した先端（{sha[:8]}）と一致しないため停止します（別の push で動いた可能性があります）")
+
+
+def _wait_strict(ctx: Context, number: int, base: str, head: str, sha: str, *, timeout: float, interval: float) -> str:
+    """サーバ側の Auto-Merge が終わるのを見守る。戻り値: merged / closed / head-moved / ci-failed / timeout。
+
+    契約: Auto-Merge の予約は GraphQL の `expectedHeadOid` で、予約時点の HEAD を検問済みの SHA に固定する。予約後に別の主体が
+    push した場合は、サーバ側 Ruleset（push による CI の再実行と `dismiss_stale_reviews_on_push`）が最終防壁になる。
+    ここでは「マージ成功」を返す前に、PR の head が検問済みの SHA のままであることを確かめ、差し替わっていたら黙って成功にせず
+    head-moved（エラー）にする。
+    """
+    assert ctx.fc is not None
+    deadline = ctx.clock() + timeout
+    last = ""
+    while True:
+        pull = ctx.fc.verify_pr(number, base, head)  # 待機中も、宛先・作業ブランチ・repo の改変を見る
+        current = ((pull.get("head") or {}).get("sha") or "").lower()
+        if pull.get("merged"):
+            return "merged" if current == sha.lower() else "head-moved"  # merged の前に head.sha を確かめる（不明も差し替え扱い）
+        if pull.get("state") == "closed":
+            return "closed"
+        if current and current != sha.lower():
+            return "head-moved"
+        state, detail = judge_runs(ctx.fc.runs_for(current)) if current else ("none", "run なし")
+        if state == "failed":
+            _say(f"[pr] CI 失敗: #{number} {detail}")
+            return "ci-failed"
+        if detail != last:
+            _say(f"[pr] 待機中: #{number} {detail}")
+            last = detail
+        if ctx.clock() >= deadline:
+            return "timeout"
+        ctx.sleep(interval)
+
+
+def _pinned_problem(pull: dict[str, Any], checked_sha: str, base_sha: str) -> str | None:
+    """Auto-Merge 予約の直前の SHA 照合。検問・push した head と、検問の比較元の base からずれていれば理由を返す。"""
+    head_sha = ((pull.get("head") or {}).get("sha") or "").lower()
+    if head_sha != checked_sha.lower():
+        return f"PR の head（{head_sha[:8] or '不明'}）が検問・push した先端（{checked_sha[:8]}）と違います"
+    pr_base = (pull.get("base") or {}).get("sha")
+    if not isinstance(pr_base, str) or not pr_base:
+        return "PR の base.sha を取得できないため、検問の比較元と照合できません"
+    if pr_base.lower() != base_sha.lower():
+        return (f"PR の base の先頭（{pr_base[:8]}）が検問の比較元（{base_sha[:8]}）と違います。"
+                "base が動いたため、もう一度実行して検問し直してください")
+    return None
+
+
+def cmd_pr_strict(ctx: Context, args: Any) -> int:
+    """strict の `pr`: CODEOWNERS 検問 → App 名義で明示 SHA を非強制 push → PR 作成/再利用 → Squash Auto-Merge 予約。
+
+    標準出力は JSON の結果だけ（経過は標準エラー）。保護パスに当たる PR は Code Owner の Approve が要るため、
+    `--wait` でも無限に待たず「Approve 待ち」を明示して正常終了する。
+    """
+    assert ctx.fc is not None
+    fc, cfg, gate = ctx.fc, ctx.config, ctx.gate
+    if ctx.kind != "github":
+        raise FlowError("strict ティア（GitHub App 名義）は GitHub（github.com）専用です")
+    if getattr(args, "fix", False):
+        raise FlowError("--fix は strict ティアでは使えません（.github/workflows/** は人手で足します）")
+    dry_run = bool(getattr(args, "dry_run", False))
+    establish_trust(ctx, args.base)  # 作業ブランチ由来の設定で鍵の署名・トークン発行をする前に、信頼済みの base 設定と照合する
+    info = fc.repo_info()
+    default_branch = info.get("default_branch") or "main"
+    base = require_branch(args.base or cfg.base_branch or default_branch, "base")
+    if is_bundle_ref(base):
+        raise FlowError("strict ティアは bundle 向けの PR に未対応です（通常の `tachy pr` を使ってください）")
+    head = require_branch(args.head or current_branch(ctx.target.cwd, ctx.git), "head")
+    if head == base:
+        raise FlowError(f"現在のブランチが base '{base}' と同じです。作業ブランチ（例: ai/<題>）で実行してください")
+    gate.check_branch(head=head, base=base, default_branch=default_branch)  # 保護枝・branch_prefix
+
+    # base の最新を fetch して信頼し（失敗は停止）、設定の単調非弱体化と検問の比較元はこの SHA だけを使う
+    default_sha = fetch_trusted(ctx, default_branch)
+    base_sha = default_sha if base == default_branch else fetch_trusted(ctx, base)
+    enforce_base_policy(ctx, {default_branch: default_sha, **({} if base == default_branch else {base: base_sha})})
+
+    subject, body = head_commit_message(ctx.target.cwd, ctx.git)
+    title = args.title or subject or head
+    pr_body = args.body if args.body is not None else body
+    checked_sha = _local_sha(ctx, head)
+    local = current_branch(ctx.target.cwd, ctx.git)
+    if local != head:
+        raise FlowError(f"strict は現在のブランチ（{local}）を検問するため、--head '{head}' と一致させてください")
+    if checked_sha != _head_sha(ctx):
+        raise FlowError("検問する HEAD と公開するブランチの先端が一致しません")
+    opened = gate.pre_open(GateContext(
+        ctx.root, head, base, ctx.target.remote, checked_sha, cfg.require_peer_review, title, pr_body,
+        visibility=visibility_of(info), base_sha=base_sha))  # 照合済みの明示 SHA（可変の追跡 ref は読み直さない）
+    for line in opened.lines():
+        _say(line)
+    if opened.exit_code != 0:
+        _say("[pr] 検問が停止判定のため停止します（push も PR 作成もしません）")
+        return opened.exit_code if opened.exit_code in (EXIT_YELLOW, EXIT_RED) else EXIT_RED
+    protected = list(opened.protected_paths)
+    result: dict[str, Any] = {
+        "dry_run": dry_run, "tier": cfg.tier, "auth_mode": cfg.auth_mode, "platform": ctx.kind,
+        "repo": f"{ctx.target.owner}/{ctx.target.repo}", "branch": head, "base": base, "title": title,
+        "changed_count": opened.changed_count, "protected_paths": protected,
+    }
+    if dry_run:
+        _say(f"[pr] (dry-run) {head} -> {base} / tier={cfg.tier} gate={gate.name}（push・PR 作成・Auto-Merge 予約はしません）")
+        _emit(ctx, result)
+        return EXIT_OK
+
+    if _local_sha(ctx, head) != checked_sha:
+        raise FlowError(f"検問のあとに '{head}' の先端が動いたため停止します（検問した {checked_sha[:8]}）。もう一度実行してください")
+    env, secrets = ctx.auth.git_env(ctx.api, ctx.target, ctx.git)
+    if not args.no_push:
+        # 認証つきの push は作業ツリー由来のフックを動かさない（core.hooksPath の隔離）。代わりに push 先ガードをここで直接実行する
+        push_branch(ctx.target, head, checked_sha, env, secrets, ctx.git, _say, guard=True)
+    else:
+        remote_sha = remote_branch_sha(ctx.target, head, env, secrets, ctx.git)
+        if remote_sha != checked_sha:
+            raise FlowError(f"--no-push ですが、リモートの '{head}' が検問済みの先端と一致しません"
+                            f"（リモート: {(remote_sha or '（無い）')[:8]} / 手元: {checked_sha[:8]}）。push してから実行してください")
+    pull, created = fc.create_pr(head, base, title, pr_body)
+    number = int(pull["number"])
+    _say(f"[pr] {'PR 作成' if created else '既存の PR を再利用'}: #{number}")
+    pull = _await_pr_head(ctx, number, base, head, checked_sha)
+    node_id = fc.node_id(pull)
+    result.update({
+        "dry_run": False, "pr_number": number, "pr_url": pull.get("html_url"), "head_sha": checked_sha, "created": created,
+        "auto_merge_enabled": False, "needs_human_approval": bool(protected), "merged": False})
+
+    merge = cfg.auto_merge and not getattr(args, "no_auto_merge", False)
+    if not merge:
+        _say(f"[pr] 自動マージは予約しません: #{number}")
+        _emit(ctx, result)
+        return EXIT_OK
+    # 予約の直前に、最新の base がこの設定を許すことと、PR の宛先・作業ブランチ・repo・SHA（検問した head と比較元の base）、
+    # 対象枝にサーバが実際に効かせている保護（Ruleset の実効ルール）を取り直して確かめてからサーバへ委ねる（fail-closed）
+    recheck_base_policy(ctx, base)
+    try:
+        latest = fc.verify_pr(number, base, head, require_base_sha=True)  # base.sha の欠落も拒否する
+        problem = _pinned_problem(latest, checked_sha, base_sha)
+    except FlowError as e:
+        problem = str(e)
+    if problem is None:
+        try:
+            missing = protection_problems(fc.effective_branch_rules(base))
+        except FlowError as e:
+            missing = [str(e)]
+        problem = ("対象枝のサーバ側の保護が不十分なため Auto-Merge を予約しません: " + "；".join(missing)) if missing else None
+    if problem is not None:
+        result["auto_merge_error"] = problem
+        _say(f"[pr] Auto-Merge を予約しません: #{number}: {problem}")
+        _emit(ctx, result)
+        return EXIT_ERROR
+    outcome, message = fc.enable_github_automerge(node_id, checked_sha)  # expectedHeadOid: 検問・push した head 以外は予約させない
+    if outcome == "failed":
+        result["auto_merge_error"] = message
+        _say(f"[pr] Auto-Merge を予約できません: #{number}: {message}")
+        _emit(ctx, result)
+        return EXIT_ERROR
+    result["auto_merge_enabled"] = True
+    _say(f"[pr] Squash Auto-Merge を予約: #{number}" + ("（既に予約済み）" if outcome == "already-enabled" else ""))
+    if protected:
+        _say(f"[pr] 保護パス {len(protected)} 件に該当するため、Code Owner の Approve 待ちです"
+             "（人間が PR を Approve すると Auto-Merge されます）")
+        for path in protected:
+            _say(f"[pr]   - {path}")
+        result["status"] = "awaiting-approval"
+        _emit(ctx, result)
+        return EXIT_OK
+    if not args.wait:
+        result["status"] = "auto-merge-scheduled"
+        _emit(ctx, result)
+        return EXIT_OK
+    outcome = _wait_strict(ctx, number, base, head, checked_sha, timeout=float(args.wait), interval=args.interval)
+    result["status"] = outcome
+    result["merged"] = outcome == "merged"
+    _emit(ctx, result)
+    if outcome == "merged":
+        _say(f"[pr] マージ完了: #{number}")
+        return EXIT_OK
+    if outcome == "timeout":
+        _say(f"[pr] タイムアウト: #{number} 未マージ。Auto-Merge は予約済みのまま残ります")
+        return EXIT_TIMEOUT
+    if outcome == "head-moved":
+        _say(f"[pr] PR の HEAD が検問済みの SHA（{checked_sha[:8]}）から差し替わりました: #{number}。"
+             "マージ済みの場合も、検問していない内容が入った可能性があります。確認してください")
+        return EXIT_ERROR
+    _say(f"[pr] マージされませんでした: #{number}（{outcome}）")
+    return EXIT_CI_FAILED
+
+
+# ---------------------------------------------------------------------------
 # bundle land
 # ---------------------------------------------------------------------------
 
@@ -496,6 +840,8 @@ def cmd_bundle_land(ctx: Context, args: Any) -> int:
     （forge は、既定の枝へのマージでしか Issue を閉じない）。
     """
     assert ctx.fc is not None
+    if ctx.config.tier == "strict":
+        raise FlowError("strict ティアは `bundle land` に未対応です（通常の `tachy pr` を使ってください）")
     fc, log = ctx.fc, ctx.log
     default_branch = fc.repo_info().get("default_branch") or "main"
     enforce_base_policy(ctx, {default_branch: fetch_trusted(ctx, default_branch)})
@@ -544,6 +890,7 @@ def cmd_bundle_land(ctx: Context, args: Any) -> int:
 def cmd_status(ctx: Context, args: Any) -> int:
     assert ctx.fc is not None
     fc, cfg, log = ctx.fc, ctx.config, ctx.log
+    establish_trust(ctx, args.base)  # 作業ブランチ由来の App 設定は、信頼済みの base 設定と照合してから使う
     head = args.head or current_branch(ctx.target.cwd, ctx.git)
     base = args.base or cfg.base_branch or fc.repo_info().get("default_branch") or "main"
     log(f"[status] tier={cfg.tier} gate={cfg.gate} auto_merge={cfg.auto_merge}（設定元: {cfg.describe_source()}）")
@@ -552,6 +899,8 @@ def cmd_status(ctx: Context, args: Any) -> int:
         log(f"[status] {head} -> {base}: PR なし")
         return EXIT_OK
     state = "merged" if pull.get("merged") else pull.get("state")
+    if cfg.tier == "strict":
+        return _status_strict(ctx, int(pull["number"]), head, base)
     if ctx.kind == "github":
         fresh = fc.get_pr(int(pull["number"]))
         state = "merged" if fresh.get("merged") else fresh.get("state")
@@ -564,20 +913,62 @@ def cmd_status(ctx: Context, args: Any) -> int:
     return EXIT_OK
 
 
+def _status_strict(ctx: Context, number: int, head: str, base: str) -> int:
+    """strict: PR の状態・CI・Auto-Merge の予約・レビュー・保護パス該当（信頼済み base の CODEOWNERS で判定）を表示する。"""
+    assert ctx.fc is not None
+    fc, log = ctx.fc, ctx.log
+    fresh = fc.verify_pr(number, base, head)
+    state = "merged" if fresh.get("merged") else fresh.get("state")
+    sha = (fresh.get("head") or {}).get("sha") or ""
+    _, detail = judge_runs(fc.runs_for(sha)) if sha else ("none", "run なし")
+    decision = fc.review_decision(number)
+    auto = "予約済み" if fresh.get("auto_merge") else "未予約"
+    log(f"[status] #{number} {head} -> {base}: {state} / {detail} / Auto-Merge: {auto} / レビュー: {decision or 'なし'}")
+    files = fc.pages(f"{fc.root}/pulls/{number}/files", what="PR のファイル",
+                     ident=lambda f: f.get("filename") if isinstance(f, dict) else None)
+    paths: list[str] = []
+    for item in files:
+        if isinstance(item, dict):
+            paths += [p for p in (item.get("filename"), item.get("previous_filename")) if isinstance(p, str) and p]
+    rel, cls = classify_at(ctx.git, ctx.target.cwd, fetch_trusted(ctx, base), paths)
+    if cls.protected:
+        log(f"[status] 保護パス {len(cls.protected)} 件（{rel}）: Code Owner の Approve が必要です")
+        for path in cls.protected:
+            log(f"[status]   - {path}")
+    else:
+        log("[status] 保護パスなし")
+    for path in cls.case_evasion:
+        log(f"[status] 警告: 大文字小文字すり抜けの候補: {path}")
+    return EXIT_OK
+
+
 def cmd_cleanup(ctx: Context, args: Any) -> int:
     assert ctx.fc is not None
     fc = ctx.fc
-    base = args.base or ctx.config.base_branch or fc.repo_info().get("default_branch") or "main"
+    establish_trust(ctx, args.base)  # 作業ブランチ由来の App 設定は、信頼済みの base 設定と照合してから使う
+    info = fc.repo_info()
+    default_branch = info.get("default_branch") or "main"
+    base = require_branch(args.base or ctx.config.base_branch or default_branch, "base")
+    # 全ティア共通: 認証つきの pull・ローカル枝の削除・切替の前に、取得元（git の remote）と操作先（API）の一致と、
+    # base の設定（単調非弱体化）を照合する。作業ブランチ側でティアを格下げしても、この照合は飛ばせない
+    ensure_remote_matches_target(ctx.target, ctx.git)
+    trusted_prefix = recheck_base_policy(ctx, base)
+    branch_prefix = trusted_prefix or ctx.config.branch_prefix
+    protected = frozenset({*PROTECTED_BRANCHES, base, default_branch})
 
     def update_base() -> str:
-        env, secrets = ctx.auth.git_env(ctx.api, ctx.target, ctx.git)
-        out = ctx.git(["pull", "--ff-only", "--", ctx.target.remote, base], cwd=ctx.target.cwd, env=env)
+        try:
+            env, secrets = ctx.auth.git_env(ctx.api, ctx.target, ctx.git)
+        except FlowError as e:
+            return f"[cleanup] 警告: '{base}' を更新できません: {e}"
+        out = ctx.git(["pull", "--ff-only", "--no-recurse-submodules", "--", ctx.target.remote, base], cwd=ctx.target.cwd, env=env)
         if out.returncode != 0:
             return f"[cleanup] 警告: '{base}' を更新できません: " + redact((out.stderr or out.stdout).strip(), secrets)[-300:]
         return f"[cleanup] '{base}' を更新"
 
     for line in cleanup(fc, ctx.git, ctx.target.cwd, base, dry_run=args.dry_run, remove_worktrees=args.worktrees,
-                        switch=not args.no_switch, update_base=update_base):
+                        switch=not args.no_switch, update_base=update_base, protected=protected,
+                        branch_prefix=branch_prefix):
         ctx.log(line)
     return EXIT_OK
 
@@ -600,14 +991,51 @@ def cmd_doctor(ctx: Context, args: Any) -> int:
     }
     problems: list[str] = []
     api = ctx.api
-    if api is None:
+    app_mode = cfg.auth_mode == "github-app"
+    trust_failed = False
+    if (app_mode or not _auth_trusted(ctx)) and ctx.kind == "github":  # GitHub 以外は make_api が「GitHub 専用」の問題として報告する
+        try:
+            establish_trust(ctx, None)  # 作業ブランチ由来の設定の鍵で署名・トークン発行をする前に、信頼済みの base 設定と照合する
+        except FlowError as e:
+            trust_failed = True
+            api = None
+            problems.append(str(e))
+    if api is None and not trust_failed:
         try:
             api = ctx.auth.make_api(ctx.kind, target.base_url)
         except FlowError as e:
             problems.append(str(e))
-    if ctx.gate.name == "codeowners":
-        problems.append("gate = codeowners（strict）は Phase 3 で実装予定のため、いまは使えません")
-    if api is not None:
+    if app_mode:
+        report["branch_prefix"] = cfg.branch_prefix
+        report["app_profile"] = cfg.app_profile
+    if api is not None and app_mode:
+        # Installation Token は `/user` を呼べない。トークンを発行できたこと（App 設定の疎通）・repo への到達・CODEOWNERS を確かめる
+        info = api.call("GET", f"/repos/{target.owner}/{target.repo}", expect=(200,))
+        branch = cfg.base_branch or info.get("default_branch") or "main"
+        report["app"] = {"profile": cfg.app_profile, "installation_token": "発行できました（値は表示しません）"}
+        report["default_branch"] = info.get("default_branch")
+        report["allow_auto_merge"] = info.get("allow_auto_merge")
+        if info.get("allow_auto_merge") is False:
+            problems.append("repo の設定で Auto-Merge が無効です（Settings → General → Allow auto-merge）")
+        found = ""
+        for rel in CODEOWNERS_CANDIDATES:
+            status, _ = api.request("GET", f"/repos/{target.owner}/{target.repo}/contents/{rel}?ref={urllib.parse.quote(branch, safe='')}")
+            if status == 200:
+                found = rel
+                break
+        report["codeowners"] = {"branch": branch, "path": found or None}
+        if not found:
+            problems.append(f"base '{branch}' に CODEOWNERS がありません（strict ティアは保護パスを判定できません）")
+        try:
+            missing = protection_problems(ForgeClient(ctx.kind, api, target.owner, target.repo).effective_branch_rules(branch))
+            report["protection"] = {
+                "branch": branch, "state": "ok" if not missing else "不十分", "problems": missing,
+                "scope": "実効ルール（GET /rules/branches/{base}）のみ。バイパス無しの検証は init --apply（管理者権限）が担保"}
+        except FlowError as e:
+            missing = [str(e)]
+            report["protection"] = {"branch": branch, "state": "確認できません", "problems": missing}
+        problems += [f"対象枝 '{branch}' のサーバ側の保護: {m}" for m in missing]
+    elif api is not None:
         user = api.call("GET", "/user", expect=(200,))
         report["user"] = user.get("login")
         info = api.call("GET", f"/repos/{target.owner}/{target.repo}", expect=(200,))
@@ -636,7 +1064,18 @@ def cmd_doctor(ctx: Context, args: Any) -> int:
         ctx.log(f"[doctor] ティア: {cfg.tier} / 設定元: {cfg.describe_source()}")
         ctx.log(f"[doctor] ゲート: {cfg.gate} / 認証: {cfg.auth_mode} / 自動マージ: {cfg.auto_merge}"
                 f" / 同僚レビュー必須: {cfg.require_peer_review} / base: {cfg.base_branch or '（既定の枝）'}")
-        if api is not None:
+        if api is not None and app_mode:
+            ctx.log(f"[doctor] 接続 OK: {target.base_url}（{ctx.kind}）/ GitHub App（プロファイル {cfg.app_profile or '（明示パス）'}）の"
+                    "Installation Token を発行できました")
+            ctx.log(f"[doctor] repo {report['repo']}: default_branch={report['default_branch']} "
+                    f"allow_auto_merge={report['allow_auto_merge']} branch_prefix={cfg.branch_prefix or '（なし）'}")
+            ctx.log(f"[doctor] CODEOWNERS: {report['codeowners']['path'] or 'なし'}（{report['codeowners']['branch']}）")
+            prot = report["protection"]
+            ctx.log(f"[doctor] 保護: {prot['branch']} = {prot['state']}（Code Owner 承認必須・必須チェック・直 push 不可の実効ルール）")
+            ctx.log("[doctor] 注: App のトークン（metadata: read）では Ruleset の定義（bypass_actors など）を読めないため、"
+                    "実効ルール（GET /rules/branches/{base}）だけを検証しています。バイパス無し・対象枝の完全な照合は "
+                    "`tachy init --tier strict --apply`（管理者権限）が担保します")
+        elif api is not None:
             ctx.log(f"[doctor] 接続 OK: {target.base_url}（{ctx.kind}）/ ユーザー={report['user']}")
             p = report["permissions"]
             ctx.log(f"[doctor] repo {report['repo']}: default_branch={report['default_branch']} admin={p['admin']} "

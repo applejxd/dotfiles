@@ -125,7 +125,6 @@ def test_repo_root_none_skips_repo_layer(home):
         ('tier = "checked"\nauto_merge = false', ("checked", False, "three-color", "user")),
         ('tier = "checked"\nrequire_peer_review = true\nauto_merge = true', ("checked", True, "three-color", "user")),
         ('tier = "strict"', ("strict", True, "codeowners", "github-app")),
-        ('tier = "strict"\ngate = "three-color"', ("strict", True, "three-color", "github-app")),
         ('tier = "fast"\ngate = "three-color"\nauto_merge = false', ("fast", False, "three-color", "user")),
         ('tier = "fast"\nauth_mode = "github-app"', ("fast", True, "none", "github-app")),
     ],
@@ -138,15 +137,17 @@ def test_tier_derived_defaults(repo, home, body, expected):
 
 def test_all_keys_round_trip(repo, home):
     write(repo / ".github" / "tachy.toml", (
-        'tier = "strict"\nbase_branch = "release/1.0"\nauto_merge = false\nrequire_peer_review = true\n'
-        'gate = "codeowners"\nauth_mode = "github-app"\napp_config = "~/app.json"\napp_pem = "~/app.pem"\n'))
+        'tier = "strict"\nbase_branch = "release/1.0"\nbranch_prefix = "ai/"\nauto_merge = false\n'
+        'gate = "codeowners"\nauth_mode = "github-app"\napp_profile = "dotfiles-ai"\n'))
     cfg = load(repo, home)
-    assert cfg.base_branch == "release/1.0" and cfg.auto_merge is False and cfg.require_peer_review is True
-    assert (cfg.app_config, cfg.app_pem, cfg.token_path) == ("~/app.json", "~/app.pem", None)
-    # token_path はローカル設定だけに書ける（repo 内設定は作業ブランチで書き換えられるため）
-    write(repos_toml(home), '[repos."owner/repo"]\ntier = "fast"\ntoken_path = "~/tok"\n')
+    assert cfg.base_branch == "release/1.0" and cfg.auto_merge is False
+    assert (cfg.branch_prefix, cfg.app_profile) == ("ai/", "dotfiles-ai")
+    assert (cfg.app_config, cfg.app_pem, cfg.token_path) == (None, None, None)
+    # token_path・app_config・app_pem はローカル設定だけに書ける（repo 内設定は作業ブランチで書き換えられるため）
+    write(repos_toml(home), '[repos."owner/repo"]\ntier = "fast"\ntoken_path = "~/tok"\napp_config = "~/app.json"\napp_pem = "~/app.pem"\n')
     (repo / ".github" / "tachy.toml").unlink()
-    assert load(repo, home).token_path == "~/tok"
+    cfg = load(repo, home)
+    assert (cfg.app_config, cfg.app_pem, cfg.token_path) == ("~/app.json", "~/app.pem", "~/tok")
 
 
 def test_checked_on_checked_machine_with_peer_review_false_explicit_auto_merge_true(repo, home):
@@ -301,7 +302,7 @@ def test_valid_branch_name_rules():
 
 def test_tier_invariants_accept_only_non_downgrading_combinations(repo, home):
     ok = [
-        ('tier = "strict"\ngate = "three-color"\nauth_mode = "github-app"', "strict"),
+        ('tier = "strict"\ngate = "codeowners"\nauth_mode = "github-app"', "strict"),
         ('tier = "checked"\ngate = "three-color"', "checked"),
         ('tier = "fast"\ngate = "none"', "fast"),
         ('tier = "fast"\ngate = "codeowners"', "fast"),
@@ -312,6 +313,16 @@ def test_tier_invariants_accept_only_non_downgrading_combinations(repo, home):
     write(repos_toml(home), '[repos."owner/repo"]\ntier = "strict"\nauth_mode = "user"\n')
     (repo / ".github" / "tachy.toml").unlink()
     with pytest.raises(FlowError, match="strict ティア"):
+        load(repo, home)
+
+
+@pytest.mark.parametrize("body", [
+    'tier = "strict"\ngate = "three-color"', 'tier = "strict"\ngate = "none"',
+    'tier = "strict"\ngate = "three-color"\nauth_mode = "github-app"'])
+def test_strict_accepts_only_the_codeowners_gate(repo, home, body):
+    """strict + three-color は CODEOWNERS 検問・branch_prefix を素通りするため、設定解決時に fail-closed で拒否する。"""
+    write(repo / ".github" / "tachy.toml", body + "\n")
+    with pytest.raises(FlowError, match=r"gate = \"codeowners\""):
         load(repo, home)
 
 

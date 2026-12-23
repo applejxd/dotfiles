@@ -245,6 +245,11 @@ def atomic_write_text(path: Path, text: str, *, base: Path | None = None) -> Non
 
     base を渡すと、base から path までの symlink を書き込みの前後で拒否する。base なしでも path 自身の symlink は拒否する。
     """
+    atomic_write_bytes(path, text.encode("utf-8"), base=base)
+
+
+def atomic_write_bytes(path: Path, data: bytes, *, base: Path | None = None) -> None:
+    """`atomic_write_text` のバイト列版（改行・エンコーディングを変えずに書く。復元用）。"""
     if base is not None:
         ensure_no_symlink_path(base, path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -254,8 +259,8 @@ def atomic_write_text(path: Path, text: str, *, base: Path | None = None) -> Non
         raise FlowError(f"symlink は辿りません（書き込みを拒否しました）: {path}")
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
         mode = stat.S_IMODE(os.stat(path).st_mode) if os.path.exists(path) else 0o644  # mkstemp は 0600 で作るため、元の権限に揃える
         os.chmod(tmp_name, mode)
         os.replace(tmp_name, path)

@@ -22,7 +22,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from .auth import DEFAULT_TOKEN_FILE
-from .common import EXIT_ERROR, FlowError, require_branch, require_remote
+from .common import EXIT_ERROR, FlowError, redact, require_branch, require_remote
 from .config import TIERS
 from .context import build_context
 from .gate import load_merge_gate
@@ -77,6 +77,9 @@ def build_parser() -> argparse.ArgumentParser:
     pi.add_argument("--branch", help="default branch（既定: origin/HEAD か現在のブランチ）")
     pi.add_argument("--public", action="store_true", help="--create: 公開 repo にする（既定は private）")
     pi.add_argument("--runs-on", default="ubuntu-latest", help="最小 CI の runs-on（Runner のラベル。既定 ubuntu-latest）")
+    pi.add_argument("--app-profile", help="strict: GitHub App のプロファイル名（~/.config/<名前>/{app.json,app.pem}。既定 dotfiles-ai）")
+    pi.add_argument("--branch-prefix", help="strict: 作業ブランチの接頭辞（既定 ai/）")
+    pi.add_argument("--code-owner", help="strict: CODEOWNERS の所有者（@user か @org/team。既定: origin の owner）")
 
     pp = verb("pr", "push → PR 作成 → 検問 → CI が緑になったら squash マージ（→ 待機）")
     pp.add_argument("--head", help="作業ブランチ（既定: 現在のブランチ）")
@@ -159,6 +162,7 @@ def main(
             stream.reconfigure(encoding="utf-8", errors="replace")
     args = build_parser().parse_args(list(argv) if argv is not None else None)
     factory = context_factory or build_context
+    ctx: Any = None
     try:
         if args.command == "check":
             return cmd_check(args)
@@ -166,18 +170,22 @@ def main(
         if args.command == "init":
             return cmd_init(args, context_factory=factory, env=env)
         if args.command == "doctor":
-            return cmd_doctor(factory(args, connect=False), args)
+            ctx = factory(args, connect=False)
+            return cmd_doctor(ctx, args)
         ctx = factory(args)
-        if ctx.config.tier == "strict":
-            # Phase 3 までは、strict の forge 操作（pr / bundle land / status / cleanup）は一貫して拒否する（init --emit-only だけ可）
-            raise FlowError("strict ティアの forge 操作は Phase 3 で実装予定です（いまは fail-closed で停止します）")
         if args.command == "bundle":
             return cmd_bundle_land(ctx, args)
         handler = {"pr": cmd_pr, "status": cmd_status, "cleanup": cmd_cleanup}[args.command]
         return handler(ctx, args)
     except FlowError as e:
-        print(f"[tachy] エラー: {e}", file=sys.stderr)
+        # 認証アダプタが知るトークン・JWT は、エラー文面に混ざっていても伏せ字にする（念のための最後の防壁）
+        secrets = list(getattr(getattr(ctx, "auth", None), "known_secrets", []) or [])
+        print(f"[tachy] エラー: {redact(str(e), secrets)}", file=sys.stderr)
         return EXIT_ERROR
+    finally:
+        close = getattr(getattr(ctx, "auth", None), "close", None)
+        if callable(close):
+            close()  # 一時の GIT_ASKPASS（スクリプトとトークンのファイル）を確実に消す
 
 
 if __name__ == "__main__":

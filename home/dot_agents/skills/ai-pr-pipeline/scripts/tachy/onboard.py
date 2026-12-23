@@ -8,9 +8,11 @@
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
+import subprocess
 import sys
 import tomllib
 import urllib.parse
@@ -18,12 +20,14 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from .codeowners import has_owner_rule, owned_paths
 from .common import (
     EXIT_OK,
     EXIT_USAGE,
     FlowError,
     GateUnavailable,
     GitRunner,
+    atomic_write_bytes,
     atomic_write_text,
     ensure_no_symlink_path,
     require_branch,
@@ -42,8 +46,10 @@ from .forge import (
     Target,
     current_branch,
     detect_forge,
+    protection_problems,
     push_branch,
     resolve_target,
+    valid_check_contexts,
 )
 from .protect import apply_protection
 from .workflow import WORKFLOW_DIRS, on_events
@@ -263,20 +269,51 @@ def apply_fix(
 # 設定ファイルの書き出し
 # ---------------------------------------------------------------------------
 
+DEFAULT_APP_PROFILE = "dotfiles-ai"
+DEFAULT_BRANCH_PREFIX = "ai/"
+
 _STRICT_TEMPLATE = """\
-# tachy v2 の設定（strict ティア）。このファイル自身を .github/CODEOWNERS の保護パスに含め、ティアの格下げを防ぐこと。
+# tachy v2 の設定（strict ティア）。このファイル自身と tachy 本体を .github/CODEOWNERS の保護パスに含め、ティアの格下げを防ぐこと。
 tier = "strict"
+{base_branch}branch_prefix = {branch_prefix}
+auto_merge = true
 gate = "codeowners"
-auth_mode = "github-app"
-# app_config = "<GitHub App の設定ファイルのパス>"
-# app_pem = "<GitHub App の秘密鍵のパス>"
+
+[auth]
+mode = "github-app"
+# 秘密の場所は書けない。実体は ~/.config/<app_profile>/{{app.json,app.pem}} へ固定で解決する
+app_profile = {app_profile}
 """
 
+_CODEOWNERS_TEMPLATE = """\
+# tachy strict の保護パス（最小核）。ここに当たる変更だけ Code Owner の Approve が要り、それ以外は 0 Approve で Squash Auto-Merge される。
+# 末尾に `*` を書かないこと（通常変更まで Approve 待ちになる）。保護したいパスは、必要に応じて下に足す。
 
-def render_config(tier: str, *, no_auto_merge: bool = False, peer_review: bool = False) -> str:
+# CODEOWNERS 自身と全候補パス（別パス新設による乗っ取り防止）
+/.github/CODEOWNERS {owner}
+/CODEOWNERS {owner}
+/docs/CODEOWNERS {owner}
+
+# tachy の設定と CI・検問の設定
+/.github/tachy.toml {owner}
+/.github/workflows/ {owner}
+/.github/actions/ {owner}
+/.gitleaks.toml {owner}
+/.gitleaksignore {owner}
+"""
+
+_OWNER_RE = re.compile(r"@[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:/[A-Za-z0-9._-]{1,100})?")
+
+
+def render_config(
+    tier: str, *, no_auto_merge: bool = False, peer_review: bool = False, app_profile: str = DEFAULT_APP_PROFILE,
+    branch_prefix: str = DEFAULT_BRANCH_PREFIX, base_branch: str | None = None,
+) -> str:
     """設定ファイル（repo 内・repos.toml の 1 エントリ共通）の本文。生成後に検証器へ通す。"""
     if tier == "strict":
-        text = _STRICT_TEMPLATE
+        text = _STRICT_TEMPLATE.format(
+            base_branch=f"base_branch = {json.dumps(base_branch)}\n" if base_branch else "",
+            branch_prefix=json.dumps(branch_prefix), app_profile=json.dumps(app_profile))
     else:
         lines = ["# tachy v2 の設定（checked ティア）。優先順: repo 内 .github/tachy.toml ＞ ~/.config/tachy/repos.toml ＞ 機既定。",
                  'tier = "checked"']
@@ -285,8 +322,15 @@ def render_config(tier: str, *, no_auto_merge: bool = False, peer_review: bool =
         if peer_review:
             lines.append("require_peer_review = true")
         text = "\n".join(lines) + "\n"
-    validate_entry("生成した設定", tomllib.loads(text))  # 自分が書いた設定が検証器を通らない状態は出さない
+    # 自分が書いた設定が検証器を通らない状態は出さない（strict は repo 内設定に固定なので repo 層の厳格な検証に通す）
+    validate_entry("生成した設定", tomllib.loads(text), layer="repo" if tier == "strict" else "local")
     return text
+
+
+def render_codeowners(owner: str) -> str:
+    if not _OWNER_RE.fullmatch(owner):
+        raise FlowError(f"--code-owner が不正です: {owner!r}（`@user` か `@org/team` の形で指定してください）")
+    return _CODEOWNERS_TEMPLATE.format(owner=owner)
 
 
 def write_repo_config(root: Path, text: str, *, force: bool) -> str:
@@ -418,6 +462,7 @@ def apply_server_protection(
 def cmd_init(
     args: Any, *, context_factory: Callable[..., Any], env: dict[str, str] | None = None, git: GitRunner = run_git,
     is_tty: Callable[[], bool] = _stdio_tty, log: Callable[[str], None] = print,
+    read_line: Callable[[str], str] = input, gh_run: Callable[..., subprocess.CompletedProcess] | None = None,
 ) -> int:
     """`tachy init`: ティアに応じたオンボーディング。fast は設定ファイルを置かない（ADR-0048 §2）。"""
     env = dict(os.environ) if env is None else env
@@ -432,12 +477,14 @@ def cmd_init(
     apply = bool(args.apply) or (not args.emit_only and tier != "strict")
     if args.create and not apply:
         raise FlowError("--create はサーバ側の操作を伴うため --emit-only と併用できません（strict の既定も emit-only です）")
-    if tier == "strict" and apply:
-        if not is_tty():
+    if tier == "strict":
+        if args.create:
+            raise FlowError("--create は Gitea 専用です（strict は GitHub 専用）")
+        if apply and not is_tty():
             print("[tachy] エラー: strict の初期適用（--apply）は人間の TTY 端末専用です。AI・パイプ・CI からは実行できません"
                   "（--emit-only で雛形だけ作れます）", file=sys.stderr)
             return EXIT_USAGE
-        raise FlowError("strict の初期適用（サーバ側 Ruleset・App 連携）は Phase 3 で実装予定です（いまは fail-closed で停止します）")
+        return init_strict(args, env=env, git=git, apply=apply, log=log, read_line=read_line, gh_run=gh_run)
 
     root = _git_top(args.cwd, git)
     kind = detect_forge(forge=args.forge, url=args.url, remote=args.remote, cwd=str(root), env=env, git=git)
@@ -545,3 +592,396 @@ def _protect_wanted(root: Path, target: Target, env: dict[str, str], log: Callab
     log(f"[init] 実効設定（tier={cfg.tier}, auto_merge={cfg.auto_merge}, require_peer_review={cfg.require_peer_review}）では"
         "サーバ側の設定に触れません")
     return False
+
+
+# ---------------------------------------------------------------------------
+# strict: 雛形の生成（emit-only）と GitHub Ruleset の適用（--apply・人間 TTY 専用）
+# ---------------------------------------------------------------------------
+
+GITHUB_ACTIONS_INTEGRATION_ID = 15368  # GitHub Actions アプリ（必須チェックの発行元）
+_CHECK_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _./():\-]{0,99}")
+CODEOWNERS_REL = ".github/CODEOWNERS"
+_CODEOWNERS_OTHER = ("CODEOWNERS", "docs/CODEOWNERS")
+
+
+def _run_gh(cmd: list[str], *, input: str | None = None) -> subprocess.CompletedProcess:
+    """人間ログイン済みの `gh` を実行する。見つからない・時間切れは FlowError。"""
+    try:
+        return subprocess.run(cmd, input=input, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=120, check=False)
+    except FileNotFoundError:
+        raise FlowError("`gh`（GitHub CLI）が見つかりません。インストールして `gh auth login` してください") from None
+    except subprocess.TimeoutExpired:
+        raise FlowError("`gh api` が 120 秒以内に終わりませんでした") from None
+
+
+def strict_ruleset_payload(base: str, checks: list[str]) -> dict[str, Any]:
+    """strict の Ruleset: 直 push 禁止（PR 必須）・Code Owner の承認必須（承認数は 0）・push で古い承認を失効・Squash のみ・必須チェック。
+
+    必須チェックが無いと Auto-Merge は承認（0 件）だけで即マージされてしまうので、checks は 1 件以上を要する。
+    管理者のバイパスは持たせない（bypass_actors は空）。
+    """
+    if not checks:
+        raise FlowError("strict の Ruleset には必須チェック名が要ります（--check。例: ci-gate）。"
+                        "無いと Auto-Merge が CI を待たずにマージしてしまうため、適用しません")
+    return {
+        "name": f"tachy-strict-{base}",
+        "target": "branch",
+        "enforcement": "active",
+        "conditions": {"ref_name": {"include": [f"refs/heads/{base}"], "exclude": []}},
+        "bypass_actors": [],
+        "rules": [
+            {"type": "deletion"},
+            {"type": "non_fast_forward"},
+            {"type": "pull_request", "parameters": {
+                "required_approving_review_count": 0,
+                "dismiss_stale_reviews_on_push": True,
+                "require_code_owner_review": True,
+                "require_last_push_approval": False,
+                "required_review_thread_resolution": False,
+                "allowed_merge_methods": ["squash"],
+            }},
+            {"type": "required_status_checks", "parameters": {
+                "strict_required_status_checks_policy": False,
+                "do_not_enforce_on_create": False,
+                "required_status_checks": [{"context": c, "integration_id": GITHUB_ACTIONS_INTEGRATION_ID} for c in checks],
+            }},
+        ],
+    }
+
+
+def _make_gh_api(gh_run: Callable[..., subprocess.CompletedProcess]) -> Callable[..., subprocess.CompletedProcess]:
+    """人間ログイン済みの `gh api`（github.com 固定。`GH_HOST` の誤爆を避けるため `--hostname` を明示）を呼ぶ関数。"""
+
+    def gh_api(method: str, path: str, body: Any = None) -> subprocess.CompletedProcess:
+        cmd = ["gh", "api", "--hostname", "github.com", "-X", method, path]
+        if body is not None:
+            cmd += ["--input", "-"]
+        return gh_run(cmd, input=None if body is None else json.dumps(body))
+
+    return gh_api
+
+
+def _gh_failure(what: str, res: subprocess.CompletedProcess) -> FlowError:
+    tail = (res.stderr or res.stdout or "").strip()[:300]
+    hint = ("（HTTP 403: 管理者権限が足りません。GitHub の Settings → Rules で手動設定してください）"
+            if "403" in tail else "")
+    return FlowError(f"{what}に失敗しました{hint}: {tail}")
+
+
+def verify_remote_codeowners(owner: str, repo: str, branch: str, gh_run: Callable[..., subprocess.CompletedProcess]) -> str:
+    """リモートの対象枝に、所有者を 1 件以上定義した CODEOWNERS があることを確かめる（戻り値: そのパス）。無ければ FlowError。
+
+    Ruleset を先に適用すると、CODEOWNERS が無い枝では Code Owner の承認を求められず（または誰も承認できず）、保護が空洞化するか
+    PR が永久に詰まる。そのため、repo 設定にも Ruleset にも触れる前に、GitHub 上の対象枝を直接確かめる（ローカルのコミットは見ない）。
+    """
+    gh_api = _make_gh_api(gh_run)
+    slug = f"{owner}/{repo}"
+    ref = urllib.parse.quote(branch, safe="")
+    # GitHub 自身が構文エラー・無効な所有者を報告していないこと（errors が空リスト）。取得できなければ fail-closed
+    errs = gh_api("GET", f"repos/{slug}/codeowners/errors?ref={ref}")
+    if errs.returncode != 0:
+        raise _gh_failure(f"リモートの CODEOWNERS の検証（codeowners/errors。{branch}）", errs)
+    try:
+        listed_errors = json.loads(errs.stdout).get("errors")
+    except (ValueError, AttributeError):
+        listed_errors = None
+    if not isinstance(listed_errors, list):
+        raise FlowError(f"codeowners/errors の応答を解釈できません（{branch}）。Ruleset は適用しません")
+    if listed_errors:
+        first = listed_errors[0] if isinstance(listed_errors[0], dict) else {}
+        raise FlowError(f"リモートの CODEOWNERS（{branch}）に GitHub が報告するエラーが {len(listed_errors)} 件あります"
+                        f"（例: {first.get('kind')!r} {first.get('path')}:{first.get('line')} {str(first.get('message', ''))[:120]!r}）。"
+                        "Ruleset は適用しません（構文・所有者を直して PR で取り込んでください）")
+    # GitHub が使う CODEOWNERS は、`.github/` → ルート → `docs/` の最初の 1 つ。strict は `.github/CODEOWNERS` を必須とし、
+    # ルート・`docs/` だけのものは拒否する（先に .github/CODEOWNERS を足されると、保護していない側が有効になって乗っ取られる）
+    rel = CODEOWNERS_REL
+    res = gh_api("GET", f"repos/{slug}/contents/{rel}?ref={ref}")
+    if res.returncode != 0:
+        tail = (res.stderr or res.stdout).strip()
+        if "404" in tail or "Not Found" in tail:
+            raise FlowError(f"リモートの '{branch}' に {CODEOWNERS_REL} がありません（ルートや docs/ だけの CODEOWNERS は使いません）。"
+                            "repo 設定も Ruleset も変更しません。先に `tachy init --tier strict --emit-only` で生成した CODEOWNERS を"
+                            "通常の PR で取り込んでから、もう一度 --apply してください")
+        raise _gh_failure(f"リモートの {rel}（{branch}）の確認", res)
+    try:
+        data = json.loads(res.stdout)
+    except ValueError:
+        data = None
+    content = data.get("content") if isinstance(data, dict) else None
+    if not isinstance(data, dict) or data.get("type") != "file" or not isinstance(content, str) or data.get("encoding") != "base64":
+        raise FlowError(f"リモートの {rel}（{branch}）が通常のファイルとして読めません。Ruleset は適用しません")
+    try:
+        text = base64.b64decode(content).decode("utf-8")
+        if not has_owner_rule(text):
+            raise FlowError(f"リモートの {rel}（{branch}）に所有者を持つ規則がありません。Ruleset は適用しません"
+                            "（先に CODEOWNERS を通常の PR で取り込んでください）")
+        owned = owned_paths(text, (CODEOWNERS_REL, *_CODEOWNERS_OTHER, REPO_CONFIG_REL))
+    except (ValueError, UnicodeDecodeError) as e:
+        raise FlowError(f"リモートの {rel}（{branch}）を解釈できません（{type(e).__name__}）。Ruleset は適用しません") from None
+    # 全候補パス（別パスの CODEOWNERS 新設による乗っ取りの防止）と tachy の設定に所有者が付いていること
+    unowned = [p for p, owners in owned.items() if not owners]
+    if unowned:
+        raise FlowError(f"リモートの {rel}（{branch}）が {', '.join(unowned)} に所有者を付けていません。"
+                        "Ruleset は適用しません（保護を PR で書き換えられてしまうため）")
+    return rel
+
+
+def ruleset_problems(data: Any, base: str, checks: list[str] | None = None) -> list[str]:
+    """再取得した Ruleset が strict の前提を満たさない点。空なら満たす。
+
+    enforcement・対象枝（include に含み exclude に含まない）・バイパス無し（bypass_actors が空＝App も管理者も迂回できない）・
+    Code Owner 承認必須・必須チェックの名前と発行元（checks を渡したとき、`context` と `integration_id` が一致する）を確かめる。
+    """
+    if not isinstance(data, dict):
+        return ["Ruleset の応答が想定外の形です"]
+    problems: list[str] = []
+    if data.get("enforcement") != "active":
+        problems.append(f"enforcement が active ではありません（{data.get('enforcement')!r}）")
+    cond = data.get("conditions") if isinstance(data.get("conditions"), dict) else {}
+    ref_name = cond.get("ref_name") if isinstance(cond.get("ref_name"), dict) else {}
+    include, exclude = ref_name.get("include"), ref_name.get("exclude")
+    ref = f"refs/heads/{base}"
+    if not isinstance(include, list) or ref not in include:
+        problems.append(f"対象枝 {ref} が conditions.ref_name.include に含まれていません")
+    if not isinstance(exclude, list):
+        problems.append("conditions.ref_name.exclude を確認できません")
+    elif ref in exclude or exclude:  # 対象枝そのものの除外はもちろん、パターンによる除外も確認しきれないので空を要求する
+        problems.append(f"conditions.ref_name.exclude が空ではありません（{exclude!r}）。対象枝が除外されていないことを確認できません")
+    if data.get("bypass_actors") != []:
+        problems.append("bypass_actors が空ではありません（App・管理者などが保護を迂回できる可能性があります）")
+    rules = data.get("rules") if isinstance(data.get("rules"), list) else []
+    pulls = [r for r in rules if isinstance(r, dict) and r.get("type") == "pull_request"]
+    pr_params = [r["parameters"] for r in pulls if isinstance(r.get("parameters"), dict)]
+    if not any(p.get("require_code_owner_review") is True for p in pr_params):
+        problems.append("pull_request ルールの require_code_owner_review が true ではありません")
+    if not any(p.get("dismiss_stale_reviews_on_push") is True for p in pr_params):
+        problems.append("pull_request ルールの dismiss_stale_reviews_on_push が true ではありません"
+                        "（予約後の push で古い Approve が残ってしまいます）")
+    if not any(p.get("required_approving_review_count") == 0 for p in pr_params):
+        problems.append(
+            "pull_request ルールの required_approving_review_count が 0 ではありません（0 Approve の自動マージ設計と合いません）")
+    present = {r.get("type") for r in rules if isinstance(r, dict)}
+    for needed in ("non_fast_forward", "deletion"):
+        if needed not in present:
+            problems.append(f"{needed} ルールがありません（履歴の書き換え・枝の削除を禁じていません）")
+    check_rules = [r for r in rules if isinstance(r, dict) and r.get("type") == "required_status_checks"]
+    got: list[dict[str, Any]] = []
+    for r in check_rules:
+        params = r.get("parameters") if isinstance(r.get("parameters"), dict) else {}
+        listed = params.get("required_status_checks")
+        got += [c for c in listed if isinstance(c, dict)] if isinstance(listed, list) else []
+    if not valid_check_contexts(got):
+        problems.append("required_status_checks（非空の context を持つ必須チェック 1 件以上）がありません")
+    elif checks is not None:
+        want = {(c, GITHUB_ACTIONS_INTEGRATION_ID) for c in checks}
+        have = {(c.get("context"), c.get("integration_id")) for c in got}
+        if not want <= have:
+            problems.append(f"必須チェックの名前・発行元が期待と違います（期待: {sorted(want)} / 実際: {sorted(have, key=str)}）")
+    return problems
+
+
+def apply_github_ruleset(
+    owner: str, repo: str, base: str, checks: list[str], gh_run: Callable[..., subprocess.CompletedProcess], log: Callable[[str], None],
+) -> dict[str, Any]:
+    """strict の Ruleset と repo の基本設定（Squash のみ・Auto-Merge 許可・マージ後の枝削除）を、`gh`（本人のログイン）で適用する。
+
+    適用順（安全側）: ① Ruleset を作成・更新 → ② 再取得して `pull_request`（Code Owner 承認必須）・必須チェックが効いていることを検証
+    → ③ 最後に repo 設定（`allow_auto_merge` を含む）を有効化する。Auto-Merge を許可する時点で、必ず保護が効いている状態にする
+    （①②が失敗したら③へ進まない）。ホストは github.com 固定。管理者権限が足りない（HTTP 403）ときは手動設定の案内を添えて止める。
+    トークン・応答の秘密は扱わない（`gh` が認証する）。
+    """
+    payload = strict_ruleset_payload(base, checks)
+    slug = f"{owner}/{repo}"
+    gh_api = _make_gh_api(gh_run)
+
+    listed = gh_api("GET", f"repos/{slug}/rulesets")
+    existing_id = None
+    if listed.returncode == 0 and (listed.stdout or "").strip():
+        try:
+            for rs in json.loads(listed.stdout):
+                if isinstance(rs, dict) and rs.get("name") == payload["name"]:
+                    existing_id = rs.get("id")
+                    break
+        except ValueError:
+            pass
+    elif listed.returncode != 0:
+        raise _gh_failure("既存 Ruleset の一覧取得", listed)
+    method, path = ("PUT", f"repos/{slug}/rulesets/{existing_id}") if existing_id else ("POST", f"repos/{slug}/rulesets")
+    res = gh_api(method, path, payload)
+    if res.returncode != 0:
+        raise _gh_failure(f"Ruleset の{method}", res)
+    try:
+        data = json.loads(res.stdout) if (res.stdout or "").strip() else {}
+    except ValueError:
+        data = {}
+    ruleset_id = existing_id or (data.get("id") if isinstance(data, dict) else None)
+    action = "更新" if existing_id else "作成"
+    log(f"[init] Ruleset を{action}: {payload['name']}"
+        f"（Code Owner 承認必須・承認数 0・直 push 禁止・Squash のみ・必須チェック {', '.join(checks)}）")
+
+    if not ruleset_id:
+        raise FlowError("Ruleset の ID を取得できないため、効いていることを確認できません。repo 設定（Auto-Merge）は変更しません")
+    fetched = gh_api("GET", f"repos/{slug}/rulesets/{ruleset_id}")
+    if fetched.returncode != 0:
+        raise _gh_failure("Ruleset の再取得", fetched)
+    try:
+        current = json.loads(fetched.stdout)
+    except ValueError:
+        current = None
+    problems = ruleset_problems(current, base, checks)
+    if problems:
+        raise FlowError("再取得した Ruleset が strict の前提を満たしません: " + "；".join(problems)
+                        + "。repo 設定（Auto-Merge）は変更しません")
+    # 定義だけでなく、対象枝へ実際に効いていること（実効ルール）も確かめる。`pr` / `doctor` が App トークンで見るのと同じ API
+    effective = gh_api("GET", f"repos/{slug}/rules/branches/{urllib.parse.quote(base, safe='')}")
+    if effective.returncode != 0:
+        raise _gh_failure(f"枝 '{base}' の実効ルールの確認", effective)
+    try:
+        rules = json.loads(effective.stdout)
+    except ValueError:
+        rules = None
+    if not isinstance(rules, list) or not all(isinstance(r, dict) for r in rules):
+        raise FlowError(f"枝 '{base}' の実効ルールの応答を解釈できません。repo 設定（Auto-Merge）は変更しません")
+    effective_problems = protection_problems(rules)
+    if effective_problems:
+        raise FlowError(f"Ruleset は作成しましたが、枝 '{base}' に実効ルールとして効いていません: "
+                        + "；".join(effective_problems) + "。repo 設定（Auto-Merge）は変更しません")
+    log("[init] Ruleset の定義（対象枝・バイパス無し・必須チェック）と、枝の実効ルール（Code Owner 承認必須・必須チェック）を確認しました")
+
+    res = gh_api("PATCH", f"repos/{slug}", {
+        "allow_squash_merge": True, "allow_merge_commit": False, "allow_rebase_merge": False, "allow_auto_merge": True,
+        "delete_branch_on_merge": True})
+    if res.returncode != 0:
+        raise _gh_failure(f"repo 設定（{slug}）の更新", res)
+    log(f"[init] repo 設定を更新: {slug}（Squash のみ・Auto-Merge 許可・マージ後に枝を削除）")
+    return {"ruleset_action": "updated" if existing_id else "created", "ruleset_id": ruleset_id, "ruleset_name": payload["name"]}
+
+
+def commit_files(root: Path, rels: list[str], message: str, git: GitRunner) -> None:
+    add = git(["add", "--", *rels], cwd=str(root))
+    if add.returncode != 0:
+        raise FlowError(f"git add に失敗しました: {(add.stderr or add.stdout).strip()[-300:]}")
+    commit = git(["commit", "-q", "-m", message, "--", *rels], cwd=str(root))
+    if commit.returncode != 0:
+        raise FlowError(f"git commit に失敗しました: {(commit.stderr or commit.stdout).strip()[-300:]}")
+
+
+def _write_strict_files(root: Path, files: dict[str, str], *, force: bool) -> None:
+    """複数ファイルを全部か無かで書く。先に全件の衝突（symlink・既存）を調べ、途中で失敗したら書いた分を元へ戻す。
+
+    書き込み前に既存のバイト列を退避し、失敗したら、既存だったものは元の内容へ復元し、新規だったものは削除する（`--force` の上書きも含む）。
+    """
+    for rel in files:
+        path = root / rel
+        ensure_no_symlink_path(root, path)
+        if os.path.lexists(path) and not force:
+            raise FlowError(f"{rel} が既にあります（上書きしません。置き換えるなら --force）")
+    originals: dict[Path, bytes | None] = {}
+    for rel in files:
+        path = root / rel
+        originals[path] = path.read_bytes() if os.path.lexists(path) else None
+    touched: list[Path] = []
+    try:
+        for rel, text in files.items():
+            path = root / rel
+            touched.append(path)  # 書き込み中に失敗しても、元へ戻す対象にする
+            atomic_write_text(path, text, base=root)
+    except BaseException as original:
+        failed: list[str] = []
+        for path in reversed(touched):
+            old = originals[path]
+            try:
+                if old is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    atomic_write_bytes(path, old, base=root)  # 復元も原子的置換（途中で壊れた中間状態を残さない）
+            except (OSError, FlowError) as e:
+                failed.append(f"{path.relative_to(root).as_posix()}（{type(e).__name__}: {e}）")
+        if failed:
+            # 復元に失敗したものは握り潰さない。どのファイルが手動での復旧を要するかと、元のエラーを一緒に伝える
+            raise FlowError(f"書き込みに失敗し（{type(original).__name__}: {original}）、元へ戻す処理も失敗しました。"
+                            f"手動で復旧してください: {', '.join(failed)}") from original
+        raise
+
+
+def init_strict(
+    args: Any, *, env: dict[str, str], git: GitRunner, apply: bool, log: Callable[[str], None],
+    read_line: Callable[[str], str] = input, gh_run: Callable[..., subprocess.CompletedProcess] | None = None,
+) -> int:
+    """`tachy init --tier strict`。
+
+    - `--emit-only`（既定）: `.github/tachy.toml` と最小核の `.github/CODEOWNERS` を生成するだけ（リモート操作・コミットなし）。
+    - `--apply`（人間の TTY 専用。呼び出し側が確認済み）: リポジトリ名の手入力確認のあと、不足ファイルを生成してコミットし、
+      GitHub の repo 設定と Ruleset を本人のログイン済み `gh` で適用する。App の権限は使わない。
+    """
+    root = _git_top(args.cwd, git)
+    require_remote(args.remote)
+    app_profile = args.app_profile or DEFAULT_APP_PROFILE
+    prefix = args.branch_prefix or DEFAULT_BRANCH_PREFIX
+    base = require_branch(args.branch or _local_base_branch(root, git), "ブランチ名")
+    tachy_text = render_config("strict", app_profile=app_profile, branch_prefix=prefix, base_branch=args.branch)
+
+    owner_handle = args.code_owner
+    target: Target | None = None
+    if git(["remote", "get-url", "--", args.remote], cwd=str(root)).returncode == 0 or args.repo:
+        kind_hint = "github" if args.forge in ("auto", "github") else args.forge
+        target = resolve_target(kind_hint, url=args.url, repo=args.repo, remote=args.remote, cwd=str(root), env=env, git=git)
+    if not owner_handle:
+        if target is None:
+            raise FlowError("CODEOWNERS の所有者を決められません（origin が無い）。--code-owner @user を指定してください")
+        owner_handle = f"@{target.owner}"
+    codeowners_text = render_codeowners(owner_handle)
+    log(f"[init] tier=strict / {'適用（人間 TTY）' if apply else 'emit-only（コミット・push・リモート操作をしない）'}"
+        f" / app_profile={app_profile} / branch_prefix={prefix}")
+
+    checks: list[str] = []
+    if apply:
+        kind = detect_forge(forge=args.forge, url=args.url, remote=args.remote, cwd=str(root), env=env, git=git)
+        if kind != "github" or target is None:
+            raise FlowError("strict の --apply は GitHub（github.com）専用です（origin か --repo で対象を指定してください）")
+        checks = list(args.check or [])
+        if not checks:
+            raise FlowError("strict の --apply には必須チェック名が要ります（--check。例: ci-gate）。"
+                            "無いと Auto-Merge が CI を待たずにマージしてしまいます")
+        bad = [c for c in checks if not _CHECK_NAME_RE.fullmatch(c)]
+        if bad:
+            raise FlowError(f"--check の名前が不正です: {bad[0]!r}")
+        slug = f"{target.owner}/{target.repo}"
+        typed = read_line(f"[init] GitHub の repo {slug} の枝 '{base}' に Ruleset（Code Owner 承認必須・直 push 禁止）を適用します。"
+                          "続けるには repo 名（owner/repo）を入力してください: ")
+        if typed.strip() != slug:
+            raise FlowError("入力した repo 名が対象と一致しないため中止しました（何も変更していません）")
+        # 何かを書く（ローカルのファイル・repo 設定・Ruleset）前に、リモートの対象枝に有効な CODEOWNERS があることを確かめる
+        found = verify_remote_codeowners(target.owner, target.repo, base, gh_run or _run_gh)
+        log(f"[init] リモートの '{base}' に有効な CODEOWNERS を確認: {found}")
+
+    wanted = {REPO_CONFIG_REL: tachy_text, CODEOWNERS_REL: codeowners_text}
+    if apply and not args.force:
+        # 適用: 既にあるファイルは作り直さない（既存の strict 設定は検証して使う）。無いものだけ足してコミットする
+        existing = {rel for rel in wanted if os.path.lexists(root / rel)}
+        if REPO_CONFIG_REL in existing:
+            cfg = load_config(root, target.slugs if target else (), env=env)
+            if cfg.tier != "strict" or cfg.gate != "codeowners":
+                raise FlowError(f"既存の {REPO_CONFIG_REL} が strict（gate = codeowners）ではありません。"
+                                "確認するか --force で置き換えてください")
+            log(f"[init] 既存の {REPO_CONFIG_REL} を使います（tier=strict）")
+        if CODEOWNERS_REL in existing:
+            log(f"[init] 既存の {CODEOWNERS_REL} を使います")
+        wanted = {rel: text for rel, text in wanted.items() if rel not in existing}
+    if wanted and not args.force:
+        # 他の CODEOWNERS 候補があると、.github/CODEOWNERS を足すと既存のものを隠してしまう
+        for other in _CODEOWNERS_OTHER:
+            if CODEOWNERS_REL in wanted and os.path.lexists(root / other):
+                raise FlowError(f"{other} が既にあります（.github/CODEOWNERS を足すと隠れてしまうため作りません。置き換えるなら --force）")
+    if wanted:
+        _write_strict_files(root, wanted, force=args.force)
+        log(f"[init] 生成{'（コミット）' if apply else '（未コミット）'}: " + ", ".join(wanted))
+        if apply:
+            commit_files(root, list(wanted), "chore(tachy): strict ティアの設定と CODEOWNERS を追加", git)
+    if not apply:
+        log("[init] emit-only のためサーバ側（Ruleset・repo 設定）には触れていません")
+        return EXIT_OK
+    assert target is not None
+    apply_github_ruleset(target.owner, target.repo, base, checks, gh_run or _run_gh, log)
+    return EXIT_OK

@@ -29,9 +29,16 @@ from .common import (
     run_git,
     split_slug,
 )
+from .pushguard import check_remote_push_urls
 
 PAGE_SIZE = 100
 MAX_PAGES = 30
+_NODE_ID_RE = re.compile(r"[A-Za-z0-9_=\-]{4,200}")
+_OID_RE = re.compile(r"[0-9a-f]{40,64}")
+# expectedHeadOid: 予約時点の head がこの SHA でなければ GitHub 側が拒否する（検問・push した先端以外を予約しない）
+_AUTOMERGE_MUTATION = (
+    "mutation($id: ID!, $headOid: GitObjectID!) { enablePullRequestAutoMerge("
+    "input: {pullRequestId: $id, mergeMethod: SQUASH, expectedHeadOid: $headOid}) { pullRequest { number } } }")
 
 
 class ApiLike(Protocol):
@@ -154,9 +161,19 @@ class ForgeClient:
                 f"（期待: {self.owner}/{self.repo} / 実際: {full!r}）。着地しません")
         return pr
 
-    def verify_pr(self, number: int, base: str, head: str) -> dict[str, Any]:
-        """PR を取り直し、宛先・作業ブランチ・repo を照合して返す。"""
-        return self.require_target(self.get_pr(number), base, head)
+    def verify_pr(self, number: int, base: str, head: str, *, require_base_sha: bool = False) -> dict[str, Any]:
+        """PR を取り直し、宛先・作業ブランチ・repo を照合して返す。
+
+        require_base_sha=True（strict の Auto-Merge 予約）は、`base.sha` の欠落・空・非文字列も fail-closed で拒否する
+        （比較元の SHA を照合できない PR は予約しない）。
+        """
+        pr = self.require_target(self.get_pr(number), base, head)
+        if require_base_sha:
+            base_obj = pr.get("base")
+            sha = base_obj.get("sha") if isinstance(base_obj, dict) else None
+            if not isinstance(sha, str) or not _OID_RE.fullmatch(sha.lower()):
+                raise FlowError(f"PR #{number} の base.sha を取得できない（欠落・空・不正）ため、比較元を照合できず停止します")
+        return pr
 
     def find_pr(self, head: str, base: str, *, state: str = "open") -> dict[str, Any] | None:
         """head ブランチの PR を 1 件返す（無ければ None）。state は open / all。"""
@@ -192,6 +209,53 @@ class ForgeClient:
             if existing:
                 return existing, False
         raise FlowError(f"PR を作成できません: HTTP {status} {message_of(data)}")
+
+    # --- GitHub: Auto-Merge 予約（GraphQL） ---
+    @staticmethod
+    def node_id(pr: dict[str, Any]) -> str:
+        """PR 応答の GraphQL node ID（`node_id`）。欠落・不正な形なら FlowError（Auto-Merge を予約できない）。"""
+        value = pr.get("node_id")
+        if not isinstance(value, str) or not _NODE_ID_RE.fullmatch(value):
+            raise FlowError(f"PR #{pr.get('number')} の応答に node_id が無い、または不正な形です（Auto-Merge を予約できません）")
+        return value
+
+    def enable_github_automerge(self, pr_node_id: str, expected_head_oid: str) -> tuple[str, str]:
+        """GraphQL `enablePullRequestAutoMerge`（Squash）で Auto-Merge を予約する。`expectedHeadOid` に検問済みの head を必ず渡す。
+
+        戻り値: (outcome, message)。outcome は enabled / already-enabled（予約済みなので正常）/ failed（理由を message に）。
+        HTTP 層のエラー・応答の形の異常は FlowError（呼び出し側が PR 作成後の失敗として報告する）。
+        """
+        if self.kind != "github":
+            raise FlowError("Auto-Merge の GraphQL 予約は GitHub 専用です")
+        if not isinstance(pr_node_id, str) or not _NODE_ID_RE.fullmatch(pr_node_id):
+            raise FlowError("PR の node_id の形が不正です")
+        if not isinstance(expected_head_oid, str) or not _OID_RE.fullmatch(expected_head_oid.lower()):
+            raise FlowError("Auto-Merge を予約する head の SHA（expectedHeadOid）の形が不正です")
+        status, data = self.api.request("POST", "/graphql", {
+            "query": _AUTOMERGE_MUTATION, "variables": {"id": pr_node_id, "headOid": expected_head_oid.lower()}})
+        if status != 200 or not isinstance(data, dict):
+            raise FlowError(f"Auto-Merge の予約（GraphQL）に失敗: HTTP {status} {message_of(data)}")
+        errors = data.get("errors")
+        if errors:
+            messages = [str(e.get("message", "")) if isinstance(e, dict) else str(e) for e in errors] if isinstance(errors, list) \
+                else [str(errors)]
+            text = "; ".join(m for m in messages if m)[:300] or "（理由なし）"
+            if "already enabled" in text.lower():
+                return "already-enabled", text
+            return "failed", text
+        payload = ((data.get("data") or {}).get("enablePullRequestAutoMerge") or {}) if isinstance(data.get("data"), dict) else {}
+        if isinstance(payload, dict) and isinstance(payload.get("pullRequest"), dict):
+            return "enabled", ""
+        return "failed", "Auto-Merge の予約の応答が想定外の形です"
+
+    # --- GitHub: 対象枝にサーバが実際に効かせている保護（Ruleset 等の実効ルール） ---
+    def effective_branch_rules(self, branch: str) -> list[dict[str, Any]]:
+        """`GET /repos/{owner}/{repo}/rules/branches/{branch}`（その枝に効いている全 Ruleset のルール）。取得できなければ FlowError。"""
+        status, data = self.api.request("GET", f"{self.root}/rules/branches/{urllib.parse.quote(branch, safe='')}")
+        if status != 200 or not isinstance(data, list) or not all(isinstance(r, dict) for r in data):
+            raise FlowError(f"枝 '{branch}' の実効ルールを取得できません（HTTP {status} {message_of(data)}）。"
+                            "サーバ側の保護を確認できないため停止します")
+        return data
 
     # --- bundle（短命の枝にまとめる） ---
     def branch_sha(self, name: str) -> str | None:
@@ -450,6 +514,38 @@ class ForgeClient:
         return "failed", f"HTTP {status} {message}"
 
 
+def valid_check_contexts(value: Any) -> list[str]:
+    """必須チェックの一覧から、非空文字列の `context` だけを取り出す（`[{}]`・空文字・非 dict は無効＝空）。"""
+    if not isinstance(value, list):
+        return []
+    return [c["context"] for c in value if isinstance(c, dict) and isinstance(c.get("context"), str) and c["context"].strip()]
+
+
+def protection_problems(rules: list[dict[str, Any]]) -> list[str]:
+    """実効ルールが strict の前提（Code Owner 承認必須の PR・必須チェック 1 件以上・直 push 不可）を満たさない点。空なら満たす。
+
+    直 push の禁止は、`pull_request` ルール（PR 必須）か `non_fast_forward`（強制 push・履歴の書き換え禁止）のどちらかで担保する。
+    複数の Ruleset が重なるときは、どれか 1 つでも該当すればサーバ側で効く。
+    """
+    problems: list[str] = []
+
+    def params(rule: dict[str, Any]) -> dict[str, Any]:
+        value = rule.get("parameters")
+        return value if isinstance(value, dict) else {}
+
+    pulls = [r for r in rules if r.get("type") == "pull_request"]
+    if not pulls:
+        problems.append("pull_request ルール（PR 必須）が効いていません")
+    elif not any(params(r).get("require_code_owner_review") is True for r in pulls):
+        problems.append("pull_request ルールの require_code_owner_review が true ではありません")
+    checks = [r for r in rules if r.get("type") == "required_status_checks"]
+    if not any(valid_check_contexts(params(r).get("required_status_checks")) for r in checks):
+        problems.append("required_status_checks（非空の context を持つ必須チェック 1 件以上）が効いていません")
+    if not pulls and not any(r.get("type") == "non_fast_forward" for r in rules):
+        problems.append("直 push を禁じるルール（pull_request か non_fast_forward）が効いていません")
+    return problems
+
+
 class PrGone(Exception):
     """待機中に PR が merged / closed になった。"""
 
@@ -527,6 +623,56 @@ class Api:
         try:
             # JSON の `\uXXXX` エスケープは生の文字列置換をすり抜け、デコードで復元されうる。復元後の文字列にも必ず適用する
             return status, redact_json(json.loads(text), [self.token])
+        except ValueError:
+            return status, text
+
+    def call(self, method: str, path: str, body: Any = None, *, expect: tuple[int, ...] = (200, 201, 204)) -> Any:
+        status, data = self.request(method, path, body)
+        if status not in expect:
+            raise FlowError(f"{method} {path}: HTTP {status} {message_of(data)}")
+        return data
+
+
+GITHUB_API_BASE = "https://api.github.com"
+
+
+class GitHubAppApi:
+    """GitHub App の Installation Token（`Authorization: Bearer`）で REST・GraphQL を呼ぶ薄いラッパー。
+
+    Api と同じく HTTP エラーでは例外を投げず (status, data) を返す。`/graphql` だけは `<base>/graphql`、
+    それ以外は `<base><path>`（`/repos/...`）へ送る。リダイレクトは同一オリジンだけ（SameOriginRedirect）。
+    応答本文は、受け取った直後（切り詰め・解析・FlowError 化・出力の前）と JSON デコード後に必ずトークンを伏せ字にする。
+    """
+
+    def __init__(self, token: str, *, base_url: str = GITHUB_API_BASE, timeout: float = 30.0, extra_secrets: tuple[str, ...] = ()) -> None:
+        self.token = token
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+        self._secrets = [token, *extra_secrets]
+        self._opener = urllib.request.build_opener(SameOriginRedirect)
+
+    def request(self, method: str, path: str, body: Any = None) -> tuple[int, Any]:
+        url = f"{self.base_url}{path}"
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        req = urllib.request.Request(url, data=data, method=method)
+        req.add_header("Authorization", f"Bearer {self.token}")
+        req.add_header("Accept", "application/vnd.github+json")
+        req.add_header("X-GitHub-Api-Version", "2022-11-28")
+        req.add_header("User-Agent", "tachy")
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
+        try:
+            with self._opener.open(req, timeout=self.timeout) as resp:
+                status, raw = resp.status, resp.read()
+        except urllib.error.HTTPError as e:
+            status, raw = e.code, e.read()
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            raise FlowError(f"{method} {path}: 接続できません（{redact(str(e), self._secrets)}）") from None
+        if not raw:
+            return status, None
+        text = redact(raw.decode("utf-8", "replace"), self._secrets)
+        try:
+            return status, redact_json(json.loads(text), self._secrets)  # `\uXXXX` 経由の復元後にも伏せ字を適用する
         except ValueError:
             return status, text
 
@@ -761,16 +907,22 @@ def head_commit_message(cwd: str | None, git: GitRunner = run_git) -> tuple[str,
 
 def push_branch(
     target: Target, branch: str, sha: str, env: dict[str, str], secrets: list[str], git: GitRunner = run_git,
-    log: Callable[[str], None] = print,
+    log: Callable[[str], None] = print, *, guard: bool = False,
 ) -> None:
     """検問済みの SHA を、明示の refspec（`<sha>:refs/heads/<branch>`）で push する。
 
     可変のブランチ名ではなく SHA を指すので、検問のあとにブランチが動いても、検問していない内容は公開されない。
+    guard=True（GitHub App 名義。env の `core.hooksPath` を隔離して共通 pre-push フックを動かさない）のときは、
+    そのフックが行う push 先ガード（`pushguard.allow`）を、トークンを渡す前にこのプロセスで直接実行する。
     """
     require_branch(branch)
     if not re.fullmatch(r"[0-9a-f]{40,64}", sha):
         raise FlowError(f"push する SHA が不正です: {sha!r}")
-    out = git(["push", "--set-upstream", "--", target.remote, f"{sha}:refs/heads/{branch}"], cwd=target.cwd, env=env)
+    if guard:
+        check_remote_push_urls(target.remote, git, target.cwd, windows=os.name == "nt")
+    # --no-follow-tags: `push.followTags=true` の環境でも、検問していないタグを一緒に送らない
+    out = git(["push", "--no-recurse-submodules", "--no-follow-tags", "--set-upstream", "--", target.remote, f"{sha}:refs/heads/{branch}"],
+              cwd=target.cwd, env=env)
     if out.returncode != 0:
         raise FlowError("git push に失敗しました: " + redact((out.stderr or out.stdout).strip(), secrets)[-600:])
     log(f"[push] 完了: {target.remote}/{branch}（{sha[:8]}）")
