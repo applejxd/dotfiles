@@ -232,6 +232,20 @@ def test_external_directory_read_keeps_denies_and_asks_after_every_allow():
     assert rules["~/AppData/Local/Temp"] == "ask" and rules["~/AppData/Local/mise/installs"] == "ask"
 
 
+def test_deny_reasons_for_uv_and_mise_guide_venv_users_to_the_directory_form():
+    """``venv/bin/python`` は uv・mise の実体への symlink で、判定は解決後の実体 (``~/.local/share/{uv,mise}/*`` の deny) に当たる。
+
+    拒否の理由はエージェントへそのまま返るので、作業ツリーの venv は ``--python <venv のディレクトリ>`` で指定する
+    案内を、4 規則の理由に持たせる (deny そのものは弱めない)。``VIRTUAL_ENV`` の環境変数は path ゲートが見ないため、案内しない。
+    """
+    path_write = json.loads(POLICY.read_text(encoding="utf-8"))["permission"]["path_write"]
+    for root in ("~/.local/share/uv", "~/.local/share/mise"):
+        for pattern in (root, f"{root}/*"):
+            rule = path_write[pattern]
+            assert isinstance(rule, dict) and rule["action"] == "deny", pattern
+            assert "--python <venv のディレクトリ>" in rule["reason"], pattern
+
+
 def _tachy_apply_scope_cases():
     """一般的な実行形と、同じ文言が引数データにある非実行形を交差させる。"""
     entries = (
