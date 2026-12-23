@@ -14,7 +14,7 @@
 | [0021](0021-windows-admin-consolidation.md) | Windows の管理者権限作業を 1 回の UAC に集約する | In progress | クリーンな Windows 11 実機での UAC 承認通し検証（段 6）が未実施 | クリーン実機で `chezmoi apply` を通し UAC 回数と初回導入を実測 | 2026-10-18 |
 | [0022](0022-windows11-settings-review.md) | Windows 11 の設定見直しと体験改善 | In progress | 9 段中 7 段完了。scoop の `gow` と通常 WSL ディストロ配置が保留 | PowerShell 履歴の再集計と WSL 配置方針の決定 | 2026-10-17 |
 | [0068](0068-fast-pr-landing-command.md) | 全 repo 共通の高速 PR（着地コマンド 1 本）を実装・検証する | In progress | 段 1〜6 は実装済み（段 6 と push 先のガードは未適用）。GitHub 実機と T3 の push のガード通過の実機確認、ADR-0047 の Accepted と未決 Q3〜Q7 が未承認 | push・PR 提出と `chezmoi apply`、機ごとの `config.local` へ許可リストを追記して実機確認 | 2026-12-20 |
-| [0069](0069-tachy-v2.md) | PR パイプラインを 3 ティア設定の `tachy v2` へ統一し v1 を全廃する | In progress | Phase 0（ADR-0048 起票）完了、Phase 1（`promote` 分離・`gitea_sandbox.py` 移設）進行中。`scripts/ai_pr.py` 撤去は `ci.yml` の人手更新と同期するため後続。Phase 2〜4 が未実施 | Phase 1 を `develop` へ着地させ、Phase 2（`tachy/` 新設）へ進む | 2026-12-22 |
+| [0069](0069-tachy-v2.md) | PR パイプラインを 3 ティア設定の `tachy v2` へ統一し v1 を全廃する | In progress | Phase 0（ADR-0048 起票）・Phase 1（`promote` 分離・`gitea_sandbox.py` 移設）完了、Phase 2（`tachy_cli.py`＋`tachy/` の `fast`＋`checked` コア・3,994 行）進行中。`scripts/ai_pr.py` 撤去は `ci.yml` の人手更新と同期するため後続。Phase 3〜4 が未実施 | Phase 2 を独立監査のうえ `develop` へ着地させ、Phase 3（`strict`・App 認証）へ進む | 2026-12-23 |
 
 ## 保留
 
