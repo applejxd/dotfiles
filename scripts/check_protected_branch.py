@@ -2,7 +2,7 @@
 """main / develop への直接コミットを拒否する（実 git commit 時のみ発火）。
 
 pre-commit 組込の `no-commit-to-branch` は `pre-commit run --all-files`（push CI や
-develop 上での `mise run verify:all`）でも常に失敗してしまうため、Git が `git commit`
+main 上での `mise run verify:all`）でも常に失敗してしまうため、Git が `git commit`
 実行時にだけ渡す `GIT_INDEX_FILE` / `GIT_AUTHOR_DATE` の有無で実コミット時のみ判定する
 （明示検査時は `--enforce` を渡す）。
 see docs/spec/development.md#hook-の-stage-の分け方
@@ -50,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     if branch in PROTECTED_BRANCHES:
         print(
             f"[block-protected-branch] '{branch}' ブランチへの直接コミットは禁止されています。"
-            " `git worktree add -b ai/<slug> <path> origin/develop` で `ai/<slug>` worktree を切って作業してください。",
+            " `git worktree add -b ai/<slug> <path> origin/main` で `ai/<slug>` worktree を切って作業してください。",
             file=sys.stderr,
         )
         return 1

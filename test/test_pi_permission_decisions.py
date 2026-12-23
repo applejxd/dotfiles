@@ -253,7 +253,6 @@ def _tachy_apply_scope_cases():
         yield f'git commit -m "docs: {text}"', "allow"
         yield f'git commit --no-verify -m "docs: {text}"', "deny"
         yield f'rg -- "{text}" home', "allow"
-    yield "mise run promote -- --dry-run", "deny"
 
 
 def test_tachy_apply_rules_are_anchored_and_deny_statically():

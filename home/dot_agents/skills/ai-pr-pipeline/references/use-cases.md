@@ -14,7 +14,7 @@
 | D. 1 件の変更 | 「PR を出して」 | なし（自分で `pr`） | 1 PR | 実測済み |
 | E. CI の無い既存 repo | 「CI を足して PR を出して」 | なし（`pr --fix`） | 1 PR | 実測済み（Gitea） |
 | F. 会社・組織の GitHub | （T3 MCP を使う repo） | [t3-github-flow.md](t3-github-flow.md) | 1 PR | bundle は対象外（未検討） |
-| G. `dotfiles`・専用 Bot 運用の repo | 「tachy で進めて」 | [cli-and-ops.md](cli-and-ops.md) | 1 PR | bundle は対象外（`develop` が束ね役） |
+| G. `dotfiles`・専用 Bot 運用の repo | 「tachy で進めて」 | [cli-and-ops.md](cli-and-ops.md) | 1 PR | strict の bundle は対象外 |
 
 A〜C の違いは、**何を先に作るか・依存する Issue をどの順に流すか・波が何回か**だけで、仕組み（Issue → 子スレッド → bundle）は同じ。
 

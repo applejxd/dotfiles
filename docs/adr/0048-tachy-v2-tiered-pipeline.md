@@ -5,6 +5,8 @@
 - **決定者**: applejxd（2026-12-22 承認）
 - **結論**: 全リポジトリの PR 着地・検問・オンボーディングを単一 CLI `tachy`（v2）へ統一し、守りの硬さを `fast` / `checked` / `strict` の 3 ティアで切り替える。後方互換は持たず、旧 `tachy`（v1）と分散スクリプトを一括総入れ替えで全廃し、`dotfiles` の `CODEOWNERS` は権限・隔離・CI の核へ絞る。
 
+> **部分改定（2026-12-23）**: [ADR-0049](0049-dotfiles-github-flow-single-main.md) で `dotfiles` は `main` 1 本に移行し、昇格入口と旧 CI 互換スクリプトを廃止した。保護核は 38 パターンとなる。他リポジトリと `tachy v2` の 3 ティアの決定は有効。以下の本文は決定当時の記録。
+
 本 ADR は [ADR-0044](0044-github-app-auto-merge-and-3os-ci.md) の `tachy` 実装・保護パス範囲、[ADR-0046](0046-github-flow-t3-mcp-and-three-color-merge-gate.md) の段階縮退計画、[ADR-0047](0047-fast-pr-conformance-contract-and-single-skill-ssot.md) の改名保留（Q7）と 3 経路振り分けを改める。実装の進捗は [CHG-0069](../change/0069-tachy-v2.md) が持つ。
 
 ## コンテキスト

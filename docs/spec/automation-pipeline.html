@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>dotfiles 全自動パイプライン・昇格・ロールバック仕様図</title>
+<title>dotfiles の main 統合・端末安全更新パイプライン</title>
 <style>
   :root {
     --background: #ffffff;
@@ -410,7 +410,7 @@
 <div class="container">
   <header class="top">
     <div>
-      <h1>dotfiles 全自動パイプライン・昇格・ロールバック仕様図</h1>
+      <h1>dotfiles の main 統合・端末安全更新パイプライン</h1>
       <div class="meta">
         正本: <a href="automation-pipeline.md">automation-pipeline.md</a> ／
         決定記録: <a href="../adr/0044-github-app-auto-merge-and-3os-ci.md">ADR-0044</a>・<a href="../adr/0045-stage3-smoke-promotion-and-safe-update.md">ADR-0045</a> ／
@@ -427,13 +427,13 @@
       <button class="pill route-pill" data-route="normal" aria-pressed="false"><span class="dot dot-ok"></span>通常パス（無承認）</button>
       <button class="pill route-pill" data-route="protected" aria-pressed="false"><span class="dot dot-warn"></span>保護パス（1 クリック承認）</button>
       <button class="pill route-pill" data-route="workflow" aria-pressed="false"><span class="dot dot-err"></span>Workflows（人手 push）</button>
-      <button class="pill route-pill" data-route="promote" aria-pressed="false"><span class="dot dot-info"></span>main 昇格＆端末安全更新</button>
+      <button class="pill route-pill" data-route="update" aria-pressed="false"><span class="dot dot-info"></span>端末の安全更新</button>
     </div>
   </div>
 
   <div class="route-banner" id="routeBanner">
     <strong>全体アーキテクチャ（段 0〜3）</strong>
-    <span>計画合意後の実装・3 OS 検証・<code>develop</code> 無承認統合・自動片付け・隔離スモーク昇格・端末切り戻しまでの一貫仕様です。</span>
+    <span>3 OS のテストと隔離スモークで PR を検証し、<code>main</code> へ統合します。端末での適用は別工程です。</span>
   </div>
 
   <!-- Stage 1 -->
@@ -446,12 +446,12 @@
       <div class="step">
         <div class="step-k">起票</div>
         <div class="step-v">ai/* worktree</div>
-        <div class="step-sub">Git / T3 の <code>ai/*</code> worktree<br><code>develop</code> 基点で分離</div>
+        <div class="step-sub">Git / T3 の <code>ai/*</code> worktree<br><code>origin/main</code> 基点で分離</div>
       </div>
       <div class="step">
         <div class="step-k">実装</div>
         <div class="step-v">親 or worker</div>
-        <div class="step-sub"><code>.tmp/worktrees/&lt;slug&gt;</code> 内完結<br><code>develop</code> / <code>main</code> 直編集禁止</div>
+        <div class="step-sub"><code>.tmp/worktrees/&lt;slug&gt;</code> 内完結<br><code>main</code> へ直接コミットしない</div>
       </div>
       <div class="step">
         <div class="step-k">検証・独立監査</div>
@@ -484,7 +484,7 @@
         </div>
         <ul>
           <li><code>--dry-run</code> で差分・<code>.github/workflows</code> 非含有を事前検査</li>
-          <li><code>origin/develop..HEAD</code> 全履歴を <code>gitleaks</code> で走査</li>
+          <li><code>origin/main..HEAD</code> 全履歴を <code>gitleaks</code> で走査</li>
           <li>短命 Installation Token で <code>ai/*</code> へ push → PR 作成 ＋ <strong>Squash Auto-Merge 予約</strong></li>
         </ul>
       </div>
@@ -495,7 +495,7 @@
         </div>
         <ul>
           <li>生の <code>git push</code>・<code>gh pr merge</code>・<code>tachy init --apply</code>・鍵ディレクトリ読取 → pi 権限で <strong>deny</strong></li>
-          <li><code>develop</code> 直接 push → Ruleset <code>GH013</code> でサーバ側拒否</li>
+          <li><code>main</code> 直接 push → Ruleset <code>GH013</code> でサーバ側拒否</li>
           <li><code>.github/workflows/**</code> → App に <code>workflows</code> 権限がないためサーバ側で拒否</li>
         </ul>
       </div>
@@ -510,15 +510,15 @@
   <section class="stage" data-stage="3" data-stage-routes="normal protected workflow">
     <div class="stage-head">
       <div class="stage-title"><span class="num">3</span><span>3 OS CI・単一ゲート <code>ci-gate</code>・3 層の権限境界</span></div>
-      <span class="badge b-info">Ruleset #28273156（Squash / 最新 base 必須）</span>
+      <span class="badge b-info">main の Ruleset（Squash / 最新 base 必須）</span>
     </div>
 
     <div class="lanes">
       <div class="lane">policy <span>(title / check-case / gitleaks / codeowners)</span></div>
       <div class="lane">static <span>(pre-commit / lint_templates / shellcheck)</span></div>
-      <div class="lane">linux <span>(ubuntu-24.04 + JUnit)</span></div>
-      <div class="lane">windows <span>(windows-2025 + JUnit)</span></div>
-      <div class="lane">macos <span>(macos-latest + JUnit)</span></div>
+      <div class="lane">linux <span>(JUnit / 隔離スモーク)</span></div>
+      <div class="lane">windows <span>(JUnit / 隔離スモーク)</span></div>
+      <div class="lane">macos <span>(JUnit / 隔離スモーク)</span></div>
     </div>
 
     <div class="grid-3">
@@ -536,7 +536,7 @@
           <span>保護パス</span>
           <span class="badge b-human">通常 PR Approve</span>
         </div>
-        <p>権限・ガード・pi 拡張・<code>agents/</code>・検査/更新基盤・<code>.chezmoiscripts/</code></p>
+        <p>38 パターン。権限・配布境界・実機更新などを保護。</p>
         <p><code>.github/CODEOWNERS</code> 一致 → <strong>通常の PR Approve 待ち</strong> → Approve 直後に自動統合</p>
       </div>
 
@@ -584,7 +584,7 @@
         </div>
         <ul>
           <li><code>tachy cleanup --worktrees</code></li>
-          <li>本体 <code>develop</code> を <code>ff-only</code> 更新 ＋ GitHub 上で open PR 不在・<code>merged</code>・ローカル先端 SHA 一致の <code>[gone]</code> 枝/worktree のみ削除</li>
+          <li>本体 <code>main</code> を <code>ff-only</code> 更新 ＋ GitHub 上で open PR 不在・<code>merged</code>・ローカル先端 SHA 一致の <code>[gone]</code> 枝/worktree のみ削除</li>
           <li>未 push・dirty・open PR・未マージ close・<code>.tmp/worktrees</code> 外は自動保護</li>
         </ul>
       </div>
@@ -596,26 +596,14 @@
   </div>
 
   <!-- Stage 5 -->
-  <section class="stage" data-stage="5" data-stage-routes="promote">
+  <section class="stage" data-stage="5" data-stage-routes="update">
     <div class="stage-head">
-      <div class="stage-title"><span class="num">5</span><span><code>develop</code> → <code>main</code> 昇格 ＆ 端末の安全更新・自動切り戻し（段 3・ADR-0045）</span></div>
-      <span class="badge b-human">隔離スモーク ＋ 2 段防御ロールバック</span>
+      <div class="stage-title"><span class="num">5</span><span>端末の安全更新・自動切り戻し（ADR-0045）</span></div>
+      <span class="badge b-human">利用者が起動</span>
     </div>
-    <div class="grid-2">
-      <div class="subbox branch-info" data-branch="promote">
+    <div class="subbox branch-info" data-branch="update">
         <div class="subbox-title">
-          <span>A. <code>main</code> 昇格ゲート（<code>promote-main.yml</code>）</span>
-          <span class="badge b-human">手動起動＋人承認</span>
-        </div>
-        <ul>
-          <li><code>workflow_dispatch</code> で起動 → <strong>3 OS（Ubuntu / Windows / macOS）で <code>scripts/isolated_smoke.py</code></strong> を並列実行</li>
-          <li>使い捨て HOME に <code>chezmoi init</code> → 2 回 <code>apply --exclude scripts,externals</code> → <strong>残差分 0 件</strong> ＋ Pi JSON・gitconfig・Vim・PowerShell / bash / zsh 起動スモーク</li>
-          <li>3 OS 全通後に <code>protected-path-approval</code> 承認 → <code>develop</code> を <code>main</code> へ昇格</li>
-        </ul>
-      </div>
-      <div class="subbox branch-info" data-branch="promote">
-        <div class="subbox-title">
-          <span>B. 端末安全更新（<code>scripts/chezmoi_safe_update.py</code>）</span>
+          <span><code>mise run safe-update</code>（<code>scripts/chezmoi_safe_update.py</code>）</span>
           <span class="badge b-auto">自動ファイル切り戻し</span>
         </div>
         <ul>
@@ -623,7 +611,6 @@
           <li><strong>第 2 段（自動切り戻し）</strong>: 本番 <code>apply</code>（恒久 <code>source</code> から実行）または実機 <code>check-dest</code> 失敗時、直前の正常 SHA（<code>last_good_sha</code>）へ戻して管理ファイルを自動復元</li>
           <li><strong>副作用境界の明示</strong>: <code>run_*</code> が走っていた場合はパッケージ・OS 設定等の外部副作用が自動では戻らない旨と対象スクリプト一覧を警告出力</li>
         </ul>
-      </div>
     </div>
   </section>
 
@@ -643,17 +630,17 @@
         </thead>
         <tbody>
           <tr>
-            <td><strong>develop 破壊・直 push</strong></td>
+            <td><strong>main への直 push</strong></td>
             <td>生 <code>git push</code> deny・<code>ai/*</code> 枝名検証</td>
-            <td>Ruleset <code>#28273156</code>（PR・<code>ci-gate</code>・Squash・最新 base 必須、App は bypass 不可）</td>
+            <td><code>main</code> の Ruleset（PR・<code>ci-gate</code>・Squash・最新 base 必須、App は bypass 不可）</td>
           </tr>
           <tr>
             <td><strong>保護パスの無断改変</strong></td>
             <td><code>test_ci_policy.py</code> が <code>CODEOWNERS</code> 網羅を検査</td>
-            <td>Ruleset <code>#28273156</code> ＋ base 側 <code>.github/CODEOWNERS</code>（通常 PR Approve 必須）＋ <code>check-case</code> / <code>codeowners/errors</code></td>
+            <td><code>main</code> の Ruleset ＋ base 側 <code>.github/CODEOWNERS</code>（通常 PR Approve 必須）＋ <code>check-case</code> / <code>codeowners/errors</code></td>
           </tr>
           <tr>
-            <td><strong>CI・昇格 workflow 改ざん</strong></td>
+            <td><strong>CI workflow 改ざん</strong></td>
             <td>信頼済み base の CODEOWNERS で <code>.github/workflows/</code> と <code>.github/actions/</code> を保護対象に分類</td>
             <td>専用 App に <code>workflows</code> 権限なし（サーバ側で物理拒否、人手 push のみ）</td>
           </tr>
@@ -672,7 +659,7 @@
   const routeInfo = {
     all: {
       title: "全体アーキテクチャ（段 0〜3）",
-      desc: "計画合意後の実装・3 OS 検証・<code>develop</code> 無承認統合・自動片付け・隔離スモーク昇格・端末切り戻しまでの一貫仕様です。"
+      desc: "3 OS のテストと隔離スモークで PR を検証し、<code>main</code> へ統合します。端末での適用は別工程です。"
     },
     normal: {
       title: "通常パス（無承認 Auto-Merge）",
@@ -686,9 +673,9 @@
       title: "Workflows 変更（人手 push 必須）",
       desc: "対象: <code>.github/workflows/**</code>。専用 App に <code>workflows</code> 権限が無いため AI からは push 不可。利用者が手動 push し 3 OS CI を通します。"
     },
-    promote: {
-      title: "main 昇格 ＆ 端末の安全更新・自動切り戻し（段 3）",
-      desc: "手動トリガー＋3 OS 隔離スモーク＋人承認で <code>main</code> を更新。各端末は <code>mise run safe-update</code> で事前スモーク＆失敗時ファイル自動復元を行います。"
+    update: {
+      title: "端末の安全更新・自動切り戻し",
+      desc: "利用者が <code>mise run safe-update</code> で端末を更新します。隔離プレフライトを行い、実機適用後に失敗した場合は管理ファイルを復元します。"
     }
   };
 

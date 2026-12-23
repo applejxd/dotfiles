@@ -1,4 +1,4 @@
-# ADR-0048 Option C の保護核。scripts/ci_policy.py と同期する。
+# ADR-0049 の保護核。scripts/ci_policy.py と同期する。
 # 末尾に `*` を置かない（通常変更を 0 Approve で統合するため）。
 
 # CODEOWNERS 全候補
@@ -13,10 +13,13 @@
 /.gitleaks.toml @applejxd
 /.gitleaksignore @applejxd
 
-# CI ポリシー・秘密検査・昇格
+# CI ポリシー・秘密検査
 /scripts/ci_policy.py @applejxd
 /scripts/gitleaks_prepush.py @applejxd
-/scripts/promote_main.py @applejxd
+
+# 配布境界・実機の安全更新
+/home/.chezmoiignore.tmpl @applejxd
+/scripts/chezmoi_safe_update.py @applejxd
 
 # 権限・MCP・サンドボックス・Pi 拡張・ハンドオフ
 /.pi/extensions/pi-permission-system/ @applejxd

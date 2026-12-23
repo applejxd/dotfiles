@@ -51,7 +51,8 @@ _spec.loader.exec_module(policy)
         "home/dot_pi/agent/modify_mcp.json.py.tmpl",
         "home/.chezmoiscripts/100_linux/run_once_after_121_ubuntu.sh.tmpl",
         "scripts/gitleaks_prepush.py",
-        "scripts/promote_main.py",
+        "home/.chezmoiignore.tmpl",
+        "scripts/chezmoi_safe_update.py",
         "scripts/ci_policy.py",
         "home/dot_pi/agent/extensions/../extensions/x.py",
         "CODEOWNERS",
@@ -110,7 +111,7 @@ def test_protected_paths_are_detected(path: str):
         "mise.toml",
         "pyproject.toml",
         "home/.chezmoiexternal.toml.tmpl",
-        "home/.chezmoiignore.tmpl",
+        "home/.chezmoiignore.tmpl.backup",
         "home/dot_config/ai-pr/private_gitea-bot.token.tmpl",
         "home/dot_config/ai-pr/private_profiles.json.tmpl",
         "scripts/agents/validate_mcp.py",
@@ -120,9 +121,8 @@ def test_protected_paths_are_detected(path: str):
         "scripts/pi_sandbox_selftest.py",
         "scripts/verify.py",
         "scripts/verify_stamp.py",
-        "scripts/ai_pr.py",
         "scripts/isolated_smoke.py",
-        "scripts/chezmoi_safe_update.py",
+        "scripts/chezmoi_safe_update.py.backup",
         "test/agents/agents_common.py",
         "test/agents/conftest.py",
         "test/test_verify.py",
@@ -133,7 +133,6 @@ def test_protected_paths_are_detected(path: str):
         "test/test_pi_sandbox_toggle.py",
         "test/test_pib_handoff.py",
         "test/test_ci_policy.py",
-        "test/test_ai_pr.py",
         "test/test_isolated_smoke.py",
         "test/test_chezmoi_safe_update.py",
         "home/dot_local/bin/executable_pib-handoff/child",
@@ -386,7 +385,7 @@ def test_codeowners_and_ci_policy_entries_match_in_both_directions():
     policy_tokens |= set(CI_POLICY_PATTERN_GLOBS.values())
 
     assert owners == policy_tokens
-    assert len(owners) == 37
+    assert len(owners) == 38
 
 
 @pytest.mark.parametrize("token", sorted(co_token for co_token in (
@@ -395,7 +394,12 @@ def test_codeowners_and_ci_policy_entries_match_in_both_directions():
 def test_every_protected_path_rejects_case_evasion(token):
     path = token + "nested/file" if token.endswith("/") else token.replace("*", "worker")
     assert policy.is_protected_path_exact_case(path)
-    assert policy.find_case_evasion_paths([path, path.swapcase()]) == [path.swapcase()]
+    # 保護対象部分の全 1 文字大小反転と全反転を、全パターンで走査する。
+    variants = {path.swapcase()}
+    for i, char in enumerate(token.partition("*")[0]):
+        if char.swapcase() != char:
+            variants.add(path[:i] + char.swapcase() + path[i + 1 :])
+    assert policy.find_case_evasion_paths([path, *variants]) == sorted(variants)
 
 
 def test_ci_workflow_structure_keeps_always_gate_and_trusted_base():
@@ -413,3 +417,20 @@ def test_ci_workflow_structure_keeps_always_gate_and_trusted_base():
     assert 'git show "${BASE_SHA}:scripts/ci_policy.py"' in policy_script
     assert "git ls-tree" in policy_script
     assert "gitleaks git --log-opts" in policy_script
+
+
+def test_primary_workflows_run_on_main_push_and_ci_runs_isolated_smokes():
+    yaml = pytest.importorskip("yaml")
+    for name in ("ci.yml", "linux.yml"):
+        workflow = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"))
+        assert workflow["on"]["push"]["branches"] == ["main"]
+        assert "pull_request" in workflow["on"]
+        if name != "ci.yml":
+            continue
+        for lane in ("linux", "windows", "macos"):
+            scripts = [s.get("run", "") for s in workflow["jobs"][lane]["steps"]]
+            junit = next(i for i, script in enumerate(scripts) if "check-junit" in script)
+            temp = "$env:RUNNER_TEMP" if lane == "windows" else "$RUNNER_TEMP"
+            assert scripts[junit + 1] == (
+                f'uv run --python 3.13 --no-project python scripts/isolated_smoke.py isolate --work-dir "{temp}"'
+            )

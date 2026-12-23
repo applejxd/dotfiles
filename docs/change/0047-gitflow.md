@@ -1,6 +1,6 @@
 # CHG-0047: gitflow ブランチモデルへ切り替える（旧方針・ADR-0044 へ移行済み）
 
-> **この文書は当時の記録。** 現行のブランチ運用と自動統合は [開発ガイドのブランチモデル](../spec/development.md#ブランチモデルai-pr--develop-auto-merge)・[全体パイプライン仕様](../spec/automation-pipeline.md)・[ADR-0044](../adr/0044-github-app-auto-merge-and-3os-ci.md) が正本。外部設定コメントからの固定参照を保つため `docs/change/` に残置している（最終結果は末尾の「終了結果」を参照）。
+> **この文書は当時の記録。** 現行のブランチ運用と自動統合は [開発ガイドのブランチモデル](../spec/development.md#ブランチモデルgithub-flow)・[全体パイプライン仕様](../spec/automation-pipeline.md)・[ADR-0044](../adr/0044-github-app-auto-merge-and-3os-ci.md) が正本。外部設定コメントからの固定参照を保つため `docs/change/` に残置している（最終結果は末尾の「終了結果」を参照）。
 
 - **状態**: Done
 - **更新日**: 2026-11-29（終了）
@@ -262,7 +262,7 @@
 
 ### 反映先
 
-- 仕様: [開発ガイドのブランチモデル](../spec/development.md#ブランチモデルai-pr--develop-auto-merge)・[全体パイプライン仕様](../spec/automation-pipeline.md)
+- 仕様: [開発ガイドのブランチモデル](../spec/development.md#ブランチモデルgithub-flow)・[全体パイプライン仕様](../spec/automation-pipeline.md)
 - ADR: [ADR-0044](../adr/0044-github-app-auto-merge-and-3os-ci.md)・[ADR-0045](../adr/0045-stage3-smoke-promotion-and-safe-update.md)
 
 ### 移管した未完事項

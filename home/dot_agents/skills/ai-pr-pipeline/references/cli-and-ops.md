@@ -4,12 +4,12 @@
 
 ## 日常の PR 運用
 
-1. 作業枝は Git / T3 の worktree で作る。`dotfiles` は `git worktree add -b ai/<slug> .tmp/worktrees/<slug> origin/develop`。
+1. 作業枝は Git / T3 の worktree で作る。`dotfiles` は `git worktree add -b ai/<slug> .tmp/worktrees/<slug> origin/main`。
 2. ローカル検証・独立レビュー後にコミットし、`tachy pr --dry-run` で base・head・ゲートを確認する。複数 remote では `--remote` を明示する（既定は `origin`）。
 3. `tachy pr --title "feat: 件名" --body "要約と検証結果"` で提出する。非 strict の個人環境では `--wait 900` で結果を待てる。strict の進捗は `tachy status` または T3 の PR 監視で追う。
 4. マージ後は必要な資料を退避し、`tachy cleanup --worktrees --dry-run` → `tachy cleanup --worktrees`。保護枝、未マージ、対象範囲外の枝を消さない。worktree を指定した場合でも未退避の無視ファイルを事前に `git clean -ndX` で確認する。
 
-`dotfiles` の保護パスでは人間の通常 PR 承認を待つ。App は `.github/workflows/` を送らない。`main` 昇格は人間が `mise run promote` で行う。
+`dotfiles` の保護パスでは人間の通常 PR 承認を待つ。App は `.github/workflows/` を送らない。PR は `main` に直接統合する。端末の安全更新は人間が行う。
 
 レビュー契約・判定に必要な資料は親が `.tmp/review/` にまとめる。reviewer は外部ディレクトリを直接読まない。
 

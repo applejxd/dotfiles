@@ -935,7 +935,7 @@ def test_auth_table_is_an_alias_and_conflicts_are_rejected(tmp_path):
 def test_dotfiles_own_tachy_toml_loads_as_strict_with_the_expected_settings(tmp_path):
     cfg = tc.load_config(ROOT, ("github.com/applejxd/dotfiles", "applejxd/dotfiles"), env={}, home=tmp_path / "h")
     assert (cfg.tier, cfg.gate, cfg.auth_mode, cfg.source) == ("strict", "codeowners", "github-app", "repo")
-    assert (cfg.base_branch, cfg.branch_prefix, cfg.app_profile, cfg.auto_merge) == ("develop", "ai/", "dotfiles-ai", True)
+    assert (cfg.base_branch, cfg.branch_prefix, cfg.app_profile, cfg.auto_merge) == ("main", "ai/", "dotfiles-ai", True)
     assert cfg.app_config is None and cfg.app_pem is None and cfg.token_path is None
 
 

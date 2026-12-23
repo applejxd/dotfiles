@@ -1,6 +1,6 @@
 # tachy v2 の設定（strict ティア）。このファイルは .github/CODEOWNERS の保護パス（格下げ・提出主体の差し替えの防止）。
 tier = "strict"
-base_branch = "develop"
+base_branch = "main"
 branch_prefix = "ai/"
 auto_merge = true
 gate = "codeowners"
