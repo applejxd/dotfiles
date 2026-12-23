@@ -636,6 +636,33 @@ def test_stock_agents_md_has_the_same_delegation_policy_at_home_and_work(tmp_pat
 
 
 @pytest.mark.parametrize("os_name", ["linux", "windows"])
+def test_stock_agents_md_guides_attachment_copy_through_cat_not_cp(tmp_path, os_name):
+    """添付 (T3 / Orca) の複写は、確認なしで通る ``cat <元> > .tmp/<話題>/<名>`` へ誘導する。
+
+    ``cp``・``mv``・``unzip`` は向きが unproven で確認待ちになる (docs/spec/agent-config-generation.md の
+    「T3 / Orca 添付の取り込み」)。案内の前提 (添付の読取 allow・書込を許さないこと) は方針側で固定する。
+    """
+    template = "dot_pi/agent/AGENTS.md.tmpl"
+    for username in ("applejxd", "tester"):
+        text = render_file(template, tmp_path, os_name=os_name, username=username)
+        assert text.count("`cat <元> > .tmp/<話題>/<名>`") == 1
+        line = next(row for row in text.splitlines() if "`cat <元> > .tmp/<話題>/<名>`" in row)
+        for marker in (
+            "Orca・T3 の添付",
+            "~/.t3/userdata/attachments/",
+            "~/.orca/agent-session-attachments/",
+            "例外として",
+            "`cp`・`mv`・`unzip`",
+            "300 秒",
+        ):
+            assert marker in line, marker
+    permission = json.loads((HOME_SRC / ".chezmoitemplates" / "pi-permission-policy.json").read_text(encoding="utf-8"))["permission"]
+    for pattern in ("~/.t3/userdata/attachments/*", "~/.orca/agent-session-attachments/*"):
+        assert permission["external_directory_read"][pattern] == "allow"
+        assert pattern not in permission["external_directory"]
+
+
+@pytest.mark.parametrize("os_name", ["linux", "windows"])
 def test_stock_agents_md_includes_debug_stalemate_guidance_at_home_and_work(tmp_path, os_name):
     template = "dot_pi/agent/AGENTS.md.tmpl"
     personal = render_file(template, tmp_path, os_name=os_name, username="applejxd")
