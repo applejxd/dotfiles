@@ -13,6 +13,7 @@
 /.gitattributes @applejxd
 /.gitleaks.toml @applejxd
 /.gitleaksignore @applejxd
+/.github/tachy.toml @applejxd
 /.pre-commit-config.yaml @applejxd
 /.python-version @applejxd
 /mise.toml @applejxd
@@ -47,6 +48,8 @@
 /home/dot_pi/agent/extensions/ @applejxd
 /home/dot_pi/agent/local-packages/ @applejxd
 /home/dot_agents/skills/ai-pr-pipeline/scripts/ai_pr_cli.py @applejxd
+/home/dot_agents/skills/ai-pr-pipeline/scripts/tachy_cli.py @applejxd
+/home/dot_agents/skills/ai-pr-pipeline/scripts/tachy/ @applejxd
 
 # 5. 検証・CI ポリシー・安全更新スクリプトと対応試験
 /scripts/agents/validate_mcp.py @applejxd

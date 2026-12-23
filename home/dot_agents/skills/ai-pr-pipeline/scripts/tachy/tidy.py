@@ -67,7 +67,8 @@ def keep_files(path: str) -> bool:
 
 def cleanup(
     fc: ForgeClient, git: GitRunner, cwd: str | None, base: str, *, dry_run: bool = False, remove_worktrees: bool = False,
-    switch: bool = True, update_base: Callable[[], str] | None = None,
+    switch: bool = True, update_base: Callable[[], str] | None = None, protected: frozenset[str] = frozenset(),
+    branch_prefix: str | None = None,
 ) -> list[str]:
     """マージ済みの作業ブランチ（と、許可されたとき worktree）を消す。戻り値: 結果の行。"""
     lines: list[str] = []
@@ -77,8 +78,10 @@ def cleanup(
     here = str(Path(_out(git, cwd, "rev-parse", "--show-toplevel") or cwd or ".").resolve())
     merged: list[str] = []
     for name, tip in sorted(branches.items()):
-        if name == base:
-            continue
+        if name == base or name in protected:
+            continue  # 保護枝（main・master・develop・base・既定の枝）は、マージ済みでも消さない
+        if branch_prefix and not name.startswith(branch_prefix):
+            continue  # branch_prefix が設定されていれば、その接頭辞の作業枝だけを削除候補にする
         pr = fc.find_pr(name, base, state="all")
         if not pr or not pr.get("merged"):
             lines.append(f"[cleanup] 残す: {name}（{'PR なし' if not pr else 'PR は未マージ'}）")

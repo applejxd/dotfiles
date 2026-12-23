@@ -29,6 +29,10 @@ _spec.loader.exec_module(policy)
         ".gitattributes",
         ".gitleaks.toml",
         ".gitleaksignore",
+        ".github/tachy.toml",
+        "home/dot_agents/skills/ai-pr-pipeline/scripts/tachy_cli.py",
+        "home/dot_agents/skills/ai-pr-pipeline/scripts/tachy/auth.py",
+        "home/dot_agents/skills/ai-pr-pipeline/scripts/tachy/nested/x.py",
         ".pre-commit-config.yaml",
         ".python-version",
         "mise.toml",
@@ -341,6 +345,49 @@ def test_codeowners_covers_every_ci_policy_rule_and_blocks_case_evasion():
     ) == [".GitHub/CODEOWNERS", "Home/.chezmoiscripts/x.sh", "Scripts/ci_policy.py"]
     assert policy.main(["check-case", "home/.chezmoiscripts/ok.sh", "README.md"]) == 0
     assert policy.main(["check-case", "Home/.chezmoiscripts/evil.sh"]) == 1
+
+
+# ci_policy の正規表現（PROTECTED_PATTERNS_CASED）が表す CODEOWNERS のグロブ。正規表現を足したら、ここにも足す。
+CI_POLICY_PATTERN_GLOBS = {
+    r"^home/dot_local/bin/executable_pib(?:$|-)": {"home/dot_local/bin/executable_pib", "home/dot_local/bin/executable_pib-*"},
+    r"^scripts/verify[^/]*\.py$": {"scripts/verify*.py"},
+    r"^test/test_verify[^/]*\.py$": {"test/test_verify*.py"},
+    r"^test/test_pi_sandbox_[^/]+\.py$": {"test/test_pi_sandbox_*.py"},
+}
+# CODEOWNERS だけにある意図的な保護（ci_policy の PR 判定には無い）。ここに無いエントリが片方だけにあれば、同期漏れとして落ちる。
+CODEOWNERS_ONLY = frozenset(
+    {
+        ".github/actions/",  # 複合アクション（workflows と同格の CI 実行経路）
+        "CODEOWNERS",  # CODEOWNERS 自身の別の置き場（GitHub の探索順の隠蔽対策）
+        "docs/CODEOWNERS",
+        "home/dot_agents/skills/ai-pr-pipeline/scripts/ai_pr_cli.py",  # v1 の本体（段 4 で撤去）
+        "home/dot_local/bin/executable_tachy",  # tachy の入口
+        "home/dot_local/bin/tachy.cmd",
+        "test/test_ai_pr_pipeline_skill.py",
+    }
+)
+
+
+def test_codeowners_and_ci_policy_entries_match_in_both_directions():
+    """`.github/CODEOWNERS` と `scripts/ci_policy.py` の保護パスが、意図的な例外を除いて双方向に一致する（片側だけの追加を検出する）。"""
+    lines = [
+        ln.strip() for ln in (ROOT / ".github" / "CODEOWNERS").read_text(encoding="utf-8").splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    owners = {ln.split()[0].lstrip("/") for ln in lines}
+    assert len(owners) == len(lines), "CODEOWNERS に重複したパターンがあります"
+
+    policy_regexes = {p.pattern for p in policy.PROTECTED_PATTERNS_CASED}
+    assert policy_regexes == set(CI_POLICY_PATTERN_GLOBS), "ci_policy の正規表現と、このテストのグロブ対応表がずれています"
+    policy_tokens = set(policy.PROTECTED_EXACT_CASED) | set(policy.PROTECTED_PREFIXES_CASED)
+    policy_tokens |= {glob for globs in CI_POLICY_PATTERN_GLOBS.values() for glob in globs}
+
+    assert not (policy_tokens - owners), f"ci_policy にあって CODEOWNERS に無い保護パス: {sorted(policy_tokens - owners)}"
+    assert not (owners - policy_tokens - CODEOWNERS_ONLY), (
+        "CODEOWNERS にあって ci_policy に無い保護パス（意図的なら CODEOWNERS_ONLY へ）: "
+        f"{sorted(owners - policy_tokens - CODEOWNERS_ONLY)}")
+    assert owners >= CODEOWNERS_ONLY, f"CODEOWNERS_ONLY に古い例外があります: {sorted(CODEOWNERS_ONLY - owners)}"
+    assert not (CODEOWNERS_ONLY & policy_tokens), f"CODEOWNERS_ONLY が ci_policy にもあります: {sorted(CODEOWNERS_ONLY & policy_tokens)}"
 
 
 def test_ci_workflow_structure_keeps_always_gate_and_trusted_base():

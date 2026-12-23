@@ -12,7 +12,10 @@
 （設定の書き間違いでティアが静かに格下げされるのを防ぐ）。repos.toml は、照合した repo のエントリだけを検証する
 （ただし、大文字小文字を畳むと同じになる重複キーは、先勝ちにせず全体を拒否する）。
 
-信頼境界: repo 内設定は作業ブランチで書き換えられうるため、秘密の場所（`token_path`）は書けない（ローカル設定だけ）。
+信頼境界: repo 内設定は作業ブランチで書き換えられうるため、秘密の場所（`token_path`・`app_config`・`app_pem`）は書けない
+（ローカル設定だけ）。repo 内設定で GitHub App を指すには、安全なプロファイル名 `app_profile`（`^[a-z0-9][a-z0-9._-]*$`）だけを書き、
+実体は `~/.config/<app_profile>/{app.json,app.pem}` へ固定で解決する（auth.py）。
+認証まわりのキーは `[auth]` 表（`mode`・`app_profile`・`app_config`・`app_pem`・`token_path`）でも書ける（平坦な `auth_mode` 等の別名）。
 ティア・認証・ゲートの組み合わせの不変条件（strict は github-app 認証、checked は 3 色ゲート）も、ここで強制する。
 """
 from __future__ import annotations
@@ -42,10 +45,15 @@ _TIER_AUTH = {"fast": "user", "checked": "user", "strict": "github-app"}
 
 # ファイル 1 件（repo 内設定・repos.toml の 1 エントリ）に書けるキー
 FILE_KEYS = frozenset({
-    "tier", "base_branch", "auto_merge", "require_peer_review", "gate", "auth_mode", "app_config", "app_pem", "token_path",
+    "tier", "base_branch", "branch_prefix", "auto_merge", "require_peer_review", "gate", "auth_mode", "app_profile",
+    "app_config", "app_pem", "token_path",
 })
+# `[auth]` 表の中に書けるキー（平坦なキーへの別名）。`mode` は `auth_mode` の別名
+AUTH_TABLE_KEYS = {"mode": "auth_mode", "app_profile": "app_profile", "app_config": "app_config", "app_pem": "app_pem",
+                   "token_path": "token_path"}
 _BOOL_KEYS = ("auto_merge", "require_peer_review")
 _PATH_KEYS = ("app_config", "app_pem", "token_path")
+APP_PROFILE_RE = re.compile(r"[a-z0-9][a-z0-9._-]*")
 
 
 @dataclass(frozen=True)
@@ -63,6 +71,8 @@ class TachyConfig:
     token_path: str | None
     source: str
     source_path: str | None = None
+    branch_prefix: str | None = None
+    app_profile: str | None = None
 
     def describe_source(self) -> str:
         return self.source if not self.source_path else f"{self.source}（{self.source_path}）"
@@ -110,6 +120,7 @@ def validate_entry(where: str, data: Mapping[str, Any], *, layer: str = "local")
     layer は "repo"（repo 内設定。作業ブランチで書き換えられうる）か "local"（ローカル設定）。
     repo 層では `token_path`（秘密の場所）を書けない。`app_config` / `app_pem` は全層で `..` を含められない。
     """
+    data = _flatten_auth(where, data)
     unknown = sorted(set(data) - FILE_KEYS)
     if unknown:
         raise FlowError(f"{where}: 未知のキー {', '.join(map(repr, unknown))}（使えるキー: {', '.join(sorted(FILE_KEYS))}）")
@@ -132,18 +143,52 @@ def validate_entry(where: str, data: Mapping[str, Any], *, layer: str = "local")
         if not valid_branch_name(name):
             raise FlowError(f"{where}: base_branch {name!r} は不正なブランチ名です（先頭 `-`・`..`・空白・末尾 `/` などは使えません）")
         out["base_branch"] = name
+    if "branch_prefix" in data:
+        prefix = data["branch_prefix"]
+        if not isinstance(prefix, str) or not prefix.strip():
+            raise FlowError(f"{where}: branch_prefix は空でない文字列で指定してください（例: \"ai/\"）: {prefix!r}")
+        if not valid_branch_name(prefix + "x"):
+            raise FlowError(f"{where}: branch_prefix {prefix!r} は不正です（先頭 `-`・`..`・空白・`//` などは使えません）")
+        out["branch_prefix"] = prefix
+    if "app_profile" in data:
+        profile = data["app_profile"]
+        if (not isinstance(profile, str) or not APP_PROFILE_RE.fullmatch(profile) or ".." in profile or len(profile) > 64
+                or profile.endswith(".")):
+            raise FlowError(f"{where}: app_profile は英小文字・数字・`.`・`_`・`-` だけの安全な名前で指定してください"
+                            f"（先頭は英小文字か数字。例: \"dotfiles-ai\"）: {profile!r}")
+        out["app_profile"] = profile
     for key in _PATH_KEYS:
         if key in data:
             value = data[key]
             if not isinstance(value, str) or not value.strip() or "\0" in value:
                 raise FlowError(f"{where}: {key} は空でない文字列（パス）で指定してください: {value!r}")
-            if key == "token_path" and layer == "repo":
-                raise FlowError(f"{where}: token_path は repo 内設定に書けません（秘密の場所は作業ブランチで書き換えられるため、"
-                                "ローカル設定 ~/.config/tachy/repos.toml だけに書いてください）")
             if key in ("app_config", "app_pem") and _has_parent_ref(value):
                 raise FlowError(f"{where}: {key} に `..` を含められません: {value!r}")
+            if key in ("token_path", "app_config", "app_pem") and layer == "repo":
+                hint = "app_profile（安全なプロファイル名）で指定するか、" if key != "token_path" else ""
+                raise FlowError(f"{where}: {key} は repo 内設定に書けません（秘密の場所は作業ブランチで書き換えられるため、{hint}"
+                                "ローカル設定 ~/.config/tachy/repos.toml だけに書いてください）")
             out[key] = value
     return out
+
+
+def _flatten_auth(where: str, data: Mapping[str, Any]) -> dict[str, Any]:
+    """`[auth]` 表を平坦なキーへ展開する。表と平坦なキーで同じ項目を二重に指定したら拒否する。"""
+    if "auth" not in data:
+        return dict(data)
+    table = data["auth"]
+    if not isinstance(table, dict):
+        raise FlowError(f"{where}: auth は表（[auth]）で書いてください: {table!r}")
+    unknown = sorted(set(table) - set(AUTH_TABLE_KEYS))
+    if unknown:
+        raise FlowError(f"{where}: [auth] の未知のキー {', '.join(map(repr, unknown))}（使えるキー: {', '.join(sorted(AUTH_TABLE_KEYS))}）")
+    flat = {k: v for k, v in data.items() if k != "auth"}
+    for key, value in table.items():
+        target = AUTH_TABLE_KEYS[key]
+        if target in flat:
+            raise FlowError(f"{where}: {target} が平坦なキーと [auth] の両方に書かれています（どちらか一方にしてください）")
+        flat[target] = value
+    return flat
 
 
 def resolve_machine_tier(env: Mapping[str, str], home: Path) -> tuple[str, str | None]:
@@ -172,9 +217,14 @@ def _under_home(spec: str, home: Path) -> Path:
 
 def check_invariants(where: str, tier: str, gate: str, auth_mode: str, require_peer_review: bool = False) -> None:
     """ティア・ゲート・認証の組み合わせの不変条件（単調非弱体化）。明示の設定でも、格下げになる組み合わせは拒否する。"""
-    if tier == "strict" and (auth_mode != "github-app" or gate not in ("codeowners", "three-color")):
-        raise FlowError(f"{where}: strict ティアは auth_mode = \"github-app\" かつ gate が codeowners か three-color でなければなりません"
-                        f"（指定: auth_mode={auth_mode!r}, gate={gate!r}）")
+    if tier == "strict" and (auth_mode != "github-app" or gate != "codeowners"):
+        # strict + three-color は、CODEOWNERS 検問・branch_prefix を素通りするため、複合ゲートを実装するまで拒否する
+        raise FlowError(f"{where}: strict ティアは auth_mode = \"github-app\" かつ gate = \"codeowners\" でなければなりません"
+                        f"（指定: auth_mode={auth_mode!r}, gate={gate!r}。複合ゲートは未実装のため three-color は併用できません）")
+    if tier == "strict" and require_peer_review:
+        # strict の gate（codeowners）には同僚レビューの強制が無い。強制できないのに true と書ける状態を作らない
+        raise FlowError(
+            f"{where}: strict ティアでは require_peer_review = true を使えません（codeowners ゲートは同僚レビューを強制しないため）")
     if tier == "checked" and gate != "three-color":
         raise FlowError(f"{where}: checked ティアの gate は three-color でなければなりません（指定: gate={gate!r}）")
     if require_peer_review and (tier == "fast" or gate == "none"):
@@ -210,6 +260,8 @@ def _build(
         token_path=entry.get("token_path"),
         source=source,
         source_path=source_path,
+        branch_prefix=entry.get("branch_prefix"),
+        app_profile=entry.get("app_profile"),
     )
 
 
@@ -245,6 +297,9 @@ def _local_entry(path: Path, slugs: Sequence[str], *, explicit: bool) -> tuple[s
         if key is not None:
             return key, repos[key]
     return None
+
+
+local_entry = _local_entry  # 他モジュール（pipeline の初回導入の承認）が読むための公開名
 
 
 def config_from_text(text: str, *, where: str, machine_tier: str, layer: str = "repo") -> TachyConfig:

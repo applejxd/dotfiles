@@ -55,8 +55,8 @@ def build_context(
     else:
         target = resolve_target(kind, url=args.url, repo=args.repo, remote=args.remote, cwd=args.cwd, env=env, git=git)
     config = load_config(root, target.slugs, env=env)
-    auth = make_auth(config, token_file=args.token_file, env=env)
-    gate = make_gate(config)
+    auth = make_auth(config, token_file=args.token_file, env=env, repository=target.repo)
+    gate = make_gate(config, git)
     api = auth.make_api(kind, target.base_url) if connect else None
     fc = ForgeClient(kind, api, target.owner, target.repo) if api is not None else None
     return Context(kind, target, api, fc, config, auth, gate, root, git)

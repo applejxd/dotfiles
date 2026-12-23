@@ -1,0 +1,11 @@
+# tachy v2 の設定（strict ティア）。このファイルは .github/CODEOWNERS の保護パス（格下げ・提出主体の差し替えの防止）。
+tier = "strict"
+base_branch = "develop"
+branch_prefix = "ai/"
+auto_merge = true
+gate = "codeowners"
+
+[auth]
+mode = "github-app"
+# 秘密の場所は書けない。実体は ~/.config/dotfiles-ai/{app.json,app.pem} へ固定で解決する
+app_profile = "dotfiles-ai"
