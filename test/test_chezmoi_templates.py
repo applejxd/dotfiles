@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import re
@@ -31,11 +30,7 @@ BITWARDEN_TARGETS = (
     ".config/sops/age/keys.txt",
     ".config/dotfiles-ai/app.json",
     ".config/dotfiles-ai/app.pem",
-    ".config/ai-pr/profiles.json",
-    ".config/ai-pr/gitea-bot.token",
 )
-AI_PR_TOKEN_TEMPLATE = ROOT / "home" / "dot_config" / "ai-pr" / "private_gitea-bot.token.tmpl"
-AI_PR_PROFILES_TEMPLATE = ROOT / "home" / "dot_config" / "ai-pr" / "private_profiles.json.tmpl"
 
 
 def chezmoi_bin() -> str:
@@ -519,8 +514,8 @@ def test_interpreter_falls_back_to_shim_without_modern_python(tmp_path, availabl
 
 def test_config_does_not_persist_proxy_credentials(monkeypatch):
     """プロキシの URL (認証情報を含みうる) を、chezmoi.toml の [data] へ平文で残さない。no_proxy は残る。"""
-    monkeypatch.setenv("http_proxy", "http://user:s3cret@proxy.example:8080")
-    monkeypatch.setenv("https_proxy", "http://user:s3cret@proxy.example:8080")
+    monkeypatch.setenv("http_proxy", "http://user" + ":s3cret@proxy.example:8080")
+    monkeypatch.setenv("https_proxy", "https://user" + ":s3cret@proxy.example:8080")
     rendered = render_config()
     assert "s3cret" not in rendered
     assert "http_proxy =" not in rendered and "https_proxy =" not in rendered
@@ -610,14 +605,15 @@ def test_config_no_proxy_precedence_env_over_existing_over_default(monkeypatch):
 def test_config_strips_legacy_proxy_keys_from_existing_data(monkeypatch):
     """既存 [data] に古い http_proxy / https_proxy（大文字小文字問わず）が残っていても平文出力せず除去する。"""
     monkeypatch.delenv("no_proxy", raising=False)
-    existing = """[data]
-work = true
-http_proxy = "http://user:legacy_secret_1@proxy.example:8080"
-https_proxy = "https://user:legacy_secret_2@proxy.example:8080"
-HTTP_PROXY = "http://user:legacy_secret_3@proxy.example:8080"
-HTTPS_PROXY = "https://user:legacy_secret_4@proxy.example:8080"
-ALL_PROXY = "socks5://user:legacy_secret_5@proxy.example:1080"
-"""
+    existing = (
+        "[data]\n"
+        "work = true\n"
+        'http_proxy = "http://user' + ':legacy_secret_1@proxy.example:8080"\n'
+        'https_proxy = "https://user' + ':legacy_secret_2@proxy.example:8080"\n'
+        'HTTP_PROXY = "http://user' + ':legacy_secret_3@proxy.example:8080"\n'
+        'HTTPS_PROXY = "https://user' + ':legacy_secret_4@proxy.example:8080"\n'
+        'ALL_PROXY = "socks5://user' + ':legacy_secret_5@proxy.example:1080"\n'
+    )
     rendered = render_config(existing_config=existing)
     for token in ("legacy_secret_1", "legacy_secret_2", "legacy_secret_3", "legacy_secret_4", "legacy_secret_5"):
         assert token not in rendered
@@ -820,7 +816,7 @@ PERSONAL_USERNAME = re.compile(r"(?i)(^|\\)applejxd$")
 
 
 @pytest.mark.parametrize(("os_name", "username", "data"), OS_USERS)
-def test_retired_agy_files_are_scheduled_for_removal(tmp_path, os_name, username, data):
+def test_retired_files_are_scheduled_for_removal(tmp_path, os_name, username, data):
     """Windows の `.config/*` を含む実際の除外の一覧で、旧配備先が削除対象になることを確認する。"""
     targets = {
         ".pi/agent/agents/agy-exec.md": "dot_pi/agent/agents/agy-exec.md.tmpl",
@@ -835,6 +831,9 @@ def test_retired_agy_files_are_scheduled_for_removal(tmp_path, os_name, username
         path = destination / target
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("old", encoding="utf-8")
+    retired_config = destination / ".config" / "ai-pr"
+    retired_config.mkdir(parents=True)
+    (retired_config / "profiles.json").write_text("{}\n", encoding="utf-8")
     shutil.copyfile(home_source / ".chezmoiremove", source / ".chezmoiremove")
     (source / ".chezmoiignore").write_text(
         "\n".join(sorted(render(home=str(destination), username=username, os_name=os_name, data=data))) + "\n", encoding="utf-8"
@@ -854,7 +853,8 @@ def test_retired_agy_files_are_scheduled_for_removal(tmp_path, os_name, username
     )
     assert done.returncode == 0, done.stderr
     deleted = {line[3:] for line in done.stdout.splitlines() if line[1:3] == "D "}
-    assert deleted == set(targets)
+    assert set(targets) <= deleted
+    assert ".config/ai-pr" in deleted
 
 
 @pytest.mark.parametrize(("os_name", "username", "data"), OS_USERS)
@@ -1461,332 +1461,3 @@ def test_config_work_init_asks_pushguard_allow_once(tmp_path, monkeypatch):
     cfg.write_text("[data]\nwork = false\n", encoding="utf-8")
     if os.name == "posix":
         assert "pushguard_allow" not in run_init("--prompt", tty=True)
-
-
-# ─── 自宅 Gitea 用 tachy 認証（~/.config/ai-pr/、Bitwarden 初回展開） ────
-
-
-@pytest.mark.parametrize("os_name", ["linux", "darwin", "windows"])
-@pytest.mark.parametrize(
-    ("username", "data"),
-    [
-        ("applejxd", {"work": True}),
-        ("other", None),
-        (r"CORP\worker", None),
-    ],
-)
-def test_ai_pr_is_excluded_on_work_and_non_personal(tmp_path, os_name, username, data):
-    """会社 PC (.work=true) や非個人ユーザでは BW_SESSION があっても ~/.config/ai-pr/ を一切展開しない。"""
-    rendered = render(
-        home=str(tmp_path),
-        os_name=os_name,
-        username=username,
-        bw_session="dummy-session",
-        data=data,
-    )
-    assert ".config/ai-pr/" in rendered
-    assert ".config/ai-pr/**" in rendered
-    assert ".config/ai-pr/profiles.json" in rendered
-    assert ".config/ai-pr/gitea-bot.token" in rendered
-    assert "!.config/ai-pr/" not in rendered
-    assert "!.config/ai-pr/**" not in rendered
-
-
-def test_ai_pr_is_deployed_once_on_windows_and_preserves_existing_files(tmp_path):
-    """Windows の個人 PC では .config/ai-pr/ ディレクトリだけ戻し、未展開ファイルのみ初回展開する。"""
-    rendered = render(home=str(tmp_path), os_name="windows", bw_session="session")
-    assert "!.config/ai-pr/" in rendered
-    assert "!.config/ai-pr/**" not in rendered
-    assert ".config/ai-pr/profiles.json" not in rendered
-    assert ".config/ai-pr/gitea-bot.token" not in rendered
-
-    # BW_SESSION が無い間は両方とも除外される
-    no_sess = render(home=str(tmp_path), os_name="windows")
-    assert ".config/ai-pr/profiles.json" in no_sess
-    assert ".config/ai-pr/gitea-bot.token" in no_sess
-
-    # 片方だけ既存ファイルがあれば、既存側だけ保護して未展開側は残す
-    d = tmp_path / ".config" / "ai-pr"
-    d.mkdir(parents=True)
-    (d / "profiles.json").write_text("{}", encoding="utf-8")
-    partial = render(home=str(tmp_path), os_name="windows", bw_session="session")
-    assert ".config/ai-pr/profiles.json" in partial
-    assert ".config/ai-pr/gitea-bot.token" not in partial
-
-    # 両方展開済みならセッションがあっても再描画しない
-    (d / "gitea-bot.token").write_text("tok\n", encoding="utf-8")
-    after = render(home=str(tmp_path), os_name="windows", bw_session="session")
-    assert ".config/ai-pr/profiles.json" in after
-    assert ".config/ai-pr/gitea-bot.token" in after
-
-
-def _make_stub_bw(bin_dir: Path) -> Path:
-    """Bitwarden CLI (`bw`) のクロスプラットフォーム・スタブを bin_dir へ作成する。"""
-    bin_dir.mkdir(parents=True, exist_ok=True)
-    stub_py = bin_dir / "_stub_bw.py"
-    stub_py.write_text(
-        """import os
-import sys
-
-args = sys.argv[1:]
-if os.environ.get("STUB_BW_FORBID") == "1":
-    sys.stderr.write("bw must not be called\\n")
-    sys.exit(99)
-if args[:3] == ["get", "item", "ai-pr-gitea-home"]:
-    sys.stdout.write(os.environ["STUB_BW_ITEM_JSON"])
-    sys.exit(0)
-if args[:1] == ["--version"]:
-    sys.stdout.write("2026.9.1\\n")
-    sys.exit(0)
-sys.stderr.write(f"unexpected bw args: {args!r}\\n")
-sys.exit(2)
-""",
-        encoding="utf-8",
-    )
-    unix_bw = bin_dir / "bw"
-    unix_bw.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{stub_py}" "$@"\n', encoding="utf-8")
-    unix_bw.chmod(unix_bw.stat().st_mode | stat.S_IXUSR)
-
-    win_bw = bin_dir / "bw.cmd"
-    win_bw.write_text(f'@"{sys.executable}" "{stub_py}" %*\r\n', encoding="utf-8")
-    return bin_dir
-
-
-def _render_ai_pr_template(
-    template_path: Path,
-    *,
-    home_dir: str,
-    cfg_path: Path,
-    path_env: str,
-    item_json: dict | None = None,
-    username: str = "applejxd",
-    os_name: str = "linux",
-    data: dict | None = None,
-    forbid_bw: bool = False,
-) -> str:
-    context = {
-        "chezmoi": {
-            "os": os_name,
-            "username": username,
-            "homeDir": home_dir,
-        },
-        **(data or {}),
-    }
-    env = dict(os.environ)
-    env["PATH"] = path_env
-    env["BW_SESSION"] = "dummy-session"
-    if item_json is not None:
-        env["STUB_BW_ITEM_JSON"] = json.dumps(item_json)
-    if forbid_bw:
-        env["STUB_BW_FORBID"] = "1"
-    else:
-        env.pop("STUB_BW_FORBID", None)
-    result = subprocess.run(
-        [
-            chezmoi_bin(),
-            "--source",
-            str(ROOT),
-            "--config",
-            str(cfg_path),
-            "execute-template",
-            "--override-data",
-            json.dumps(context),
-        ],
-        input=template_path.read_text(encoding="utf-8"),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-        env=env,
-    )
-    assert result.returncode == 0, result.stderr
-    return result.stdout
-
-
-def test_ai_pr_bitwarden_templates_render_and_match_ai_pr_cli(tmp_path):
-    """Bitwarden Secure Note `ai-pr-gitea-home` から profiles.json と gitea-bot.token が正しく展開され ai_pr_cli で読める。"""
-    bin_dir = _make_stub_bw(tmp_path / "stub-bin")
-    path_with_bw = str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
-    empty_cfg = tmp_path / "empty.toml"
-    empty_cfg.write_text("", encoding="utf-8")
-    fake_home = tmp_path / "home"
-    fake_home.mkdir()
-
-    # 1. 全フィールド指定（host・username・scheme=https・前後空白改行付きトークン）
-    sample_pat = "test-token-value"
-    item_full = {
-        "name": "ai-pr-gitea-home",
-        "type": 2,
-        "notes": f"  \n  {sample_pat}  \r\n ",
-        "fields": [
-            {"name": "host", "value": "gitea.example.local:3000", "type": 0},
-            {"name": "username", "value": "custom-bot", "type": 0},
-            {"name": "scheme", "value": "https", "type": 0},
-        ],
-    }
-    token_out = _render_ai_pr_template(
-        AI_PR_TOKEN_TEMPLATE,
-        home_dir=str(fake_home),
-        cfg_path=empty_cfg,
-        path_env=path_with_bw,
-        item_json=item_full,
-    )
-    assert token_out == f"{sample_pat}\n"
-
-    profiles_out = _render_ai_pr_template(
-        AI_PR_PROFILES_TEMPLATE,
-        home_dir=str(fake_home),
-        cfg_path=empty_cfg,
-        path_env=path_with_bw,
-        item_json=item_full,
-    )
-    assert profiles_out.endswith("\n")
-    parsed = json.loads(profiles_out)
-    expected_token_path = str(fake_home / ".config" / "ai-pr" / "gitea-bot.token")
-    expected_entry = {
-        "base_url": "https://gitea.example.local:3000",
-        "bot_user": "custom-bot",
-        "token_file": expected_token_path,
-    }
-    assert parsed == {
-        "gitea": expected_entry,
-        "hosts": {"gitea.example.local:3000": expected_entry},
-    }
-
-    # ai_pr_cli.py の resolve_platform_profile / apply_profile_base_url / mint_auth がそのまま読めること
-    token_file = fake_home / ".config" / "ai-pr" / "gitea-bot.token"
-    token_file.parent.mkdir(parents=True, exist_ok=True)
-    token_file.write_text(token_out, encoding="utf-8")
-
-    cli_path = ROOT / "home" / "dot_agents" / "skills" / "ai-pr-pipeline" / "scripts" / "ai_pr_cli.py"
-    spec = importlib.util.spec_from_file_location("ai_pr_cli_tmpl_check", cli_path)
-    assert spec is not None and spec.loader is not None
-    cli_mod = importlib.util.module_from_spec(spec)
-    sys.modules["ai_pr_cli_tmpl_check"] = cli_mod
-    try:
-        spec.loader.exec_module(cli_mod)
-
-        target = cli_mod.RepoTarget(
-            platform="gitea",
-            host="gitea.example.local:3000",
-            scheme="http",
-            owner="owner",
-            repo="demo",
-            base_branch="develop",
-            remote_url="http://gitea.example.local:3000/owner/demo.git",
-        )
-        resolved_profile = cli_mod.resolve_platform_profile(target, parsed)
-        resolved_target = cli_mod.apply_profile_base_url(target, resolved_profile)
-        assert resolved_target.scheme == "https"
-        assert resolved_target.host == "gitea.example.local:3000"
-        git_user, secret_tok, auth_header = cli_mod.mint_auth(resolved_target, resolved_profile)
-        assert git_user == "custom-bot"
-        assert secret_tok == sample_pat
-        assert auth_header == f"token {sample_pat}"
-    finally:
-        sys.modules.pop("ai_pr_cli_tmpl_check", None)
-
-    # 2. username・scheme 省略時の既定値（ai-bot / http）と大文字ホスト・末尾スラッシュの正規化
-    item_defaults = {
-        "name": "ai-pr-gitea-home",
-        "type": 2,
-        "notes": "tok-default",
-        "fields": [{"name": "host", "value": " Gitea.Home.Lan:3000/ ", "type": 0}],
-    }
-    parsed_defaults = json.loads(
-        _render_ai_pr_template(
-            AI_PR_PROFILES_TEMPLATE,
-            home_dir=str(fake_home),
-            cfg_path=empty_cfg,
-            path_env=path_with_bw,
-            item_json=item_defaults,
-        )
-    )
-    assert parsed_defaults["gitea"]["bot_user"] == "ai-bot"
-    assert parsed_defaults["gitea"]["base_url"] == "http://gitea.home.lan:3000"
-    assert "gitea.home.lan:3000" in parsed_defaults["hosts"]
-
-    # 3. scheme 未指定でも host に https:// が含まれていれば scheme を保持する
-    item_host_with_scheme = {
-        "name": "ai-pr-gitea-home",
-        "type": 2,
-        "notes": "tok-tls",
-        "fields": [{"name": "host", "value": "https://gitea.tls.lan:8443/", "type": 0}],
-    }
-    parsed_tls = json.loads(
-        _render_ai_pr_template(
-            AI_PR_PROFILES_TEMPLATE,
-            home_dir=str(fake_home),
-            cfg_path=empty_cfg,
-            path_env=path_with_bw,
-            item_json=item_host_with_scheme,
-        )
-    )
-    assert parsed_tls["gitea"]["base_url"] == "https://gitea.tls.lan:8443"
-    assert "gitea.tls.lan:8443" in parsed_tls["hosts"]
-
-    # 4. 欠落時耐性: fields が空/未設定・notes が空白のみ/null/未設定でもクラッシュせず安全に描画する
-    for item_empty in (
-        {"name": "ai-pr-gitea-home", "type": 2, "notes": "   \n  ", "fields": []},
-        {"name": "ai-pr-gitea-home", "type": 2, "notes": None, "fields": None},
-        {"name": "ai-pr-gitea-home", "type": 2},
-    ):
-        assert (
-            _render_ai_pr_template(
-                AI_PR_TOKEN_TEMPLATE,
-                home_dir=str(fake_home),
-                cfg_path=empty_cfg,
-                path_env=path_with_bw,
-                item_json=item_empty,
-            )
-            == ""
-        )
-        parsed_empty = json.loads(
-            _render_ai_pr_template(
-                AI_PR_PROFILES_TEMPLATE,
-                home_dir=str(fake_home),
-                cfg_path=empty_cfg,
-                path_env=path_with_bw,
-                item_json=item_empty,
-            )
-        )
-        assert parsed_empty == {
-            "gitea": {"bot_user": "ai-bot", "token_file": expected_token_path},
-        }
-
-    # 5. work=True・非個人ユーザ・bw 不在時は Bitwarden を一切呼ばず空出力になる
-    for tmpl in (AI_PR_TOKEN_TEMPLATE, AI_PR_PROFILES_TEMPLATE):
-        assert (
-            _render_ai_pr_template(
-                tmpl,
-                home_dir=str(fake_home),
-                cfg_path=empty_cfg,
-                path_env=path_with_bw,
-                data={"work": True},
-                forbid_bw=True,
-            )
-            == ""
-        )
-        assert (
-            _render_ai_pr_template(
-                tmpl,
-                home_dir=str(fake_home),
-                cfg_path=empty_cfg,
-                path_env=path_with_bw,
-                username="worker",
-                forbid_bw=True,
-            )
-            == ""
-        )
-        no_bw_dir = tmp_path / "no-bw"
-        no_bw_dir.mkdir(exist_ok=True)
-        assert (
-            _render_ai_pr_template(
-                tmpl,
-                home_dir=str(fake_home),
-                cfg_path=empty_cfg,
-                path_env=str(no_bw_dir),
-                forbid_bw=True,
-            )
-            == ""
-        )

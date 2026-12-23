@@ -6,9 +6,9 @@
 
 ## 要約
 
-- 結論: 分散している 4 系統の PR スクリプト（計 14,919 行）を、3 ティア（`fast` / `checked` / `strict`）設定対応の単一 CLI `tachy`（v2）へ統一する。Phase 0（ADR-0048 と本案件の起票）・Phase 1（周辺分離）・Phase 2（`fast`＋`checked` コアの構築）は完了し、Phase 3（`strict`: GitHub App 認証・CODEOWNERS 検問）は実装済みで、独立監査と実機実証を待っている。
-- いまの判断: 後方互換は持たず、`gitea_flow.py`＋`flow_client.py` を核に隣で v2 を構築し、Phase 4 で 1 回の一括切替 PR により v1 を全廃する。repo 内設定パスは `.github/tachy.toml`、`dotfiles` の `CODEOWNERS` は最小核（29 パターン前後）へ絞る。
-- 次の一手: Phase 3 の実装（`GitHubAppAuth`・`CodeownersGate`・`strict` の `pr`・`init --tier strict`）を独立監査のうえ `develop` へ着地させ、`tachy_cli.py pr` で `dotfiles` の実 PR 1 本を App 名義で着地して実証してから、Phase 4（一括切替）へ進む。旧 `scripts/ai_pr.py` と `test/test_ai_pr.py` の撤去は `.github/workflows/ci.yml` の人手更新と同期して行う（段 4）。
+- 結論: Phase 3 は [PR #178](https://github.com/applejxd/dotfiles/pull/178)（`db78f430`）で完了。実機で `tachy_cli.py doctor` と `pr` が通り、App 名義で `develop` に着地した。
+- いまの判断: Phase 4 の一括切替を実装した。`tachy` v2 の 3 ティアへ統一し、分散スクリプト・旧 Gitea Bot 設定を撤去。`CODEOWNERS` と CI ポリシーは同じ 37 パターンに縮小した。
+- 次の一手: 独立監査と検証の後に切替 PR を提出する。旧 `scripts/ai_pr.py` と `test/test_ai_pr.py` は workflow の人手更新まで維持する。展開後の実機確認は別途行う。
 
 ## 目的と非目的
 
@@ -22,8 +22,8 @@
 | 0 | 統合設計と廃止範囲を固定する | ADR-0048 と本案件を起票し、ADR-0044/0046/0047 へ改定案内を足す | 完了 |
 | 1 | パイプライン外の責務を先に分離する | `scripts/promote_main.py`＋`mise run promote` 分離、`gitea_sandbox.py` の `test/helpers/` 移設。旧 `scripts/ai_pr.py` と `test/test_ai_pr.py` の撤去は `ci.yml` 更新（人手 push）と同期するため本段では見送り | 完了 |
 | 2 | v1 を壊さず v2 の `fast`＋`checked` コアを作る | `tachy_cli.py` と `tachy/` パッケージ新設、2 層設定（`.github/tachy.toml` / `~/.config/tachy/repos.toml` / 既定）、`merge_gate.py` 統合、`init` 実装 | 完了 |
-| 3 | `strict`（App 認証・`CODEOWNERS`）を実装し実機実証する | `GitHubAppAuth`・Auto-Merge 予約・保護パス判定・`init --tier strict`・`.github/tachy.toml` 追加。`tachy_cli.py pr` で `dotfiles` 実 PR 1 本を着地 | 進行中 |
-| 4 | 入口を一括総入れ替えし v1 と分散資産を全廃する | `executable_tachy` / `tachy.cmd` / `executable_pib-handoff` / `check_protected_branch.py` 切替、v1・`gitea_flow`・`surprise_gate`・旧 Gitea Bot 設定撤去と `.chezmoiremove` 登録、権限ポリシー・`CODEOWNERS`（最小核）・`ci_policy.py`・スキル・`AGENTS.md` 一括更新 | 未着手 |
+| 3 | `strict`（App 認証・`CODEOWNERS`）を実装し実機実証する | `GitHubAppAuth`・Auto-Merge 予約・保護パス判定・`init --tier strict`・`.github/tachy.toml` 追加。`tachy_cli.py pr` で `dotfiles` 実 PR 1 本を着地 | 完了 |
+| 4 | 入口を一括総入れ替えし v1 と分散資産を全廃する | `executable_tachy` / `tachy.cmd` / `executable_pib-handoff` / `check_protected_branch.py` 切替、v1・`gitea_flow`・`surprise_gate`・旧 Gitea Bot 設定撤去と `.chezmoiremove` 登録、権限ポリシー・`CODEOWNERS`（最小核）・`ci_policy.py`・スキル・`AGENTS.md` 一括更新 | 実装済み・統合待ち |
 
 状態: 未着手 / 進行中 / 完了 / 保留 / 見送り / 消滅
 
@@ -31,7 +31,7 @@
 
 - 2026-12-22 に現状の分散行数を実測した: `gitea_flow.py`＋`flow_*.py` 1,985 行、`merge_gate.py` 1,936 行、`ai_pr_cli.py` 7,805 行、`surprise_gate.py` 1,101 行、`gitea_sandbox.py` 1,370 行、`scripts/ai_pr.py` 722 行（計 14,919 行）。
 - 2026-12-22 に `develop` 直近 150 コミットで `.github/CODEOWNERS`（66 パターン）のヒット率を実測した: 現行 101/150 件（67.3%）、最小核 28 パターンで 71/150 件（47.3%、30 件減）。
-- `executable_pib-handoff`（`ph`）と `scripts/check_protected_branch.py` が旧 `tachy` 動詞を直接呼んでいることを確認済み（段 4 で同時切替する）。
+- `executable_pib-handoff`（`ph`）と `scripts/check_protected_branch.py` を v2 の動詞と Git worktree 案内へ切り替えた。
 - 2026-12-23 に段 2 の成果物を実測した: `tachy_cli.py` 15 行＋`tachy/` 13 ファイル 3,979 行（計 3,994 行、標準ライブラリのみ）。ADR-0048 の見積もり 2,600〜2,900 行を約 38% 超過したのは、`flow_*.py` の整理移植に加え `init`（設定書き出し・Gitea repo 作成）と 3 色検問の統合を持つため。試験は `test/test_tachy_v2_config.py`（109 件）と `test/test_tachy_v2_cli.py`（239 件）の計 348 件で、`verify.py` の `ai-pr-pipeline` 規則に `test_tachy_v2*` を登録した。
 - 2026-12-23 に段 3（`strict` アダプタ）の成果物を実測した: `tachy_cli.py` 15 行＋`tachy/` 16 ファイル 5,985 行（`__init__.py` 6 行を含む。計 6,000 行、標準ライブラリのみ。段 2 の 3,979 行から +2,006 行。主な内訳は `auth.py` +410・`onboard.py` +440・`pipeline.py` +439・`forge.py` +152・`gate.py` +256・`config.py` +55・`common.py` +5・`tidy.py` +3、新設は `codeowners.py` 170・`pushguard.py` 83。3 回の独立監査の修正で +805 行）。試験は `test/test_tachy_v2_strict.py`（470 件）を足し、`test_tachy_v2_config.py`（111 件）・`test_tachy_v2_cli.py`（239 件）と合わせて 820 件。段 2 の「strict は一律拒否」スタブの試験は実動作の試験へ置き換えた。
 
@@ -39,19 +39,18 @@
 
 | 未解決点 | 再開条件 |
 | --- | --- |
-| 旧 `scripts/ai_pr.py` と `test/test_ai_pr.py` の撤去: `.github/workflows/ci.yml`（L154・L217・L274）が `test/test_ai_pr.py` を直接参照し、`.github/workflows/**` は人手 push 必須のため Phase 1 では実施しない。撤去時は `.github/CODEOWNERS`（L55・L71）・`scripts/verify.py` の「CI ポリシーと ai-pr 入口」規則・`ci_policy.py` の参照も同時に整理する | 利用者が `ci.yml` から `test/test_ai_pr.py` 参照を外す人手 push と同じ PR 系列（段 4 の一括切替を想定）で撤去する |
+| 旧 `scripts/ai_pr.py` と `test/test_ai_pr.py` の撤去: `.github/workflows/ci.yml`（L154・L217・L274）が `test/test_ai_pr.py` を直接参照し、`.github/workflows/**` は人手 push 必須のため Phase 4 でも維持する。保護核からは除外済み。撤去時に `scripts/verify.py` の「CI ポリシーと ai-pr 入口」規則も整理する | 利用者が `ci.yml` から `test/test_ai_pr.py` 参照を外す人手 push と同じ PR 系列で撤去する |
 | `.github/workflows/ci.yml` の Windows / macOS の明示テスト一覧に `test/test_promote_main.py` が無い（`ci.yml` は人手 push 必須のため段 1 では変更しない。`ubuntu` は `pytest test/` 全件で拾われる想定） | `ci.yml` の人手更新時に、`test/test_ai_pr.py` を外すのと同時に Windows / macOS の明示一覧へ `test/test_promote_main.py` を足す（非 Windows の skip なしで全 OS 共通に通る試験） |
-| 段 2 の実測は完了（3,994 行・348 件）。`verify.py` の選択実行は既存の `ai-pr-pipeline` 規則へ `test_tachy_v2*` を足す粒度で十分とした。総行数の圧縮目標（5,000 行未満）は段 4 の v1 撤去後に再計測する | 段 4 完了時に `tachy/`＋`merge_gate.py` の総行数を実測する |
+| `wc -l` 実測は 7,951 行（`tachy_cli.py` 15＋`tachy/` 6,000＋`merge_gate.py` 1,936）。5,000 行未満の圧縮目標は未達 | 統合後に重複・削減候補を切り分ける |
 | `checked` ティアでの `bundle land`: 3 色検問はローカルの HEAD を対象にし、`bundle/<id>` はサーバ上の枝のため集約検問を実装していない（現状は fail-closed で拒否。子 PR は各自 pre-open / pre-merge を通過する） | 集約検問が要る運用が出たとき、bundle をローカルへ fetch して検問する案を検討する。それまでは `checked` ティアでの `bundle land` は未対応として、通常の `tachy pr` を使う |
 | `fast` の server 予約方式（Gitea の `--mode server`・既定）の契約境界: 予約後は CLI が切れてもサーバが自動マージする（ADR-0047 の段 1 の設計）ため、待機中の base ポリシー変更は止められない。予約の直前に最新の base を fetch して設定の単調非弱体化を再確認し、その時点の設定をサーバへ委ねる | 待機中の変更まで止めたい運用では `--mode client` かサーバ側の保護変更を使う。client 方式へ一本化するかは段 4 の完了時に再検討する |
-| 段 3（`strict`）の実機実証: `tachy_cli.py pr` で `dotfiles` の実 PR 1 本を App 名義で `develop` へ着地する評価基準は、親の独立監査・コミット・実機実行の後に確認する（本段の実装は偽の forge・ローカルサーバ・`tmp_path` の鍵だけで検証し、`~/.config/dotfiles-ai/` は読んでいない）。`init --tier strict --apply` の実適用（Ruleset）も人間の TTY で別途実施する | 親が `tachy_cli.py doctor` → `pr --dry-run` → `pr` の順で実機確認し、結果を本表と「実装・検証」へ記録する |
 | `strict` の制約: `bundle land`・`pr --fix` は未対応（`.github/workflows/**` は人手）、App 名義の push のため `https` の remote が必須（ssh は拒否）、`init --apply` は必須チェック名（`--check`）を必須とする（無いと Auto-Merge が CI を待たず即マージされるため）、`--wait` は保護パスに該当する PR では「Approve 待ち」を明示して正常終了する（Code Owner の Approve を無限に待たない） | 運用で必要になったとき個別に検討する |
 | 会社 PC（Windows）での `tachy check` / `tachy pr`（`checked` ティア、`auto_merge = false`）実機確認 | 段 4 完了・`main` 昇格後に会社 PC で確認する |
 | `CHG-0068` の未完項目（会社機確認・`retro-slam` 第 3 波記録等）の移管またはクローズ時期 | 段 4 完了時に残項目を整理して `CHG-0068` を `closed/` へ移す |
 
 ## 次の調査・実験
 
-- 段 1 で洗い出した `scripts/ai_pr.py` と `test/test_ai_pr.py` への外部参照: `.github/workflows/ci.yml`（L154・L217・L274）、`.github/CODEOWNERS`（L55・L71）、`scripts/verify.py`（「CI ポリシーと ai-pr 入口」規則）。撤去時にこの 3 系統を同時に更新して漏れを防ぐ。
+- CI 互換として残す `scripts/ai_pr.py` と `test/test_ai_pr.py` は、`.github/workflows/ci.yml` と `scripts/verify.py` の参照と同時に撤去する。
 
 ## 評価基準
 
@@ -63,12 +62,16 @@
 
 | 変更対象 | 変更（1 句） | 適用結果 |
 | --- | --- | --- |
-| `home/dot_agents/skills/ai-pr-pipeline/SKILL.md` | 3 経路振り分けを廃止し `tachy`（3 ティア）へ統一 | 未適用 |
-| `home/.chezmoitemplates/pi-permission-policy.json` | 旧 `tachy` 規則を掃除し `tachy *init*--apply*` と `mise *promote*` の `deny` に整理 | 未適用 |
-| `.github/CODEOWNERS`・`scripts/ci_policy.py` | 保護パスを最小核（29 パターン前後。段 1 で `scripts/promote_main.py` を追加済み）へ絞り `.github/tachy.toml` と `tachy/` を追加 | 一部適用（段 3 で `/.github/tachy.toml`・`tachy_cli.py`・`tachy/` を追加済み。最小核への縮小は段 4） |
-| `home/.chezmoiremove` | 撤去する旧スクリプトと旧 Gitea Bot 設定ファイルを登録 | 未適用 |
+| `home/dot_agents/skills/ai-pr-pipeline/SKILL.md` | 3 経路振り分けを廃止し `tachy`（3 ティア）へ統一 | Phase 4 で適用 |
+| `home/.chezmoitemplates/pi-permission-policy.json` | v2 の `init --apply` を拒否。`mise run promote` の規則を維持 | Phase 4 で適用 |
+| `.github/CODEOWNERS`・`scripts/ci_policy.py` | 保護パスを Option C の最小核（37 パターン）へ絞る | Phase 4 で同期更新 |
+| `home/.chezmoiremove` | 旧スクリプトと旧 Gitea Bot 設定ディレクトリを登録 | Phase 4 で適用 |
 
 ## 実装・検証
+
+- 段 4 の独立監査への修正: `init --apply` の引用・タブなどの実行形を拒否し、Gitea PAT の既定ディレクトリを権限と sandbox で同時に保護した。ホストで実行される設定とエージェント定義の 5 パスを保護核に戻し、`mise.toml` は ADR-0048 の判断どおり対象外にした。
+- 段 4: POSIX / Windows の入口と `ph` を v2 へ切替。廃止スクリプトと旧認証ディレクトリを `.chezmoiremove` に登録し、配備・権限・検証選択を更新した。ローカル Gitea E2E は v2 を使うよう改修したが、Docker / Runner を使う実行は未確認。
+- 段 3 の着地実証: PR #178、`db78f430`。実機 `tachy_cli.py doctor` / `pr` が通り、App 名義で `develop` に着地。
 
 - 段 3（2026-12-23）: `strict` ティアを実動作にした（v1・`gitea_flow.py`・`flow_*.py`・`merge_gate.py`・入口・権限ポリシー・`SKILL.md`・`workflows` は無改修）。設定は `branch_prefix`（`ai/` など。`pr` で作業ブランチの接頭辞を強制）と `app_profile`（`^[a-z0-9][a-z0-9._-]*$`。実体は `~/.config/<app_profile>/{app.json,app.pem}` へ固定で解決し symlink を拒否）を足し、認証まわりは `[auth]` 表（`mode`・`app_profile` ほか）でも書けるようにした。`app_config`・`app_pem`・`token_path` は repo 内設定から指定できない（ローカル設定だけ。`..` と symlink は拒否）。`GitHubAppAuth` は `app.json`（`app_id`・`installation_id` を厳格検証）と `app.pem` から RS256 JWT（`iat = now - 60`・`exp = now + 540`・`iss`）を `openssl` 優先・`cryptography` フォールバックで署名し、`POST /app/installations/{id}/access_tokens` で Installation Token を発行する。API は `Authorization: Bearer`・同一オリジンのリダイレクトだけ・JSON デコード後も含めて JWT とトークンを伏せ字にする。git は一時 `GIT_ASKPASS`（`x-access-token`、トークンは 0600 のファイルから読み環境変数・引数・URL に載せない。`credential.helper` を空にして本人の資格情報を使わせない。ssh の remote は拒否。終了時と `atexit` で削除）で `<checked_sha>:refs/heads/<branch>` を非強制 push する。`ForgeClient.enable_github_automerge` は GraphQL `enablePullRequestAutoMerge`（SQUASH）で、`already enabled` は正常扱いにする。`CodeownersGate`（`gate = "codeowners"`）は保護枝・`branch_prefix`・dirty・`.tmp/` 追跡・空差分を拒否し、gitleaks（不在・異常終了は fail-closed）と内蔵パターンの二重防御で秘密を走査（題・本文を含む）し、信頼済み base の CODEOWNERS（`.github/CODEOWNERS` ＞ `CODEOWNERS` ＞ `docs/CODEOWNERS`。symlink・submodule は拒否）だけで保護パスと大文字小文字すり抜け（🔴停止）を判定する。`strict` の `pr` は標準出力を JSON の結果だけにし（経過は標準エラー）、`--dry-run` は push・PR 作成なしの構造化サマリ、実行は push → PR 作成/再利用 → Auto-Merge 予約（`auto_merge = true`）まで行う。`doctor`・`status`・`cleanup` も `strict` で動く（`doctor` は App 設定・トークン発行・repo 到達・CODEOWNERS・repo の Auto-Merge 許可を確認、`status` は保護パス該当と Auto-Merge 予約を表示）。`init --tier strict` は `--emit-only` で `.github/tachy.toml` と最小核 `.github/CODEOWNERS` を全部か無かで生成し、`--apply`（人間の TTY 必須・リポジトリ名の手入力確認）で本人のログイン済み `gh`（`github.com` 固定）から repo 設定と Ruleset（承認数 0・Code Owner 承認必須・push で古い承認を失効・Squash のみ・直 push 禁止・必須チェック・バイパスなし）を適用する。`dotfiles` 自身の `.github/tachy.toml`（`strict`・`base_branch = "develop"`・`branch_prefix = "ai/"`・`app_profile = "dotfiles-ai"`）を追加し、`CODEOWNERS`・`ci_policy.py`・`test_ci_policy.py` の保護パスに `/.github/tachy.toml`・`tachy_cli.py`・`tachy/` を足した（既存パターンは維持）。検証は `pytest`（820 件を含む 7 ファイル）・`gitleaks` 不在 PATH での `test_tachy_v2_strict.py`・`lint_templates.py`・`lint_docs.py`・`pre-commit` で実施する。
 - 段 3 の独立監査（BLOCK: P0 1・P1 7・P2 4）への修正（2026-12-23）: ① 認証つき `git push` / `fetch` は `core.hooksPath` を空ディレクトリへ隔離し（共通 pre-push が作業ツリー由来の `.pre-commit-config.yaml` を動かして `GIT_ASKPASS` から Installation Token を取れないように）、共通フックが行う push 先ガード（`pushguard.allow`。global・system の設定のみ。許可リストが空ならネットワーク宛は拒否）を `tachy/pushguard.py` で直接実行する。② gitleaks は作業ツリーを持たない一時の bare リポジトリ（alternates 共有）へ隔離し、設定・除外を base コミットから固定、`--ignore-gitleaks-allow` で行内除外を無効にして `base_sha..checked_sha` を走査する（実 gitleaks 8.28.0 で、作業ブランチの `.gitleaksignore` と行内 `gitleaks:allow` を置いても検出されることを確認）。③ Auto-Merge 予約の前と `doctor` で `GET /rules/branches/{base}` の実効ルール（Code Owner 承認必須の `pull_request`・必須チェック 1 件以上・直 push 不可）を確認し、不足・取得失敗なら予約しない。④ 検問は照合済みの明示 `base_sha` / `checked_sha` を使い、予約直前に `head.sha == checked_sha` と（応答にあれば）`base.sha == base_sha` を照合する。⑤ `strict` の `gate` は `codeowners` のみ（`three-color` との併用は設定解決時に拒否）。⑥ 作業ブランチ由来（repo 内設定）の App は、信頼済み base の `.github/tachy.toml` との単調非弱体化（`auth_mode`・`app_profile` の格下げ禁止を追加）を通るまで署名・トークン発行をせず、それまでの base 取得は tachy が認証を足さない `git fetch` / `ls-remote`（本人の git 設定どおり）で行う。⑦ `cleanup` は取得元と操作先の一致・base 設定の照合を済ませてから動き、保護枝（`main`・`master`・`develop`・base・既定の枝）と `branch_prefix` 外の枝は消さない。⑧ `init --tier strict --apply` は対象枝名を確認プロンプトに出し、リモートの対象枝に所有者を持つ有効な CODEOWNERS があることを API で確かめてから、Ruleset 適用 → 再取得して効力を検証 → 最後に repo 設定（Auto-Merge 許可）の順で適用する。⑨ CODEOWNERS の単一 `*`・`?` は `/` を越えず、`\#` は非対応として拒否する。⑩ `CODEOWNERS` と `ci_policy.py` の双方向同期テストを追加（意図的な片側のみのエントリは明示リスト）。⑪ askpass の削除は失敗したパスの追跡を残して `atexit` でも再試行し、Windows 用は ASCII のみの `.cmd` から Python（UTF-8）へ委譲して非 ASCII の一時パスでも動く。⑫ `init --emit-only --force` の 2 ファイル書き込みは、失敗時に元のバイト列へ復元（新規なら削除）する。制約: 未信頼のあいだの base 取得は本人の git 認証に依存するため、本人が読めない private repo では、ローカル設定（`~/.config/tachy/repos.toml`）で `auth_mode = "github-app"` と `app_config` / `app_pem` を指定して信頼済みの層から始める。
@@ -82,6 +85,7 @@
 
 | 日付 | 更新 | 理由 |
 | --- | --- | --- |
+| 2026-12-23 | 段 3 の実機実証が完了。段 4 の入口・ポリシー・保護核・文書を切替 | v2 を標準の提出入口にするため |
 | 2026-12-23 | 段 3 を実装: `GitHubAppAuth`・Installation Token の API・`GIT_ASKPASS` push・GraphQL Auto-Merge・`CodeownersGate`・`strict` の `pr`/`doctor`/`status`/`cleanup`・`init --tier strict`・`dotfiles` の `.github/tachy.toml` と保護パスの追加（試験 470 件を新設。独立監査 3 回分の修正を含む）。段 2 を完了、段 3 を進行中（親の独立監査・実機実証待ち）へ更新 | `strict` を実動作にして段 3 の評価基準（`dotfiles` の実 PR を App 名義で着地）へ進めるため。秘密は repo 内設定から指定できない信頼境界・`gitleaks` 不在でも fail-closed・トークンを出力に出さない不変条件を、試験で固定した |
 | 2026-12-23 | 段 2 を実装: `tachy_cli.py`＋`tachy/`（`fast`＋`checked` コア、2 層設定、`merge_gate.py` 統合、`init`）と試験 348 件を追加し、段 1 を完了へ更新 | v1 を壊さずに v2 のコアを隣で構築し、段 3（`strict`）と段 4（一括切替）の土台にするため |
 | 2026-12-23 | 段 2 の 5 回目の独立監査を受け修正: remote の照合に scheme（http / https）を追加、`apply_protection` に `preserve_stricter` を足して書き込み直前に取り直した保護にも弱体化チェック、bundle の先端不一致時は期待 SHA を条件にできない DELETE をやめて枝を残して停止、server 予約の直前にも base ポリシーを再評価し契約境界を明記 | 取得 URL のスキーム違い・読み取りと書き込みの間の厳格化・並行更新した先端の削除・server 予約の予約時点の確認を、段 2 で塞ぐため |

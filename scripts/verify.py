@@ -335,7 +335,6 @@ RULES: tuple[Rule, ...] = (
             "test_ai_pr_pipeline_skill",
             "test_fast_merge_gate",
             "test_fast_merge_gate_formal",
-            "test_gitea_flow*",
             "test_tachy_v2*",
             "test_chezmoi_templates",
         ),
@@ -347,7 +346,7 @@ RULES: tuple[Rule, ...] = (
             "test/gitea_flow_e2e.py",
             "test/gitea_flow_e2e_runner.py",
         ),
-        ("test_ai_pr_pipeline_skill", "test_gitea_flow*"),
+        ("test_ai_pr_pipeline_skill", "test_tachy_v2*"),
     ),
     Rule(
         "main 昇格の起動口",

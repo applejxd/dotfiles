@@ -72,7 +72,7 @@ Linux 以外へは配らない（`.chezmoiignore.tmpl`）。囲い自体は pi �
 | `ph` / `ph status` | 現在のプロファイル・登録名を表示。実データパスは出さない |
 | `ph view [対象]` | 登録コマンドの無毒化済み stdout をリポジトリ直下の `.tmp/inbox/` に投函 |
 | `ph check [対象]` | 実データで試運転し、行数・幅を制限したログと結果を利用者の端末に表示 |
-| `ph ship [--pr] [--remote <名>] [--base <枝>] [--dry-run]` | `ai/*` は `tachy finish`（常に PR 作成）、通常リポジトリは Git で提出（`--pr` で PR 作成）。chezmoi の通常ブランチからは提出しない |
+| `ph ship [--pr] [--remote <名>] [--base <枝>] [--dry-run]` | `ai/*` は `tachy pr`（常に PR 作成）、通常リポジトリは Git で提出（`--pr` で PR 作成）。chezmoi の通常ブランチからは提出しない |
 | `ph apply [--chezmoi] [--dry-run]` | 主 worktree で片付けを行い、chezmoi では続けて安全更新と状態確認を行う |
 
 - **設定**: `handoff.toml` は共有の既定、`handoff.local.toml` は利用者のホスト固有設定（試験・調査時は `PI_HANDOFF_CONFIG` で基準パスを差し替え可）。同名プロファイルはローカルが上書きし、`views` / `checks` は項目名でマージする。実パス（`path`・`data`・`out_dir`）はローカルにだけ書く。作業ツリー（リンクされた worktree なら本体も）との `path` 一致を最優先し、次に主リポジトリ名（単独リポジトリなら作業ツリー名）で照合する（worktree の末尾 slug 名では照合しない）。`view` / `check` は既定・単一の項目を省略でき、`<プロファイル>:<項目>` で同一リポジトリ内の別プロファイル・項目を明示できる（無関係なリポジトリからは実行できない）。

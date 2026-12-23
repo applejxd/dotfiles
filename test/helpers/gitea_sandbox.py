@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """ローカル Docker 上で専用 Gitea を無人起動・並列リモート構成・全スモーク検証・片付けするハーネス CLI。
 
-エージェントが人間操作（Web 初期設定・パスワード変更・tachy init --apply・~/.config/ai-pr/ 変更）を
+エージェントが人間操作（Web 初期設定・パスワード変更・tachy init --apply）を
 一切要求せず、GitHub 等をメイン remote (origin) とするリポジトリに第 2 remote (gitea) を並走させた構成の
 起動・ユーザー/Bot 作成・pre-receive hook 配置・Branch Protection 適用・E2E スモークを一貫実行できる。
 
 サブコマンド:
-- up      : Gitea Docker コンテナを INSTALL_LOCK=true で無人起動し、owner と ai-bot を作成して接続プロファイルを生成
+- up      : Gitea Docker コンテナを INSTALL_LOCK=true で無人起動し、owner と ai-bot を作成してテスト専用トークンを発行
 - attach  : 既存 Git リポジトリへ第 2 remote (既定: gitea) を追加し、Gitea 側リポ・hook・CODEOWNERS・保護ルールを整える
 - smoke   : 一時デュアルリモート環境（origin=GitHub 模擬 + gitea=実 Gitea コンテナ）を作り、tachy の全境界を無人 E2E 検証する
 - down    : Gitea コンテナと一時ディレクトリを安全に停止・削除する
 
-標準ライブラリのみ（Python 3.11+）。本番の ~/.config/ai-pr/ や ~/.config/gitea-cli/ には一切触れない。
+標準ライブラリのみ（Python 3.11+）。本番の認証情報 には一切触れない。
 """
 
 from __future__ import annotations
@@ -19,7 +19,6 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import http.client
-import importlib.util
 import json
 import os
 import re
@@ -42,7 +41,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SKILL_DIR = REPO_ROOT / "home" / "dot_agents" / "skills" / "ai-pr-pipeline"
 SCRIPT_DIR = SKILL_DIR / "scripts"
-AI_PR_CLI = SCRIPT_DIR / "ai_pr_cli.py"
+TACHY_CLI = SCRIPT_DIR / "tachy_cli.py"
 PRE_RECEIVE_HOOK = SKILL_DIR / "assets" / "pre-receive-block-workflows.sh"
 
 DEFAULT_IMAGE = "docker.gitea.com/gitea:28.4.0"
@@ -50,24 +49,6 @@ DEFAULT_CONTAINER_PREFIX = "tachy-gitea"
 SANDBOX_LABEL_KEY = "io.dotfiles.tachy-gitea-sandbox"
 SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 SAFE_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
-VALID_SANDBOX_PROFILES = ("sterile", "raw-data", "daemon", "scheduled")
-VALID_SURPRISE_MODES = ("off", "observe", "enforce")
-
-
-def _load_sibling_module(mod_name: str, filename: str):
-    existing = sys.modules.get(mod_name)
-    if existing is not None:
-        return existing
-    mod_path = SCRIPT_DIR / filename
-    spec = importlib.util.spec_from_file_location(mod_name, mod_path)
-    if spec is None or spec.loader is None:
-        raise GiteaSandboxError(f"{filename} を読み込めません: {mod_path}")
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[mod_name] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
 class GiteaSandboxError(RuntimeError):
     """gitea_sandbox 実行時のエラー。"""
 
@@ -326,7 +307,7 @@ def provision_gitea_instance(
     bot_user: str = "ai-bot",
     disable_actions: bool = False,
 ) -> dict[str, object]:
-    """Gitea コンテナを起動し、owner / ai-bot アカウントとトークン・profiles.json を state_dir 内へ整える。"""
+    """Gitea コンテナを起動し、owner / ai-bot アカウントとトークン を state_dir 内へ整える。"""
     docker_cmd = _ensure_docker_available()
     cname = _validate_name(container_name, "container_name")
     clean_owner = _validate_name(owner_user, "owner")
@@ -405,26 +386,9 @@ def provision_gitea_instance(
 
         owner_token_file = state_dir / "owner.token"
         bot_token_file = state_dir / "bot.token"
-        profiles_file = state_dir / "profiles.json"
         _write_secret_file(owner_token_file, owner_tok)
         _write_secret_file(bot_token_file, bot_tok)
-
-        profiles_payload = {
-            "gitea": {
-                "base_url": base_url,
-                "bot_user": clean_bot,
-                "token_file": str(bot_token_file),
-            },
-            "hosts": {
-                host_key: {
-                    "base_url": base_url,
-                    "bot_user": clean_bot,
-                    "token_file": str(bot_token_file),
-                }
-            },
-        }
-        _write_secret_file(profiles_file, json.dumps(profiles_payload, ensure_ascii=False, indent=2))
-
+        host_key = urllib.parse.urlparse(base_url).netloc
         meta = {
             "container": cname,
             "image": image,
@@ -434,7 +398,6 @@ def provision_gitea_instance(
             "owner": clean_owner,
             "bot_user": clean_bot,
             "state_dir": str(state_dir),
-            "profiles_path": str(profiles_file),
             "owner_token_file": str(owner_token_file),
             "bot_token_file": str(bot_token_file),
             "exec_user": exec_user,
@@ -547,25 +510,6 @@ def _git_fetch_with_token(cwd: Path, remote_name: str, username: str, token: str
         _run(args, cwd=cwd, env=env, check=True)
 
 
-def _resolve_repo_roots(repo_dir: Path) -> tuple[Path, Path]:
-    """(現在 worktree のトップレベル, 本体リポジトリのルート) を返す。"""
-    top = _run(["git", "rev-parse", "--show-toplevel"], cwd=repo_dir).stdout.strip()
-    worktree_root = Path(top).resolve()
-    common = _run(["git", "rev-parse", "--git-common-dir"], cwd=worktree_root).stdout.strip()
-    common_path = Path(common)
-    if not common_path.is_absolute():
-        common_path = (worktree_root / common_path).resolve()
-    else:
-        common_path = common_path.resolve()
-    main_root = common_path.parent if common_path.name == ".git" else common_path
-    return worktree_root, main_root
-
-
-def _branch_has_path(repo_dir: Path, branch: str, rel_path: str) -> bool:
-    out = _run(["git", "ls-tree", "-r", "--name-only", f"refs/heads/{branch}", "--", rel_path], cwd=repo_dir).stdout
-    return any(ln.strip() == rel_path for ln in out.splitlines())
-
-
 def attach_parallel_gitea_remote(
     *,
     repo_dir: Path,
@@ -574,11 +518,7 @@ def attach_parallel_gitea_remote(
     repo_name: str | None = None,
     base_branch: str = "develop",
     required_check: str = "CI Gate / ci-gate (pull_request)",
-    protect_paths: Sequence[str] = (),
-    set_default_tachy_remote: bool = False,
     disable_actions: bool = False,
-    init_profile: str | None = None,
-    surprise_mode: str | None = None,
 ) -> dict[str, object]:
     """既存 Git リポジトリ（origin=GitHub 等）を壊さず第 2 リモートとしてローカル Gitea を接続・保護設定する。"""
     repo_dir = repo_dir.resolve()
@@ -590,98 +530,6 @@ def attach_parallel_gitea_remote(
     cname = _validate_name(str(instance_meta["container"]), "container")
     exec_user = str(instance_meta.get("exec_user") or "git")
     gitea_repo = _validate_name(repo_name or repo_dir.name, "repo_name")
-
-    if surprise_mode is not None and init_profile is None:
-        raise GiteaSandboxError("--surprise は --init-profile と併用してください。")
-    if init_profile is not None and not str(init_profile).strip():
-        raise GiteaSandboxError("--init-profile に空文字は指定できません。")
-
-    # 事前検証（外部 I/O・Gitea API 変更の前に単調非弱体化とブランチ整合を fail-closed で検証）
-    cli_mod = None
-    worktree_root: Path | None = None
-    main_root: Path | None = None
-    target_profile: str | None = None
-    prev_surprise_mode = "off"
-    target_surprise: str | None = None
-    has_gitea_co = False
-    rendered_co_content: str | None = None
-    existing_co_missing: list[str] = []
-
-    if init_profile is not None:
-        cli_mod = _load_sibling_module("ai_pr_cli", "ai_pr_cli.py")
-        sg_mod = _load_sibling_module("surprise_gate", "surprise_gate.py")
-        worktree_root, main_root = _resolve_repo_roots(repo_dir)
-
-        cur_profile_raw = _run(
-            ["git", "config", "--local", "--get", "tachy.sandboxProfile"],
-            cwd=main_root,
-            check=False,
-        ).stdout.strip()
-        cur_surprise_raw = _run(
-            ["git", "config", "--local", "--get", "tachy.surpriseMode"],
-            cwd=main_root,
-            check=False,
-        ).stdout.strip()
-        try:
-            target_profile = cli_mod.resolve_init_profile_transition(cur_profile_raw or None, init_profile)
-            prev_surprise_mode = sg_mod.validate_surprise_mode(cur_surprise_raw) if cur_surprise_raw else "off"
-            target_surprise = sg_mod.resolve_init_surprise_transition(
-                prev_surprise_mode,
-                surprise_mode,
-                has_profile=True,
-            )
-            _, rendered_co_content = cli_mod._render_codeowners_content(
-                "gitea",
-                owner,
-                protect_paths=protect_paths,
-                gitea_path=".gitea/CODEOWNERS",
-                goalposts=True,
-            )
-        except Exception as exc:
-            raise GiteaSandboxError(str(exc)) from None
-
-        if _run(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{bbranch}"], cwd=worktree_root, check=False).returncode != 0:
-            raise GiteaSandboxError(f"ベースブランチ {bbranch!r} がローカルリポジトリに見つかりません。")
-
-        shadowing = [p for p in ("CODEOWNERS", "docs/CODEOWNERS") if _branch_has_path(worktree_root, bbranch, p)]
-        if shadowing:
-            raise GiteaSandboxError(
-                f"ベースブランチ {bbranch!r} に {', '.join(shadowing)} が存在し .gitea/CODEOWNERS を隠蔽します。"
-                "並列 Gitea 運用ではルート/docs の CODEOWNERS を避け .github/CODEOWNERS と .gitea/CODEOWNERS に分離してください。"
-            )
-
-        has_gitea_co = _branch_has_path(worktree_root, bbranch, ".gitea/CODEOWNERS")
-        if has_gitea_co:
-            existing_co_text = _run(
-                ["git", "show", f"refs/heads/{bbranch}:.gitea/CODEOWNERS"],
-                cwd=worktree_root,
-            ).stdout
-            gp_cov = cli_mod.check_codeowners_goalposts_coverage(existing_co_text)
-            existing_co_missing = [str(m) for m in gp_cov.get("missing", [])]
-        else:
-            cur_br_proc = _run(["git", "symbolic-ref", "--quiet", "--short", "HEAD"], cwd=worktree_root, check=False)
-            cur_branch = cur_br_proc.stdout.strip() if cur_br_proc.returncode == 0 else ""
-            if cur_branch != bbranch:
-                wt_hint = (
-                    f"（linked worktree から実行している場合は本体ルート `--cwd {main_root}` を指定してください）"
-                    if worktree_root != main_root
-                    else ""
-                )
-                raise GiteaSandboxError(
-                    f".gitea/CODEOWNERS を初期配置するためベースブランチ {bbranch!r} をチェックアウトしてから"
-                    f" --init-profile を実行してください（現在: {cur_branch or 'detached HEAD'}）{wt_hint}。"
-                )
-            co_file_check = worktree_root / ".gitea" / "CODEOWNERS"
-            co_dirty = _run(
-                ["git", "status", "--porcelain", "--", ".gitea/CODEOWNERS"],
-                cwd=worktree_root,
-                check=False,
-            ).stdout.strip()
-            if co_file_check.exists() or co_dirty:
-                raise GiteaSandboxError(
-                    "作業ツリーまたはステージ上に未コミットの .gitea/CODEOWNERS が既に存在します。"
-                    "先にコミットまたは退避してから --init-profile を再実行してください。"
-                )
 
     docker_cmd = _ensure_docker_available()
     owner_tok = Path(str(instance_meta["owner_token_file"])).read_text(encoding="utf-8").strip()
@@ -713,12 +561,6 @@ def attach_parallel_gitea_remote(
                     has_matching_bp = True
                 elif fnmatch.fnmatchcase(bbranch, rule_name):
                     has_matching_bp = True
-
-    if target_profile is not None and not has_gitea_co and has_matching_bp:
-        raise GiteaSandboxError(
-            f"Gitea 側の {bbranch!r} には既に Branch Protection が設定されているため、"
-            ".gitea/CODEOWNERS の初回直 push ができません。PR 経由で追加するか、保護前の状態で --init-profile を実行してください。"
-        )
 
     # 1.5. Gitea 側に空リポジトリを作成（既存ならそのまま使う）
     if code_get == 404:
@@ -786,64 +628,6 @@ def attach_parallel_gitea_remote(
     else:
         _run(["git", "remote", "add", "--", rname, remote_url], cwd=repo_dir)
 
-    if set_default_tachy_remote:
-        _run(["git", "config", "--local", "tachy.remote", rname], cwd=repo_dir)
-
-    # 3.5. --init-profile 時は push 直前にベース枝へゴールポスト 4 種 .gitea/CODEOWNERS を配置し、
-    #      単調強化のみの tachy.sandboxProfile / tachy.surpriseMode も push 前に整合記録する（raw-data 保護漏れ防止）
-    co_status: str | None = None
-    co_commit_sha: str | None = None
-    if target_profile is not None:
-        assert worktree_root is not None and main_root is not None
-        assert target_surprise is not None and rendered_co_content is not None
-        if has_gitea_co:
-            co_status = "skipped_existing"
-        else:
-            co_file = worktree_root / ".gitea" / "CODEOWNERS"
-            gitea_dir = co_file.parent
-            gitea_dir_created = not gitea_dir.exists()
-            try:
-                gitea_dir.mkdir(parents=True, exist_ok=True)
-                co_file.write_text(rendered_co_content, encoding="utf-8", newline="\n")
-                _run(["git", "add", "--", ".gitea/CODEOWNERS"], cwd=worktree_root)
-                _run(
-                    [
-                        "git",
-                        "commit",
-                        "--only",
-                        "-m",
-                        f"chore(gitea): add goalposts .gitea/CODEOWNERS ({target_profile})",
-                        "--",
-                        ".gitea/CODEOWNERS",
-                    ],
-                    cwd=worktree_root,
-                )
-            except BaseException as exc:
-                _run(["git", "reset", "-q", "HEAD", "--", ".gitea/CODEOWNERS"], cwd=worktree_root, check=False)
-                try:
-                    if co_file.exists():
-                        co_file.unlink()
-                    if gitea_dir_created and gitea_dir.is_dir() and not any(gitea_dir.iterdir()):
-                        gitea_dir.rmdir()
-                except OSError:
-                    pass
-                if isinstance(exc, GiteaSandboxError):
-                    err_text = str(exc)
-                    if "block-protected-branch" in err_text or "直接コミットは禁止" in err_text:
-                        raise GiteaSandboxError(
-                            f"リポジトリの pre-commit hook により {bbranch!r} への直接コミットが拒否されました"
-                            "（作業ツリーはロールバック済み）。"
-                            "保護ブランチ直コミット禁止 hook を持つリポジトリでは、先に PR 経由または人間端末で"
-                            " .gitea/CODEOWNERS をベース枝へ配置してから `attach --init-profile` を再実行してください。\n"
-                            f"{err_text}"
-                        ) from None
-                raise
-            co_commit_sha = _run(["git", "rev-parse", "HEAD"], cwd=worktree_root).stdout.strip()
-            co_status = "committed"
-
-        _run(["git", "config", "--local", "tachy.sandboxProfile", target_profile], cwd=main_root)
-        _run(["git", "config", "--local", "tachy.surpriseMode", target_surprise], cwd=main_root)
-
     # 4. 未保護の初回のみベースブランチを Gitea へ push し、fetch でリモート追跡参照を同期する
     if not has_matching_bp:
         _git_push_with_token(repo_dir, remote_url, owner, owner_tok, f"refs/heads/{bbranch}:refs/heads/{bbranch}")
@@ -883,20 +667,6 @@ def attach_parallel_gitea_remote(
     if code_bp not in (200, 201):
         raise GiteaSandboxError(f"Branch Protection 設定に失敗しました (HTTP {code_bp}): {bp_res}")
 
-    profile_info: dict[str, object] | None = None
-    if target_profile is not None:
-        assert target_surprise is not None
-        profile_info = {
-            "name": target_profile,
-            "previous_surprise_mode": prev_surprise_mode,
-            "surprise_mode": target_surprise,
-            "codeowners_path": ".gitea/CODEOWNERS",
-            "codeowners_status": co_status,
-            "codeowners_commit": co_commit_sha,
-            "codeowners_goalposts_missing": existing_co_missing,
-            "ship_tree_locked": target_profile == "raw-data",
-        }
-
     result: dict[str, object] = {
         "remote": rname,
         "remote_url": remote_url,
@@ -904,15 +674,8 @@ def attach_parallel_gitea_remote(
         "base_branch": bbranch,
         "required_check": required_check,
         "pre_receive_hook": hook_path,
-        "protect_paths_hint": list(protect_paths),
         "actions_disabled": bool(disable_actions),
     }
-    if profile_info is not None:
-        result["profile"] = profile_info
-    if existing_co_missing:
-        result["warnings"] = [
-            f"既存の .gitea/CODEOWNERS にゴールポスト不足があります: {', '.join(existing_co_missing)}"
-        ]
     return result
 
 
@@ -920,13 +683,18 @@ def _run_tachy(
     args: Sequence[str],
     *,
     cwd: Path,
-    profiles_path: Path,
-    extra_env: dict[str, str] | None = None,
+    token_file: Path,
 ) -> subprocess.CompletedProcess[str]:
-    env = dict(os.environ, PYTHONUTF8="1", NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost")
-    if extra_env:
-        env.update(extra_env)
-    cmd = [sys.executable, str(AI_PR_CLI), "--profiles", str(profiles_path), *args]
+    state = token_file.parent
+    (state / "repos.toml").touch()
+    env = dict(
+        os.environ, PYTHONUTF8="1", NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost",
+        TACHY_DEFAULT_TIER="fast", TACHY_REPOS_CONFIG=str(state / "repos.toml"),
+        TACHY_STATE=str(state / "tachy-state"),
+    )
+    for name in ("GITEA_TOKEN", "GITEA_URL"):
+        env.pop(name, None)
+    cmd = [sys.executable, str(TACHY_CLI), "--forge", "gitea", "--token-file", str(token_file), *args]
     return _run(cmd, cwd=cwd, env=env, check=False, timeout=120)
 
 
@@ -977,7 +745,8 @@ def run_full_parallel_smoke(
     results: list[dict[str, object]] = []
     try:
         meta = provision_gitea_instance(state_dir=state_dir, container_name=cname, image=image)
-        profiles_path = Path(str(meta["profiles_path"]))
+        owner_file = Path(str(meta["owner_token_file"]))
+        bot_file = Path(str(meta["bot_token_file"]))
         owner = str(meta["owner"])
         bot_user = str(meta["bot_user"])
         base_url = str(meta["base_url"])
@@ -1031,24 +800,12 @@ def run_full_parallel_smoke(
         )
         gitea_url = str(attach_info["remote_url"])
 
-        # Step 1: 複数 remote (origin + gitea) で --remote 未指定時は fail-closed で停止すること
-        ambig = _run_tachy(["detect"], cwd=repo_root, profiles_path=profiles_path)
-        if ambig.returncode == 0 or "複数の Git remote" not in ambig.stderr:
-            raise GiteaSandboxError(f"複数 remote fail-closed が発火しませんでした: {ambig.stdout} / {ambig.stderr}")
-        results.append({"step": "multi-remote-fail-closed", "ok": True})
-
-        # Step 2: tachy doctor --remote gitea が GITEA_OWNER_TOKEN 付きで全項目 ok: true になること
-        doc = _run_tachy(
-            ["doctor", "--remote", "gitea"],
-            cwd=repo_root,
-            profiles_path=profiles_path,
-            extra_env={"GITEA_OWNER_TOKEN": owner_tok},
-        )
+        doc = _run_tachy(["doctor", "--remote", "gitea", "--json"], cwd=repo_root, token_file=owner_file)
         if doc.returncode != 0:
-            raise GiteaSandboxError(f"tachy doctor --remote gitea が失敗しました:\n{doc.stdout}\n{doc.stderr}")
-        doc_json = json.loads(doc.stdout)
-        if not doc_json.get("ok"):
-            raise GiteaSandboxError(f"doctor 結果が ok=true ではありません: {doc_json}")
+            raise GiteaSandboxError(f"tachy doctor --remote gitea が失敗しました: {doc.stderr}")
+        report = json.loads(doc.stdout)
+        if report["repo"] != f"{owner}/dual-demo" or report["url"] != base_url:
+            raise GiteaSandboxError("doctor がテスト用の第 2 remote を指していません")
         results.append({"step": "doctor-parallel-gitea", "ok": True})
 
         # Step 3: ai-bot による .gitea/workflows/ 直 push がサーバ側 pre-receive hook で物理拒否されること
@@ -1068,90 +825,51 @@ def run_full_parallel_smoke(
         _run(["git", "branch", "-D", "ai/evil-wf"], cwd=repo_root)
         results.append({"step": "pre-receive-blocks-bot-workflow", "ok": True})
 
-        # Step 4: 通常パス変更 PR (tachy start --remote gitea -> tachy finish -> CI 成功 -> 0 Approve Auto-Merge -> cleanup --verify)
-        st1 = _run_tachy(["start", "normal-change", "--remote", "gitea"], cwd=repo_root, profiles_path=profiles_path)
-        if st1.returncode != 0:
-            raise GiteaSandboxError(f"tachy start normal-change 失敗:\n{st1.stderr}")
-        wt1 = Path(json.loads(st1.stdout)["worktree"])
-        (wt1 / "normal" / "app.txt").write_text("v2-normal\n", encoding="utf-8")
-        _run(["git", "add", "normal/app.txt"], cwd=wt1)
-        _run(["git", "commit", "-q", "-m", "feat: update normal file"], cwd=wt1)
-        sha1 = _run(["git", "rev-parse", "HEAD"], cwd=wt1).stdout.strip()
-
-        # worktree 内では --remote 省略でも記録された gitea へ提出される
-        fin1 = _run_tachy(
-            ["finish", "--cwd", str(wt1), "--title", "feat: update normal file", "--summary", "normal path smoke"],
-            cwd=repo_root,
-            profiles_path=profiles_path,
-        )
-        if fin1.returncode != 0:
-            raise GiteaSandboxError(f"tachy finish normal-change 失敗:\n{fin1.stdout}\n{fin1.stderr}")
-        fin1_json = json.loads(fin1.stdout)
-        pr1_num = int(fin1_json["pr_number"])
-        if fin1_json.get("remote") != "gitea" or not fin1_json.get("auto_merge_enabled"):
-            raise GiteaSandboxError(f"PR #1 の Auto-Merge 予約状態が不正です: {fin1_json}")
-
-        _post_commit_status(base_url, owner, "dual-demo", sha1, check_ctx, "success", owner_tok)
-        _wait_pr_merged(base_url, owner, "dual-demo", pr1_num, owner_tok)
-
-        cl1 = _run_tachy(["cleanup", "--branch", "ai/normal-change", "--verify"], cwd=repo_root, profiles_path=profiles_path)
-        if cl1.returncode != 0:
-            raise GiteaSandboxError(f"tachy cleanup normal-change 失敗:\n{cl1.stdout}\n{cl1.stderr}")
-        cl1_json = json.loads(cl1.stdout)
-        if "ai/normal-change" not in cl1_json.get("deleted_branches", []):
-            raise GiteaSandboxError(f"cleanup で ai/normal-change が削除されませんでした: {cl1_json}")
-        results.append({"step": "normal-pr-zero-approval-automerge-and-cleanup", "ok": True, "pr_number": pr1_num})
-
-        # Step 5: 保護パス変更 PR (CI 成功後も CODEOWNERS ブロック -> owner Approve 直後に自動 Squash Merge -> cleanup --verify)
-        st2 = _run_tachy(["start", "protected-change", "--remote", "gitea"], cwd=repo_root, profiles_path=profiles_path)
-        if st2.returncode != 0:
-            raise GiteaSandboxError(f"tachy start protected-change 失敗:\n{st2.stderr}")
-        wt2 = Path(json.loads(st2.stdout)["worktree"])
-        (wt2 / "protected" / "policy.txt").write_text("updated-policy\n", encoding="utf-8")
-        _run(["git", "add", "protected/policy.txt"], cwd=wt2)
-        _run(["git", "commit", "-q", "-m", "feat: update protected policy"], cwd=wt2)
-        sha2 = _run(["git", "rev-parse", "HEAD"], cwd=wt2).stdout.strip()
-
-        fin2 = _run_tachy(
-            ["finish", "--cwd", str(wt2), "--title", "feat: update protected policy", "--summary", "protected path smoke"],
-            cwd=repo_root,
-            profiles_path=profiles_path,
-        )
-        if fin2.returncode != 0:
-            raise GiteaSandboxError(f"tachy finish protected-change 失敗:\n{fin2.stdout}\n{fin2.stderr}")
-        pr2_num = int(json.loads(fin2.stdout)["pr_number"])
-
-        _post_commit_status(base_url, owner, "dual-demo", sha2, check_ctx, "success", owner_tok)
-        time.sleep(2.0)
-        code_p2, pr2_before = _http_json("GET", f"{base_url}/api/v1/repos/{owner}/dual-demo/pulls/{pr2_num}", token=owner_tok)
-        if code_p2 != 200 or not isinstance(pr2_before, dict) or pr2_before.get("merged") is True:
-            raise GiteaSandboxError(f"保護パス PR #{pr2_num} が CODEOWNERS 未承認のままマージされました: {pr2_before}")
-
-        # Bot が直接 merge API を叩いても 405 等でブロックされること
-        code_bot_merge, _ = _http_json(
-            "POST",
-            f"{base_url}/api/v1/repos/{owner}/dual-demo/pulls/{pr2_num}/merge",
-            token=bot_tok,
-            body={"Do": "squash"},
-        )
-        if code_bot_merge in (200, 201):
-            raise GiteaSandboxError(f"保護パス PR #{pr2_num} への Bot 直接マージが通ってしまいました！")
-
-        # owner が PR Approve を出すと Auto-Merge が自動発火すること
-        code_rev, rev_body = _http_json(
-            "POST",
-            f"{base_url}/api/v1/repos/{owner}/dual-demo/pulls/{pr2_num}/reviews",
-            token=owner_tok,
-            body={"event": "APPROVED", "body": "LGTM by owner", "commit_id": sha2},
-        )
-        if code_rev not in (200, 201):
-            raise GiteaSandboxError(f"owner Approve 送信失敗 (HTTP {code_rev}): {rev_body}")
-
-        _wait_pr_merged(base_url, owner, "dual-demo", pr2_num, owner_tok)
-        cl2 = _run_tachy(["cleanup", "--branch", "ai/protected-change", "--verify"], cwd=repo_root, profiles_path=profiles_path)
-        if cl2.returncode != 0 or "ai/protected-change" not in json.loads(cl2.stdout).get("deleted_branches", []):
-            raise GiteaSandboxError(f"tachy cleanup protected-change 失敗:\n{cl2.stdout}\n{cl2.stderr}")
-        results.append({"step": "protected-pr-blocked-until-owner-approve", "ok": True, "pr_number": pr2_num})
+        # v2 で Bot 名義の PR を作る。CODEOWNERS が効くサーバ固有の挙動は API で予約して確認する。
+        # 最小スコープの Bot は保護設定を読み書きできないため、CLI ではマージを予約しない。
+        for protected in (False, True):
+            slug = "protected-change" if protected else "normal-change"
+            branch = f"ai/{slug}"
+            wt = repo_root / ".tmp" / "worktrees" / slug
+            wt.parent.mkdir(parents=True, exist_ok=True)
+            _git_fetch_with_token(repo_root, "gitea", owner, owner_tok, "develop")
+            _run(["git", "worktree", "add", "-b", branch, str(wt), "gitea/develop"], cwd=repo_root)
+            rel = "protected/policy.txt" if protected else "normal/app.txt"
+            (wt / rel).write_text(f"{slug} smoke\n", encoding="utf-8")
+            _run(["git", "add", rel], cwd=wt)
+            title = f"feat: {slug}"
+            _run(["git", "commit", "-q", "-m", title], cwd=wt)
+            sha = _run(["git", "rev-parse", "HEAD"], cwd=wt).stdout.strip()
+            pr = _run_tachy(["pr", "--remote", "gitea", "--base", "develop", "--no-auto-merge"], cwd=wt, token_file=bot_file)
+            if pr.returncode != 0:
+                raise GiteaSandboxError(f"tachy pr {slug} が失敗しました: {pr.stdout} {pr.stderr}")
+            api = f"{base_url}/api/v1/repos/{owner}/dual-demo/pulls"
+            code, pulls = _http_json("GET", api, token=owner_tok)
+            if code != 200 or not isinstance(pulls, list):
+                raise GiteaSandboxError("テスト PR 一覧を読めません")
+            num = next(int(p["number"]) for p in pulls if p.get("title") == title and p.get("head", {}).get("sha") == sha)
+            code, _ = _http_json("POST", f"{api}/{num}/merge", token=bot_tok,
+                                 body={"Do": "squash", "merge_when_checks_succeed": True, "delete_branch_after_merge": True})
+            if code not in (200, 201, 202, 204):
+                raise GiteaSandboxError(f"PR #{num} の自動マージ予約が失敗: HTTP {code}")
+            _post_commit_status(base_url, owner, "dual-demo", sha, check_ctx, "success", owner_tok)
+            if protected:
+                code, _ = _http_json("POST", f"{api}/{num}/merge", token=bot_tok, body={"Do": "squash"})
+                if code in (200, 201, 204):
+                    raise GiteaSandboxError(f"PR #{num} が未承認のままマージされました")
+                code, pull = _http_json("GET", f"{api}/{num}", token=owner_tok)
+                if code != 200 or not isinstance(pull, dict) or pull.get("merged"):
+                    raise GiteaSandboxError(f"PR #{num} が未承認で止まっていません")
+                code, _ = _http_json("POST", f"{api}/{num}/reviews", token=owner_tok,
+                                     body={"event": "APPROVED", "body": "LGTM by owner", "commit_id": sha})
+                if code not in (200, 201):
+                    raise GiteaSandboxError(f"PR #{num} の owner Approve が失敗: HTTP {code}")
+            _wait_pr_merged(base_url, owner, "dual-demo", num, owner_tok)
+            cleanup = _run_tachy(["cleanup", "--remote", "gitea", "--worktrees"], cwd=repo_root, token_file=owner_file)
+            exists = _run(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=repo_root, check=False)
+            if cleanup.returncode != 0 or wt.exists() or exists.returncode != 1:
+                raise GiteaSandboxError(f"tachy cleanup {slug} が失敗しました: {cleanup.stdout} {cleanup.stderr}")
+            results.append({"step": slug, "ok": True, "pr_number": num})
 
         return {
             "ok": True,
@@ -1192,7 +910,7 @@ def teardown_gitea_instance(*, state_dir: Path | None = None, container_name: st
                 inst_data = json.loads(inst_file.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError) as exc:
                 raise GiteaSandboxError(f"instance.json の読み取りに失敗したため削除を中止します: {exc}") from None
-            if not isinstance(inst_data, dict) or not inst_data.get("container") or not inst_data.get("profiles_path"):
+            if not isinstance(inst_data, dict) or not inst_data.get("container") or not inst_data.get("owner_token_file"):
                 raise GiteaSandboxError(f"instance.json の形式が不正なため削除を拒否します: {inst_file}")
             if not cname:
                 cname = str(inst_data["container"])
@@ -1237,11 +955,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = p.add_subparsers(dest="cmd", metavar="<コマンド>", required=True)
 
-    p_up = sub.add_parser("up", help="Gitea コンテナを無人起動し owner / ai-bot と profiles.json を生成する", allow_abbrev=False)
+    p_up = sub.add_parser("up", help="Gitea コンテナを無人起動し owner / ai-bot とテスト専用トークンを発行する", allow_abbrev=False)
     p_up.add_argument(
         "--state-dir",
         required=True,
-        help="トークン・profiles.json・メタ情報を出力するディレクトリ（例: .tmp/gitea-sandbox）",
+        help="トークン・メタ情報を出力するディレクトリ（例: .tmp/gitea-sandbox）",
     )
     p_up.add_argument("--container", default="tachy-gitea-local", help="Docker コンテナ名（既定: tachy-gitea-local）")
     p_up.add_argument("--image", default=DEFAULT_IMAGE, help=f"Gitea Docker イメージ（既定: {DEFAULT_IMAGE}）")
@@ -1265,7 +983,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_att.add_argument("--repo-name", default=None, help="Gitea 上のリポジトリ名（既定: ディレクトリ名）")
     p_att.add_argument("--base", default="develop", help="保護対象のベースブランチ名（既定: develop）")
     p_att.add_argument("--check", default="CI Gate / ci-gate (pull_request)", help="必須ステータスチェック名")
-    p_att.add_argument("--set-default-remote", action="store_true", help="`git config --local tachy.remote` もこの remote に設定する")
     p_att.add_argument(
         "--disable-actions",
         action="store_true",
@@ -1274,22 +991,6 @@ def build_parser() -> argparse.ArgumentParser:
             "（ランナー不在環境で .gitea/workflows/ と Commit Status API の衝突を防ぐ）"
         ),
     )
-    p_att.add_argument(
-        "--init-profile",
-        choices=VALID_SANDBOX_PROFILES,
-        default=None,
-        help=(
-            "ベース枝へのゴールポスト 4 種 .gitea/CODEOWNERS 初期配置と"
-            "ローカル tachy.sandboxProfile / tachy.surpriseMode 整合を一括実行する"
-        ),
-    )
-    p_att.add_argument(
-        "--surprise",
-        choices=VALID_SURPRISE_MODES,
-        default=None,
-        help="(--init-profile 併用) tachy.surpriseMode に記録する値（未指定時: observe。既存の強いモードからの弱体化は fail-closed 拒否）",
-    )
-
     p_smk = sub.add_parser(
         "smoke",
         help="origin(GitHub想定)+gitea(並列remote) の一時環境を構築し tachy 全境界を無人 E2E スモーク検証する",
@@ -1338,10 +1039,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 repo_name=args.repo_name,
                 base_branch=args.base,
                 required_check=args.check,
-                set_default_tachy_remote=bool(args.set_default_remote),
                 disable_actions=bool(args.disable_actions),
-                init_profile=args.init_profile,
-                surprise_mode=args.surprise,
             )
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return 0

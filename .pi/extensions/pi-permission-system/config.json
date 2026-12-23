@@ -5,45 +5,45 @@
       "t3-code:ci_rerun": "allow",
       "t3-code:pull_request_create": {
         "action": "deny",
-        "reason": "applejxd-dotfiles-ai ボット名義で PR を作る運用のため禁止（本人名義だと CODEOWNERS 保護パスで自己 Approve 不可）。PR 作成は tachy finish（囲い内ならホスト側で ph ship / tachy finish 案内）を使う"
+        "reason": "applejxd-dotfiles-ai ボット名義で PR を作る運用のため禁止（本人名義だと CODEOWNERS 保護パスで自己 Approve 不可）。PR 作成は tachy pr（囲い内ならホスト側で ph ship / tachy pr 案内）を使う"
       }
     },
     "bash": {
       "git flow integrate*": {
         "action": "deny",
-        "reason": "このリポジトリは git flow を廃止済み。PR 提出・統合は tachy start / tachy finish を使う"
+        "reason": "このリポジトリは git flow を廃止済み。PR 提出・統合は ai/* ブランチから tachy pr を使う"
       },
       "git -C * flow integrate*": {
         "action": "deny",
-        "reason": "このリポジトリは git flow を廃止済み。PR 提出・統合は tachy start / tachy finish を使う"
+        "reason": "このリポジトリは git flow を廃止済み。PR 提出・統合は ai/* ブランチから tachy pr を使う"
       },
       "git flow finish*": {
         "action": "deny",
-        "reason": "このリポジトリは git flow を廃止済み。PR 提出・統合は tachy start / tachy finish を使う"
+        "reason": "このリポジトリは git flow を廃止済み。PR 提出・統合は ai/* ブランチから tachy pr を使う"
       },
       "git flow * finish*": {
         "action": "deny",
-        "reason": "このリポジトリは git flow を廃止済み。PR 提出・統合は tachy start / tachy finish を使う"
+        "reason": "このリポジトリは git flow を廃止済み。PR 提出・統合は ai/* ブランチから tachy pr を使う"
       },
       "git -C * flow finish*": {
         "action": "deny",
-        "reason": "このリポジトリは git flow を廃止済み。PR 提出・統合は tachy start / tachy finish を使う"
+        "reason": "このリポジトリは git flow を廃止済み。PR 提出・統合は ai/* ブランチから tachy pr を使う"
       },
       "git -C * flow * finish*": {
         "action": "deny",
-        "reason": "このリポジトリは git flow を廃止済み。PR 提出・統合は tachy start / tachy finish を使う"
+        "reason": "このリポジトリは git flow を廃止済み。PR 提出・統合は ai/* ブランチから tachy pr を使う"
       },
       "git-flow integrate*": {
         "action": "deny",
-        "reason": "このリポジトリは git flow を廃止済み。PR 提出・統合は tachy start / tachy finish を使う"
+        "reason": "このリポジトリは git flow を廃止済み。PR 提出・統合は ai/* ブランチから tachy pr を使う"
       },
       "git-flow finish*": {
         "action": "deny",
-        "reason": "このリポジトリは git flow を廃止済み。PR 提出・統合は tachy start / tachy finish を使う"
+        "reason": "このリポジトリは git flow を廃止済み。PR 提出・統合は ai/* ブランチから tachy pr を使う"
       },
       "git-flow * finish*": {
         "action": "deny",
-        "reason": "このリポジトリは git flow を廃止済み。PR 提出・統合は tachy start / tachy finish を使う"
+        "reason": "このリポジトリは git flow を廃止済み。PR 提出・統合は ai/* ブランチから tachy pr を使う"
       }
     }
   }

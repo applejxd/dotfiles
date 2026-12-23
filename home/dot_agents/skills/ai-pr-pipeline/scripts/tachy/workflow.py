@@ -1,7 +1,7 @@
 """workflow ファイルの最小解析（YAML パーサ無し）と、必須チェック名の導出。標準ライブラリのみ。
 
 `on:` のイベント名・`name:`・`jobs:` だけを読む。引用・1 行表記・ブロック表記・YAML のエスケープを扱い、
-壊れた入力でも例外を投げず必ず終了する（形式検証は test/test_gitea_flow.py の既存試験が担う）。
+壊れた入力でも例外を投げず必ず終了する（回帰試験は test/test_tachy_v2_cli.py を参照）。
 """
 from __future__ import annotations
 

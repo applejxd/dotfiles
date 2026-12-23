@@ -4,7 +4,7 @@
 
 ## 既定（F）と規則
 
-親が `tachy start <slug>` で `ai/<slug>` worktree（`.tmp/worktrees/<slug>`）を作り、`subagent({ agent: "worker", task, cwd: "<worktree 絶対パス>", async: true, timeoutMs, options: { checkpointBeforeDeadlineMs } })` を案件ごとに呼ぶ（`worktree: true` は使わない）。契約の雛形は [worker-contract.md](worker-contract.md)。
+親が `git worktree add -b ai/<slug> .tmp/worktrees/<slug> origin/develop` で `ai/<slug>` worktree（`.tmp/worktrees/<slug>`）を作り、`subagent({ agent: "worker", task, cwd: "<worktree 絶対パス>", async: true, timeoutMs, options: { checkpointBeforeDeadlineMs } })` を案件ごとに呼ぶ（`worktree: true` は使わない）。契約の雛形は [worker-contract.md](worker-contract.md)。
 
 1. **検査は親が 1 本ずつ**（`bg_run` で背景実行。子に全件検査を回させない）。
 2. **`verify` が通るまで `review` に進まない**（review 修正後に verify が無効になったらやり直す）。
@@ -13,5 +13,5 @@
 
 ## 見送った案
 
-- **N（拡張ネイティブ `worktree: true`）**: F で `tachy` の枝・worktree・PR 統合がそのまま使えるため不採用。
+- **N（拡張ネイティブ `worktree: true`）**: F で Git の枝・worktree と `tachy` の PR 統合がそのまま使えるため不採用。
 - **Ralph ループ**: 既定の `/goal` で足りるため不採用（[評価](../../../../docs/research/agents/pi-stock-packages-evaluation-2026-11.md#ralph-wiggum-ループ系の評価と決定2026-11-09)）。

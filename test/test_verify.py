@@ -64,6 +64,16 @@ def test_small_selections_stay_serial_and_large_ones_go_parallel():
     assert "pytest-xdist" in many and many[-4:] == ["-n", str(verify.jobs()), "--dist", "worksteal"]
 
 
+@pytest.mark.parametrize("path", [
+    "home/dot_local/bin/executable_tachy",
+    "home/dot_local/bin/tachy.cmd",
+    "home/dot_agents/skills/ai-pr-pipeline/scripts/tachy_cli.py",
+    "home/dot_agents/skills/ai-pr-pipeline/scripts/tachy/config.py",
+])
+def test_tachy_cutover_selects_all_v2_tests(path):
+    assert {f"test/test_tachy_v2_{part}.py" for part in ("cli", "config", "strict")} <= _pytest_targets(_plan(path))
+
+
 @pytest.mark.parametrize("os_name", ["nt", "posix"])
 def test_pytest_command_adds_pywinpty_only_for_windows_interactive_tests(monkeypatch, os_name):
     monkeypatch.setattr(

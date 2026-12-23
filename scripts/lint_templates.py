@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -244,13 +245,15 @@ def check(source: Path, path: str) -> list[str]:
 
 def tracked_templates(source: Path) -> list[str]:
     listed = subprocess.run(
-        ["git", "-C", str(source), "ls-files", "*.tmpl"],
+        ["git", "-C", str(source), "ls-files", "-z", "--", "*.tmpl"],
         capture_output=True,
         text=True,
         encoding="utf-8",
         check=True,
     )
-    return listed.stdout.split()
+    # 未ステージの削除は index に残る。作業ツリーに残るものだけを描画する。
+    # 壊れた symlink は削除ではないため、黙って検査対象から外さない。
+    return [path for path in listed.stdout.split("\0") if path and os.path.lexists(source / path)]
 
 
 def templates(source: Path, paths: list[str]) -> list[str]:

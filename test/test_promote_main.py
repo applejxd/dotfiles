@@ -87,7 +87,7 @@ def test_validate_workflow_accepts_file_names(ok):
 
 
 def test_no_confirm_option_does_not_exist(tty):
-    """確認の省略手段は設けない（旧 tachy promote と同じく、毎回リポジトリ名の入力確認を求める）。"""
+    """確認の省略手段は設けない（毎回リポジトリ名の入力確認を求める）。"""
     runner = FakeRunner()
     with pytest.raises(SystemExit) as exc:
         pm.run(["--no-confirm"], runner=runner, prompt_input=_yes)

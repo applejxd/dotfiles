@@ -1,6 +1,7 @@
 @echo off
+rem tachy v2
 setlocal EnableExtensions DisableDelayedExpansion
-set "SCRIPT=%USERPROFILE%\.agents\skills\ai-pr-pipeline\scripts\ai_pr_cli.py"
+set "SCRIPT=%USERPROFILE%\.agents\skills\ai-pr-pipeline\scripts\tachy_cli.py"
 if not exist "%SCRIPT%" goto :missing
 set "PYTHONUTF8=1"
 where py >nul 2>nul || goto :use_python

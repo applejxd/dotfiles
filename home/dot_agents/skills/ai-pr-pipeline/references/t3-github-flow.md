@@ -2,7 +2,7 @@
 
 自宅（Private / Public）と会社 PC（Org 制約：専用 Bot 不可・`CODEOWNERS` / Branch Protection 変更不可）の双方で、新規リポジトリへの導入コストゼロ・GitHub Flow 1 本で大量 PR を安全に回す標準運用手順（配布元リポジトリの `docs/adr/0046-github-flow-t3-mcp-and-three-color-merge-gate.md`・`docs/spec/merge-gate.md` を参照）。
 
-> **既存 `dotfiles` リポジトリの例外**: `applejxd/dotfiles` 自身は Phase 1〜2 の間、引き続きボット名義の `tachy finish`（`develop` 向け PR）を使う。また会社プロファイル機では `applejxd/dotfiles` への push / PR 作成を行わない。
+> **T3 と checked の検問**: `tachy pr` の checked は 2 つの検問を組み込む。組織規則で T3 の forge 操作が必要なときは `tachy check` で同じ検問を通し、組織指定の手段で提出する。`dotfiles` には個人機からのみ `strict` の `tachy pr`（App 名義）を使う。
 
 ## 全体フロー（出口 2 扉の 3 色信号機検問）
 
@@ -25,18 +25,18 @@ git fetch origin main
 gh repo view --json visibility
 
 # 1. ローカル検証通過＋コミット確定後、クリーンな HEAD^{tree} に検証印を記録
-python3 ~/.agents/skills/ai-pr-pipeline/scripts/merge_gate.py stamp-verify \
+tachy check stamp-verify \
   --command "pytest -q"
 
 # 2. 独立 reviewer（fresh context）監査完了後、対象コミット SHA を明示して結果を記録
-python3 ~/.agents/skills/ai-pr-pipeline/scripts/merge_gate.py record-review \
+tachy check record-review \
   --verdict approve \
   --reviewed-commit <検証済みHEADの40桁SHA> \
   --blocking-findings 0 \
   --summary "独立監査通過"
 
 # 3. 扉 1: 公開前検問（PR 作成直前。--visibility は手順 0 で実測した値のみ指定、未確認時は省略して unknown=黄 扱い）
-python3 ~/.agents/skills/ai-pr-pipeline/scripts/merge_gate.py pre-open \
+tachy check pre-open \
   --base-ref origin/main \
   --visibility <private|public|internal>
 
@@ -46,7 +46,7 @@ python3 ~/.agents/skills/ai-pr-pipeline/scripts/merge_gate.py pre-open \
 git fetch origin main
 
 # 5. 扉 2: 着地前検問（PR マージ直前。--expected-head-sha には pull_request_merge に渡すのと同一の headSha を明示指定）
-python3 ~/.agents/skills/ai-pr-pipeline/scripts/merge_gate.py pre-merge \
+tachy check pre-merge \
   --base-ref origin/main \
   --pr-json .tmp/review/pr.json \
   --expected-head-sha <pull_request_mergeへ渡すheadSha>

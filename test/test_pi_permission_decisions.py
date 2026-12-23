@@ -136,7 +136,7 @@ def engine_result(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("perm")
     return run_engine(
         tmp,
-        bash=[c["cmd"] for c in CASES["bash"]],
+        bash=[*[c["cmd"] for c in CASES["bash"]], *(cmd for cmd, _ in _tachy_apply_scope_cases())],
         surface=CASES["surface"],
         access=[c[0] for c in CASES["access"]],
         alias=CASES.get("alias", []),
@@ -148,7 +148,8 @@ def engine_result(tmp_path_factory):
 def test_bash_decisions_match_the_table(engine_result):
     """表の (コマンド → 判定)。ずれは、規則の書き間違い・通常の作業を止める誤判定・危険な形の見逃しのどれか。"""
     bad = []
-    for case, got in zip(CASES["bash"], engine_result["bash"], strict=True):
+    scope = [{"cmd": cmd, "perm": expected} for cmd, expected in _tachy_apply_scope_cases()]
+    for case, got in zip([*CASES["bash"], *scope], engine_result["bash"], strict=True):
         if got["state"] != case["perm"]:
             bad.append(f"{case['cmd']!r}: 期待 {case['perm']} / 実際 {got['state']} ({got['pattern']})")
     assert not bad, "\n".join(bad)
@@ -158,7 +159,7 @@ def test_bash_decisions_match_the_table(engine_result):
 def test_every_bash_rule_is_exercised_by_the_table(engine_result):
     """方針の bash の規則は、表のどれかの例が当たる (当たらない規則は、書き間違いか、表の不足)。"""
     policy_rules = set(json.loads(POLICY.read_text(encoding="utf-8"))["permission"]["bash"]) - {"*"}
-    hit = {g["pattern"] for g in engine_result["bash"]}
+    hit = {g["pattern"] for g in engine_result["bash"][:len(CASES["bash"])]}
     assert not (policy_rules - hit), f"表のどの例も当たらない規則: {sorted(policy_rules - hit)}"
 
 
@@ -231,34 +232,37 @@ def test_external_directory_read_keeps_denies_and_asks_after_every_allow():
     assert rules["~/AppData/Local/Temp"] == "ask" and rules["~/AppData/Local/mise/installs"] == "ask"
 
 
-def test_tachy_surprise_gate_bypass_rules_are_denied_statically():
-    """実エンジン不在の CI 環境でも、tachy 驚きゲート迂回防止の bash deny 規則が定義されていることを静的に保証する。"""
+def _tachy_apply_scope_cases():
+    """一般的な実行形と、同じ文言が引数データにある非実行形を交差させる。"""
+    entries = (
+        "tachy", "tachy.cmd", "/opt/bin/tachy", "./bin/tachy", "~/.local/bin/tachy",
+        r"C:\\Tools\\tachy.cmd", '"/opt/tool bin/tachy"',
+        "tachy_cli.py", "./tachy_cli.py", "python3 ./tachy_cli.py",
+        "py -3 ./tachy_cli.py", "uv run --no-project python ./tachy_cli.py",
+        '"tachy"', "'tachy'", r"\tachy", "python3 -m tachy", "py -3 -m tachy", "uv run python -m tachy",
+    )
+    for entry in entries:
+        for separator in (" ", "\t"):
+            for verb in ("init", '"init"', "'init'"):
+                for flags in (("--apply",), ("--tier", "strict", "--apply")):
+                    yield separator.join((entry, verb, *flags)), "deny"
+            yield separator.join((entry, "--remote", "origin", "init", "--apply")), "deny"
+            for args in (("init", "--emit-only"), ("doctor", "--json"), ("pr", "--dry-run")):
+                yield separator.join((entry, *args)), "allow"
+    for text in ("tachy init --apply", "/opt/bin/tachy init --apply", "python3 ./tachy_cli.py init --apply"):
+        yield f'git commit -m "docs: {text}"', "allow"
+        yield f'git commit --no-verify -m "docs: {text}"', "deny"
+        yield f'rg -- "{text}" home', "allow"
+    yield "mise run promote -- --dry-run", "deny"
+
+
+def test_tachy_apply_rules_are_anchored_and_deny_statically():
+    """実エンジンがない CI でも、判定表と人間専用操作の規則が欠落していないことを確認する。"""
     bash_rules = json.loads(POLICY.read_text(encoding="utf-8"))["permission"]["bash"]
-    required_denies = [
-        "tachy *--surprise-cmd*",
-        "tachy.cmd *--surprise-cmd*",
-        "*/tachy *--surprise-cmd*",
-        "*/tachy.cmd *--surprise-cmd*",
-        "*ai_pr_cli.py *--surprise-cmd*",
-        "*surprise_gate.py *--cmd*",
-        "tachy *--surprise-mode off*",
-        "tachy *--surprise-mode=off*",
-        "tachy.cmd *--surprise-mode off*",
-        "tachy.cmd *--surprise-mode=off*",
-        "*/tachy *--surprise-mode off*",
-        "*/tachy *--surprise-mode=off*",
-        "*/tachy.cmd *--surprise-mode off*",
-        "*/tachy.cmd *--surprise-mode=off*",
-        "*ai_pr_cli.py *--surprise-mode off*",
-        "*ai_pr_cli.py *--surprise-mode=off*",
-        "TACHY_SURPRISE_MODE=off*",
-        "export *TACHY_SURPRISE_MODE=off*",
-        "env *TACHY_SURPRISE_MODE=off*",
-    ]
-    for pat in required_denies:
-        rule = bash_rules.get(pat)
-        assert isinstance(rule, dict) and rule.get("action") == "deny", f"missing deny rule: {pat}"
-        assert isinstance(rule.get("reason"), str) and rule["reason"].strip(), pat
+    required = ("tachy*", '"tachy*', "'tachy*", r"\tachy*", "python*tachy_cli.py*", "bash*tachy*", "python*-m*tachy*")
+    for prefix in required:
+        assert bash_rules[f"{prefix}--apply*"]["action"] == "deny"
+    assert all(not key.startswith("*") for key in bash_rules if "tachy" in key and "--apply" in key)
 
 
 def test_repo_project_permission_config_denies_git_flow_finish_and_integrate():
@@ -319,7 +323,7 @@ def test_repo_project_permission_config_only_allows_t3_ci_rerun():
     assert mcp["t3-code:ci_rerun"] == "allow"
     pr_create = mcp["t3-code:pull_request_create"]
     assert isinstance(pr_create, dict) and pr_create.get("action") == "deny"
-    assert isinstance(pr_create.get("reason"), str) and "tachy finish" in pr_create["reason"]
+    assert isinstance(pr_create.get("reason"), str) and "tachy pr" in pr_create["reason"]
 
 
 # pi 組み込みの MCP の資源・スクリプトのツール (拡張の分類は ``mcp`` ではなく「その他の拡張ツール」)。(ツール名, 期待)

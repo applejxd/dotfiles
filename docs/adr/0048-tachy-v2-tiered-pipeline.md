@@ -34,8 +34,8 @@
 | ティア | 想定する repo | 提出主体（認証） | ローカル検問 | サーバ保護・最終防壁 | 人間介入 |
 | --- | --- | --- | --- | --- | --- |
 | `fast`（個人既定） | 個人ツール・実験・通常アプリ（Gitea / GitHub） | 本人（`gh` / PAT） | 最小（保護枝拒否・全 run 緑待ち・HEAD 固定マージ） | 張れる forge で自動適用（直 push 禁止・必須 CI・0 承認・管理者上書き禁止）。張れない forge は client 待機 | 0 回 |
-| `checked`（会社既定） | 公開個人 repo・中重要度アプリ・会社 / 組織 repo | 本人（`gh` / PAT。会社は T3 MCP 併用可） | `merge_gate.py` の 3 色検問を自動実行（🔴停止・🟡確認/停止・🟢自動着地） | 張れる個人 repo は `fast` と同等。会社 Org はサーバ設定を触らず `auto_merge = false` | 🟢 0 回 / 🟡 1 回 |
-| `strict`（最高強度） | `dotfiles`・インフラ・権限基盤 | 専用 App / Bot（`workflows` 権限なし・bypass 対象外） | 秘密走査・`CODEOWNERS` 保護パス検知（任意で 3 色検問併用） | サーバ側 Ruleset ＋ `CODEOWNERS`（通常は 0 承認 Auto-Merge、保護パスのみ人間 Approve） | 通常 0 回 / 保護パスのみ 1 回 |
+| `checked`（会社既定） | 公開個人 repo・中重要度アプリ・会社 / 組織 repo | 本人（`gh` / PAT。会社は T3 MCP 併用可） | `merge_gate.py` の 3 色検問を自動実行（🔴停止・🟡確認/停止・🟢自動着地） | client のみ。会社 Org はサーバ設定を触らず `auto_merge = false` | 🟢 0 回 / 🟡 1 回 |
+| `strict`（最高強度） | `dotfiles`・インフラ・権限基盤 | 専用 App / Bot（`workflows` 権限なし・bypass 対象外） | 秘密走査・`CODEOWNERS` 保護パス検知 | サーバ側 Ruleset ＋ `CODEOWNERS`（通常は 0 承認 Auto-Merge、保護パスのみ人間 Approve） | 通常 0 回 / 保護パスのみ 1 回 |
 
 ### 2. 2 層設定とオンボーディング（`tachy init`）
 
@@ -51,14 +51,15 @@ ADR-0047 の「大半の個人 repo は設定ファイル 0」と「重要 repo 
 
 - `dotfiles` 固有の `develop` → `main` 昇格（旧 `tachy promote`）: `scripts/promote_main.py` と `mise run promote` へ分離する（`pi-permission-policy.json` の人間専用 `deny` も `mise *promote*` へ移す）。
 - E2E 用ローカル Gitea 起動器（`gitea_sandbox.py`）: `test/` 配下へ移設する。
-- 廃止対象: `ai_pr_cli.py`、`surprise_gate.py`、`scripts/ai_pr.py`、旧 `gitea_flow.py` / `flow_*.py`、`home/dot_config/ai-pr/` の旧 Gitea Bot テンプレート、`finish` / `submit` / `start` / `bootstrap` / `issues` / `ship-tree` / `list` / `check-auth`、および不要な `pi-permission-policy.json` の旧 `deny` 規則（`bootstrap`・`--surprise-*`・`--opt-in-sandbox`）。削除ファイルは `home/.chezmoiremove` へ登録する。
+- 廃止対象: `ai_pr_cli.py`、`surprise_gate.py`、旧 `gitea_flow.py` / `flow_*.py`、`home/dot_config/ai-pr/` の旧 Gitea Bot テンプレート、`finish` / `submit` / `start` / `bootstrap` / `issues` / `ship-tree` / `list` / `check-auth`、および不要な `pi-permission-policy.json` の旧 `deny` 規則（`bootstrap`・`--surprise-*`・`--opt-in-sandbox`）。配備済みの廃止ファイルは `home/.chezmoiremove` へ登録する。`scripts/ai_pr.py` と `test/test_ai_pr.py` は、変更できない CI workflow の直接参照があるため人手更新まで残す。
 - `executable_pib-handoff`（`ph`）と `scripts/check_protected_branch.py` は切替時に v2 動詞へ同期する。
 
 ### 4. `dotfiles` の `CODEOWNERS` を最小核へ縮小する
 
-直近 150 コミットのシミュレーション結果（現行 66 パターンで 67.3%、最小核 28 パターンで 47.3%、巻き添え 30 件削減）に基づき、`dotfiles` の `.github/CODEOWNERS` を権限境界・実行コード注入・CI 乗っ取りに直結する最小核へ絞る。大文字小文字すり抜け検知を行う `scripts/ci_policy.py` と `test/test_ci_policy.py` も同期更新する。
+直近 150 コミットのシミュレーション結果（現行 66 パターンで 67.3%、初期試算の最小核 28 パターンで 47.3%、巻き添え 30 件削減。その後、新設パスおよび Phase 4 監査で復元した 5 パスを加えて最終 37 パターンとした）に基づき、`dotfiles` の `.github/CODEOWNERS` を権限境界・実行コード注入・CI 乗っ取りに直結する最小核へ絞る。大文字小文字すり抜け検知を行う `scripts/ci_policy.py` と `test/test_ci_policy.py` も同期更新する。
 
-- 残す核（29 パターン前後。シミュレーションの 28 パターンに、Phase 1 で新設した人間 TTY 専用の起動口 `scripts/promote_main.py` を 1 件加えた。新規ファイルのため過去 150 コミットのヒット率は変わらない）: `CODEOWNERS` 全候補（3）、`.github/workflows/`、`.github/actions/`、`.github/tachy.toml`、`.gitleaks*`、`scripts/ci_policy.py`、`scripts/gitleaks_prepush.py`、`scripts/promote_main.py`、権限ポリシー・MCP・サンドボックス・Pi 拡張関連（`pi-permission-policy.json`、`modify_pi_permission_config.py.tmpl`、`pi-mcp-servers.toml`、`.pi/extensions/pi-permission-system/`、`dot_cc-safety-net/`、`dot_config/pi-sandbox/`、`executable_pi-sandbox-runner`、`executable_pib*`、`executable_ph`、`dot_pi/agent/{modify_mcp.json.py.tmpl,extensions/,local-packages/}`）、鍵・フック・自動実行スクリプト（`dot_config/dotfiles-ai/`、`dot_config/git/hooks/`、`home/.chezmoiscripts/`）、`tachy` 入口と本体（`executable_tachy`、`tachy.cmd`、`tachy_cli.py`、`tachy/`）。
+- 残す核（37 パターン）: CODEOWNERS 全候補（3）、CI・tachy 設定・gitleaks（5）、CI ポリシー・秘密検査・昇格（3）、権限・MCP・サンドボックス・Pi 拡張・ハンドオフ（13）、App 鍵・Git hooks・chezmoiscripts（3）、tachy の入口・本体・検問コア（5）、ホストで実行される設定とエージェント定義（5）。正本は [CODEOWNERS](../../.github/CODEOWNERS) と [CI ポリシー](../../scripts/ci_policy.py)。双方を例外なく一致させる。
+- 監査で、ホストでコマンドを実行する `home/.chezmoi.toml.tmpl`、Pi の `packages` / `shellPath` を生成する 2 テンプレート、`home/dot_pi/agent/agents/`、人間の push 時に実行される `.pre-commit-config.yaml` の 5 パスを保護核に戻した。
 - 外す対象: `test/**`、`scripts/verify*.py`、`home/.chezmoiignore.tmpl`、`scripts/chezmoi_safe_update.py`、`scripts/isolated_smoke.py`、`scripts/lint_templates.py`、`mise.toml` 等。テスト骨抜きは `ci_policy.py` の JUnit 下限検査（`min_passed` / `max_skipped`）と 3 色検問、端末破損は `isolated_smoke.py` と `main` 昇格の人間承認で補う。
 
 ### 5. ADR-0031 の記録（理由・維持費・撤去条件）
@@ -71,20 +72,23 @@ ADR-0047 の「大半の個人 repo は設定ファイル 0」と「重要 repo 
 ## 決定の確認方法
 
 - [ ] `tachy init` / `pr` / `bundle` / `check` / `doctor` / `status` / `cleanup` の単体テストおよび 2 層設定解決の試験が全 OS 共通で通る
-- [ ] `merge_gate.py` の既存全数形式検証（34,560＋1,024＋432 状態＋15 種変異 Canary）が `VERIFIED` を維持する
+- [x] `merge_gate.py` の既存全数形式検証（34,560＋1,024＋432 状態＋15 種変異 Canary）が Phase 4 の Linux 検証で `VERIFIED` を維持した。
 - [ ] Gitea E2E（31 項目・実 Runner 21 項目）が移設後の `gitea_sandbox.py` と `tachy v2` で通る
-- [ ] `dotfiles` 自身に対し、v1 を壊さずに `tachy_cli.py pr`（`strict` ティア・App 名義）で実 PR 1 本が `develop` へ着地する
-- [ ] 一括切替 PR で v1（`ai_pr_cli.py`・`surprise_gate.py`・`gitea_flow.py`・`scripts/ai_pr.py` 等）が撤去され、`verify:all` と実エンジン権限判定テストが全通する
+- [x] `dotfiles` 自身で `tachy_cli.py doctor` / `pr` を実証し、`strict` の App 名義で [PR #178](https://github.com/applejxd/dotfiles/pull/178) が `develop`（`db78f430`）に着地した。
+- [x] Phase 4 の作業ツリーで v1 入口・分散スクリプトを撤去し、pi-permission-system と cc-safety-net の実エンジン判定を検証した。
+- [ ] 一括切替 PR が `verify:all` と 3 OS CI を通って着地する。
 - [ ] `mise run safe-update` 反映後、展開先に旧ファイルが残らず、`tachy doctor`・`tachy pr`・`mise run promote` が実機で動く
 
 ## 結果
+
+Phase 4 の実装時点: `tachy_cli.py` 15 行＋`tachy/` 6,000 行＋`merge_gate.py` 1,936 行＝7,951 行（`wc -l`）。圧縮目標 5,000 行未満には届いていない。
 
 | 種類 | 内容 |
 | --- | --- |
 | 良い結果 | 全リポジトリで単一 CLI `tachy` と 3 ティア設定に統一され、約 1 万行の旧負債とスキルの 3 分岐が消滅する |
 | 良い結果 | `dotfiles` の巻き添え Approve が実測ベースで約 3 割減る見込み |
 | 悪い結果 | 後方互換を持たないため、切替時に `executable_pib-handoff`・スキル・`AGENTS.md`・権限ポリシーを同時に更新する必要がある |
-| 悪い結果 | `dotfiles` の `CODEOWNERS` から `verify.py` や `.chezmoiignore.tmpl` を外すことで、テスト差し替えや ignore 追加を `develop` 時点で人手阻止しなくなる（`ci_policy.py` の JUnit 下限と `main` 昇格承認で受容） |
+| 悪い結果 | `dotfiles` の `CODEOWNERS` から `verify.py`・`.chezmoiignore.tmpl`・`mise.toml` を外すため、テスト差し替え・ignore 追加・タスク変更を `develop` 時点で人手阻止しない。`ci_policy.py` の JUnit 下限検査と `main` 昇格の人間承認で補う前提で受容する |
 | 中立 | 過去 ADR（0044・0046・0047）には旧 `tachy` や `gitea_flow.py` の記述が残るため、各 ADR 冒頭に部分改定案内を置き現行入口を `tachy v2` に寄せる |
 
 ## 関連 ADR

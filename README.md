@@ -73,7 +73,6 @@ pi --version
 | --- | --- | --- |
 | Git の `user.name` / `email` | 全 OS | `~/.config/git/user` |
 | 専用 GitHub App の鍵・設定 | 全 OS | `~/.config/dotfiles-ai/{app.json,app.pem}` |
-| 自宅 Gitea 用 `tachy` 認証 | 全 OS | `~/.config/ai-pr/{profiles.json,gitea-bot.token}` |
 | sops の age 秘密鍵 | Ubuntu / WSL / macOS | `~/.config/sops/age/keys.txt` |
 
 ```bash
@@ -136,7 +135,7 @@ chezmoi diff             # 変更の確認（境界の外で実行）
 chezmoi apply            # 適用
 ```
 
-リポジトリ自身の検証（`mise run verify` / `mise run verify:all`）・`tachy` による `ai/*` PR の自動統合（通常変更 0 承認・保護パスは `.github/CODEOWNERS` で通常 PR Approve）・`main` 昇格（`mise run promote`）の手順は [開発ガイド](docs/spec/development.md) と [全体パイプライン仕様](docs/spec/automation-pipeline.md) を参照してください。
+リポジトリ自身の検証（`mise run verify` / `mise run verify:all`）・`tachy pr` による `ai/*` PR の自動統合（通常変更 0 承認・保護パスは `.github/CODEOWNERS` で通常 PR Approve）・`main` 昇格（`mise run promote`）の手順は [開発ガイド](docs/spec/development.md) と [全体パイプライン仕様](docs/spec/automation-pipeline.md) を参照してください。
 
 ### pi の起動（Ubuntu / WSL）
 

@@ -389,17 +389,17 @@ chezmoi apply --exclude=scripts
 
 | 段階 | 入口・仕組み | 備考 |
 | --- | --- | --- |
-| 1. 起票 | `tachy start <slug>` | `.tmp/worktrees/<slug>` と `ai/<slug>` を作成。`develop`/`main` への直接コミット禁止 |
-| 2. 提出 | `tachy finish --dry-run` → `tachy finish` | 専用 App（`applejxd-dotfiles-ai`、`contents: write` / `pull_requests: write` / `metadata: read` のみ・bypass 対象外）が `gitleaks`・非強制 push・PR 作成・Squash Auto-Merge を実行。生の `git push` / `gh pr merge` は使わない |
+| 1. 起票 | `git worktree add -b ai/<slug> .tmp/worktrees/<slug> origin/develop` | `.tmp/worktrees/<slug>` と `ai/<slug>` を作成。`develop`/`main` への直接コミット禁止 |
+| 2. 提出 | `tachy pr --dry-run` → `tachy pr` | 専用 App（`applejxd-dotfiles-ai`、`contents: write` / `pull_requests: write` / `metadata: read` のみ・bypass 対象外）が `gitleaks`・非強制 push・PR 作成・Squash Auto-Merge を実行。生の `git push` / `gh pr merge` は使わない |
 | 3. ゲート | `.github/workflows/ci.yml` + Ruleset `28273156` + `.github/CODEOWNERS` | `main`/`develop` push と全 PR で実行。通常変更は 3 OS CI＋`ci-gate` 通過後に 0 Approve で自動統合。保護パス（正本は `.github/CODEOWNERS`）は通常の PR Approve 待ち（Approve 直後に自動統合）。`.github/workflows/**` は App に権限が無いためサーバ側で物理拒否（人手 push） |
-| 4. CI 修正 | `ci_logs` で原因特定 → 同一枝で再 `tachy finish` | 自動修正は最大 2 ラウンド。原因が絞れない・保護/workflow 変更・仕様判断が必要なら停止して報告 |
-| 5. 片付け | `tachy cleanup --verify` | リモートは GitHub 設定＋`cleanup-closed-ai-branch.yml` で削除。ローカルは `merged`＋SHA 一致の `[gone]` 枝だけ削除し `develop` を `ff-only` 同期（未 push・dirty・open PR・未マージ close は保護。手動確認後の例外は `--branch ai/<slug> --allow-squashed`） |
+| 4. CI 修正 | `ci_logs` で原因特定 → 同一枝で再 `tachy pr` | 自動修正は最大 2 ラウンド。原因が絞れない・保護/workflow 変更・仕様判断が必要なら停止して報告 |
+| 5. 片付け | `tachy cleanup --worktrees` | リモートは GitHub 設定＋`cleanup-closed-ai-branch.yml` で削除。ローカルはマージ済みの先端 SHA を照合して対象枝と worktree を削除。ベース枝を `ff-only` で同期し、保護枝・未マージ・dirty な worktree は残す。先に `--dry-run` で確認 |
 | 6. 端末反映 | 利用者が `mise run safe-update` または `chezmoi apply` | 統合と端末反映は分離。AI は利用者の明示指示なしに適用しない |
 
 ### `main` への昇格と旧 `git flow` について
 
 - **`main` 昇格**: 人間端末の `mise run promote`（`scripts/promote_main.py`）から起動する `.github/workflows/promote-main.yml` で 3 OS 隔離スモーク（`scripts/isolated_smoke.py`）を通し、オーナー承認を経て更新する（[ADR-0045](../adr/0045-stage3-smoke-promotion-and-safe-update.md)）。各端末の反映は `mise run safe-update` を使う。
-- **旧 `git flow` の扱い**: ローカルの `git flow feature finish` による `develop` 直統合は廃止（誤実行防止の `ask` ガードは維持）。旧 `feature/*` 枝から移行する場合は `tachy start <slug>` で作った `ai/*` 枝へ `git cherry-pick` して PR 化する。共有 `.gitflow` と `home/dot_config/git/config.tmpl` の `[gitflow] worktreePath = .tmp/worktrees/{{ branch }}` は他リポジトリ互換・作業ツリー外出力防止のため維持する。
+- **旧 `git flow` の扱い**: ローカルの `git flow feature finish` による `develop` 直統合は廃止（誤実行防止の `ask` ガードは維持）。旧 `feature/*` 枝から移行する場合は `git worktree add -b ai/<slug> .tmp/worktrees/<slug> origin/develop` で作った `ai/*` 枝へ `git cherry-pick` して PR 化する。共有 `.gitflow` と `home/dot_config/git/config.tmpl` の `[gitflow] worktreePath = .tmp/worktrees/{{ branch }}` は他リポジトリ互換・作業ツリー外出力防止のため維持する。
 - **worktree 運用上の制約**: linked worktree 内から操作すると本体は作業ツリー外になるため、worktree 内で完結させ本体参照は `git show develop:<パス>` を使う。検証スタンプは worktree ごとに独立する。
 
 ## 作業ツリーの一時領域（`.tmp/`）
