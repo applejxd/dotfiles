@@ -481,6 +481,63 @@ def test_bash_path_effects_match_the_table(engine_result):
     assert not bad, "\n".join(bad)
 
 
+_STATE_ORDER = {"allow": 0, "ask": 1, "deny": 2}
+
+
+@needs_engine
+def test_external_directory_fold_of_bash_access_matches_the_table(tmp_path):
+    """bash のトークンの向きを external_directory の読取・書込の面へ当てた合成の判定 (T3 / Orca 添付の取り込み経路)。
+
+    実ゲートと同じく、unproven は読取と書込の両方を調べて厳しい方を取り、read は読取だけ、write は書込だけを見る。
+    添付 (``~/.t3/userdata/attachments/*``) は読取だけ allow なので、``cat 元 > .tmp/…`` (read) は通り、
+    ``cp`` / ``mv`` / ``rm`` / ``ln`` / ``unzip`` / ``tar`` (unproven) と添付への書込は ask に止まる。
+    ``external_directory`` (読み書き) に添付の allow を足すと、後者が全て素通りする (symlink の設置を含む) ので、
+    この表が落ちるときは足した規則を見直す。``~/.t3`` 直下・兄弟・``..``・``~/.pi/agent``・chezmoi の元も従来のままにする。
+    path 面や ``bash`` の規則は見ない (実ゲートの代用ではなく、規則と向きの合成の確認)。
+    """
+    table = CASES["access_fold"]
+    cases = [(cmd, want) for want in ("allow", "ask", "deny") for cmd in table[want]]
+    first = run_engine(tmp_path, access=[cmd for cmd, _ in cases], name="fold-access")
+    probes: list[tuple[int, str, str]] = []
+    for idx, accesses in enumerate(first["access"]):
+        for acc in accesses:
+            effect = acc["effect"]
+            surfaces = {"read": ["read"], "write": ["write"]}.get(effect, ["read", "write"])
+            probes.extend((idx, acc["path"], f"external_directory_{direction}") for direction in surfaces)
+    second = run_engine(tmp_path, surface=[[surface, path] for _, path, surface in probes], name="fold-surface")
+    # 添付を読む allow の例は、向きが 1 件以上出ること (綴りが認識されなくなって空虚に通る、を防ぐ)
+    for idx, (cmd, want) in enumerate(cases):
+        if want == "allow" and "attachments" in cmd:
+            assert first["access"][idx], f"外部パスが 1 件も投影されない (空虚に allow になる): {cmd!r}"
+    got = ["allow"] * len(cases)
+    for (idx, _, _), result in zip(probes, second["surface"], strict=True):
+        if _STATE_ORDER[result["action"]] > _STATE_ORDER[got[idx]]:
+            got[idx] = result["action"]
+    bad = [f"{cmd!r}: 期待 {want} / 実際 {state}" for (cmd, want), state in zip(cases, got, strict=True) if state != want]
+    assert not bad, "\n".join(bad)
+
+
+def test_t3_attachments_are_read_only_allowed_and_never_in_the_read_write_surface():
+    """T3 / Orca 添付は ``external_directory_read`` だけで allow し、``external_directory`` (読み書き) には足さない。
+
+    ``external_directory`` の規則は読取・書込の両方の面へ展開される。そこへ添付の allow を足すと、
+    ``rm``・``mv``・``ln -s`` の宛先・リダイレクトなど書込を含む操作も添付の配下で確認なしに通る。
+    許可領域内の symlink は実体より後ろの allow が勝つ (判定表の ``alias``) ため、添付配下に symlink を
+    置ける状態は ``external_directory_read`` の境界の外を読む経路になり得る。
+    """
+    permission = json.loads(POLICY.read_text(encoding="utf-8"))["permission"]
+    for pattern in ("~/.t3/userdata/attachments/*", "~/.orca/agent-session-attachments/*"):
+        assert permission["external_directory_read"][pattern] == "allow", pattern
+        assert pattern not in permission["external_directory"], pattern
+        assert "external_directory_write" not in permission or pattern not in permission["external_directory_write"], pattern
+    # 添付の根や ~/.t3 全体へ広げる規則は置かない
+    for surface in ("external_directory", "external_directory_read"):
+        for pattern, value in permission[surface].items():
+            action = value["action"] if isinstance(value, dict) else value
+            if action == "allow":
+                assert not pattern.startswith("~/.t3") or pattern == "~/.t3/userdata/attachments/*", (surface, pattern)
+
+
 def _norm_expected(path: str) -> str:
     return path.lower().replace("$home", "$HOME") if os.name == "nt" else path
 

@@ -1439,8 +1439,53 @@
   ["docker exec vv python3 /synth.py > $HOME/out.wav", [["$HOME/out.wav", "write"]]],
   ["docker exec vv echo $(cat $HOME/.ssh/config)", [["$HOME/.ssh/config", "read"]]],
   ["./docker exec vv python3 /synth.py", [["/synth.py", "unproven"]]],
-  ["docker run --rm --entrypoint /opt/voicevox_engine/run -v $HOME/.ssh:/mnt:ro python:3.12-slim python3 /synth.py", [["/opt/voicevox_engine/run", "unproven"], ["$HOME/.ssh:/mnt:ro", "unproven"], ["/synth.py", "unproven"]]]
+  ["docker run --rm --entrypoint /opt/voicevox_engine/run -v $HOME/.ssh:/mnt:ro python:3.12-slim python3 /synth.py", [["/opt/voicevox_engine/run", "unproven"], ["$HOME/.ssh:/mnt:ro", "unproven"], ["/synth.py", "unproven"]]],
+  ["cp $HOME/.t3/userdata/attachments/a1/x.png .tmp/x.png", [["$HOME/.t3/userdata/attachments/a1/x.png", "unproven"]]],
+  ["cp -t .tmp $HOME/.t3/userdata/attachments/a1/x.png", [["$HOME/.t3/userdata/attachments/a1/x.png", "unproven"]]],
+  ["mv $HOME/.t3/userdata/attachments/a1/x.png .tmp/x.png", [["$HOME/.t3/userdata/attachments/a1/x.png", "unproven"]]],
+  ["rm $HOME/.t3/userdata/attachments/a1/x.png", [["$HOME/.t3/userdata/attachments/a1/x.png", "unproven"]]],
+  ["ln -s $HOME/.local/share/chezmoi/x $HOME/.t3/userdata/attachments/a1/l", [["$HOME/.local/share/chezmoi/x", "unproven"], ["$HOME/.t3/userdata/attachments/a1/l", "unproven"]]],
+  ["cat $HOME/.t3/userdata/attachments/a1/x.png > $HOME/.t3/userdata/attachments/a1/y.png", [["$HOME/.t3/userdata/attachments/a1/x.png", "read"], ["$HOME/.t3/userdata/attachments/a1/y.png", "write"]]],
+  ["cd $HOME/.t3/userdata/attachments/a1 && cp x.png .tmp/x.png", [["$HOME/.t3/userdata/attachments/a1", "read"]]],
+  ["cd $HOME/.t3/userdata/attachments/a1 && rm x.png", [["$HOME/.t3/userdata/attachments/a1", "read"]]]
  ],
+ "access_fold": {
+  "_説明": "bash のトークンの向き (access) を external_directory の読取・書込の面へ当てて、厳しい方 (allow < ask < deny) を取った結果。unproven は両方、read は読取だけ、write は書込だけを見る。T3 添付 (~/.t3/userdata/attachments/*) は読取だけ allow で、`external_directory` (読み書き) の allow は足さない (cp・mv・rm・ln は unproven で、書込の面が ask のまま止まる。根拠は docs/spec/agent-config-generation.md の「T3 / Orca 添付の取り込み」)。実ゲートの代用ではなく、規則と向きの合成の確認 (path 面は見ない)。 `attachments/../state.sqlite` は access の段階で `~/.t3/userdata/state.sqlite` に畳まれ、許可領域の外だから ask になる (`*/../*` の規則そのものは surface の表が固定する)。",
+  "allow": [
+   "cat $HOME/.t3/userdata/attachments/a1/x.png > .tmp/in.png",
+   "cat $HOME/.t3/userdata/attachments/a1/x.png > .tmp/topic/in.png",
+   "head -c 200 $HOME/.t3/userdata/attachments/a1/notes.md > .tmp/notes.md",
+   "ls $HOME/.t3/userdata/attachments/a1",
+   "rg -n foo $HOME/.t3/userdata/attachments/a1/notes.md",
+   "unzip -d .tmp/n .tmp/in.zip",
+   "cat $HOME/.orca/agent-session-attachments/u1/notes.zip > .tmp/in.zip"
+  ],
+  "ask": [
+   "cp $HOME/.t3/userdata/attachments/a1/x.png .tmp/x.png",
+   "cp -t .tmp $HOME/.t3/userdata/attachments/a1/x.png",
+   "cp -r $HOME/.t3/userdata/attachments/a1 .tmp/att",
+   "mv $HOME/.t3/userdata/attachments/a1/x.png .tmp/x.png",
+   "rm $HOME/.t3/userdata/attachments/a1/x.png",
+   "unzip -d .tmp/n $HOME/.t3/userdata/attachments/a1/n.zip",
+   "tar -xf $HOME/.t3/userdata/attachments/a1/n.tar -C .tmp",
+   "ln -s $HOME/.local/share/chezmoi/x $HOME/.t3/userdata/attachments/a1/l",
+   "cat $HOME/.t3/userdata/attachments/a1/x.png > $HOME/.t3/userdata/attachments/a1/y.png",
+   "cat .tmp/x > $HOME/.t3/userdata/attachments/a1/z.png",
+   "cat $HOME/.t3/userdata/attachments/a1/x.png > $HOME/.t3/userdata/attachments-evil/y.png",
+   "cat $HOME/.t3/userdata/attachments-evil/x.png > .tmp/x.png",
+   "cat $HOME/.t3/userdata/attachments/../state.sqlite > .tmp/s",
+   "cat $HOME/.t3/userdata/state.sqlite > .tmp/s",
+   "ls $HOME/.t3/userdata/attachments",
+   "ls $HOME/.t3/userdata",
+   "ls $HOME/.t3",
+   "grep -rn foo $HOME/.local/share/chezmoi",
+   "cat $HOME/.t3/userdata/attachments/a1/x.png > $HOME/.pi/agent/x.png"
+  ],
+  "deny": [
+   "ls $HOME/.pi/agent",
+   "find $HOME/.pi/agent -name '*.json'"
+  ]
+ },
  "t3_mcp": {
   "_説明": "T3 の MCP ツール (pi では mcp__t3-code__<名前>) 91 本の分類 (2026-12-20 更新)。allow は 56 本: 読み取り・PR/Issue/リンク参照・表示・ブラウザの閲覧・HTML の描画・元に戻せる整理・PR/背景監視・新規スレッド起動・スレッドへの送信・自分の子の起動と取消・PR の作成とマージ (pull_request_create/merge。push 先は共通の pre-push ガードが止める。ADR-0047 §2)・Issue の作成 (create_issue。T3 の Issue 消化の登録用。対象はそのプロジェクト自身の tracker) (方針の mcp に t3-code:<名前> で足す)。ask は 35 本: 既存他スレッドへの添付送信/中断/設定変更・GitHub への書き込み系 PR/Issue/CI 再実行・環境リンク登録/解除・スケジュール・設定とプロジェクトの変更・ブラウザの操作系・その他。サーバ単位の allow は全ツールと将来の追加分まで通すので使わない。T3 のツールが増減したら、この表と方針をそろえる",
   "allow": [
