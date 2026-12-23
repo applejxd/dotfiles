@@ -17,7 +17,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from pathlib import Path
 
-# ADR-0048 Option C の保護核。CODEOWNERS と同じ綴りを保持し、ケース違いも別途検出する。
+# ADR-0049 の保護核。CODEOWNERS と同じ綴りを保持し、ケース違いも別途検出する。
 PROTECTED_EXACT_CASED: frozenset[str] = frozenset(
     (
         ".github/CODEOWNERS",
@@ -28,6 +28,7 @@ PROTECTED_EXACT_CASED: frozenset[str] = frozenset(
         "CODEOWNERS",
         "docs/CODEOWNERS",
         "home/.chezmoi.toml.tmpl",
+        "home/.chezmoiignore.tmpl",
         "home/.chezmoitemplates/modify_pi_permission_config.py.tmpl",
         "home/.chezmoitemplates/modify_pi_stock_settings.py.tmpl",
         "home/.chezmoitemplates/pi-mcp-servers.toml",
@@ -41,9 +42,9 @@ PROTECTED_EXACT_CASED: frozenset[str] = frozenset(
         "home/dot_local/bin/tachy.cmd",
         "home/dot_pi/agent/modify_mcp.json.py.tmpl",
         "home/dot_pi/agent/modify_settings.json.py.tmpl",
+        "scripts/chezmoi_safe_update.py",
         "scripts/ci_policy.py",
         "scripts/gitleaks_prepush.py",
-        "scripts/promote_main.py",
     )
 )
 PROTECTED_EXACT: frozenset[str] = frozenset(p.lower() for p in PROTECTED_EXACT_CASED)
@@ -308,7 +309,7 @@ def _cmd_check_gate(args: argparse.Namespace) -> int:
             # Actions の画面に注釈として出す。この PR は、そのジョブの検証を経ずに通過する
             print(
                 f"::warning title=ci-gate::{name} は runner が割り当てられず実行されませんでした（abandoned）。"
-                "この変更は未検証のまま通過します（develop への push の CI で動けば、そこで確認されます）"
+                "この変更は未検証のまま通過します（main への push の CI で動けば、そこで確認されます）"
             )
         print("ci-gate: PASS")
         return 0

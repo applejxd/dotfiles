@@ -734,7 +734,7 @@ def _g(repo: Path, *args: str) -> str:
     return out.stdout
 
 
-def _repo(tmp_path: Path, branch: str = "develop") -> Path:
+def _repo(tmp_path: Path, branch: str = "main") -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
     _g(repo, "init", "-q", "-b", branch)
@@ -766,8 +766,23 @@ def test_committed_changes_are_selected_when_the_worktree_is_clean(tmp_path, mon
 def test_the_base_line_is_always_printed(tmp_path, monkeypatch, capsys):
     repo = _repo(tmp_path)
     _run_main(monkeypatch, repo)
-    base = _g(repo, "rev-parse", "develop").strip()[:8]
-    assert f"基準: develop との merge-base {base}、対象 0 件" in capsys.readouterr().out
+    base = _g(repo, "rev-parse", "main").strip()[:8]
+    assert f"基準: main との merge-base {base}、対象 0 件" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("configured", (False, True))
+def test_base_prefers_main_without_overriding_explicit_gitflow(tmp_path, monkeypatch, capsys, configured):
+    repo = _repo(tmp_path)
+    _g(repo, "switch", "-q", "-c", "develop")
+    _g(repo, "commit", "-q", "--allow-empty", "-m", "develop")
+    _g(repo, "branch", "master")
+    if configured:
+        _g(repo, "config", "--local", "gitflow.branch.develop", "develop")
+    _g(repo, "switch", "-q", "-c", "feature/x")
+    assert _run_main(monkeypatch, repo) == 0
+    expected = "develop" if configured else "main"
+    base = _g(repo, "rev-parse", expected).strip()[:8]
+    assert f"基準: {expected} との merge-base {base}" in capsys.readouterr().out
 
 
 def test_no_change_when_head_is_the_base(tmp_path, monkeypatch, capsys):

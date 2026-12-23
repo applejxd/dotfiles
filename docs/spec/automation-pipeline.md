@@ -1,6 +1,6 @@
-# 全自動統合・main 昇格・端末安全更新パイプライン
+# main への自動統合と端末安全更新パイプライン
 
-計画合意後の `ai/*` 実装・3 OS `ci-gate`・無承認 Squash Auto-Merge・自動片付け（[ADR-0044](../adr/0044-github-app-auto-merge-and-3os-ci.md)）と、3 OS 隔離スモークによる `develop` → `main` 昇格および端末の自動ファイル切り戻し更新（[ADR-0045](../adr/0045-stage3-smoke-promotion-and-safe-update.md)）の全体仕様。
+`ai/*` の PR は、3 OS CI と隔離スモークを通して `main` に統合する（[ADR-0049](../adr/0049-dotfiles-github-flow-single-main.md)）。端末への適用は利用者が行い、失敗時は管理ファイルを自動で切り戻す（[ADR-0045](../adr/0045-stage3-smoke-promotion-and-safe-update.md)）。
 
 > **他のリポジトリ**: [ADR-0048](../adr/0048-tachy-v2-tiered-pipeline.md) の `tachy` は `fast`（CI）、`checked`（3 色検問＋CI）、`strict`（GitHub App＋CODEOWNERS）を選べる。この文書は `dotfiles` の strict 運用を扱う。会社機から `dotfiles` への書き込みは行わない。
 
@@ -10,11 +10,11 @@
 
 | 段階 | 入口・仕組み | 人手介入の要否 |
 | --- | --- | --- |
-| 1. 隔離 worktree 実装 | Git / T3 の `ai/*` worktree（`origin/develop` 基点） → 実装 → `mise run verify:all` ＋ 独立 `reviewer` 監査 → ローカル commit | 計画合意のみ（ローカル自走） |
+| 1. 隔離 worktree 実装 | Git / T3 の `ai/*` worktree（`origin/main` 基点） → 実装 → `mise run verify:all` ＋ 独立 `reviewer` 監査 → ローカル commit | 計画合意のみ（ローカル自走） |
 | 2. PR 提出 | `tachy pr`（専用 GitHub App `applejxd-dotfiles-ai`、`gitleaks` 走査＋`ai/*` 非強制 push＋Auto-Merge 予約） | 不要 |
-| 3. 3 OS CI と権限境界 | `.github/workflows/ci.yml`（`policy`・`static`・`linux`・`windows`・`macos` → `ci-gate`）＋ Ruleset `28273156` ＋ `.github/CODEOWNERS` | 通常パスは**無承認**／保護パスは通常の **PR Approve**／`.github/workflows/**` は**人手 push** |
+| 3. 3 OS CI と権限境界 | `.github/workflows/ci.yml`（`policy`・`static`・`linux`・`windows`・`macos` → `ci-gate`）＋ `main` の Ruleset ＋ `.github/CODEOWNERS` | 通常パスは**無承認**／保護パスは通常の **PR Approve**／`.github/workflows/**` は**人手 push** |
 | 4. 終了後の自動片付け | リモート: `delete_branch_on_merge` ＋ `cleanup-closed-ai-branch.yml` ／ ローカル: `tachy cleanup --worktrees` | 不要 |
-| 5. `main` 昇格と端末反映 | 昇格: `.github/workflows/promote-main.yml`（`mise run promote` で手動起動 → 3 OS `isolated_smoke.py` → 人承認 → `main` 更新） ／ 端末: `mise run safe-update`（`scripts/chezmoi_safe_update.py`） | 昇格開始・承認と端末実行は人操作（失敗時のファイル切り戻しは自動） |
+| 5. 端末反映 | `mise run safe-update`（`scripts/chezmoi_safe_update.py`） | 実行は人手、失敗時のファイル切り戻しは自動 |
 
 ## 隔離スモーク検査（`scripts/isolated_smoke.py`）
 
@@ -46,16 +46,11 @@ uv run --no-project python scripts/isolated_smoke.py check-dest "$HOME"
 
 **見ない範囲**: `.chezmoiscripts/` の実実行（パッケージ導入・レジストリ・sudo）と `.chezmoiexternal` のネットワーク取得は除外している。スクリプト込みの初回導入検証は [Docker での cold start 検証](testing.md#docker-での-cold-start-検証) が担う。
 
-## `develop` → `main` 昇格（`promote-main.yml`）
+## main への統合
 
-他端末の更新先である `main` は、日常統合ブランチ `develop` から以下のゲートを通して昇格させる。
+`ci.yml` の Linux・Windows・macOS ジョブは pytest の後に、ランナーの一時領域を使って隔離スモークを実行する。結果は `ci-gate` に集約する（macOS ランナー未割り当て時の扱いは [CI 仕様](testing.md#3-os-の-github-actionsciyml-と-ci-gate)を参照）。
 
-1. 人間端末から `mise run promote`（確認のみは `mise run promote -- --dry-run`。実昇格・dry-run とも `applejxd/dotfiles` の手入力確認を毎回求め、省略手段は設けない）または GitHub Actions UI の `promote-main` を `workflow_dispatch` で起動する。`mise run promote` は `scripts/promote_main.py`（`applejxd/dotfiles` 固定・人間 TTY 専用・起動前に `develop` と `main` の差分コミット数と件名を表示）を呼ぶ。
-2. `ubuntu-24.04`・`windows-2025`・`macos-latest` の 3 OS で、`develop` 先端に対する既存テストと `scripts/isolated_smoke.py isolate` を並列実行する。
-3. 3 OS すべてが成功した場合のみ、Environment `protected-path-approval`（`deployment: false`）でオーナー承認待ちに入る。
-4. 承認後、`main` を検証済みの `develop` SHA へ更新する（Fast-Forward 優先、不可時は merge commit）。
-
-> `.github/workflows/promote-main.yml` 自体は `.github/workflows/**` 配下のため、専用 GitHub App からは push できない（変更時は利用者が人手で push する。初回昇格後に `dry_run=true` で 3 OS 隔離スモーク＋承認ゲートまで実測済み）。
+配布境界の `home/.chezmoiignore.tmpl` と実機更新の `scripts/chezmoi_safe_update.py` は保護核の 38 パターンに含む。対象変更は CI に加え Code Owner の通常 PR Approve が必要となる。`.github/workflows/**` を含む変更の push は人が行う。
 
 ## 端末の安全更新と自動切り戻し（`scripts/chezmoi_safe_update.py`）
 

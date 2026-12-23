@@ -5,6 +5,8 @@
 - **決定者**: applejxd
 - **結論**: `develop` → `main` 昇格は手動トリガー＋3 OS 隔離スモーク全通＋オーナー承認で行う。端末更新は `scripts/chezmoi_safe_update.py`（`mise run safe-update`）で隔離プレフライト後に適用し、失敗時は直前正常 SHA へ管理ファイルを自動切り戻して scripts 副作用を明示警告する。
 
+> **部分改定（2026-12-23）**: [ADR-0049](0049-dotfiles-github-flow-single-main.md) で昇格を廃止し、3 OS 隔離スモークを PR の CI に移した。端末の安全更新と切り戻しは引き続き有効。以下の本文は決定当時の記録。
+>
 > **部分改定（2026-12-22）**: `main` 昇格の手動起動口（`tachy promote` → `mise run promote`）を [ADR-0048](0048-tachy-v2-tiered-pipeline.md) で分離した。
 > 3 OS 隔離スモーク＋オーナー承認による昇格と端末安全更新の決定は有効。以下の本文は決定当時のまま残している。
 

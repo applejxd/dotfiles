@@ -348,11 +348,6 @@ RULES: tuple[Rule, ...] = (
         ),
         ("test_ai_pr_pipeline_skill", "test_tachy_v2*"),
     ),
-    Rule(
-        "main 昇格の起動口",
-        ("scripts/promote_main.py", "test/test_promote_main.py"),
-        ("test_promote_main",),
-    ),
     # Claude Code (予備のハーネス) は、利用者の決定で、専用の試験を置かない (docs/spec/claude-code.md#試験の対象外)。
     # この規則が無いと、規則に当たらないパスとして全件に回る。
     # パスが重なる共通の規則の試験は、ほかと同じく選ばれる
@@ -373,15 +368,14 @@ RULES: tuple[Rule, ...] = (
         ("templates",),
     ),
     Rule(
-        "CI ポリシーと ai-pr 入口",
+        "CI ポリシー",
         (
             ".github/CODEOWNERS",
             "scripts/ci_policy.py",
-            "scripts/ai_pr.py",
             ".github/workflows/ci.yml",
             ".github/workflows/cleanup-closed-ai-branch.yml",
         ),
-        ("test_ci_policy", "test_ai_pr"),
+        ("test_ci_policy",),
     ),
     Rule(
         "隔離スモークと安全更新・切り戻し・一括更新",
@@ -390,7 +384,7 @@ RULES: tuple[Rule, ...] = (
             "scripts/chezmoi_safe_update.py",
             "scripts/fleet_update.py",
             "home/dot_vimrc",
-            ".github/workflows/promote-main.yml",
+            ".github/workflows/ci.yml",
         ),
         ("test_isolated_smoke", "test_chezmoi_safe_update", "test_fleet_update"),
     ),
@@ -831,14 +825,14 @@ def _git_try(cmd: list[str]) -> str | None:
 def resolve_base(run: Callable[[list[str]], str | None]) -> tuple[str, str, str] | None:
     """統合先との merge-base を決める。(統合先名, merge-base の OID, HEAD の OID)。決められなければ None。
 
-    統合先は git-flow の設定 (feature の startpoint → develop)、なければ develop → main → master の順で、存在するもの。
+    統合先は git-flow の設定 (feature の startpoint → develop)、なければ main → develop → master の順で、存在するもの。
     """
     names: list[str] = []
     for key in ("gitflow.branch.feature.startpoint", "gitflow.branch.develop"):
         value = (run(["git", "config", "--get", key]) or "").strip()
         if value:
             names.append(value)
-    names += ["develop", "main", "master"]
+    names += ["main", "develop", "master"]
     head = (run(["git", "rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) or "").strip()
     if not head:
         return None

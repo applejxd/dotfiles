@@ -5,10 +5,11 @@ name: ci
 # - policy と ci-gate は PR 側コードではなく base コミット側の scripts/ci_policy.py を実行する（P0-1 対策）。
 # - PR の秘密検査は policy ジョブで BASE_SHA..HEAD_SHA を gitleaks で走査する（P1-3 対策）。
 # - 各 OS の pytest は --junitxml を出力し、0 件収集・想定外の skip 増を不合格にする（P1-5 対策）。
+# - 各 OS の pytest 後に、隔離 HOME への適用と起動スモークを実行する（ADR-0049）。
 # see docs/adr/0044-github-app-auto-merge-and-3os-ci.md
 "on":
   push:
-    branches: [main, develop]
+    branches: [main]
   pull_request:
     types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
@@ -151,7 +152,7 @@ jobs:
           PYTHONUTF8: "1"
         run: |
           uv run --python 3.13 --with pytest --with pyyaml --no-project \
-            pytest test/test_verify.py test/test_ci_policy.py test/test_ai_pr.py \
+            pytest test/test_verify.py test/test_ci_policy.py \
             --junitxml="$RUNNER_TEMP/static-junit.xml" -q -ra
           python3 scripts/ci_policy.py check-junit "$RUNNER_TEMP/static-junit.xml" --min-passed 120 --max-skipped 0
 
@@ -166,12 +167,12 @@ jobs:
 
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
 
-      - name: Install chezmoi and zsh
+      - name: Install chezmoi, zsh and Vim
         run: |
           bin="$RUNNER_TEMP/chezmoi-bin"
           sh -c "$(curl -fsLS https://get.chezmoi.io)" -- -b "$bin"
           echo "$bin" >> "$GITHUB_PATH"
-          sudo apt-get update -qq && sudo apt-get install -y -qq zsh
+          sudo apt-get update -qq && sudo apt-get install -y -qq zsh vim
 
       - name: pytest (Linux)
         env:
@@ -180,6 +181,11 @@ jobs:
           uv run --python 3.13 --with pytest --with pyyaml --with pytest-xdist --no-project \
             pytest test/ --junitxml="$RUNNER_TEMP/linux-junit.xml" -q -ra -n auto --dist worksteal
           python3 scripts/ci_policy.py check-junit "$RUNNER_TEMP/linux-junit.xml" --min-passed 1200 --max-skipped 120
+
+      - name: Isolated chezmoi apply + startup smoke (Linux)
+        env:
+          PYTHONUTF8: "1"
+        run: uv run --python 3.13 --no-project python scripts/isolated_smoke.py isolate --work-dir "$RUNNER_TEMP"
 
   windows:
     name: windows
@@ -214,7 +220,6 @@ jobs:
             test/test_check_staged_drop.py `
             test/test_chezmoi_templates.py `
             test/test_ci_policy.py `
-            test/test_ai_pr.py `
             test/test_clean_stale_source.py `
             test/test_docs_state.py `
             test/test_exp.py `
@@ -231,6 +236,7 @@ jobs:
             test/test_review_converge.py `
             test/test_sync_skill_lab.py `
             test/test_t3code_remote_access.py `
+            test/test_tachy_v2_config.py `
             test/test_verify.py `
             test/test_verify_stamp.py `
             test/test_websearch.py `
@@ -240,6 +246,11 @@ jobs:
             test/test_wsl_timesync_script.py `
             --junitxml="$junit" -q -ra -n auto --dist worksteal
           uv run --python 3.13 --no-project python scripts/ci_policy.py check-junit "$junit" --min-passed 1200 --max-skipped 120
+
+      - name: Isolated chezmoi apply + startup smoke (Windows)
+        env:
+          PYTHONUTF8: "1"
+        run: uv run --python 3.13 --no-project python scripts/isolated_smoke.py isolate --work-dir "$env:RUNNER_TEMP"
 
   macos:
     name: macos
@@ -271,7 +282,6 @@ jobs:
             test/test_check_staged_drop.py \
             test/test_chezmoi_templates.py \
             test/test_ci_policy.py \
-            test/test_ai_pr.py \
             test/test_clean_stale_source.py \
             test/test_docs_state.py \
             test/test_exp.py \
@@ -289,6 +299,7 @@ jobs:
             test/test_shell_startup.py \
             test/test_sync_skill_lab.py \
             test/test_t3code_remote_access.py \
+            test/test_tachy_v2_config.py \
             test/test_verify.py \
             test/test_verify_stamp.py \
             test/test_websearch.py \
@@ -299,6 +310,11 @@ jobs:
             test/test_zshenv_tmpdir.py \
             --junitxml="$RUNNER_TEMP/macos-junit.xml" -q -ra -n auto --dist worksteal
           python3 scripts/ci_policy.py check-junit "$RUNNER_TEMP/macos-junit.xml" --min-passed 1200 --max-skipped 120
+
+      - name: Isolated chezmoi apply + startup smoke (macOS)
+        env:
+          PYTHONUTF8: "1"
+        run: uv run --python 3.13 --no-project python scripts/isolated_smoke.py isolate --work-dir "$RUNNER_TEMP"
 
   # Ruleset が必須チェックとして参照する唯一の集約ジョブ。
   # 保護パスの人手承認は .github/CODEOWNERS + Ruleset (require_code_owner_review=true) へ統一した。

@@ -5,7 +5,7 @@
 1. 隔離スモーク（既定、`isolate`）:
    使い捨てディレクトリへ `chezmoi init --force` → `apply --exclude scripts,externals`
    → 残差分 0 件検査 → 生成済みファイルの非破壊起動スモークを実行する。
-   実機の `$HOME` を一切書き換えず、`develop` → `main` 昇格ゲートや更新前プレフライトに使う。
+   実機の `$HOME` を一切書き換えず、PR の 3 OS CI ゲートや更新前プレフライトに使う。
 2. 宛先検査（`check-dest`）:
    既存の展開先（実 `$HOME` や任意の隔離先）に対し、非破壊の起動スモークだけを実行する。
    `chezmoi_safe_update.py` の本番適用後ヘルスチェック・ロールバック後確認に使う。

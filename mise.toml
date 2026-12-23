@@ -43,10 +43,6 @@ run = "uv run --no-project python scripts/chezmoi_safe_update.py update"
 description = "T3 Code リンク環境を自動発見し全ホストを並列安全更新＋idle セッション安全リロードする"
 run = "uv run --no-project python scripts/fleet_update.py update"
 
-[tasks.promote]
-description = "dotfiles の develop → main 昇格ワークフローを人間端末から起動する（引数: --dry-run。人間 TTY 専用・リポジトリ名の入力確認は必須）"
-run = "uv run --no-project python scripts/promote_main.py"
-
 [tasks."websearch:keys"]
 description = "web-search の API キーを Bitwarden から取り直す（BW_SESSION が無ければ bw unlock を求める）"
 run = "uv run --no-project {{ get_env(name='USERPROFILE', default=env.HOME) }}/.config/agents/websearch/core.py sync-keys --force --unlock"

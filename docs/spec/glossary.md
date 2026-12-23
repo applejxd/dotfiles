@@ -53,7 +53,7 @@ spec・索引・README で使う用語をそろえる。1 つのものを 1 つ�
 ## 統合と並列運用
 
 - **窓口**: 取り込み（保護ブランチを進める操作）を行う会話を 1 つに決めたもの。ほかの会話はコミットまで
-- **feature の worktree**: `.tmp/worktrees/<名前>`。作業はここで行い、`develop` / `main` には直接コミットしない
+- **feature の worktree**: `.tmp/worktrees/<名前>`。`dotfiles` は `origin/main` から `ai/*` を切って作業し、`main` には直接コミットしない
 
 ## 文書化の分担（`checkpoint` と `sdd-docs`）
 

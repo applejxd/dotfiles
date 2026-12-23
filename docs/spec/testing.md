@@ -45,18 +45,20 @@ Python の Windows 環境変数復元処理は空文字列を削除してしま�
 
 ## 3 OS の GitHub Actions（`ci.yml` と `ci-gate`）
 
-`.github/workflows/ci.yml` が `main` / `develop` への push・すべての `pull_request`（`opened`・`synchronize`・`reopened`・`edited`）・手動実行で起動し、単一の集約ジョブ `ci-gate` に合否を集約する（[ADR-0044](../adr/0044-github-app-auto-merge-and-3os-ci.md)）。
+`.github/workflows/ci.yml` が `main` への push・すべての `pull_request`（`opened`・`synchronize`・`reopened`・`edited`）・手動実行で起動し、単一の集約ジョブ `ci-gate` に合否を集約する（[ADR-0044](../adr/0044-github-app-auto-merge-and-3os-ci.md)）。
 
 | ジョブ | ランナー | 内容 |
 | --- | --- | --- |
 | `policy` | `ubuntu-24.04` | PR タイトルの Conventional Commits 検査・`check-case`（大文字小文字すり抜け拒否）・`gitleaks` 秘密検査・GitHub `codeowners/errors` 0 件検査 |
-| `static` | `ubuntu-24.04` | `mise` 導入後に `pre-commit`（commit 段・pre-push 段の `lint-templates-local` を含む）、全 `*.sh` の `shellcheck`、`test_verify`・`test_ci_policy`・`test_ai_pr` |
-| `linux` | `ubuntu-24.04` | `chezmoi`・`zsh` 導入後に `test/` 全件の pytest |
+| `static` | `ubuntu-24.04` | `mise` 導入後に `pre-commit`（commit 段・pre-push 段の `lint-templates-local` を含む）、全 `*.sh` の `shellcheck`、`test_verify`・`test_ci_policy` |
+| `linux` | `ubuntu-24.04` | `chezmoi`・`zsh`・`vim` 導入後に `test/` 全件の pytest |
 | `windows` | `windows-2025` | `PYTHONUTF8=1` で共通コア + `test_windows_assets`・`test_powershell_functions`・`test_windows_terminal_settings`・`test_t3code_remote_access`・`test_krun`（`ci.yml` は当面 `test_pk` 互換シム経由で実行） |
 | `macos` | `macos-latest` | 共通コア + `test_bootstrap_scripts`（BSD `date` 含む）・`test_shell_*`・`test_zshenv_tmpdir`・`test_krun`（`ci.yml` は当面 `test_pk` 互換シム経由で実行） |
-| `ci-gate` | `ubuntu-24.04` | `if: always()` で全ジョブの `success` を検証（依存失敗による `skipped` 通過を禁止。例外は下の `macos` の `abandoned` だけ）。保護パスの人手承認は Ruleset `28273156` ＋ `.github/CODEOWNERS`（通常 PR Approve）が担う |
+| `ci-gate` | `ubuntu-24.04` | `if: always()` で全ジョブの `success` を検証（依存失敗による `skipped` 通過を禁止。例外は下の `macos` の `abandoned` だけ）。保護パスの人手承認は `main` の Ruleset ＋ `.github/CODEOWNERS`（通常 PR Approve）が担う |
 
-**`macos` の割り当て失敗（`abandoned`）だけは、未検証のまま通す**: GitHub ホストの macOS ランナーは容量が逼迫しがちで、割り当てられないままジョブが見放される（直近 50 run のうち 3 run、再実行で救われた分を除いた下限。連続することもある。[記録](../research/agents/ci-macos-runner-abandoned-2026-12.md)）。これは失敗ではなく「実行されなかった」ので、`scripts/ci_policy.py` の `evaluate_gate` は `macos` の `abandoned` に限って通し、Actions の画面に注釈（`::warning`）を出す。`failure`・`cancelled`（後続 push による取り消しを含む）・`skipped`、および `macos` 以外の `abandoned`、保護パスの承認ジョブの `abandoned` は、従来どおり不合格。割り当て失敗の PR は macOS の検証を経ずに通るため、取り込み後の `develop` への push の CI と、`main` 昇格の 3 OS スモークが確認の機会になる。
+Linux・Windows・macOS の各ジョブは pytest と JUnit 検査の後に `isolated_smoke.py isolate` を実行する。Windows・macOS の共通テスト一覧には `test_tachy_v2_config` を含む。
+
+**`macos` の割り当て失敗（`abandoned`）だけは、未検証のまま通す**: GitHub ホストの macOS ランナーは容量が逼迫しがちで、割り当てられないままジョブが見放される（直近 50 run のうち 3 run、再実行で救われた分を除いた下限。連続することもある。[記録](../research/agents/ci-macos-runner-abandoned-2026-12.md)）。これは失敗ではなく「実行されなかった」ので、`scripts/ci_policy.py` の `evaluate_gate` は `macos` の `abandoned` に限って通し、Actions の画面に注釈（`::warning`）を出す。`failure`・`cancelled`（後続 push による取り消しを含む）・`skipped`、および `macos` 以外の `abandoned`、保護パスの承認ジョブの `abandoned` は、従来どおり不合格。割り当て失敗の PR は macOS の検証を経ずに通るため、取り込み後の `main` への push で、CI と隔離スモークを改めて確認できる。
 
 未マージのまま close された同一リポジトリ内の `ai/*` 枝は `.github/workflows/cleanup-closed-ai-branch.yml` が自動削除する。
 
@@ -68,7 +70,7 @@ Python の Windows 環境変数復元処理は空文字列を削除してしま�
 
 `.github/workflows/linux.yml` が `ubuntu-24.04` の素の runner で pytest の全件を回す
 （`uv run … pytest test/ -n auto --dist worksteal`。`scripts/verify.py` の全件と同じ並列の設定）。
-`main` と `develop` への push、`pull_request`、手動実行で起動する。chezmoi を入れる（無いとテンプレートの試験が
+`main` への push、`pull_request`、手動実行で起動する。chezmoi を入れる（無いとテンプレートの試験が
 モジュールごと skip）。`pi`・`mise`・`zsh` などが無いと skip される試験は skip のまま。
 
 素の runner の近似（空の `HOME`・最小の `PATH`・git の identity なし）で全件を回した結果は
@@ -336,7 +338,7 @@ OVERALL STATUS: FAILED
 
 現状:
 
-- 主力の CI は `ci.yml`（`policy`・`static`〔pre-commit / `lint_templates` / shellcheck〕・`linux`・`windows`・`macos`・`ci-gate`）。Ruleset `protect-develop-ci-gate`（ID `28273156`）は `ci-gate` を必須チェックに強制し、保護パスの承認は `.github/CODEOWNERS`（通常 PR Approve）で行う。未マージ close 時の `ai/*` 自動削除は `cleanup-closed-ai-branch.yml`。
+- 主力の CI は `ci.yml`（`policy`・`static`〔pre-commit / `lint_templates` / shellcheck〕・`linux`・`windows`・`macos`・`ci-gate`）。`main` の Ruleset は `ci-gate` を必須チェックに強制し、保護パスの承認は `.github/CODEOWNERS`（通常 PR Approve）で行う。未マージ close 時の `ai/*` 自動削除は `cleanup-closed-ai-branch.yml`。
 - 旧ワークフロー `linux.yml`・`windows.yml` は移行期間として並走中。cold start の検証は `e2e.yml`（毎月 2 日の schedule と手動）。
 - リポジトリは public
 

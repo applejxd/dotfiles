@@ -1,13 +1,13 @@
 # Dotfiles
 
-[![ci](https://github.com/applejxd/dotfiles/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/applejxd/dotfiles/actions/workflows/ci.yml?query=branch%3Adevelop)
+[![ci](https://github.com/applejxd/dotfiles/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/applejxd/dotfiles/actions/workflows/ci.yml?query=branch%3Amain)
 
 Windows / Ubuntu / WSL / macOS の開発環境と pi 設定を chezmoi で管理する個人用 dotfiles リポジトリです。
 
 ## 導入前に確認すること
 
 - **個人機と非個人機（会社機等）の自動判定**: ユーザー名が `applejxd`（Windows は `DOMAIN\applejxd` を含む）なら個人機、それ以外は非個人機（`is-work = true`）として扱います。別ユーザー名の個人機で使う場合は、初回 `chezmoi init` の**前**に `~/.config/chezmoi/chezmoi.toml`（Windows は `%USERPROFILE%\.config\chezmoi\chezmoi.toml`）へ `[data]` と `work = false` を作成しておきます（`init` は既存の `[data]` をそのまま引き継ぎます）。
-- **追跡ブランチ**: `chezmoi init applejxd` は安定版ブランチ `main` を追跡します（開発統合済みの `develop` を使う場合だけ `--branch develop` を付けます）。
+- **追跡ブランチ**: `chezmoi init applejxd` は唯一の統合・配布ブランチ `main` を追跡します。
 - **プロキシ環境**: 初回導入のシェルで先に `http_proxy` / `https_proxy` / `no_proxy`（PowerShell は `$env:HTTP_PROXY` 等。`winget` は OS のシステムプロキシを使用）を設定してから進みます。`chezmoi.toml` には認証情報の平文保存を防ぐため `http_proxy` / `https_proxy` / `all_proxy` を残さず `no_proxy` のみ保存します。Unix の永続化は導入後に `~/.config/shell/userenv.sh.example` から `~/.config/shell/userenv.sh` を作って書きます（シェルを開き直す前に設定するか再 `export` してください。`sudo apt-get` は `sudo` が環境変数を落とすため必要に応じて apt 側にもプロキシを設定します。[マシン固有の設定の置き場](docs/spec/shell.md#マシン固有の設定の置き場)）。
 
 ## クイックスタート
@@ -135,7 +135,7 @@ chezmoi diff             # 変更の確認（境界の外で実行）
 chezmoi apply            # 適用
 ```
 
-リポジトリ自身の検証（`mise run verify` / `mise run verify:all`）・`tachy pr` による `ai/*` PR の自動統合（通常変更 0 承認・保護パスは `.github/CODEOWNERS` で通常 PR Approve）・`main` 昇格（`mise run promote`）の手順は [開発ガイド](docs/spec/development.md) と [全体パイプライン仕様](docs/spec/automation-pipeline.md) を参照してください。
+リポジトリ自身の検証（`mise run verify` / `mise run verify:all`）・`tachy pr` による `ai/*` PR の自動統合（通常変更 0 承認・保護パスは `.github/CODEOWNERS` で通常 PR Approve）と 3 OS の隔離スモーク・端末の安全更新の手順は [開発ガイド](docs/spec/development.md) と [全体パイプライン仕様](docs/spec/automation-pipeline.md) を参照してください。
 
 ### pi の起動（Ubuntu / WSL）
 

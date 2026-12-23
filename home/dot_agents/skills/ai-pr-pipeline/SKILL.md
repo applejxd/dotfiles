@@ -25,10 +25,10 @@ GitHub / Gitea のどちらも `tachy` を使う。組織の認証・承認・�
 | `status` | 対象 PR の CI・承認・マージ状態を確認する |
 | `cleanup --worktrees` | マージ済みのローカル枝・対象 worktree を片付ける。先に `--dry-run` |
 
-1. 作業枝・worktree は Git または T3 で作る。`dotfiles` は `origin/develop` 基点の `ai/*`。
+1. 作業枝・worktree は Git または T3 で作る。`dotfiles` は `origin/main` 基点の `ai/*`。
 2. ローカル検証・独立監査・コミット後、`tachy pr --dry-run`。黄色は止めて理由を解消し、赤では公開しない。
 3. 提出した PR をリンクする。T3 で監視を引き継ぐときは `watch_pull_request` を使い、保護パスの承認は人間を待つ。`.github/workflows/**` は `dotfiles` の App では送らない。
-4. マージ後は `.tmp/keep/` の必要物を退避してから片付ける。App の導入・保護設定変更・main 昇格は人間が実行する。
+4. マージ後は `.tmp/keep/` の必要物を退避してから片付ける。App の導入・保護設定変更は人間が実行する。
 
 独立 reviewer は `external_directory: deny` を維持し、親が `.tmp/review/` に渡した資料だけを読む。
 
