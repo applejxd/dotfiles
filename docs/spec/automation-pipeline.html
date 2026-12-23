@@ -446,7 +446,7 @@
       <div class="step">
         <div class="step-k">起票</div>
         <div class="step-v">ai/* worktree</div>
-        <div class="step-sub"><code>tachy start &lt;slug&gt;</code><br><code>develop</code> 基点で分離</div>
+        <div class="step-sub">Git / T3 の <code>ai/*</code> worktree<br><code>develop</code> 基点で分離</div>
       </div>
       <div class="step">
         <div class="step-k">実装</div>
@@ -479,7 +479,7 @@
     <div class="grid-2">
       <div class="subbox" data-routes="normal protected">
         <div class="subbox-title">
-          <code>tachy finish</code>
+          <code>tachy pr</code>
           <span class="badge b-auto">非強制 push</span>
         </div>
         <ul>
@@ -494,9 +494,9 @@
           <span class="badge b-deny">DENY / 拒否</span>
         </div>
         <ul>
-          <li>生の <code>git push</code>・<code>gh pr merge</code>・<code>tachy --apply</code>・鍵ディレクトリ読取 → pi 権限で <strong>deny</strong></li>
+          <li>生の <code>git push</code>・<code>gh pr merge</code>・<code>tachy init --apply</code>・鍵ディレクトリ読取 → pi 権限で <strong>deny</strong></li>
           <li><code>develop</code> 直接 push → Ruleset <code>GH013</code> でサーバ側拒否</li>
-          <li><code>.github/workflows/**</code> → 入口拒否 ＋ App に <code>workflows</code> 権限なしでサーバ側拒否</li>
+          <li><code>.github/workflows/**</code> → App に <code>workflows</code> 権限がないためサーバ側で拒否</li>
         </ul>
       </div>
     </div>
@@ -552,7 +552,7 @@
 
     <div class="retry-note">
       <strong>CI 失敗時:</strong>
-      <span>失敗ログで原因特定 → 同一 <code>ai/*</code> 枝で修正・検査・独立再監査・再 <code>tachy finish</code>（<strong>最大 2 ラウンド</strong>で停止し利用者へ報告）</span>
+      <span>失敗ログで原因特定 → 同一 <code>ai/*</code> 枝で修正・検査・独立再監査・再 <code>tachy pr</code>（<strong>最大 2 ラウンド</strong>で停止し利用者へ報告）</span>
     </div>
   </section>
 
@@ -583,7 +583,7 @@
           <span class="badge b-auto">誤削除防止ガード</span>
         </div>
         <ul>
-          <li><code>tachy cleanup --verify</code></li>
+          <li><code>tachy cleanup --worktrees</code></li>
           <li>本体 <code>develop</code> を <code>ff-only</code> 更新 ＋ GitHub 上で open PR 不在・<code>merged</code>・ローカル先端 SHA 一致の <code>[gone]</code> 枝/worktree のみ削除</li>
           <li>未 push・dirty・open PR・未マージ close・<code>.tmp/worktrees</code> 外は自動保護</li>
         </ul>
@@ -654,7 +654,7 @@
           </tr>
           <tr>
             <td><strong>CI・昇格 workflow 改ざん</strong></td>
-            <td><code>tachy finish</code> が <code>.(github|gitea)/(workflows|actions)/</code> を即拒否</td>
+            <td>信頼済み base の CODEOWNERS で <code>.github/workflows/</code> と <code>.github/actions/</code> を保護対象に分類</td>
             <td>専用 App に <code>workflows</code> 権限なし（サーバ側で物理拒否、人手 push のみ）</td>
           </tr>
           <tr>
@@ -676,7 +676,7 @@
     },
     normal: {
       title: "通常パス（無承認 Auto-Merge）",
-      desc: "対象: 一般 dotfiles・<code>AGENTS.md</code>・スキル・docs。3 OS CI 通過後、0 Approve で App が自動 Squash 統合 → <code>tachy cleanup --verify</code> で完結。"
+      desc: "対象: 一般 dotfiles・<code>AGENTS.md</code>・スキル・docs。3 OS CI 通過後、0 Approve で App が自動 Squash 統合 → <code>tachy cleanup --worktrees</code> で完結。"
     },
     protected: {
       title: "保護パス（通常 PR Approve）",

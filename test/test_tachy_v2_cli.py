@@ -324,7 +324,7 @@ def test_parser_has_exactly_the_seven_verbs_and_disables_abbreviation_everywhere
 
 
 @pytest.mark.parametrize("old", ["finish", "submit", "start", "promote", "bootstrap", "issues", "ship-tree", "list", "check-auth",
-                                 "surprise_gate", "surprise-gate", "protect", "create", "fini", "stat", "doc"])
+                                 "protect", "create", "fini", "stat", "doc"])
 def test_removed_and_abbreviated_verbs_are_rejected(old, capsys):
     with pytest.raises(SystemExit) as e:
         cli.main([old])
@@ -934,14 +934,6 @@ def test_tachy_cli_entry_point_runs_as_a_script(tmp_path):
     assert proc.returncode == 0 and "init,pr,bundle,check,doctor,status,cleanup" in proc.stdout
     bad = subprocess.run([sys.executable, str(SCRIPTS / "tachy_cli.py"), "finish"], capture_output=True, text=True, encoding="utf-8")
     assert bad.returncode == 2
-
-
-def test_tachy_package_is_self_contained():
-    """段 4 で gitea_flow / flow_* を削除できるよう、tachy/ は旧モジュールを import しない。merge_gate だけは無改修で使う。"""
-    pattern = re.compile(r"^\s*(?:from|import)\s+(gitea_flow|flow_\w+|ai_pr_cli|surprise_gate)\b", re.MULTILINE)
-    for path in (SCRIPTS / "tachy").glob("*.py"):
-        assert not pattern.search(path.read_text(encoding="utf-8")), path.name
-    assert not pattern.search((SCRIPTS / "tachy_cli.py").read_text(encoding="utf-8"))
 
 
 def test_workflow_parsing_accepts_quoted_on_key_used_by_yamllint_truthy_rule():

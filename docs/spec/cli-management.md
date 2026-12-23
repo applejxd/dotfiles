@@ -131,7 +131,7 @@ WSL 環境限定で `home/dot_config/mise/miserc.toml`（展開先 `~/.config/mi
 
 `gitleaks = "8.28.0"`（aqua の `gitleaks/gitleaks` プレビルドバイナリ）を、個人/会社を問わず **全 OS（Linux / WSL・Windows・macOS）** 共通の先頭 `[tools]` ブロックに固定版で宣言します。
 
-- **グローバル宣言する理由**: `tachy finish`（`home/dot_agents/skills/ai-pr-pipeline/scripts/ai_pr_cli.py`）は dotfiles 以外の任意リポジトリでも push 前に `gitleaks` で履歴の秘密を走査します。chezmoi リポジトリ直下の `mise.toml` にだけ宣言していると、mise の shim が存在する環境で別リポジトリから `tachy finish` を実行した際に「`No version is set for shim: gitleaks`」で失敗するためです。
+- **グローバル宣言する理由**: `tachy pr` の strict ティアや checked の検問は対象リポジトリで `gitleaks` で履歴の秘密を走査します。chezmoi リポジトリ直下の `mise.toml` にだけ宣言していると、mise の shim が存在する環境で別リポジトリから `tachy pr` を実行した際に「`No version is set for shim: gitleaks`」で失敗するためです。
 - **リポジトリ直下 `mise.toml` との整合**: dotfiles リポジトリ直下の `mise.toml` でも同じ固定版（`8.28.0`）を維持します（GitHub Actions CI の `jdx/mise-action` やクローン直後の環境でグローバル設定に依存せず再現するため）。版を上げるときは両方を揃えて更新します（`test/test_chezmoi_templates.py` で一致を検証）。
 
 ### git flow（git-flow-next）

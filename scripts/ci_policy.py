@@ -17,70 +17,47 @@ import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from pathlib import Path
 
-# 保護パスの正本（ADR-0044）。元ケースを保持し、CODEOWNERS（大文字小文字区別）のすり抜け検知と
-# 大文字小文字非依存の保護判定の両方に使う。
-# - .github/workflows/** は App の権限でも物理拒否されるが、人間の PR や念のための二重防御として含める。
-# - AGENTS.md・スキル・プロンプト・一般 dotfiles は意図的に含めない（無承認自動統合の対象）。
+# ADR-0048 Option C の保護核。CODEOWNERS と同じ綴りを保持し、ケース違いも別途検出する。
 PROTECTED_EXACT_CASED: frozenset[str] = frozenset(
     (
-        ".gitattributes",
         ".github/CODEOWNERS",
+        ".github/tachy.toml",
         ".gitleaks.toml",
         ".gitleaksignore",
-        ".github/tachy.toml",
         ".pre-commit-config.yaml",
-        ".python-version",
-        "mise.toml",
-        "pyproject.toml",
+        "CODEOWNERS",
+        "docs/CODEOWNERS",
         "home/.chezmoi.toml.tmpl",
-        "home/.chezmoiexternal.toml.tmpl",
-        "home/.chezmoiignore.tmpl",
         "home/.chezmoitemplates/modify_pi_permission_config.py.tmpl",
         "home/.chezmoitemplates/modify_pi_stock_settings.py.tmpl",
         "home/.chezmoitemplates/pi-mcp-servers.toml",
         "home/.chezmoitemplates/pi-permission-policy.json",
-        "home/dot_local/bin/executable_pi-sandbox-runner",
+        "home/dot_agents/skills/ai-pr-pipeline/scripts/merge_gate.py",
+        "home/dot_agents/skills/ai-pr-pipeline/scripts/tachy_cli.py",
         "home/dot_local/bin/executable_ph",
+        "home/dot_local/bin/executable_pi-sandbox-runner",
+        "home/dot_local/bin/executable_pib",
+        "home/dot_local/bin/executable_tachy",
+        "home/dot_local/bin/tachy.cmd",
         "home/dot_pi/agent/modify_mcp.json.py.tmpl",
         "home/dot_pi/agent/modify_settings.json.py.tmpl",
-        "home/dot_agents/skills/ai-pr-pipeline/scripts/tachy_cli.py",
-        "scripts/agents/validate_mcp.py",
-        "scripts/agents/validate_skills.py",
-        "scripts/ai_pr.py",
-        "scripts/check_protected_branch.py",
-        "scripts/check_ps1_bom.py",
-        "scripts/check_staged_drop.py",
-        "scripts/chezmoi_safe_update.py",
         "scripts/ci_policy.py",
         "scripts/gitleaks_prepush.py",
-        "scripts/isolated_smoke.py",
-        "scripts/lint_templates.py",
-        "scripts/pi_sandbox_selftest.py",
         "scripts/promote_main.py",
-        "test/conftest.py",
-        "test/agents/agents_common.py",
-        "test/agents/conftest.py",
-        "test/agents/pi_stock/permission_cases.json",
-        "test/test_ai_pr.py",
-        "test/test_chezmoi_safe_update.py",
-        "test/test_ci_policy.py",
-        "test/test_isolated_smoke.py",
-        "test/test_pi_permission_decisions.py",
-        "test/test_pib_handoff.py",
     )
 )
 PROTECTED_EXACT: frozenset[str] = frozenset(p.lower() for p in PROTECTED_EXACT_CASED)
 
 PROTECTED_PREFIXES_CASED: tuple[str, ...] = (
+    ".github/actions/",
     ".github/workflows/",
     ".pi/extensions/pi-permission-system/",
     "home/.chezmoiscripts/",
+    "home/dot_agents/skills/ai-pr-pipeline/scripts/tachy/",
     "home/dot_cc-safety-net/",
-    "home/dot_config/ai-pr/",
     "home/dot_config/dotfiles-ai/",
     "home/dot_config/git/hooks/",
     "home/dot_config/pi-sandbox/",
-    "home/dot_agents/skills/ai-pr-pipeline/scripts/tachy/",
     "home/dot_pi/agent/agents/",
     "home/dot_pi/agent/extensions/",
     "home/dot_pi/agent/local-packages/",
@@ -88,10 +65,7 @@ PROTECTED_PREFIXES_CASED: tuple[str, ...] = (
 PROTECTED_PREFIXES: tuple[str, ...] = tuple(p.lower() for p in PROTECTED_PREFIXES_CASED)
 
 PROTECTED_PATTERNS_CASED: tuple[re.Pattern[str], ...] = (
-    re.compile(r"^home/dot_local/bin/executable_pib(?:$|-)"),
-    re.compile(r"^scripts/verify[^/]*\.py$"),
-    re.compile(r"^test/test_verify[^/]*\.py$"),
-    re.compile(r"^test/test_pi_sandbox_[^/]+\.py$"),
+    re.compile(r"^home/dot_local/bin/executable_pib-[^/]*$"),
 )
 PROTECTED_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     re.compile(p.pattern, re.IGNORECASE) for p in PROTECTED_PATTERNS_CASED

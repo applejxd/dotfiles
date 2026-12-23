@@ -776,7 +776,7 @@ def test_project_scope_forbids_dotfiles_issues_prs_on_work_profile_without_pollu
     repo_agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     for marker in (
         "applejxd/dotfiles", "会社プロファイルの機", 'includeTemplate "is-work"',
-        "tachy start <slug>", "tachy finish --dry-run", "tachy cleanup --verify",
+        "git worktree add", "tachy pr --dry-run", "tachy cleanup --worktrees",
         ".agents/skills/dotfiles-ops/SKILL.md",
     ):
         assert marker in repo_agents, marker

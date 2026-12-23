@@ -911,7 +911,7 @@ def decide_ship_plan(*, is_git_repo: bool, branch: str, is_chezmoi_repo: bool, r
         return "tachy"
     if is_chezmoi_repo:
         raise HandoffError(
-            "chezmoi では tachy start <slug> で作った ai/* ブランチから ship してください"
+            "chezmoi では ai/* ブランチ（git worktree add 等）から ship してください"
         )
     return "git"
 
@@ -1027,7 +1027,7 @@ def _ship(args, repo: Repo, home: str, env: Mapping[str, str], chezmoi_root: str
         if value := getattr(args, flag):
             target_flags.extend((f"--{flag}", value))
     auth = subprocess.run(
-        [tachy, "check-auth", *target_flags],
+        [tachy, "doctor", *(["--remote", args.remote] if args.remote else [])],
         cwd=repo.work,
         env=clean,
         stdin=subprocess.DEVNULL,
@@ -1072,8 +1072,8 @@ def _ship(args, repo: Repo, home: str, env: Mapping[str, str], chezmoi_root: str
     ]
     if any(result.returncode for result in commit) or not (title := commit[0].stdout.strip()):
         raise HandoffError("HEAD のコミットメッセージを読めません")
-    summary = commit[1].stdout.strip() or title
-    argv = [tachy, "finish", f"--title={title}", f"--summary={summary}"]
+    body = commit[1].stdout.strip() or title
+    argv = [tachy, "pr", f"--title={title}", f"--body={body}"]
     if args.dry_run:
         argv.append("--dry-run")
     return _run_cli([*argv, *target_flags], repo.work, clean)
@@ -1099,7 +1099,7 @@ def _apply(args, repo: Repo, env: Mapping[str, str], chezmoi_root: str) -> int:
     )
     _validate_git_config(git, target, clean)
     cmds = {
-        "cleanup": ("tachy", "cleanup", "--dry-run" if args.dry_run else "--verify"),
+        "cleanup": ("tachy", "cleanup", "--worktrees", *(["--dry-run"] if args.dry_run else [])),
         "safe-update": ("mise", "run", "safe-update"),
         "status": ("pib", "--status"),
     }

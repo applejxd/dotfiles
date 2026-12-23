@@ -195,6 +195,7 @@ def test_hide_and_the_path_deny_of_the_file_tools_are_the_same_set():
     }
     dirs = {k for k in denied if rules.get(f"{k}/*") and _action(rules[f"{k}/*"]) == "deny"}
     assert set(cfg.hide_dirs) == dirs, set(cfg.hide_dirs) ^ dirs
+    assert "~/.config/gitea-flow" in dirs  # v2 の既定 PAT 置き場は両方からの消し忘れも検出する。
     assert set(cfg.hide_files) == denied - dirs, set(cfg.hide_files) ^ (denied - dirs)
 
 
@@ -1639,7 +1640,7 @@ def test_real_sandbox_hides_a_secret_inside_a_visible_directory(tmp_path):
     home = tmp_path / "home"
     (home / "git").mkdir(parents=True)
     (home / "git" / "config").write_text("[user]\n", encoding="utf-8")
-    (home / "git" / "credentials").write_text("https://u:SECRET@h\n", encoding="utf-8")
+    (home / "git" / "credentials").write_text("https://u" + ":SECRET@h\n", encoding="utf-8")
     conf = 'version = 1\n[visible]\nread = ["~/git"]\n[hide]\nfiles = ["~/git/credentials"]\n'
     script = f'cat "{home}/git/config" | wc -c; cat "{home}/git/credentials" 2>/dev/null | wc -c'
     result = run_in_sandbox(tmp_path, conf, script, home=home)

@@ -14,7 +14,7 @@
 | [0021](0021-windows-admin-consolidation.md) | Windows の管理者権限作業を 1 回の UAC に集約する | In progress | クリーンな Windows 11 実機での UAC 承認通し検証（段 6）が未実施 | クリーン実機で `chezmoi apply` を通し UAC 回数と初回導入を実測 | 2026-10-18 |
 | [0022](0022-windows11-settings-review.md) | Windows 11 の設定見直しと体験改善 | In progress | 9 段中 7 段完了。scoop の `gow` と通常 WSL ディストロ配置が保留 | PowerShell 履歴の再集計と WSL 配置方針の決定 | 2026-10-17 |
 | [0068](0068-fast-pr-landing-command.md) | 全 repo 共通の高速 PR（着地コマンド 1 本）を実装・検証する | In progress | 段 1〜6 は実装済み（段 6 と push 先のガードは未適用）。GitHub 実機と T3 の push のガード通過の実機確認、ADR-0047 の Accepted と未決 Q3〜Q7 が未承認 | push・PR 提出と `chezmoi apply`、機ごとの `config.local` へ許可リストを追記して実機確認 | 2026-12-20 |
-| [0069](0069-tachy-v2.md) | PR パイプラインを 3 ティア設定の `tachy v2` へ統一し v1 を全廃する | In progress | 段 0（ADR-0048 起票）・段 1（`promote` 分離・`gitea_sandbox.py` 移設）・段 2（`fast`＋`checked` コア）は完了。段 3（`strict`: GitHub App 認証・CODEOWNERS 検問・Auto-Merge 予約・`init --tier strict`）は実装済みで、親の独立監査と実機での `tachy_cli.py pr` 実証が未了（`tachy/` は 5,985 行・試験 820 件。独立監査 3 回分を修正済みで再監査待ち）。段 4（一括切替・v1 撤去）は未実施。`scripts/ai_pr.py` 撤去は `ci.yml` の人手更新と同期するため後続 | 段 3 を独立監査のうえ `develop` へ着地させ、`dotfiles` の実 PR 1 本を App 名義で `develop` へ着地して実証したあと、段 4 へ進む | 2026-12-23 |
+| [0069](0069-tachy-v2.md) | PR パイプラインを 3 ティア設定の `tachy v2` へ統一 | In progress | 段 3 は PR #178（`db78f430`）で実証完了。段 4 の一括切替と最小核 37 パターンを実装。旧 CI 入口は人手の workflow 更新まで維持 | 独立監査・検証後に切替 PR を提出し、展開後に実機確認 | 2026-12-23 |
 
 ## 保留
 

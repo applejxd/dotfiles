@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""gitea_flow の E2E（使い捨て Gitea＋実 Runner）。client 着地・`--fix`・auto の切り替え・cleanup を実機で確かめる。
+"""tachy v2 の E2E（使い捨て Gitea＋実 Runner）。client 着地・`--fix`・auto の切り替え・cleanup を実機で確かめる。
 本番には一切触れない。
 
 保護＋自動マージ予約の経路（server）は gitea_flow_e2e.py が、Runner なしで確かめる。ここは Actions が実際に動く環境が要る。
@@ -82,7 +82,7 @@ def main() -> int:
     token_file = state / "owner.token"
     base, owner = meta["base_url"], meta["owner"]
     g = ge.Gitea(base, token_file.read_text().strip(), owner)
-    ge.FLOW_STATE.append(Path(tempfile.mkdtemp(prefix="flow-state-", dir=state.parent)))
+    ge.TACHY_STATE.append(Path(tempfile.mkdtemp(prefix="flow-state-", dir=state.parent)))
     runner = start_runner(state, meta)
     name = f"flow-e2e-r-{int(time.time())}"
     work = Path(tempfile.mkdtemp(prefix="flow-e2e-r-", dir=state.parent))
@@ -249,7 +249,7 @@ def main() -> int:
         g.api("DELETE", f"/repos/{owner}/{name}")
         import shutil
         shutil.rmtree(work, ignore_errors=True)
-        shutil.rmtree(ge.FLOW_STATE[0], ignore_errors=True)
+        shutil.rmtree(ge.TACHY_STATE[0], ignore_errors=True)
         if not args.keep_runner:
             sh("docker", "rm", "-f", runner, check_rc=False)
 

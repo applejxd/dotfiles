@@ -6,7 +6,7 @@
 
 | 操作 | 判定 |
 | --- | --- |
-| `tachy`（`start` / `list` / `status` / `finish` / `cleanup` / `doctor`） | 確認なし（`tachy *--apply*`・`tachy promote*` は拒否） |
+| `tachy`（`pr` / `status` / `cleanup` / `doctor`） | 確認なし（`tachy init --apply`・`mise run promote` は拒否） |
 | `git commit`（`ai/*` の worktree でも） | 確認なし |
 | `git push*`・`sudo *` | 拒否 |
 | `gh` の変更系 | 確認（5 分未応答で拒否。YOLO 切り前提） |

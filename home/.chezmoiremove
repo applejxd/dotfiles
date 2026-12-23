@@ -218,3 +218,14 @@
 # 2026-12: gitea_sandbox.py をテスト専用ヘルパーとして test/helpers/ へ移設（ADR-0048）。
 # スキルへ配備済みの旧ファイルを片付ける。
 .agents/skills/ai-pr-pipeline/scripts/gitea_sandbox.py
+
+# tachy v2 への切替で廃止した配備物。
+.agents/skills/ai-pr-pipeline/scripts/ai_pr_cli.py
+.agents/skills/ai-pr-pipeline/scripts/surprise_gate.py
+.agents/skills/ai-pr-pipeline/scripts/gitea_flow.py
+.agents/skills/ai-pr-pipeline/scripts/flow_client.py
+.agents/skills/ai-pr-pipeline/scripts/flow_common.py
+.agents/skills/ai-pr-pipeline/scripts/flow_bundle.py
+.agents/skills/ai-pr-pipeline/scripts/flow_fix.py
+.agents/skills/ai-pr-pipeline/scripts/flow_tidy.py
+.config/ai-pr

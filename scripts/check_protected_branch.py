@@ -50,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     if branch in PROTECTED_BRANCHES:
         print(
             f"[block-protected-branch] '{branch}' ブランチへの直接コミットは禁止されています。"
-            " `tachy start <slug>` で `ai/<slug>` worktree を切って作業してください。",
+            " `git worktree add -b ai/<slug> <path> origin/develop` で `ai/<slug>` worktree を切って作業してください。",
             file=sys.stderr,
         )
         return 1

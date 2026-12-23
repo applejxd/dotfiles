@@ -7,7 +7,7 @@
 
 [tools]
 gh = "latest"
-# 秘密検出 (全リポジトリで tachy finish 等から使うためグローバル宣言。版は mise.toml と揃える。docs/spec/cli-management.md#gitleaks)
+# 秘密検出 (全リポジトリで tachy pr 等から使うためグローバル宣言。版は mise.toml と揃える。docs/spec/cli-management.md#gitleaks)
 gitleaks = "8.28.0"
 # AI CLI は mise で管理しない (docs/spec/cli-management.md#pi-の導入)
 {{- if or (eq .chezmoi.os "linux") (eq .chezmoi.os "windows") }}

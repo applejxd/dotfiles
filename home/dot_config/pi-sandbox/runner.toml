@@ -59,6 +59,7 @@ dirs = [
   "~/.config/gh",
   "~/AppData/Roaming/GitHub CLI",
   "~/.config/gitea-cli",
+  "~/.config/gitea-flow",
   "~/AppData/Local/gitea-cli",
   "~/Library/Application Support/gitea-cli",
   "~/.config/dotfiles-ai",

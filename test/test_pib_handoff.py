@@ -668,20 +668,20 @@ def test_main_apply_rebases_cwd_to_main_and_uses_dry_run(monkeypatch, capsys, mo
     env = {"HOME": str(base)}
     assert ph.main(["apply", "--chezmoi", "--dry-run"], env) == 0
     assert [(argv, cwd) for argv, cwd, _ in mock_host] == [
-        (["/trusted/tachy", "cleanup", "--dry-run"], root)
+        (["/trusted/tachy", "cleanup", "--worktrees", "--dry-run"], root)
     ]
     assert "mise run safe-update" in capsys.readouterr().out
     mock_host.clear()
     assert ph.main(["apply", "--chezmoi"], env) == 0
     assert [argv[1:] for argv, _, _ in mock_host] == [
-        ["cleanup", "--verify"],
+        ["cleanup", "--worktrees"],
         ["run", "safe-update"],
         ["--status"],
     ]
     assert all(cwd == root for _, cwd, _ in mock_host)
 
 
-def test_main_tachy_ship_keeps_bw_session_out_of_output_and_finish_env(
+def test_main_tachy_ship_keeps_bw_session_out_of_output_and_pr_env(
     monkeypatch, capsys, mock_host, tmp_path
 ):
     def git(*argv):
@@ -693,7 +693,8 @@ def test_main_tachy_ship_keeps_bw_session_out_of_output_and_finish_env(
         )
 
     def run(argv, **kwargs):
-        if argv[1] == "check-auth":
+        if argv[1] == "doctor":
+            assert argv == ["/trusted/tachy", "doctor", "--remote", "origin"]
             return SimpleNamespace(returncode=1)
         assert argv[:2] == ["/trusted/chezmoi", "apply"]
         assert kwargs["env"]["BW_SESSION"] == "not-a-real-session"
@@ -702,10 +703,15 @@ def test_main_tachy_ship_keeps_bw_session_out_of_output_and_finish_env(
 
     monkeypatch.setattr(ph, "_git_read", git)
     monkeypatch.setattr(ph.subprocess, "run", run)
-    assert ph.main(["ship"], {"HOME": str(tmp_path), "BW_SESSION": "not-a-real-session"}) == 0
+    assert ph.main(
+        ["ship", "--remote", "origin", "--base", "develop"],
+        {"HOME": str(tmp_path), "BW_SESSION": "not-a-real-session"},
+    ) == 0
     command, _, child_env = mock_host[0]
     assert "BW_SESSION" not in child_env
-    assert command == ["/trusted/tachy", "finish", "--title=feat: test", "--summary=summary"]
+    assert command == [
+        "/trusted/tachy", "pr", "--title=feat: test", "--body=summary", "--remote", "origin", "--base", "develop",
+    ]
     out = capsys.readouterr()
     assert "not-a-real-session" not in out.out + out.err
 

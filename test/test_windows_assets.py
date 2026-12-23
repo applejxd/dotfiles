@@ -1337,7 +1337,7 @@ def test_krun_waits_for_the_child_and_ships_windows_cmd_wrapper():
     ("launcher", "target"),
     [
         ("home/dot_local/bin/krun.cmd", ".local/bin/krun"),
-        ("home/dot_local/bin/tachy.cmd", ".agents/skills/ai-pr-pipeline/scripts/ai_pr_cli.py"),
+        ("home/dot_local/bin/tachy.cmd", ".agents/skills/ai-pr-pipeline/scripts/tachy_cli.py"),
     ],
 )
 def test_python_cmd_launchers_fall_back_without_running_windowsapps(launcher, target, tmp_path):

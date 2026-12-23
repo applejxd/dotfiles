@@ -26,29 +26,18 @@ _spec.loader.exec_module(policy)
         ".github/CODEOWNERS",
         ".github/workflows/ci.yml",
         ".github/workflows/nested/release.yml",
-        ".gitattributes",
         ".gitleaks.toml",
         ".gitleaksignore",
         ".github/tachy.toml",
         "home/dot_agents/skills/ai-pr-pipeline/scripts/tachy_cli.py",
         "home/dot_agents/skills/ai-pr-pipeline/scripts/tachy/auth.py",
         "home/dot_agents/skills/ai-pr-pipeline/scripts/tachy/nested/x.py",
-        ".pre-commit-config.yaml",
-        ".python-version",
-        "mise.toml",
-        "pyproject.toml",
-        "home/.chezmoi.toml.tmpl",
-        "home/.chezmoiexternal.toml.tmpl",
-        "home/.chezmoiignore.tmpl",
         "home/.chezmoitemplates/modify_pi_permission_config.py.tmpl",
         ".pi/extensions/pi-permission-system/config.json",
         ".pi/extensions/pi-permission-system/config.local.json",
-        "home/.chezmoitemplates/modify_pi_stock_settings.py.tmpl",
         "home/.chezmoitemplates/pi-mcp-servers.toml",
         "home/.chezmoitemplates/pi-permission-policy.json",
         "home/dot_cc-safety-net/rules/dotfiles-guard/rulebook.json",
-        "home/dot_config/ai-pr/private_gitea-bot.token.tmpl",
-        "home/dot_config/ai-pr/private_profiles.json.tmpl",
         "home/dot_config/dotfiles-ai/private_app.pem.tmpl",
         "home/dot_config/pi-sandbox/runner.toml",
         "home/dot_config/pi-sandbox/handoff.toml",
@@ -57,38 +46,36 @@ _spec.loader.exec_module(policy)
         "home/dot_local/bin/executable_pib-handoff",
         "home/dot_local/bin/executable_ph",
         "home/dot_local/bin/executable_pi-sandbox-runner",
-        "home/dot_pi/agent/agents/worker.md",
         "home/dot_pi/agent/extensions/pi-permission-system/modify_config.json.py.tmpl",
         "home/dot_pi/agent/local-packages/t3-usage-status/src/index.ts",
         "home/dot_pi/agent/modify_mcp.json.py.tmpl",
-        "home/dot_pi/agent/modify_settings.json.py.tmpl",
         "home/.chezmoiscripts/100_linux/run_once_after_121_ubuntu.sh.tmpl",
-        "scripts/agents/validate_mcp.py",
-        "scripts/agents/validate_skills.py",
-        "scripts/check_staged_drop.py",
         "scripts/gitleaks_prepush.py",
-        "scripts/lint_templates.py",
-        "scripts/pi_sandbox_selftest.py",
         "scripts/promote_main.py",
-        "scripts/verify.py",
-        "scripts/verify_stamp.py",
         "scripts/ci_policy.py",
-        "scripts/ai_pr.py",
-        "scripts/isolated_smoke.py",
-        "scripts/chezmoi_safe_update.py",
-        "test/agents/agents_common.py",
-        "test/agents/conftest.py",
-        "test/test_verify.py",
-        "test/test_verify_stamp.py",
-        "test/test_pi_permission_decisions.py",
-        "test/agents/pi_stock/permission_cases.json",
-        "test/test_pi_sandbox_runner.py",
-        "test/test_pi_sandbox_toggle.py",
-        "test/test_pib_handoff.py",
-        "test/test_ci_policy.py",
-        "test/test_ai_pr.py",
-        "test/test_isolated_smoke.py",
-        "test/test_chezmoi_safe_update.py",
+        "home/dot_pi/agent/extensions/../extensions/x.py",
+        "CODEOWNERS",
+        "docs/CODEOWNERS",
+        ".github/workflows/sample.txt",
+        ".github/actions/sample.txt",
+        ".pi/extensions/pi-permission-system/sample.txt",
+        "home/dot_cc-safety-net/sample.txt",
+        "home/dot_config/pi-sandbox/sample.txt",
+        "home/dot_local/bin/executable_pib-new",
+        "home/dot_pi/agent/extensions/sample.txt",
+        "home/dot_pi/agent/local-packages/sample.txt",
+        "home/dot_config/dotfiles-ai/sample.txt",
+        "home/dot_config/git/hooks/sample.txt",
+        "home/.chezmoiscripts/sample.txt",
+        "home/dot_local/bin/executable_tachy",
+        "home/dot_local/bin/tachy.cmd",
+        "home/dot_agents/skills/ai-pr-pipeline/scripts/tachy/sample.txt",
+        "home/dot_agents/skills/ai-pr-pipeline/scripts/merge_gate.py",
+        "home/.chezmoi.toml.tmpl",
+        "home/.chezmoitemplates/modify_pi_stock_settings.py.tmpl",
+        "home/dot_pi/agent/modify_settings.json.py.tmpl",
+        ".pre-commit-config.yaml",
+        "home/dot_pi/agent/agents/worker.md",
         # Windows パス区切り・大文字小文字・./ 付きでもすり抜けないこと
         r".github\workflows\ci.yml",
         "HOME/.chezmoitemplates/PI-PERMISSION-POLICY.JSON",
@@ -118,6 +105,42 @@ def test_protected_paths_are_detected(path: str):
         "home/dot_local/bin/executable_pi-t3",
         "home/dot_local/bin/pi-t3.cmd",
         "home/dot_local/bin/executable_zeno-server-wrapper",
+        ".gitattributes",
+        ".python-version",
+        "mise.toml",
+        "pyproject.toml",
+        "home/.chezmoiexternal.toml.tmpl",
+        "home/.chezmoiignore.tmpl",
+        "home/dot_config/ai-pr/private_gitea-bot.token.tmpl",
+        "home/dot_config/ai-pr/private_profiles.json.tmpl",
+        "scripts/agents/validate_mcp.py",
+        "scripts/agents/validate_skills.py",
+        "scripts/check_staged_drop.py",
+        "scripts/lint_templates.py",
+        "scripts/pi_sandbox_selftest.py",
+        "scripts/verify.py",
+        "scripts/verify_stamp.py",
+        "scripts/ai_pr.py",
+        "scripts/isolated_smoke.py",
+        "scripts/chezmoi_safe_update.py",
+        "test/agents/agents_common.py",
+        "test/agents/conftest.py",
+        "test/test_verify.py",
+        "test/test_verify_stamp.py",
+        "test/test_pi_permission_decisions.py",
+        "test/agents/pi_stock/permission_cases.json",
+        "test/test_pi_sandbox_runner.py",
+        "test/test_pi_sandbox_toggle.py",
+        "test/test_pib_handoff.py",
+        "test/test_ci_policy.py",
+        "test/test_ai_pr.py",
+        "test/test_isolated_smoke.py",
+        "test/test_chezmoi_safe_update.py",
+        "home/dot_local/bin/executable_pib-handoff/child",
+        "home/dot_local/bin/executable_pibfoo",
+        ".github/actions-old/x",
+        "home/dot_pi/agent/agents-old/worker.md",
+        "docs/codeowners-not-a-candidate",
     ],
 )
 def test_non_protected_paths_allow_auto_merge(path: str):
@@ -317,7 +340,7 @@ def test_codeowners_covers_every_ci_policy_rule_and_blocks_case_evasion():
             if p.endswith("/"):
                 if rel_path.startswith(p):
                     return True
-            elif fnmatch.fnmatchcase(rel_path, p):
+            elif len(rel_path.split("/")) == len(p.split("/")) and fnmatch.fnmatchcase(rel_path, p):
                 return True
         return False
 
@@ -329,11 +352,6 @@ def test_codeowners_covers_every_ci_policy_rule_and_blocks_case_evasion():
             "home/dot_local/bin/executable_pib",
             "home/dot_local/bin/executable_pib-shell",
             "home/dot_local/bin/executable_pib-handoff",
-            "scripts/verify.py",
-            "scripts/verify_stamp.py",
-            "test/test_verify.py",
-            "test/test_verify_stamp.py",
-            "test/test_pi_sandbox_runner.py",
         ]
     )
     missing = [s for s in samples if not matches_codeowners(s)]
@@ -349,27 +367,12 @@ def test_codeowners_covers_every_ci_policy_rule_and_blocks_case_evasion():
 
 # ci_policy の正規表現（PROTECTED_PATTERNS_CASED）が表す CODEOWNERS のグロブ。正規表現を足したら、ここにも足す。
 CI_POLICY_PATTERN_GLOBS = {
-    r"^home/dot_local/bin/executable_pib(?:$|-)": {"home/dot_local/bin/executable_pib", "home/dot_local/bin/executable_pib-*"},
-    r"^scripts/verify[^/]*\.py$": {"scripts/verify*.py"},
-    r"^test/test_verify[^/]*\.py$": {"test/test_verify*.py"},
-    r"^test/test_pi_sandbox_[^/]+\.py$": {"test/test_pi_sandbox_*.py"},
+    r"^home/dot_local/bin/executable_pib-[^/]*$": "home/dot_local/bin/executable_pib-*",
 }
-# CODEOWNERS だけにある意図的な保護（ci_policy の PR 判定には無い）。ここに無いエントリが片方だけにあれば、同期漏れとして落ちる。
-CODEOWNERS_ONLY = frozenset(
-    {
-        ".github/actions/",  # 複合アクション（workflows と同格の CI 実行経路）
-        "CODEOWNERS",  # CODEOWNERS 自身の別の置き場（GitHub の探索順の隠蔽対策）
-        "docs/CODEOWNERS",
-        "home/dot_agents/skills/ai-pr-pipeline/scripts/ai_pr_cli.py",  # v1 の本体（段 4 で撤去）
-        "home/dot_local/bin/executable_tachy",  # tachy の入口
-        "home/dot_local/bin/tachy.cmd",
-        "test/test_ai_pr_pipeline_skill.py",
-    }
-)
 
 
 def test_codeowners_and_ci_policy_entries_match_in_both_directions():
-    """`.github/CODEOWNERS` と `scripts/ci_policy.py` の保護パスが、意図的な例外を除いて双方向に一致する（片側だけの追加を検出する）。"""
+    """`.github/CODEOWNERS` と `scripts/ci_policy.py` の保護パスが、双方向に一致する（片側だけの追加を検出する）。"""
     lines = [
         ln.strip() for ln in (ROOT / ".github" / "CODEOWNERS").read_text(encoding="utf-8").splitlines()
         if ln.strip() and not ln.strip().startswith("#")
@@ -380,14 +383,19 @@ def test_codeowners_and_ci_policy_entries_match_in_both_directions():
     policy_regexes = {p.pattern for p in policy.PROTECTED_PATTERNS_CASED}
     assert policy_regexes == set(CI_POLICY_PATTERN_GLOBS), "ci_policy の正規表現と、このテストのグロブ対応表がずれています"
     policy_tokens = set(policy.PROTECTED_EXACT_CASED) | set(policy.PROTECTED_PREFIXES_CASED)
-    policy_tokens |= {glob for globs in CI_POLICY_PATTERN_GLOBS.values() for glob in globs}
+    policy_tokens |= set(CI_POLICY_PATTERN_GLOBS.values())
 
-    assert not (policy_tokens - owners), f"ci_policy にあって CODEOWNERS に無い保護パス: {sorted(policy_tokens - owners)}"
-    assert not (owners - policy_tokens - CODEOWNERS_ONLY), (
-        "CODEOWNERS にあって ci_policy に無い保護パス（意図的なら CODEOWNERS_ONLY へ）: "
-        f"{sorted(owners - policy_tokens - CODEOWNERS_ONLY)}")
-    assert owners >= CODEOWNERS_ONLY, f"CODEOWNERS_ONLY に古い例外があります: {sorted(CODEOWNERS_ONLY - owners)}"
-    assert not (CODEOWNERS_ONLY & policy_tokens), f"CODEOWNERS_ONLY が ci_policy にもあります: {sorted(CODEOWNERS_ONLY & policy_tokens)}"
+    assert owners == policy_tokens
+    assert len(owners) == 37
+
+
+@pytest.mark.parametrize("token", sorted(co_token for co_token in (
+    *policy.PROTECTED_EXACT_CASED, *policy.PROTECTED_PREFIXES_CASED, *CI_POLICY_PATTERN_GLOBS.values()
+)))
+def test_every_protected_path_rejects_case_evasion(token):
+    path = token + "nested/file" if token.endswith("/") else token.replace("*", "worker")
+    assert policy.is_protected_path_exact_case(path)
+    assert policy.find_case_evasion_paths([path, path.swapcase()]) == [path.swapcase()]
 
 
 def test_ci_workflow_structure_keeps_always_gate_and_trusted_base():

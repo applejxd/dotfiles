@@ -87,6 +87,17 @@ def test_user_axis_only_applies_to_templates_that_branch_on_it():
 # 検出
 # ---------------------------------------------------------------------------
 
+def test_tracked_templates_omit_worktree_deletions_without_losing_spaces(git_repo):
+    path, add = git_repo
+    old = "home/modify_old.py.tmpl"
+    surviving = "home/modify with space.py.tmpl"
+    add(old, "old = 1\n")
+    add(surviving, "new = 1\n")
+    (path / old).unlink()
+    assert linter.tracked_templates(path) == [surviving]
+    assert linter.templates(path, [old]) == [old]  # 明示指定では削除を黙って無視しない
+
+
 def test_broken_toml_is_reported(repo, capsys):
     path, add = repo
     add("home/a.toml.tmpl", 'valid = "yes"\nbroken = \n')
