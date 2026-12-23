@@ -25,7 +25,7 @@
 
 ## 確認（ask）と安全
 
-- 作業ツリー外の読み取りは bash ではなく `read` / `grep` / `find` / `ls` を使う。一時ファイルや出力先が既定で決まるコマンド（`git clone`・worktree 追加等。実行前に `--help` で確認）の出力先は作業ツリー直下の `.tmp/<話題>/` に置き、使い終えたら消す（共通キャッシュは `~/.cache`。Orca 添付は `.tmp/<話題>/` へ写してから展開）。
+- 作業ツリー外の読み取りは bash ではなく `read` / `grep` / `find` / `ls` を使う。一時ファイルや出力先が既定で決まるコマンド（`git clone`・worktree 追加等。実行前に `--help` で確認）の出力先は作業ツリー直下の `.tmp/<話題>/` に置き、使い終えたら消す（共通キャッシュは `~/.cache`）。Orca・T3 の添付（`~/.t3/userdata/attachments/`・`~/.orca/agent-session-attachments/`）だけは例外として、bash の `cat <元> > .tmp/<話題>/<名>`（`.tmp/<話題>/` は先に作る）で写してから展開する（`cp`・`mv`・`unzip` は確認待ちで止まる。応答がなければ 300 秒。zip・tar も同じ）。
 - bash の `cd` は絶対パスで書く（`cd ~/…`・`cd $VAR` は不可、`git -C <絶対パス>` は可）。<!-- TEMP-REMOVE: 上流の不具合の一時対処。理由・撤去の条件は docs/spec/temporary-workarounds.md#pi-permission-system-の-cd-先の誤判定 -->
 - `git worktree` 内ではその中だけで完結させる（自分の根は `git rev-parse --show-toplevel` か相対パス、本体参照は `git show <基本の枝>:<パス>`・`git diff <基本の枝>...HEAD`）。本体へ触るのは利用者が指示した統合・反映時のみ。
 - `env` / `printenv` は権限で止まるため、環境変数の確認は `python3 ~/.config/agents/env_check.py {names|show|get <変数名>}` を使う（Windows では `python3` の代わりに `py -3`）。
