@@ -55,6 +55,7 @@ from .forge import (
     PrGone,
     current_branch,
     ensure_remote_matches_target,
+    evaluate_merged_sha,
     head_commit_message,
     protection_problems,
     push_branch,
@@ -237,7 +238,7 @@ def _pre_merge(ctx: Context, number: int, base: str, head: str, sha: str) -> Gat
             break
         ctx.sleep(2.0)
         pr = ctx.fc.get_pr(number)
-    ctx.fc.require_target(pr, base, head)
+    ctx.fc.require_target(pr, base, head, expected_number=number)
     decision = ctx.fc.review_decision(number)  # 変更要求（CHANGES_REQUESTED）を落とさない。取得できなければ FlowError
     repo = ctx.fc.repo_info()
     fetch_trusted(ctx, base)  # 比較元の追跡 ref を最新・検証済みにしてから、merge_gate へ ref で渡す
@@ -337,9 +338,8 @@ def pr_state(
     ctx: Context, number: int, *, base: str | None = None, head: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     assert ctx.fc is not None
-    pull = ctx.fc.get_pr(number)
-    if base is not None and head is not None:
-        ctx.fc.require_target(pull, base, head)
+    pull = (ctx.fc.verify_pr(number, base, head, purpose="read")
+            if base is not None and head is not None else ctx.fc.get_pr(number))
     sha = (pull.get("head") or {}).get("sha", "")
     combined: dict[str, Any] = {}
     if sha:
@@ -347,6 +347,11 @@ def pr_state(
         if status == 200 and isinstance(data, dict):
             combined = data
     return pull, combined
+
+
+def _require_merged_sha(number: int, expect_sha: str, actual_sha: Any) -> None:
+    if expect_sha and not evaluate_merged_sha(expect_sha, actual_sha):
+        raise FlowError(f"マージ済み PR #{number} の HEAD が push した先端（{expect_sha[:8]}）と一致しません")
 
 
 def wait_for_merge(
@@ -358,9 +363,8 @@ def wait_for_merge(
     last = ""
     while True:
         pull, combined = pr_state(ctx, number, base=base, head=head)
-        if pull.get("merged"):
-            if expect_sha and (pull.get("head") or {}).get("sha") != expect_sha:
-                raise FlowError(f"マージ済み PR #{number} の HEAD が push した先端（{expect_sha[:8]}）と一致しません")
+        if pull.get("merged") is True:
+            _require_merged_sha(number, expect_sha, (pull.get("head") or {}).get("sha"))
             ctx.log(f"[pr] マージ完了: #{number}")
             return EXIT_OK
         if pull.get("state") == "closed":
@@ -399,6 +403,7 @@ def land_client(
                                 sleep=ctx.sleep, clock=ctx.clock, log=log)
         except PrGone as gone:
             if gone.merged:
+                _require_merged_sha(number, expect_sha, gone.head_sha)
                 log(f"[pr] マージ完了: #{number}（待機中に他の手段でマージされた）")
                 return EXIT_OK
             log(f"[pr] マージされずクローズ: #{number}")
@@ -713,7 +718,7 @@ def _wait_strict(ctx: Context, number: int, base: str, head: str, sha: str, *, t
     deadline = ctx.clock() + timeout
     last = ""
     while True:
-        pull = ctx.fc.verify_pr(number, base, head)  # 待機中も、宛先・作業ブランチ・repo の改変を見る
+        pull = ctx.fc.verify_pr(number, base, head, purpose="read")  # 待機中も、宛先・作業ブランチ・repo の改変を見る
         current = ((pull.get("head") or {}).get("sha") or "").lower()
         if pull.get("merged"):
             return "merged" if current == sha.lower() else "head-moved"  # merged の前に head.sha を確かめる（不明も差し替え扱い）
@@ -957,17 +962,17 @@ def cmd_status(ctx: Context, args: Any) -> int:
     if pull is None:
         log(f"[status] {head} -> {base}: PR なし")
         return EXIT_OK
-    state = "merged" if pull.get("merged") else pull.get("state")
     if cfg.tier == "strict":
         return _status_strict(ctx, int(pull["number"]), head, base)
     if ctx.kind == "github":
-        fresh = fc.get_pr(int(pull["number"]))
+        fresh = fc.verify_pr(int(pull["number"]), base, head, purpose="read")
         state = "merged" if fresh.get("merged") else fresh.get("state")
         sha = (fresh.get("head") or {}).get("sha") or ""
         _, detail = judge_runs(fc.runs_for(sha)) if sha else ("none", "run なし")
         log(f"[status] #{pull['number']} {head} -> {base}: {state} / {detail}")
         return EXIT_OK
-    _, combined = pr_state(ctx, int(pull["number"]))
+    fresh, combined = pr_state(ctx, int(pull["number"]), base=base, head=head)
+    state = "merged" if fresh.get("merged") is True else fresh.get("state")
     log(f"[status] #{pull['number']} {head} -> {base}: {state} / {summarize_checks(combined)}")
     return EXIT_OK
 
@@ -976,7 +981,7 @@ def _status_strict(ctx: Context, number: int, head: str, base: str) -> int:
     """strict: PR の状態・CI・Auto-Merge の予約・レビュー・保護パス該当（信頼済み base の CODEOWNERS で判定）を表示する。"""
     assert ctx.fc is not None
     fc, log = ctx.fc, ctx.log
-    fresh = fc.verify_pr(number, base, head)
+    fresh = fc.verify_pr(number, base, head, purpose="read")
     state = "merged" if fresh.get("merged") else fresh.get("state")
     sha = (fresh.get("head") or {}).get("sha") or ""
     _, detail = judge_runs(fc.runs_for(sha)) if sha else ("none", "run なし")

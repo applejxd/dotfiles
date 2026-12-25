@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .common import GitRunner
-from .forge import ForgeClient
+from .forge import ForgeClient, evaluate_merged_sha
 
 # T3 Code が管理する worktree は T3 の `storageCleanup` に任せる（外から消すと T3 側の状態と食い違う）
 T3_WORKTREE_MARK = "/.t3/"
@@ -83,9 +83,9 @@ def cleanup(
         if branch_prefix and not name.startswith(branch_prefix):
             continue  # branch_prefix が設定されていれば、その接頭辞の作業枝だけを削除候補にする
         pr = fc.find_pr(name, base, state="all")
-        if not pr or not pr.get("merged"):
+        if not pr or pr.get("merged") is not True:
             lines.append(f"[cleanup] 残す: {name}（{'PR なし' if not pr else 'PR は未マージ'}）")
-        elif (pr.get("head") or {}).get("sha") != tip:
+        elif not evaluate_merged_sha(tip, (pr.get("head") or {}).get("sha")):
             lines.append(f"[cleanup] 残す: {name}（PR の head と手元の先頭が違う。未 push のコミットがある）")
         else:
             merged.append(name)

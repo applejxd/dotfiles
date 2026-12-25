@@ -341,6 +341,7 @@ RULES: tuple[Rule, ...] = (
             "test_ai_pr_pipeline_skill",
             "test_fast_merge_gate",
             "test_fast_merge_gate_formal",
+            "test_tachy_pr_lifecycle_formal",
             "test_tachy_v2*",
             "test_chezmoi_templates",
         ),

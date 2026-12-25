@@ -871,6 +871,24 @@ def test_gitea_status_and_cleanup_with_deleted_pr_branch(tmp_path, capsys, sha_m
         assert git(repo, "rev-parse", "ai/old") == tip
 
 
+def test_gitea_status_and_cleanup_keep_closed_unmerged_branch_with_deleted_remote(tmp_path, capsys):
+    repo = make_repo(tmp_path)
+    tip = head_sha(repo)
+    git(repo, "branch", "ai/merged")
+    forge = FakeForge(tip)
+    forge.pr = forge.prs_by_head["ai/x"] = pr_dict(state="closed", merged=False, head={"ref": "refs/pull/7/head", "sha": tip})
+    forge.prs_by_head["ai/merged"] = pr_dict(number=8, state="closed", merged=True, head={"ref": "refs/pull/8/head", "sha": tip})
+    env = Env(repo, forge)
+    assert env.run("status") == 0
+    assert "#7 ai/x -> main: closed" in capsys.readouterr().out
+    assert env.run("cleanup") == 0
+    out = capsys.readouterr().out
+    assert "残す: ai/x（PR は未マージ）" in out
+    assert "ブランチを削除: ai/merged" in out
+    assert git(repo, "rev-parse", "ai/x") == tip
+    assert git(repo, "branch", "--list", "ai/merged") == ""
+
+
 def test_doctor_prints_structured_tier_source_gate_ci_and_protection(tmp_path, capsys):
     repo = make_repo(tmp_path)
     env = Env(repo, FakeForge(head_sha(repo)))
@@ -1871,38 +1889,44 @@ def test_require_target_checks_base_head_and_repo_case_insensitively():
         fc.require_target(pr_dict(base=None), "main", "ai/x")
 
 
-def test_require_target_deleted_gitea_ref_decision_table():
-    clients = {kind: ForgeClient(kind, FakeForge(), "owner", "repo") for kind in ("gitea", "github")}
-    # 有限スコープ内で番号の型と境界・ref・マージ状態・宛先を直積で全探索する。
-    numbers = {"valid": 7, "bool": True, "str": "7", "float": 7.0, "zero": 0, "negative": -1, "missing": None}
-    states = {
-        "merged": {"state": "closed", "merged": True},
-        "open": {"state": "open", "merged": False},
-        "closed": {"state": "closed", "merged": False},
-        "truthy-int": {"state": "closed", "merged": 1},
-        "truthy-str": {"state": "closed", "merged": "true"},
-        "missing": {"state": "closed"},
-    }
-    refs = {"branch": "ai/x", "own": "refs/pull/{number}/head", "other": "refs/pull/8/head", "wrong": "ai/other"}
-    repos = {"match": "Owner/Repo", "wrong": "other/repo", "missing": None}
-    allowed_with_correct_base = {(kind, state, number, "branch") for kind, state, number in product(clients, states, numbers)}
-    allowed_with_correct_base.add(("gitea", "merged", "valid", "own"))
-    for case in product(clients, states, numbers, refs, ("main", "release"), repos):
-        kind, state, number, ref, base, repo = case
-        pr = pr_dict(**states[state], head={"ref": refs[ref].format(number=numbers[number])},
-                     base={"ref": base, "repo": {"full_name": repos[repo]}})
-        if number == "missing":
-            del pr["number"]
-        else:
-            pr["number"] = numbers[number]
-        try:
-            result = clients[kind].require_target(pr, "main", "ai/x")
-        except FlowError:
-            accepted = False
-        else:
-            assert result is pr, case
-            accepted = True
-        assert accepted == (base == "main" and repo == "match" and case[:4] in allowed_with_correct_base), case
+@pytest.mark.parametrize("purpose", ["write", "read"])
+def test_verify_pr_rejects_response_with_wrong_number(purpose):
+    forge = FakeForge()
+    forge.pr = pr_dict(number=8)
+    with pytest.raises(FlowError, match=r"PR 番号.*#7.*8"):
+        ForgeClient("gitea", forge, "owner", "repo").verify_pr(7, "main", "ai/x", purpose=purpose)
+
+
+def test_gitea_only_read_lookup_accepts_closed_pull_ref():
+    forge = FakeForge()
+    pr = forge.pr = forge.prs_by_head["ai/x"] = pr_dict(state="closed", merged=True, head={"ref": "refs/pull/7/head"})
+    fc = ForgeClient("gitea", forge, "owner", "repo")
+    assert fc.find_pr("ai/x", "main", state="all") is pr
+    assert fc.find_pr("ai/x", "main") is None
+    with pytest.raises(FlowError, match="作業ブランチ"):
+        fc.verify_pr(7, "main", "ai/x")
+    pr.update(state="open", merged=False)
+    with pytest.raises(FlowError, match="作業ブランチ"):
+        fc.find_pr("ai/x", "main")
+
+
+@pytest.mark.parametrize("sha_kind", ["same", "different", "missing"])
+def test_land_client_checks_sha_when_pr_gone_merged(tmp_path, sha_kind):
+    repo = make_repo(tmp_path)
+    tip = head_sha(repo)
+    head = {"ref": "refs/pull/7/head"}
+    if sha_kind != "missing":
+        head["sha"] = tip if sha_kind == "same" else git(repo, "rev-parse", "main")
+    forge = FakeForge(tip)
+    forge.pr = pr_dict(state="closed", merged=True, head=head)
+    env = Env(repo, forge)
+    args = argparse.Namespace(wait=5, interval=1)
+    if sha_kind == "same":
+        assert pipeline.land_client(env.ctx, args, 7, "ai/x", "main", expect_sha=tip) == 0
+    else:
+        with pytest.raises(FlowError, match=r"push した先端.*一致しません"):
+            pipeline.land_client(env.ctx, args, 7, "ai/x", "main", expect_sha=tip)
+    assert not forge.writes()
 
 
 def retarget_on(forge: FakeForge, trigger, **mutation):
