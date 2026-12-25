@@ -1656,7 +1656,7 @@ def test_strict_launch_rejects_missing_runner_without_executing(strict_tree, cap
 
 
 @needs_bwrap
-def test_strict_launch_remaps_authoritative_worktree_and_isolates_all_local_processes(strict_tree):
+def test_strict_launch_isolates_worktree_fixtures_processes_and_tmp(strict_tree):
     base = strict_tree.parent
     sibling = base / "sibling"
     sibling.mkdir()
@@ -1709,9 +1709,6 @@ print('boundary-ok')
     assert second.returncode == 0, (second.stdout, second.stderr)
     assert second.stdout.splitlines() == ['{"status":"ready"}']
 
-
-@needs_bwrap
-def test_strict_launch_has_no_host_tmp_and_rejects_untrusted_input_roots(strict_tree):
     with tempfile.NamedTemporaryFile(prefix="pib-stage1a-", dir="/tmp") as host_file:
         result = _strict_cli(strict_tree, "/bin/bash", "-c", 'test ! -e "$1"', "bash", host_file.name)
     assert result.returncode == 0, (result.stdout, result.stderr)
@@ -2404,13 +2401,12 @@ def test_pib_help_works_even_when_the_setup_is_broken(tmp_path):
 
 
 @linux_only
-@needs_bwrap  # pib の検査は、システムの bwrap (runner が探す場所) を見る
 def test_pib_passes_help_to_pi_when_it_is_not_the_first_argument(tmp_path):
     """先頭でない --help は、pi の引数 (pib のヘルプにしない)。"""
     home, _ = make_setup(tmp_path)
     work = tmp_path / "work"
     work.mkdir()
-    result = run_pib(home, fake_pi(tmp_path), ["-p", "--help"], cwd=work)
+    result = run_pib(home, fake_pi(tmp_path), ["-p", "--help"], cwd=work, fixture_bwrap=True)
     assert result.returncode == 0, result.stderr
     assert (tmp_path / "pi-args").read_text(encoding="utf-8").split("\n")[:-1] == [
         "1",
@@ -2593,7 +2589,6 @@ def test_pib_safe_path_keeps_the_order_and_drops_workspace_entries(tmp_path):
 
 
 @linux_only
-@needs_bwrap  # pib の検査は、システムの bwrap (runner が探す場所) を見る
 @pytest.mark.parametrize("where", ["empty", "only_workspace", "colon_link"])
 def test_pib_does_not_start_pi_from_the_workspace_when_no_safe_path_is_left(tmp_path, where):
     """整えた PATH が空だと、execvpe は作業ディレクトリの pi を実行してしまう。pi は絶対パスで起動し、見つからなければ起動しない。"""
@@ -2608,7 +2603,7 @@ def test_pib_does_not_start_pi_from_the_workspace_when_no_safe_path_is_left(tmp_
         shutil.rmtree(work / ".venv" / "bin")
         (work / ".venv" / "bin").symlink_to(f"{tmp_path}/missing:")
     path = "" if where == "empty" else str(work / ".venv" / "bin")
-    result = run_pib(home, fake_pi(tmp_path), ["-p", "x"], cwd=work, env_extra={"PATH": path})
+    result = run_pib(home, fake_pi(tmp_path), ["-p", "x"], cwd=work, env_extra={"PATH": path}, fixture_bwrap=True)
     assert result.returncode == 2, result.stderr
     assert "pi を、作業ディレクトリの外の PATH から見つけられない" in result.stderr
     assert not marker.exists()
@@ -2934,11 +2929,22 @@ def fake_pi(tmp_path):
     return bin_dir
 
 
-def run_pib(home, fake_dir, args=(), cwd=None, env_extra=None):
+def run_pib(home, fake_dir, args=(), cwd=None, env_extra=None, *, fixture_bwrap=False):
     env = {"HOME": str(home), "PATH": f"{fake_dir}{os.pathsep}{os.environ['PATH']}"}
     env.update(env_extra or {})
+    entry = [str(PIB)]
+    if fixture_bwrap:
+        # 起動引数・PATH だけの試験は bwrap を実行しない。配備前提の実行可能ファイルだけ fixture に差し替える。
+        entry = [
+            "-I", "-S", "-c",
+            "import runpy, sys\n"
+            "main = runpy.run_path(sys.argv[1])['main']\n"
+            "main.__globals__['BWRAP_PATHS'] = (sys.argv[2],)\n"
+            "raise SystemExit(main(sys.argv[3:]))\n",
+            str(PIB), str(fake_dir / "bwrap"),
+        ]
     return subprocess.run(
-        [sys.executable, str(PIB), *args],
+        [sys.executable, *entry, *args],
         capture_output=True,
         text=True,
         encoding="utf-8",
