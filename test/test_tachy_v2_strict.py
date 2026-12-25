@@ -1824,6 +1824,47 @@ def test_pushguard_rejects_destinations_outside_the_allow_list(tmp_path, url):
         pushguard.check_push_url(url, run_git, str(repo))
 
 
+@pytest.mark.parametrize("has_allowlist", [False, True])
+@pytest.mark.parametrize(
+    ("url", "owner_prefix", "repo_prefix"),
+    [
+        ("git@github.com:My-Org/My-Repo.git", "github.com/my-org/", "github.com/my-org/my-repo/"),
+        ("https://" + "x-access-token" + ":" + "dummy" + "@" + "gitea.example.test:3000/my-org/my-repo.git/",
+         "gitea.example.test:3000/my-org/", "gitea.example.test:3000/my-org/my-repo/"),
+        ("https://github.com/my-org/", "github.com/my-org/", None),
+        ("https://gitea.example.test:3000/", "gitea.example.test:3000/", None),
+    ],
+)
+def test_pushguard_suggests_exact_prefixes(tmp_path, isolated_env, has_allowlist, url, owner_prefix, repo_prefix):
+    from tachy import pushguard
+
+    repo = make_repo(tmp_path)
+    if not has_allowlist:
+        git(repo, "config", "--global", "--unset-all", "pushguard.allow")
+    with pytest.raises(FlowError) as exc:
+        pushguard.check_push_url(url, run_git, str(repo))
+    out = str(exc.value)
+    assert ("保有する範囲（git config" if has_allowlist else "未設定") in out
+    command = 'git config --file "$HOME/.config/git/config.local" --add pushguard.allow'
+    assert f'{command} "{owner_prefix}"' in out
+    assert f"[pushguard]\n    allow = {owner_prefix}\n" in out
+    if repo_prefix:
+        assert f'{command} "{repo_prefix}"' in out
+    else:
+        assert out.count(command) == 1
+    assert "git config --show-scope --includes --get-all pushguard.allow" in out
+    assert "x-access-token:dummy" not in out
+
+
+@pytest.mark.parametrize("unsafe", ['"', "$", "`", "!", "\n", "\r", "\t", " ", "\x1b", ";", "%", "\\", "..", "#", "?"])
+def test_pushguard_does_not_echo_unsafe_remote_url(unsafe):
+    from tachy import pushguard
+
+    with pytest.raises(FlowError, match="判定できない文字") as exc:
+        pushguard.check_push_url(f"https://github.com/example-org/repo{unsafe}invalid-marker.git")
+    assert "--add pushguard.allow" not in str(exc.value) and "invalid-marker" not in str(exc.value)
+
+
 def test_pushguard_reads_only_global_and_system_config_and_rejects_an_empty_list(tmp_path, isolated_env):
     from tachy import pushguard
 

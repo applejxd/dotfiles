@@ -42,6 +42,12 @@ class GateResult:
     protected_paths: tuple[str, ...] = ()  # codeowners: 変更パスのうち CODEOWNERS の保護パスに当たるもの
     case_evasion: tuple[str, ...] = ()  # codeowners: 大文字小文字すり抜けの候補
     changed_count: int = 0  # codeowners: 変更ファイル数
+    red_reasons: tuple[str, ...] = ()
+    yellow_reasons: tuple[str, ...] = ()
+
+    @property
+    def yellow_only_peer_review(self) -> bool:
+        return self.exit_code == EXIT_YELLOW and not self.red_reasons and self.yellow_reasons == ("PEER_REVIEW_REQUIRED",)
 
     @property
     def green(self) -> bool:
@@ -139,9 +145,10 @@ def load_merge_gate() -> Any:
 def _result(code: int, payload: dict[str, Any]) -> GateResult:
     if code not in (0, EXIT_YELLOW, EXIT_RED):
         return GateResult(EXIT_RED, f"検問が想定外の終了コード {code} を返したため停止します")
-    reasons = tuple(str(r) for r in (*(payload.get("red_reasons") or ()), *(payload.get("yellow_reasons") or ())))
+    red = tuple(str(r) for r in (payload.get("red_reasons") or ()))
+    yellow = tuple(str(r) for r in (payload.get("yellow_reasons") or ()))
     summary = str(payload.get("summary_ja") or payload.get("error") or "").strip() or BADGES[code]
-    return GateResult(code, summary, reasons)
+    return GateResult(code, summary, red + yellow, red_reasons=red, yellow_reasons=yellow)
 
 
 class ThreeColorGate:
@@ -184,8 +191,10 @@ class ThreeColorGate:
             return GateResult(EXIT_RED, f"pre-open 検問の実行中に異常が発生したため停止しました: {type(e).__name__}")
         result = _result(code, payload)
         if published:
+            published_reasons = tuple(f"PUBLISHED_TEXT:{h}" for h in published)
             return GateResult(EXIT_RED, "公開する PR の題・本文・ブランチ名に秘密らしき文字列があります",
-                              (*result.reasons, *(f"PUBLISHED_TEXT:{h}" for h in published)))
+                              result.reasons + published_reasons,
+                              red_reasons=result.red_reasons + published_reasons, yellow_reasons=result.yellow_reasons)
         return result
 
     def pre_merge(

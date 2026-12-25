@@ -87,13 +87,15 @@ def build_parser() -> argparse.ArgumentParser:
     pp.add_argument("--title", help="PR タイトル（既定: 最新コミットの件名）")
     pp.add_argument("--body", help="PR 本文（既定: 最新コミットの本文）")
     pp.add_argument("--no-push", action="store_true", help="push を省略する（push 済みのとき）")
-    pp.add_argument("--no-auto-merge", action="store_true", help="マージしない（PR を作るだけ。checked は検問・CI 待ちまで行う）")
+    pp.add_argument("--no-auto-merge", action="store_true",
+                    help="マージしない（checked は ci_policy と workflow の有無に従って CI を待つ）")
     pp.add_argument("--mode", choices=("auto", "server", "client"), default="auto",
                     help="着地方式。server=保護＋サーバ側の自動マージ予約、client=run の完了を待って HEAD を指定してマージ、"
                          "auto=server を試し、使えなければ client（既定）。GitHub と検問ありのティアは常に client")
     pp.add_argument("--fix", action="store_true", help="CI が無ければ、言語を検出した最小 CI を足してから着地する（client のとき）")
     pp.add_argument("--runs-on", default="ubuntu-latest", help="--fix が生成する CI の runs-on（既定 ubuntu-latest）")
-    pp.add_argument("--open-on-yellow", action="store_true", help="checked: pre-open が 🟡 でも PR の作成まで進める（マージはしない）")
+    pp.add_argument("--open-on-yellow", action="store_true",
+                    help="checked: pre-open が 🟡 でも PR 作成まで進む（同僚レビュー必須だけなら指定不要）")
     pp.add_argument("--dry-run", action="store_true", help="push・PR 作成・マージをせず、解決した設定と検問だけを示す")
     pp.add_argument("--grace", type=float, default=30.0, help="client: run が 1 件も現れなければ CI なしとみなすまでの秒（既定 30）")
     pp.add_argument("--wait", type=float, default=0, metavar="SEC",

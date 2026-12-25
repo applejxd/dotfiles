@@ -35,6 +35,8 @@ TIERS = ("fast", "checked", "strict")
 GATES = ("none", "three-color", "codeowners")
 AUTH_MODES = ("user", "github-app")
 DEFAULT_TIER = "fast"
+CI_POLICIES = ("auto", "required", "disabled")
+DEFAULT_CI_POLICY = "auto"
 
 REPO_CONFIG_REL = ".github/tachy.toml"
 LOCAL_REPOS_DEFAULT = "~/.config/tachy/repos.toml"
@@ -46,7 +48,7 @@ _TIER_AUTH = {"fast": "user", "checked": "user", "strict": "github-app"}
 # ファイル 1 件（repo 内設定・repos.toml の 1 エントリ）に書けるキー
 FILE_KEYS = frozenset({
     "tier", "base_branch", "branch_prefix", "auto_merge", "require_peer_review", "gate", "auth_mode", "app_profile",
-    "app_config", "app_pem", "token_path",
+    "app_config", "app_pem", "token_path", "ci_policy",
 })
 # `[auth]` 表の中に書けるキー（平坦なキーへの別名）。`mode` は `auth_mode` の別名
 AUTH_TABLE_KEYS = {"mode": "auth_mode", "app_profile": "app_profile", "app_config": "app_config", "app_pem": "app_pem",
@@ -73,6 +75,7 @@ class TachyConfig:
     source_path: str | None = None
     branch_prefix: str | None = None
     app_profile: str | None = None
+    ci_policy: str = DEFAULT_CI_POLICY
 
     def describe_source(self) -> str:
         return self.source if not self.source_path else f"{self.source}（{self.source_path}）"
@@ -114,6 +117,11 @@ def _has_parent_ref(value: str) -> bool:
     return ".." in re.split(r"[\\/]", value)
 
 
+def _check_ci_policy(where: str, policy: str, tier: str, auto_merge: bool) -> None:
+    if policy == "disabled" and (tier != "checked" or auto_merge is not False):
+        raise FlowError(f'{where}: ci_policy = "disabled" は tier = "checked" かつ auto_merge = false のときだけ使えます')
+
+
 def validate_entry(where: str, data: Mapping[str, Any], *, layer: str = "local") -> dict[str, Any]:
     """設定 1 件を検証し、正規化した dict を返す。`tier` は必須。
 
@@ -136,6 +144,10 @@ def validate_entry(where: str, data: Mapping[str, Any], *, layer: str = "local")
             if type(data[key]) is not bool:
                 raise FlowError(f"{where}: {key} は true / false で指定してください: {data[key]!r}")
             out[key] = data[key]
+    if "ci_policy" in data:
+        out["ci_policy"] = _expect_choice(where, "ci_policy", data["ci_policy"], CI_POLICIES)
+        # auto_merge が未指定なら、機プロファイルを含む既定値の解決後に再検査する。
+        _check_ci_policy(where, out["ci_policy"], out["tier"], out.get("auto_merge", False))
     if "base_branch" in data:
         name = data["base_branch"]
         if not isinstance(name, str) or not name.strip():
@@ -248,6 +260,8 @@ def _build(
     gate = entry.get("gate") or _TIER_GATE[tier]
     auth_mode = entry.get("auth_mode") or _TIER_AUTH[tier]
     check_invariants(where, tier, gate, auth_mode, peer)
+    ci_policy = entry.get("ci_policy", DEFAULT_CI_POLICY)
+    _check_ci_policy(where, ci_policy, tier, auto_merge)
     return TachyConfig(
         tier=tier,
         base_branch=entry.get("base_branch"),
@@ -262,6 +276,7 @@ def _build(
         source_path=source_path,
         branch_prefix=entry.get("branch_prefix"),
         app_profile=entry.get("app_profile"),
+        ci_policy=ci_policy,
     )
 
 
