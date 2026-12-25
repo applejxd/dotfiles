@@ -312,7 +312,7 @@ Windows の実機の `codex.exe` 0.179.0 に旧設定を渡すと `approval_poli
 
 ## GEMINI.md（指示）
 
-家の機の `~/.gemini/GEMINI.md`（Gemini CLI と agy が読む全体の指示）を、`home/dot_gemini/GEMINI.md.tmpl` から**全体を生成**します（2026-12-20、利用者の明示依頼）。Linux / Windows の家の機だけで、会社 PC と macOS は `.chezmoiignore.tmpl` で `.gemini` ごと除外します（`~/.gemini` は認証 `oauth_creds.json`・履歴・会話と同居するので、`GEMINI.md` 以外は配らない）。
+家の機の `~/.gemini/GEMINI.md`（Gemini CLI と agy が読む全体の指示）を、`home/dot_gemini/GEMINI.md.tmpl` から**全体を生成**します（2026-12-20、利用者の明示依頼）。指示とスキル発見設定は Linux / Windows の家の機だけに配り、会社 PC と macOS は `.chezmoiignore.tmpl` で `.gemini` ごと除外します。認証 `oauth_creds.json`・履歴・会話は同じディレクトリにありますが、配布対象ではありません。
 
 - **内容**: [Codex の `AGENTS.md`](#agentsmd指示) と共通の汎用指示と家の機向け指示に加え、家の機だけ `## T3 Code での委譲と役割分担` を足す。pi 固有の指示は出さない。
 - **T3 Code での委譲**: `delegate_task` が使えるときだけ適用する。単独の CLI 実行には影響しない。Antigravity の親（Neon）は判断と結果の統合を担い、調査・監査は Pi / GitHub Copilot 枠の Sonnet 5.5、実装・検証は Sol を優先する。Codex 枠の Astra は膠着時の診断にだけ使う（pi 側の一般規則に対する Antigravity 親専用の利用者承認済み例外）。各役割のモデル ID と思考設定は `GEMINI.md.tmpl` に置く。
@@ -321,6 +321,15 @@ Windows の実機の `codex.exe` 0.179.0 に旧設定を渡すと `approval_poli
 - **変えるとき**: 汎用の好みは `agent-instructions-common.md`（pi・Codex にも効く）。Gemini / agy だけに効かせたい指示は `GEMINI.md.tmpl` に足す。
 - **検証**: `test/test_gemini_instructions.py` は、共通の節が 1 回、家の節と T3 Code の指示・モデル ID は家の機だけに出ることを確認する。pi 固有の語がないこと、24,000 バイト未満で末尾改行が 1 個であることも確認する。`test/test_chezmoi_templates.py` は、実際の chezmoi で Linux / Windows / macOS の配布範囲を確認する。**試験の範囲外**: 実環境での `chezmoi apply` と T3 Code 上でのモデル起動。
 - **撤去条件**: agy と Gemini CLI を使わなくなったとき。`home/dot_gemini/`・`.chezmoiignore.tmpl` の `.gemini` の行・`test/test_gemini_instructions.py`・`scripts/verify.py` の規則・この節を消す。維持費は小さい（共通の節の変更が自動で反映される）。
+
+**Antigravity のスキル発見**: `~/.gemini/config/skills.json` の `entries` から、共通スキルの `multi-lens-brainstorm` だけを登録する。
+
+- **出典と観測範囲**: 本機の `agy` 1.6.1 の内蔵文書（`agy-customizations/SKILL.md`・`agy-customizations/docs/json_configs.md`）と T3 Code 上の `antigravity-acp` セッションの実測では、`~/.agents/skills/` は既定で探索されず、グローバル設定先は `~/.gemini/config/` だった（2026-12-25 観測）。一方、公式の [Customization discovery](https://antigravity.google/docs/customization-discovery/) は `~/.agents/skills/` も既定の探索対象に挙げている（2026-12-25 確認）。
+- **パス**: `~` の展開には版や環境による差が報告されている。`home/dot_gemini/config/skills.json.tmpl` の `joinPath .chezmoi.homeDir ".agents/skills"` で OS ごとの絶対パスを生成する。
+- **絞り込みの範囲**: `include_only` は、その `entries` エントリ内だけを絞り込む。将来の版で `~/.agents/skills/` の既定探索が有効になっても、既定探索自体は抑制しない。
+- **既存設定の扱い**: 配布先の `~/.gemini/config/skills.json` は全体を生成するため、利用者が同ファイルに追加した独自エントリも上書きされる。
+- **検証**: `test/test_gemini_instructions.py` が `home/dot_gemini/config/skills.json.tmpl` を Linux / Windows のホームパスで描画し、JSON の構造・絶対パス・対象スキルの実在を確認する。`test/test_chezmoi_templates.py` は Linux / Windows の家の機だけに配ることを確認する。agy 実環境での発見と委譲の起動は試験の範囲外。
+- **撤去条件**: agy でこのスキルを使わなくなったとき、または標準のスキル探索で同じ範囲に絞れるとき。`home/dot_gemini/config/skills.json.tmpl` と配布先の設定、対応する試験と記述を外し、共通スキルや認証・履歴は残す。
 
 ## Herdr の管理
 

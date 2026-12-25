@@ -752,42 +752,83 @@ def test_stock_agents_md_includes_anti_anchoring_and_sunk_cost_guidance_at_home_
 
 
 @pytest.mark.parametrize("os_name", ["linux", "windows"])
-def test_multi_lens_brainstorm_roster_switches_between_home_and_work_profiles(tmp_path, os_name):
-    """ブレストメンバー定義 (roster.toml.tmpl) は家と会社 (Copilot / Bedrock) で別構成を描画する。"""
+@pytest.mark.parametrize("profile", ["home", "work-copilot", "work-bedrock"])
+def test_multi_lens_brainstorm_roster_switches_between_home_and_work_profiles(tmp_path, os_name, profile):
+    """共通レンズと両バックエンドの割当は家・会社 Copilot・会社 Bedrock で切り替わる。"""
     import tomllib
 
-    roster_tmpl = HOME_SRC / "dot_agents" / "skills" / "multi-lens-brainstorm" / "roster.toml.tmpl"
-    assert roster_tmpl.is_file()
-    rel = "dot_agents/skills/multi-lens-brainstorm/roster.toml.tmpl"
+    home = profile == "home"
+    bedrock = profile == "work-bedrock"
+    roster = tomllib.loads(render_file(
+        "dot_agents/skills/multi-lens-brainstorm/roster.toml.tmpl",
+        tmp_path,
+        os_name=os_name,
+        username="tester" if profile == "work-copilot" else "applejxd",
+        data={"work": True, "work_pi_profile": "bedrock"} if bedrock else None,
+    ))
+    assert roster["profile"] == ("home" if home else "work")
+    lens_ids = ["structure", "experience", "inversion"]
+    assert [lens["id"] for lens in roster["lenses"]] == lens_ids
+    for lens in roster["lenses"]:
+        assert set(lens) == {"id", "label", "focus"}
+        assert lens["label"] and lens["focus"]
+    bedrock_experience = {
+        "label": "体験・ドメイン・引き算",
+        "focus": "利用者・開発者の認知負荷と暗黙の前提見直しの観点から、直感的な体験と既存要素の削減・単純化案を設計する",
+    }
 
-    home = tomllib.loads(render_file(rel, tmp_path, os_name=os_name, username="applejxd"))
-    assert home["profile"] == "home"
-    assert home["default_provider"] == "github-copilot"
-    assert [lens["model"] for lens in home["providers"]["github-copilot"]["lenses"]] == [
-        "github-copilot/gpt-6.2-sol:xhigh",
-        "github-copilot/claude-sonnet-5.5:high",
-        "github-copilot/gemini-4-carbon:high",
-    ]
-    assert "amazon-bedrock" not in home["providers"]
+    t3_lenses = roster["t3"]["lenses"]
+    assert [lens["id"] for lens in t3_lenses] == (lens_ids[:2] if bedrock else lens_ids)
+    if home:
+        expected_candidates = [
+            [
+                ("pi", "github-copilot/gpt-6.2-sol", {"thinking": "xhigh"}),
+                ("codex", "gpt-6.2-sol", {"reasoningEffort": "xhigh"}),
+            ],
+            [
+                ("pi", "github-copilot/claude-sonnet-5.5", {"thinking": "high"}),
+                ("antigravity", "claude-sonnet-5-5", {"thought_level": "high"}),
+            ],
+            [
+                ("antigravity", "gemini-4-carbon", {"thought_level": "high"}),
+                ("pi", "github-copilot/gemini-4-carbon", {"thinking": "high"}),
+            ],
+        ]
+    elif bedrock:
+        expected_candidates = [
+            [("pi", "amazon-bedrock/us.openai.gpt-6.2-sol", {"thinking": "high"})],
+            [("pi", "amazon-bedrock/us.anthropic.claude-sonnet-5-5", {"thinking": "high"})],
+        ]
+    else:
+        expected_candidates = [
+            [("pi", "github-copilot/gpt-6.2-sol", {"thinking": "high"})],
+            [("pi", "github-copilot/claude-opus-5.5", {"thinking": "medium"})],
+            [("pi", "github-copilot/gemini-4-neon", {"thinking": "medium"})],
+        ]
+    assert [
+        [(c["provider"], c["model"], c["options"]) for c in lens["candidates"]] for lens in t3_lenses
+    ] == expected_candidates
+    for lens in t3_lenses:
+        overrides = bedrock_experience if bedrock and lens["id"] == "experience" else {}
+        assert {k: v for k, v in lens.items() if k not in {"id", "candidates"}} == overrides
 
-    work_copilot = tomllib.loads(render_file(rel, tmp_path, os_name=os_name, username="tester"))
-    assert work_copilot["profile"] == "work"
-    assert work_copilot["default_provider"] == "github-copilot"
-    assert [lens["model"] for lens in work_copilot["providers"]["github-copilot"]["lenses"]] == [
-        "github-copilot/gpt-6.2-sol:high",
-        "github-copilot/claude-opus-5.5:medium",
-        "github-copilot/gemini-4-neon:medium",
-    ]
-    assert [lens["model"] for lens in work_copilot["providers"]["amazon-bedrock"]["lenses"]] == [
-        "amazon-bedrock/us.openai.gpt-6.2-sol:high",
-        "amazon-bedrock/us.anthropic.claude-sonnet-5-5:high",
-    ]
-
-    work_bedrock = tomllib.loads(
-        render_file(rel, tmp_path, os_name=os_name, username="applejxd", data={"work": True, "work_pi_profile": "bedrock"})
+    pi = roster["pi_subagents"]
+    assert pi["default_provider"] == ("amazon-bedrock" if bedrock else "github-copilot")
+    assert set(pi["providers"]) == ({"github-copilot"} if home else {"github-copilot", "amazon-bedrock"})
+    copilot_lenses = pi["providers"]["github-copilot"]["lenses"]
+    copilot_models = (
+        ["gpt-6.2-sol:xhigh", "claude-sonnet-5.5:high", "gemini-4-carbon:high"]
+        if home else ["gpt-6.2-sol:high", "claude-opus-5.5:medium", "gemini-4-neon:medium"]
     )
-    assert work_bedrock["profile"] == "work"
-    assert work_bedrock["default_provider"] == "amazon-bedrock"
+    assert copilot_lenses == [
+        {"id": ident, "model": f"github-copilot/{model}"}
+        for ident, model in zip(lens_ids, copilot_models, strict=True)
+    ]
+    if not home:
+        assert pi["providers"]["amazon-bedrock"]["lenses"] == [
+            {"id": "structure", "model": "amazon-bedrock/us.openai.gpt-6.2-sol:high"},
+            {"id": "experience", "model": "amazon-bedrock/us.anthropic.claude-sonnet-5-5:high", **bedrock_experience},
+        ]
 
 
 def test_project_scope_forbids_dotfiles_issues_prs_on_work_profile_without_polluting_global_instructions(tmp_path):

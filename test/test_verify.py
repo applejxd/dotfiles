@@ -197,6 +197,14 @@ def test_test_file_change_runs_itself():
     assert _pytest_targets(result) == {"test/test_websearch.py"}
 
 
+@pytest.mark.parametrize("name", ["roster.toml.tmpl", "SKILL.md"])
+def test_multi_lens_brainstorm_selects_skill_and_roster_checks(name):
+    result = _plan(f"home/dot_agents/skills/multi-lens-brainstorm/{name}")
+    assert not result.full
+    assert _pytest_targets(result) == {"test/agents/test_skill_frontmatter.py", "test/test_pi_stock_config.py"}
+    assert verify.LINT_TEMPLATES in result.commands
+
+
 def test_skill_md_selects_frontmatter_test():
     result = _plan("home/dot_agents/skills/formal-verify/SKILL.md")
     assert not result.full
@@ -289,6 +297,11 @@ def test_rules_select_tests_that_read_the_file(path, test):
     assert test in _pytest_targets(_plan(path))
 
 
+def test_agy_skills_template_selects_rendering_and_distribution_checks():
+    result = _plan("home/dot_gemini/config/skills.json.tmpl")
+    assert not result.full
+    assert {"test/test_gemini_instructions.py", "test/test_chezmoi_templates.py"} <= _pytest_targets(result)
+    assert verify.LINT_TEMPLATES in result.commands
 
 
 @pytest.mark.parametrize("name", ["pib-handoff", "ph"])
