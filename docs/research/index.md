@@ -17,6 +17,7 @@
 
 | 文書 | 日付 | 要点 |
 | --- | --- | --- |
+| [`fast` ティアの楽観マージ・事後自動修復と `bundle` 解体の検討記録](agents/optimistic-merge-and-auto-repair-2026-12.md) | 2026-12-25 | 現行 `fast` がすでに楽観マージに近いこと、`bundle` との責務差、A 改良版での暫定運用と将来の自動修復ガード・PoC 条件を整理 |
 | [GitHub ホストの macOS ランナーの割り当て失敗（abandoned）と ci-gate の扱い](agents/ci-macos-runner-abandoned-2026-12.md) | 2026-12-21 | 直近 50 run で macOS は動けば全成功（中央値 1.8 分）、3 run 以上が 15 分待っても割り当てられず見放された（連続することもある）。`ci-gate` は `macos` の `abandoned` だけ未検証で通す |
 | [pi-subagents 0.91.0 への追従（9 ツール化と Pi 1.10 の MCP 起動失敗の修正）](agents/pi-subagents-0-91-migration-2026-12.md) | 2026-12-21 | #3489 は未マージで #3506 が 0.91.0 に入ったこと、破壊的変更の対応表、影響が無いと確認した範囲、未確認 |
 | [PR の CI を「何を待てば緑と言えるか」の実測（Gitea 28.5.0 の実 Runner と GitHub の読み取り）](agents/ci-wait-target-measurement-2026-12.md) | 2026-12-20 | `needs` の後続 job の context は先行完了後に現れるためチェック単位は早まる。run 単位（`head_sha`・全イベント）で待てば保護なし repo も判定でき、保護あり repo の導出名は実発行名と一致 |
