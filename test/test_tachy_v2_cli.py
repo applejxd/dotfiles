@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import urllib.parse
+from itertools import product
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "home" / "dot_agents" / "skills" / "ai-pr-pipeline" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 from tachy import auth as tauth  # noqa: E402
-from tachy import cli, onboard  # noqa: E402
+from tachy import cli, onboard, pipeline  # noqa: E402
 from tachy import config as tc  # noqa: E402
 from tachy import gate as tgate  # noqa: E402
 from tachy.common import FlowError, run_git  # noqa: E402
@@ -123,6 +124,7 @@ class FakeForge(Api):
         self.workflows = {"ci.yml": CI_FILE}
         self.branch_shas: dict[str, str] = {}
         self.private: Any = True
+        self.delete_branch_on_merge: bool | None = None
         self.visibility: str | None = None
         self.reviews: list[dict[str, Any]] = []
         self.runs_override: list[Any] | None = None
@@ -148,6 +150,8 @@ class FakeForge(Api):
                 del info["private"]
             if self.visibility is not None:
                 info["visibility"] = self.visibility
+            if self.delete_branch_on_merge is not None:
+                info["delete_branch_on_merge"] = self.delete_branch_on_merge
             return 200, info
         if method == "PATCH" and path == ROOT_PATH:
             return 200, {}
@@ -163,6 +167,7 @@ class FakeForge(Api):
             return 200, {"name": name, "commit": {"id": self.branch_shas[name]}}
         if method == "POST" and path == f"{ROOT_PATH}/pulls":
             self.pr = {"number": 7, "state": "open", "merged": False, "mergeable": self.mergeable, "draft": False,
+                       "html_url": f"{self.base_url}/owner/repo/pull/7",
                        "title": body["title"], "body": body["body"], "head": {"sha": self.sha, "ref": body["head"]},
                        "base": {"ref": body["base"], "repo": {"full_name": "owner/repo"}}}
             return 201, self.pr
@@ -258,7 +263,8 @@ def make_config(tier: str = "fast", **over: Any) -> tc.TachyConfig:
 class Env:
     """1 回の CLI 実行に要る道具一式。push・fetch だけ偽物の git、偽の forge・時計・検問を持つ。"""
 
-    def __init__(self, repo: Path, forge: FakeForge, *, tier: str = "fast", mg: FakeMG | None = None, **cfg_over: Any) -> None:
+    def __init__(self, repo: Path, forge: FakeForge, *, tier: str = "fast", mg: FakeMG | None = None,
+                 kind: str = "gitea", **cfg_over: Any) -> None:
         self.repo, self.forge, self.mg, self.clock = repo, forge, mg, Clock()
         self.pushes: list[list[str]] = []
         self.remote_sha: str | None = None
@@ -266,7 +272,9 @@ class Env:
         self.config = make_config(tier, **cfg_over)
         forge.branch_shas.setdefault("main", git(repo, "rev-parse", "main"))
         gate = tgate.ThreeColorGate(mg) if self.config.gate == "three-color" and mg else tgate.make_gate(self.config)
-        target = Target("http://gitea.test", "owner", "repo", "origin", str(repo), "gitea")
+        if kind == "github":
+            forge.base_url = "https://github.com"
+        target = Target(forge.base_url, "owner", "repo", "origin", str(repo), kind)
 
         def fake_git(args, *, cwd=None, env=None):
             if args[:1] == ["push"]:
@@ -288,7 +296,7 @@ class Env:
                 return subprocess.CompletedProcess(args, 0, f"{self.remote_sha}\t{args[-1]}\n", "")
             return run_git(args, cwd=cwd, env=env)
 
-        self.ctx = Context("gitea", target, forge, ForgeClient("gitea", forge, "owner", "repo"), self.config, FakeAuth(forge), gate,
+        self.ctx = Context(kind, target, forge, ForgeClient(kind, forge, "owner", "repo"), self.config, FakeAuth(forge), gate,
                            repo, fake_git, self.clock.sleep, self.clock.now)
 
     def factory(self, args, *, connect=True, create=False):
@@ -465,6 +473,38 @@ def test_fast_pr_server_mode_reserves_auto_merge_with_existing_protection(tmp_pa
     assert merge[2]["merge_when_checks_succeed"] is True
 
 
+@pytest.mark.parametrize("merged_head", ["pushed", "different", "missing"])
+def test_fast_pr_server_wait_checks_merged_gitea_pull_ref_sha(tmp_path, monkeypatch, capsys, merged_head):
+    repo = make_repo(tmp_path)
+    pushed = head_sha(repo)
+    protection = {"enable_status_check": True, "status_check_contexts": ["CI / ci (pull_request)"]}
+    forge = FakeForge(pushed, protection=protection)
+    env = Env(repo, forge)
+
+    def merge_and_delete_branch(seconds):
+        (reservation,) = forge.merges()
+        assert reservation[2]["merge_when_checks_succeed"] is True
+        assert reservation[2]["delete_branch_after_merge"] is True
+        assert forge.pr is not None and forge.pr["state"] == "open"
+        assert forge.pr["head"]["ref"] == "ai/x"
+        head = {"ref": "refs/pull/7/head"}
+        if merged_head != "missing":
+            head["sha"] = pushed if merged_head == "pushed" else git(repo, "rev-parse", "main")
+        forge.pr.update(merged=True, state="closed", head=head)
+        env.clock.sleep(seconds)
+
+    monkeypatch.setattr(env.ctx, "sleep", merge_and_delete_branch)
+    assert env.run("pr", "--mode", "server", "--wait", "10") == (0 if merged_head == "pushed" else 1)
+    assert len(env.pushes) == 1 and f"{pushed}:refs/heads/ai/x" in env.pushes[0]
+    out = capsys.readouterr()
+    assert "待機中: #7" in out.out
+    if merged_head == "pushed":
+        assert "マージ完了: #7" in out.out
+    else:
+        assert "マージ完了" not in out.out
+        assert "push した先端" in out.err
+
+
 def test_fast_pr_github_forces_client_and_rejects_server_mode(tmp_path):
     repo = make_repo(tmp_path)
     env = Env(repo, FakeForge(head_sha(repo)))
@@ -591,6 +631,110 @@ def test_checked_auto_merge_false_reports_and_skips_merge(tmp_path, capsys):
     assert env.forge.merges() == [] and env.forge.pr is not None
 
 
+@pytest.mark.parametrize(
+    ("policy", "ci", "auto_merge", "flags", "expected", "waits"),
+    [
+        ("auto", False, False, (), 0, False),
+        ("auto", False, True, ("--no-auto-merge",), 0, False),
+        ("auto", True, False, (), 0, True),
+        ("disabled", True, False, (), 0, False),
+        ("required", False, False, (), 5, False),
+        ("auto", False, True, (), 5, False),
+        ("auto", False, False, ("--fix",), 0, True),
+    ],
+)
+def test_checked_ci_routing(tmp_path, monkeypatch, capsys, policy, ci, auto_merge, flags, expected, waits):
+    repo = make_repo(tmp_path, ci=ci)
+    mg = FakeMG()
+    env = Env(repo, FakeForge(head_sha(repo)), tier="checked", mg=mg, ci_policy=policy, auto_merge=auto_merge)
+    if policy == "disabled":
+        monkeypatch.setattr(pipeline, "ci_missing", lambda _: pytest.fail("disabled で CI を検査した"))
+    if "--fix" in flags:
+        # 検問・待機のルートだけ検査する。CI を書いてコミットする挙動は init / fix の既存試験で検証済み。
+        fixes = []
+        monkeypatch.setattr(pipeline, "apply_fix", lambda *args: fixes.append(args))
+    assert env.run("pr", *flags, "--dry-run") == expected
+    dry = capsys.readouterr().out
+    assert env.pushes == [] and env.forge.writes() == []
+    assert f"ci_policy={policy}" in dry
+    if expected == 0:
+        assert f"mode={'client' if waits else 'none'}" in dry
+        assert f"CI 待機={'あり' if waits else '省略'}" in dry
+    mg.calls.clear()
+    assert env.run("pr", *flags) == expected
+    out = capsys.readouterr().out
+    if "--fix" in flags:
+        assert len(fixes) == 1
+    assert env.forge.merges() == []
+    assert bool([p for _, p, _ in env.forge.calls if "/actions/runs" in p]) == waits
+    assert [c["door"] for c in mg.calls] == (["pre-open", "pre-merge"] if waits else ["pre-open"] if expected == 0 else [])
+    if expected == 5:
+        assert env.pushes == [] and env.forge.writes() == []
+        if policy == "required":
+            assert 'ci_policy = "disabled"' in out
+    else:
+        assert len(env.pushes) == 1 and env.forge.pr is not None
+        if not waits:
+            assert f"PR 提出完了: #7 {env.forge.pr['html_url']} / 検問済み HEAD {head_sha(repo)}" in out
+            assert "人間が確認" in out and "CI 待機は省略" in out
+            if policy == "auto":
+                assert 'ci_policy = "required"' in out
+
+
+def test_ci_policy_rank_has_no_weakening_holes():
+    # base → current の許容関係（据置を含む）を、実装の順位とは独立した表で全探索する。
+    permits = {"disabled": {"disabled", "auto", "required"}, "auto": {"auto", "required"}, "required": {"required"}}
+    for base, current in product(permits, repeat=2):
+        old = make_config("checked", auto_merge=False, ci_policy=base)
+        new = make_config("checked", auto_merge=False, ci_policy=current)
+        expected = [] if current in permits[base] else [f"ci_policy が {base} から {current} に下がっています"]
+        assert pipeline.weakening(new, old) == expected
+
+
+def test_only_checked_manual_ci_can_use_the_new_skip_route():
+    allowed = {("checked", False, "disabled", False), ("checked", False, "disabled", True),
+               ("checked", False, "auto", True)}
+    for expectation in product(("fast", "checked", "strict"), (True, False), ("auto", "required", "disabled"), (True, False)):
+        tier, merge, policy, missing = expectation
+        cfg = make_config(tier, auto_merge=merge, ci_policy=policy)
+        assert pipeline._skip_checked_ci(cfg, merge=merge, ci_missing_in_worktree=missing) == (expectation in allowed)
+
+
+def test_pre_open_peer_review_exception_is_exact():
+    peer, other = "PEER_REVIEW_REQUIRED", "REVIEW_EVIDENCE_MISSING"
+    reasons = [r for n in range(3) for r in product((peer, other), repeat=n)]
+    permitted = {(10, (), (peer,))}
+    for case in product((0, 10, 20), reasons, reasons):
+        code, red, yellow = case
+        result = tgate._result(code, {"red_reasons": red, "yellow_reasons": yellow})
+        assert result.reasons == red + yellow
+        assert result.yellow_only_peer_review == (case in permitted)
+
+
+@pytest.mark.parametrize(
+    ("ci", "merge", "yellow", "red", "flags", "opens", "waits", "expected"),
+    [
+        (False, False, ["PEER_REVIEW_REQUIRED"], [], (), True, False, 0),
+        (True, False, ["PEER_REVIEW_REQUIRED"], [], (), True, True, 0),
+        (True, True, ["PEER_REVIEW_REQUIRED"], [], (), True, False, 10),
+        (False, False, ["PEER_REVIEW_REQUIRED", "PUBLIC_OR_UNKNOWN_VISIBILITY"], [], (), False, False, 10),
+        (False, False, ["PEER_REVIEW_REQUIRED"], ["SECRET_LEAK"], (), False, False, 10),
+        (False, False, ["PEER_REVIEW_REQUIRED", "REVIEW_EVIDENCE_MISSING"], [], ("--open-on-yellow",), True, False, 10),
+    ],
+)
+def test_checked_peer_review_only_opens_pr(tmp_path, capsys, ci, merge, yellow, red, flags, opens, waits, expected):
+    repo = make_repo(tmp_path, ci=ci)
+    mg = FakeMG(pre_open=(10, {"yellow_reasons": yellow, "red_reasons": red}))
+    env = Env(repo, FakeForge(head_sha(repo)), tier="checked", mg=mg, auto_merge=merge, require_peer_review=True)
+    assert env.run("pr", *flags) == expected
+    assert bool(env.pushes) == opens and bool(env.forge.pr) == opens
+    assert env.forge.merges() == []
+    assert [c["door"] for c in mg.calls] == (["pre-open", "pre-merge"] if waits else ["pre-open"])
+    out = capsys.readouterr().out
+    if opens and not waits and yellow == ["PEER_REVIEW_REQUIRED"]:
+        assert "同僚の Approve" in out
+
+
 def test_checked_ci_failure_never_reaches_pre_merge(tmp_path):
     repo = make_repo(tmp_path)
     env = Env(repo, FakeForge(head_sha(repo), conclusion="failure"), tier="checked", mg=FakeMG())
@@ -703,6 +847,30 @@ def test_cleanup_dry_run_keeps_unmerged_and_lists_merged(tmp_path, capsys):
     assert git(repo, "branch", "--list", "ai/old") == ""
 
 
+@pytest.mark.parametrize("sha_matches", [True, False], ids=["same-tip", "different-tip"])
+def test_gitea_status_and_cleanup_with_deleted_pr_branch(tmp_path, capsys, sha_matches):
+    repo = make_repo(tmp_path)
+    git(repo, "branch", "ai/old")
+    tip = git(repo, "rev-parse", "ai/old")
+    merged_sha = tip if sha_matches else git(repo, "rev-parse", "main")
+    forge = FakeForge(tip)
+    # forge は旧ブランチ名で検索しても、マージ済み PR の head.ref に PR 専用 ref を返す。
+    forge.pr = forge.prs_by_head["ai/old"] = pr_dict(
+        state="closed", merged=True, head={"ref": "refs/pull/7/head", "sha": merged_sha})
+    env = Env(repo, forge)
+    assert env.run("status", "--head", "ai/old") == 0
+    assert "#7 ai/old -> main: merged / ci=success" in capsys.readouterr().out
+
+    assert env.run("cleanup") == 0
+    out = capsys.readouterr().out
+    if sha_matches:
+        assert "ブランチを削除: ai/old" in out
+        assert git(repo, "branch", "--list", "ai/old") == ""
+    else:
+        assert "残す: ai/old（PR の head と手元の先頭が違う" in out
+        assert git(repo, "rev-parse", "ai/old") == tip
+
+
 def test_doctor_prints_structured_tier_source_gate_ci_and_protection(tmp_path, capsys):
     repo = make_repo(tmp_path)
     env = Env(repo, FakeForge(head_sha(repo)))
@@ -718,6 +886,29 @@ def test_doctor_prints_structured_tier_source_gate_ci_and_protection(tmp_path, c
     assert report["tier"] == "checked" and report["gate"] == "three-color" and report["source"] == "repo"
     assert report["source_path"] == "/x/.github/tachy.toml" and report["ci_in_worktree"] is True and report["problems"] == []
     assert report["protection"]["state"] == "none" and report["user"] == "alice"
+
+
+@pytest.mark.parametrize(("setting", "admin"), [(False, True), (False, False), (True, True), (None, True)])
+def test_github_delete_branch_hint_is_advisory_in_pr_and_doctor(tmp_path, capsys, setting, admin):
+    repo = make_repo(tmp_path, ci=False, remote="https://github.com/owner/repo.git")
+    forge = FakeForge(head_sha(repo), admin=admin)
+    forge.delete_branch_on_merge = setting
+    env = Env(repo, forge, kind="github", tier="checked", mg=FakeMG(), auto_merge=False)
+    assert env.run("pr") == 0
+    pr_out = capsys.readouterr().out
+    assert [p for _, p, _ in forge.writes()] == [f"{ROOT_PATH}/pulls"]
+    assert env.run("doctor") == 0
+    doctor_out = capsys.readouterr().out
+    assert "ci_policy=auto" in doctor_out
+    assert env.run("doctor", "--json") == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["delete_branch_on_merge"] is setting and report["ci_policy"] == "auto"
+    assert report["problems"] == []
+    assert [p for _, p, _ in forge.writes()] == [f"{ROOT_PATH}/pulls"]
+    for out in (pr_out, doctor_out, "\n".join(report["hints"])):
+        assert ("https://github.com/owner/repo/settings" in out) == (setting is False)
+        command = "gh api -X PATCH repos/owner/repo -F delete_branch_on_merge=true --hostname github.com"
+        assert (command in out) == (setting is False and admin)
 
 
 def test_doctor_reports_missing_ci(tmp_path, capsys):
@@ -1678,6 +1869,40 @@ def test_require_target_checks_base_head_and_repo_case_insensitively():
         fc.require_target(pr_dict(base={"ref": "main", "repo": {"full_name": "other/repo"}}), "main", "ai/x")
     with pytest.raises(FlowError):
         fc.require_target(pr_dict(base=None), "main", "ai/x")
+
+
+def test_require_target_deleted_gitea_ref_decision_table():
+    clients = {kind: ForgeClient(kind, FakeForge(), "owner", "repo") for kind in ("gitea", "github")}
+    # 有限スコープ内で番号の型と境界・ref・マージ状態・宛先を直積で全探索する。
+    numbers = {"valid": 7, "bool": True, "str": "7", "float": 7.0, "zero": 0, "negative": -1, "missing": None}
+    states = {
+        "merged": {"state": "closed", "merged": True},
+        "open": {"state": "open", "merged": False},
+        "closed": {"state": "closed", "merged": False},
+        "truthy-int": {"state": "closed", "merged": 1},
+        "truthy-str": {"state": "closed", "merged": "true"},
+        "missing": {"state": "closed"},
+    }
+    refs = {"branch": "ai/x", "own": "refs/pull/{number}/head", "other": "refs/pull/8/head", "wrong": "ai/other"}
+    repos = {"match": "Owner/Repo", "wrong": "other/repo", "missing": None}
+    allowed_with_correct_base = {(kind, state, number, "branch") for kind, state, number in product(clients, states, numbers)}
+    allowed_with_correct_base.add(("gitea", "merged", "valid", "own"))
+    for case in product(clients, states, numbers, refs, ("main", "release"), repos):
+        kind, state, number, ref, base, repo = case
+        pr = pr_dict(**states[state], head={"ref": refs[ref].format(number=numbers[number])},
+                     base={"ref": base, "repo": {"full_name": repos[repo]}})
+        if number == "missing":
+            del pr["number"]
+        else:
+            pr["number"] = numbers[number]
+        try:
+            result = clients[kind].require_target(pr, "main", "ai/x")
+        except FlowError:
+            accepted = False
+        else:
+            assert result is pr, case
+            accepted = True
+        assert accepted == (base == "main" and repo == "match" and case[:4] in allowed_with_correct_base), case
 
 
 def retarget_on(forge: FakeForge, trigger, **mutation):

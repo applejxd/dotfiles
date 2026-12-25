@@ -5,7 +5,7 @@
 1. 保護枝上での実行を拒否（全ティア）。base ブランチの `.github/tachy.toml` より弱い設定（格下げ）も拒否
 2. （client 着地・`--fix`）CI が無ければ最小 CI を足す
 3. 公開内容（SHA・宛先・題・本文）を確定し、検問 pre-open
-   （checked: 3 色。🔴停止 20・🟡停止 10〔`--open-on-yellow` なら PR 作成まで〕・🟢通過）
+   （checked: 3 色。🔴停止 20・🟡停止 10〔同僚レビュー待ちだけ、または `--open-on-yellow` なら PR 作成可〕・🟢通過）
 4. （bundle 子 PR は検問のあとに枝を作成）検問済みの SHA を明示の refspec で push → PR 作成
 5. server（Gitea で保護を張れるとき）は自動マージ予約、client は対象 HEAD の全 run が成功するまで待つ
 6. 検問 pre-merge（checked: 🔴停止 20・🟡停止 10・🟢緑）→ auto_merge なら HEAD を指定して squash
@@ -248,6 +248,7 @@ def _pre_merge(ctx: Context, number: int, base: str, head: str, sha: str) -> Gat
 
 GATE_RANK = {"none": 0, "three-color": 1, "codeowners": 2}
 TIER_RANK = {"fast": 0, "checked": 1, "strict": 2}
+CI_POLICY_RANK = {"disabled": 0, "auto": 1, "required": 2}
 
 
 def weakening(current: TachyConfig, base: TachyConfig) -> list[str]:
@@ -259,6 +260,8 @@ def weakening(current: TachyConfig, base: TachyConfig) -> list[str]:
         problems.append(f"tier が {base.tier} から {current.tier} に下がっています")
     if GATE_RANK.get(current.gate, 0) < GATE_RANK.get(base.gate, 0):
         problems.append(f"gate が {base.gate} から {current.gate} に下がっています")
+    if CI_POLICY_RANK[current.ci_policy] < CI_POLICY_RANK[base.ci_policy]:
+        problems.append(f"ci_policy が {base.ci_policy} から {current.ci_policy} に下がっています")
     if current.auto_merge and not base.auto_merge:
         problems.append("auto_merge が false から true に変わっています")
     if base.require_peer_review and not current.require_peer_review:
@@ -293,7 +296,7 @@ def _base_config_text(ctx: Context, branch: str, sha: str) -> str | None:
 def enforce_base_policy(ctx: Context, bases: dict[str, str]) -> str | None:
     """作業ブランチの設定が、base（と既定の枝）の `.github/tachy.toml` より弱くなっていたら fail-closed で止める。
 
-    bases は {ブランチ名: fetch 済みの最新コミット SHA}。ティア・ゲート・自動マージ・同僚レビュー必須の格下げで、
+    bases は {ブランチ名: fetch 済みの最新コミット SHA}。ティア・ゲート・CI 方針・自動マージ・同僚レビュー必須の格下げで、
     作業ブランチ自身が検問を緩めて着地するのを防ぐ。
 
     戻り値: 信頼済みの base 設定が定める `branch_prefix`（無ければ None）。cleanup などは作業ブランチ側の値ではなくこれを使う。
@@ -348,13 +351,16 @@ def pr_state(
 
 def wait_for_merge(
     ctx: Context, number: int, *, timeout: float, interval: float = 5.0, base: str | None = None, head: str | None = None,
+    expect_sha: str = "",
 ) -> int:
-    """server モード: サーバ側の自動マージ（予約済み）が終わるのを、コミットステータスで見守る（Gitea）。"""
+    """server モード: Gitea の自動マージを待ち、push した SHA が分かる場合はマージ済みの HEAD と照合する。"""
     deadline = ctx.clock() + timeout
     last = ""
     while True:
         pull, combined = pr_state(ctx, number, base=base, head=head)
         if pull.get("merged"):
+            if expect_sha and (pull.get("head") or {}).get("sha") != expect_sha:
+                raise FlowError(f"マージ済み PR #{number} の HEAD が push した先端（{expect_sha[:8]}）と一致しません")
             ctx.log(f"[pr] マージ完了: #{number}")
             return EXIT_OK
         if pull.get("state") == "closed":
@@ -458,6 +464,31 @@ def _prepare_bundle(ctx: Context, base: str, default_branch: str, source_sha: st
         log(f"[pr] bundle '{base}' を '{default_branch}' の先端から作成しました")
 
 
+def _skip_checked_ci(cfg: TachyConfig, *, merge: bool, ci_missing_in_worktree: bool = False) -> bool:
+    return cfg.tier == "checked" and not merge and (
+        cfg.ci_policy == "disabled" or (cfg.ci_policy == "auto" and ci_missing_in_worktree))
+
+
+def _delete_branch_hints(ctx: Context, info: dict[str, Any]) -> list[str]:
+    if ctx.kind != "github" or info.get("delete_branch_on_merge") is not False:
+        return []
+    target = ctx.target
+    web = target.base_url.rstrip("/")
+    # GitHub の Target は github.com 固定。リンク・コピペ用コマンドは安全な repo 名だけで組み立てる。
+    parts = (target.owner, target.repo)
+    if web != "https://github.com" or any(
+        part in (".", "..") or not re.fullmatch(r"[A-Za-z0-9_.-]+", part) for part in parts
+    ):
+        return []
+    slug = "/".join(parts)
+    hints = [f"マージ後の作業ブランチ自動削除が無効です。{web}/{slug}/settings → General → Automatically delete head branches"]
+    perms = info.get("permissions")
+    if isinstance(perms, dict) and perms.get("admin") is True:
+        # -F は文字列ではなく JSON の真偽値を送り、ホストは実行環境の gh 設定に任せない。
+        hints.append(f"管理者が有効にするコマンド: gh api -X PATCH repos/{slug} -F delete_branch_on_merge=true --hostname github.com")
+    return hints
+
+
 def cmd_pr(ctx: Context, args: Any) -> int:
     assert ctx.fc is not None
     if ctx.config.tier == "strict":
@@ -501,7 +532,11 @@ def cmd_pr(ctx: Context, args: Any) -> int:
             raise FlowError(f"gate = {gate.name} のティアは --mode server（サーバ側の自動マージ予約）に対応しません。client で着地します")
         mode = "client"
     merge = cfg.auto_merge and not getattr(args, "no_auto_merge", False)
-    if not merge and gate.name == "none":
+    if _skip_checked_ci(cfg, merge=merge):
+        mode = "none"
+        if getattr(args, "fix", False):
+            log('[pr] ci_policy=disabled のため --fix による CI の追加は行いません')
+    elif not merge and gate.name == "none":
         mode = "none"
     if bundle_base:
         # bundle 向け: 保護も自動マージ予約も使わず、CI の完了を待って HEAD を指定して squash する（重い CI は bundle → 既定の枝で 1 回）
@@ -541,13 +576,21 @@ def cmd_pr(ctx: Context, args: Any) -> int:
             else:
                 apply_fix(ctx.root, kind, base, head, getattr(args, "runs_on", "ubuntu-latest"), ctx.git, log)
         elif not getattr(args, "skip_ci_check", False) and ctx.root is not None and ci_missing(ctx.root):
-            log("[pr] CI（push・pull_request で動く workflow）が作業ツリーにありません。"
-                "CI が緑になってからだけ取り込む運用のため、push も PR 作成もしません。`pr --fix` で最小 CI を足せます")
-            return EXIT_NO_CI
+            if _skip_checked_ci(cfg, merge=merge, ci_missing_in_worktree=True):
+                mode = "none"
+                log('[pr] CI 未検出（ci_policy=auto）のため CI 待機を省略し、公開前検問を通して PR を提出します。'
+                    '外部 CI を待ちたい repo は ci_policy = "required" を設定してください')
+            else:
+                log(f"[pr] CI（push・pull_request で動く workflow）が作業ツリーにありません（mode={mode} ci_policy={cfg.ci_policy}）。"
+                    "CI が緑になってからだけ取り込む運用のため、push も PR 作成もしません。`pr --fix` で最小 CI を足せます")
+                if cfg.tier == "checked" and not cfg.auto_merge:
+                    log('[pr] CI を使わない repo なら auto_merge = false と ci_policy = "disabled" を設定できます')
+                return EXIT_NO_CI
 
     # 公開する SHA は、CI の追加（--fix）まで済んだあとのローカルブランチの先端。検問も push も、この SHA だけを対象にする。
     checked_sha = "" if remote_head else _local_sha(ctx, head)
     hold = False
+    peer_review_pending = False
     if gate.name != "none":
         local = current_branch(ctx.target.cwd, ctx.git)
         if local != head:
@@ -562,15 +605,17 @@ def cmd_pr(ctx: Context, args: Any) -> int:
             log("[pr] 検問が 🔴 のため停止します（push も PR 作成もしません）")
             return EXIT_RED
         if opened.exit_code == EXIT_YELLOW:
-            if not getattr(args, "open_on_yellow", False):
+            peer_review_pending = cfg.tier == "checked" and opened.yellow_only_peer_review
+            if not peer_review_pending and not getattr(args, "open_on_yellow", False):
                 log("[pr] 検問が 🟡 のため停止します（push も PR 作成もしません。PR の作成までは `--open-on-yellow`）")
                 return EXIT_YELLOW
-            hold = True
+            hold = merge or not peer_review_pending
 
     if dry_run:
         if gate.name != "none" and new_bundle:
             _prepare_bundle(ctx, base, default_branch, default_sha, dry_run=True)
-        log(f"[pr] (dry-run) {head} -> {base} / tier={cfg.tier} gate={gate.name} mode={mode} 自動マージ={'する' if merge else 'しない'}"
+        log(f"[pr] (dry-run) {head} -> {base} / tier={cfg.tier} gate={gate.name} mode={mode} ci_policy={cfg.ci_policy}"
+            f" CI 待機={'省略' if mode == 'none' or hold else 'あり'} 自動マージ={'する' if merge and not hold else 'しない'}"
             "（push・PR 作成・マージはしません）")
         return EXIT_OK
 
@@ -592,12 +637,23 @@ def cmd_pr(ctx: Context, args: Any) -> int:
     pull, created = fc.create_pr(head, base, title, pr_body)
     log(f"[pr] {'PR 作成' if created else '既存の PR を再利用'}: #{pull['number']}")
     number = int(pull["number"])
+    for hint in _delete_branch_hints(ctx, info):
+        log(f"[pr] ヒント: {hint}")
 
     if hold:
         log(f"[pr] 🟡 のためマージはしません: #{number}。人間が確認してください（検問の理由は上記）")
+        if peer_review_pending:
+            log("[pr] 同僚の Approve を待ちます")
         return EXIT_YELLOW
     if mode == "none":
-        log(f"[pr] 自動マージは予約しません: #{number}")
+        url = pull.get("html_url")
+        head_note = f" / {'検問済み ' if gate.name != 'none' else ''}HEAD {pushed_sha}" if pushed_sha else ""
+        log(f"[pr] PR 提出完了: #{number}{f' {url}' if url else ''}{head_note}")
+        log(f"[pr] CI 待機は省略しました（ci_policy={cfg.ci_policy}）。自動マージは予約しません: #{number}")
+        if peer_review_pending:
+            log("[pr] 同僚の Approve とマージ判断を待ちます")
+        else:
+            log("[pr] PR の差分を人間が確認し、マージを判断してください")
         return EXIT_OK
     if mode == "server":
         # server 予約方式の契約: 予約したあとは CLI が切れてもサーバが自動マージする（ADR-0047 の段 1 の設計）ので、
@@ -609,7 +665,8 @@ def cmd_pr(ctx: Context, args: Any) -> int:
         log(f"[pr] 自動マージ: {result}")
         if not result.startswith("failed"):
             if args.wait:
-                return wait_for_merge(ctx, number, timeout=args.wait, interval=args.interval, base=base, head=head)
+                return wait_for_merge(ctx, number, timeout=args.wait, interval=args.interval,
+                                      base=base, head=head, expect_sha=pushed_sha)
             return EXIT_OK
         if args.mode == "server":
             raise FlowError(f"自動マージを予約できません: {result}。保護（必須チェック）を `init` で確認してください")
@@ -762,6 +819,8 @@ def cmd_pr_strict(ctx: Context, args: Any) -> int:
     number = int(pull["number"])
     _say(f"[pr] {'PR 作成' if created else '既存の PR を再利用'}: #{number}")
     pull = _await_pr_head(ctx, number, base, head, checked_sha)
+    for hint in _delete_branch_hints(ctx, info):
+        _say(f"[pr] ヒント: {hint}")
     node_id = fc.node_id(pull)
     result.update({
         "dry_run": False, "pr_number": number, "pr_url": pull.get("html_url"), "head_sha": checked_sha, "created": created,
@@ -983,6 +1042,7 @@ def cmd_doctor(ctx: Context, args: Any) -> int:
         "gate": cfg.gate,
         "auth_mode": cfg.auth_mode,
         "auto_merge": cfg.auto_merge,
+        "ci_policy": cfg.ci_policy,
         "require_peer_review": cfg.require_peer_review,
         "base_branch": cfg.base_branch,
         "forge": ctx.kind,
@@ -990,6 +1050,7 @@ def cmd_doctor(ctx: Context, args: Any) -> int:
         "repo": f"{target.owner}/{target.repo}",
     }
     problems: list[str] = []
+    info: dict[str, Any] = {}
     api = ctx.api
     app_mode = cfg.auth_mode == "github-app"
     trust_failed = False
@@ -1057,12 +1118,16 @@ def cmd_doctor(ctx: Context, args: Any) -> int:
     if ctx.root is not None:
         report["ci_in_worktree"] = not ci_missing(ctx.root)
     report["problems"] = problems
+    if ctx.kind == "github":
+        report["delete_branch_on_merge"] = info.get("delete_branch_on_merge")
+    hints = _delete_branch_hints(ctx, info)
+    report["hints"] = hints
 
     if getattr(args, "json", False):
         ctx.log(json.dumps(report, ensure_ascii=False, indent=2))
     else:
         ctx.log(f"[doctor] ティア: {cfg.tier} / 設定元: {cfg.describe_source()}")
-        ctx.log(f"[doctor] ゲート: {cfg.gate} / 認証: {cfg.auth_mode} / 自動マージ: {cfg.auto_merge}"
+        ctx.log(f"[doctor] ゲート: {cfg.gate} / 認証: {cfg.auth_mode} / 自動マージ: {cfg.auto_merge} / ci_policy={cfg.ci_policy}"
                 f" / 同僚レビュー必須: {cfg.require_peer_review} / base: {cfg.base_branch or '（既定の枝）'}")
         if api is not None and app_mode:
             ctx.log(f"[doctor] 接続 OK: {target.base_url}（{ctx.kind}）/ GitHub App（プロファイル {cfg.app_profile or '（明示パス）'}）の"
@@ -1084,6 +1149,8 @@ def cmd_doctor(ctx: Context, args: Any) -> int:
         if "ci_in_worktree" in report:
             hint = "あり" if report["ci_in_worktree"] else "なし（`init` か `pr --fix` で最小 CI を足せます）"
             ctx.log(f"[doctor] CI（作業ツリー）: {hint}")
+        for hint in hints:
+            ctx.log(f"[doctor] ヒント: {hint}")
         for p in problems:
             ctx.log(f"[doctor] 問題: {p}")
     return EXIT_OK if not problems else 1

@@ -416,7 +416,7 @@ GUARD_CASES = [
     ("ok", "https://github.com/ApplejXD/dotfiles.git"),
     ("ok", "git@github.com:applejxd/dotfiles.git"),
     ("ok", "ssh://git@github.com/applejxd/dotfiles.git"),
-    ("ok", "https://x-access-token:TOKEN@github.com/applejxd/dotfiles.git"),
+    ("ok", "https://" + "x-access-token" + ":" + "TOKEN" + "@" + "github.com/applejxd/dotfiles.git"),
     ("ok", "http://nas.example.test:4000/applejxd/mytv.git"),
     ("ok", "http://nas.example.test:4000/other-user/anything.git"),
     # ネットワークを通らない宛先は対象外
@@ -425,6 +425,7 @@ GUARD_CASES = [
     ("ok", "../bare.git"),
     ("ok", "bare.git"),  # ':' を含まない相対のパスは、git もローカルとして扱う
     ("ok", "sub/bare.git"),
+    ("ok", "sub/my repo.git"),
     ("ok", "file:///srv/git/bare.git"),
     ("ok", "http://127.0.0.1:3000/me/repo.git"),  # ループバック（使い捨ての Gitea など）
     ("ok", "http://localhost:3000/me/repo.git"),
@@ -436,7 +437,7 @@ GUARD_CASES = [
     ("ng", "ssh://git@github.com/other/repo.git"),
     ("ng", "git://github.com/other/repo.git"),
     ("ng", "https://someone@github.com/other/repo.git"),
-    ("ng", "https://someone:pw@github.com/other/repo.git"),
+    ("ng", "https://" + "someone" + ":" + "pw" + "@" + "github.com/other/repo.git"),
     ("ng", "https://evil.example@github.com/other/repo.git"),
     # 前方一致・ホスト偽装のすり抜け
     ("ng", "https://github.com/applejxd-evil/repo.git"),
@@ -511,6 +512,40 @@ def test_pre_push_guard_denies_all_network_pushes_when_the_allowlist_is_empty(tm
     assert res.returncode == 1
     assert "未設定" in res.stderr
     assert _run_pre_push(repo, env, "/srv/git/bare.git").returncode == 0  # ローカル宛は通る
+
+
+@pytest.mark.parametrize("allow", [[], ["github.com/example-org/"]])
+@pytest.mark.parametrize(
+    ("url", "owner_prefix", "repo_prefix"),
+    [
+        ("git@github.com:My-Org/My-Repo.git", "github.com/my-org/", "github.com/my-org/my-repo/"),
+        ("https://gitea.example.test:3000/my-org/my-repo.git/",
+         "gitea.example.test:3000/my-org/", "gitea.example.test:3000/my-org/my-repo/"),
+        ("https://github.com/my-org/", "github.com/my-org/", None),
+        ("https://gitea.example.test:3000/", "gitea.example.test:3000/", None),
+    ],
+)
+def test_pre_push_guard_suggests_exact_prefixes(tmp_path: Path, allow, url, owner_prefix, repo_prefix):
+    env, repo = _guard_env(tmp_path, allow)
+    res = _run_pre_push(repo, env, url)
+    assert res.returncode == 1
+    assert ("保有する範囲（git config" if allow else "未設定") in res.stderr
+    command = 'git config --file "$HOME/.config/git/config.local" --add pushguard.allow'
+    assert f'{command} "{owner_prefix}"' in res.stderr
+    assert f"[pushguard]\n    allow = {owner_prefix}\n" in res.stderr
+    if repo_prefix:
+        assert f'{command} "{repo_prefix}"' in res.stderr
+    else:
+        assert res.stderr.count(command) == 1
+    assert "git config --show-scope --includes --get-all pushguard.allow" in res.stderr
+
+
+@pytest.mark.parametrize("unsafe", ['"', "$", "`", "!", "\n", "\r", "\t", " ", "\x1b", ";", "%", "\\", "..", "#", "?"])
+def test_pre_push_guard_does_not_echo_unsafe_remote_url(tmp_path: Path, unsafe):
+    env, repo = _guard_env(tmp_path, ["github.com/example-org/"])
+    res = _run_pre_push(repo, env, f"https://github.com/example-org/repo{unsafe}invalid-marker.git")
+    assert res.returncode == 1 and "判定できない文字" in res.stderr
+    assert "--add pushguard.allow" not in res.stderr and "invalid-marker" not in res.stderr
 
 
 def test_pre_push_guard_reads_global_config_directly_and_ignores_repo_local_config(tmp_path: Path):

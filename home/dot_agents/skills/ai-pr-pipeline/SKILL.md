@@ -10,7 +10,7 @@ GitHub / Gitea のどちらも `tachy` を使う。組織の認証・承認・�
 | ティア | 守り | 着地 |
 | --- | --- | --- |
 | `fast`（既定） | CI の緑 | Gitea は安全に保護を設定できるときだけサーバ予約。設定できなければ client が CI を待つ。GitHub は client |
-| `checked` | 公開前・着地前の 3 色検問＋CI。必要なら同僚レビュー | client のみ。現場のポリシーで `auto_merge = false` にできる |
+| `checked` | 3 色検問＋CI。必要なら同僚レビュー | 通常は client。手動マージで CI を使わない repo は公開前検問を通して PR 提出まで |
 | `strict` | GitHub App、CODEOWNERS、必須チェック。`dotfiles` はこのティア | App 名義で Squash Auto-Merge を予約。保護パスには Code Owner の承認が必要 |
 
 設定は **リポジトリの `.github/tachy.toml` ＞ 機の `~/.config/tachy/repos.toml` の一致エントリ ＞ 機既定**。機既定は `TACHY_DEFAULT_TIER` ＞ `~/.config/tachy/config.toml` ＞ `fast`。資格情報のパスをリポジトリにコミットしない。`doctor --json` で適用ティアと設定元を確認する。
@@ -26,9 +26,9 @@ GitHub / Gitea のどちらも `tachy` を使う。組織の認証・承認・�
 | `cleanup --worktrees` | マージ済みのローカル枝・対象 worktree を片付ける。先に `--dry-run` |
 
 1. 作業枝・worktree は Git または T3 で作る。`dotfiles` は `origin/main` 基点の `ai/*`。
-2. ローカル検証・独立監査・コミット後、`tachy pr --dry-run`。黄色は止めて理由を解消し、赤では公開しない。
+2. ローカル検証・独立監査・コミット後、`tachy pr --dry-run`。赤では公開しない。黄は原則停止するが、checked の公開前検問で同僚レビュー必須だけが理由なら PR を出して承認を待つ。
 3. 提出した PR をリンクする。T3 で監視を引き継ぐときは `watch_pull_request` を使い、保護パスの承認は人間を待つ。`.github/workflows/**` は `dotfiles` の App では送らない。
-4. マージ後は `.tmp/keep/` の必要物を退避してから片付ける。App の導入・保護設定変更は人間が実行する。
+4. マージ後は `.tmp/keep/` の必要物を退避してから片付ける。GitHub の作業ブランチ自動削除が無効なら `pr` / `doctor` が設定先を案内する。App の導入・保護設定変更は人間が実行する。
 
 独立 reviewer は `external_directory: deny` を維持し、親が `.tmp/review/` に渡した資料だけを読む。
 

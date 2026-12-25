@@ -14,34 +14,39 @@ from .common import FlowError, GitRunner, run_git
 
 _LOOPBACK_RE = re.compile(r"(localhost|127\.0\.0\.1|\[::1\])(:[0-9]*)?/.*")
 _WIN_DRIVE_RE = re.compile(r"[A-Za-z]:[\\/].*")
+_AMBIGUOUS_URL_RE = re.compile(r"[%\\#?]|\.\.")
+# ! は対話 bash で履歴展開が起き、ダブルクォートだけでは保護できない。
+_UNSAFE_HINT_RE = re.compile(r'[\x00-\x20\x7f;"$`!]')
 
 
 def normalize_push_url(url: str, *, windows: bool = False) -> str | None:
     """正規化した `host/path/`。ネットワークを通らない宛先（ローカル・file://・ループバック）は None（対象外）。
 
-    判定できない文字（`%` `\\` `..` `#` `?`）を含むときは FlowError（拒否側に倒す）。
+    判定や許可設定へのコピペが安全にできない文字を含むときは FlowError（拒否側に倒す）。
     """
     if url.startswith(("/", "./", "../", "file://")):
         return None
     if windows and _WIN_DRIVE_RE.fullmatch(url):
         return None
-    if any(ch in url for ch in ("%", "\\", "#", "?")) or ".." in url:
-        raise FlowError(f"push 先 {url!r} に判定できない文字（% \\ .. # ?）が含まれます（pushguard）")
+    if _AMBIGUOUS_URL_RE.search(url):
+        raise FlowError("push 先 URL に判定できない文字が含まれます（pushguard）")
     if "://" in url:
         rest = url.split("://", 1)[1]
         authority, _, path = rest.partition("/")
-        norm = f"{authority.rsplit('@', 1)[-1]}/{path}"
+        host = authority.rsplit('@', 1)[-1]
     elif ":" in url:
         host, _, path = url.partition(":")
-        norm = f"{host.rsplit('@', 1)[-1]}/{path}"
+        host = host.rsplit('@', 1)[-1]
     else:
         return None  # ':' を含まない文字列は、git がローカルのパスとして扱う
-    norm = norm.lower()
-    if norm.endswith("/"):
-        norm = norm[:-1]
-    if norm.endswith(".git"):
-        norm = norm[: -len(".git")]
+    if _UNSAFE_HINT_RE.search(url):
+        raise FlowError("push 先 URL に判定できない文字が含まれます（pushguard）")
+    norm = f"{host}/{path}".lower().removesuffix("/")
+    if "/" in norm:
+        norm = norm.removesuffix(".git")
     norm += "/"
+    if not host or "://" in norm:
+        raise FlowError("push 先 URL のホストまたはパスを判定できません（pushguard）")
     if _LOOPBACK_RE.fullmatch(norm):
         return None
     return norm
@@ -60,6 +65,21 @@ def allowed_prefixes(git: GitRunner = run_git, cwd: str | None = None) -> list[s
     return entries
 
 
+def _allow_hint(norm: str) -> str:
+    host, _, path = norm.partition("/")
+    owner, _, _ = path.partition("/")
+    owner_prefix = f"{host}/{owner + '/' if owner else ''}"
+    command = 'git config --file "$HOME/.config/git/config.local" --add pushguard.allow'
+    lines = ["保有する範囲なら、必要な方だけ追加してください。",
+             f'  アカウント／Org 全体: {command} "{owner_prefix}"']
+    if norm != owner_prefix:
+        lines.append(f'  このリポジトリだけ: {command} "{norm}"')
+    lines += ["  直接編集するなら ~/.config/git/config.local に追記:", "[pushguard]", f"    allow = {owner_prefix}",
+              "  確認: git config --show-scope --includes --get-all pushguard.allow",
+              "  会社の機は chezmoi init --prompt でも登録できます。"]
+    return "\n".join(lines)
+
+
 def check_push_url(url: str, git: GitRunner = run_git, cwd: str | None = None, *, windows: bool = False) -> None:
     """push 先が許可プレフィックスに無ければ FlowError。許可リストが空なら、ネットワーク宛の push はすべて拒否する。"""
     norm = normalize_push_url(url, windows=windows)
@@ -67,10 +87,9 @@ def check_push_url(url: str, git: GitRunner = run_git, cwd: str | None = None, *
         return
     allowed = allowed_prefixes(git, cwd)
     if not allowed:
-        raise FlowError(f"push 先 '{url}' を判定する許可リスト（git config pushguard.allow）が未設定です。"
-                        "利用者が ~/.config/git/config.local に [pushguard] allow = <host>/<owner>/ を足してください")
+        raise FlowError(f"push 先 '{norm}' を判定する許可リスト（git config pushguard.allow）が未設定です\n" + _allow_hint(norm))
     if not any(norm.startswith(prefix) for prefix in allowed):
-        raise FlowError(f"push 先 '{url}'（{norm}）は、保有する範囲（git config pushguard.allow）にありません")
+        raise FlowError(f"push 先 '{norm}' は、保有する範囲（git config pushguard.allow）にありません\n" + _allow_hint(norm))
 
 
 def check_remote_push_urls(remote: str, git: GitRunner = run_git, cwd: str | None = None, *, windows: bool = False) -> None:

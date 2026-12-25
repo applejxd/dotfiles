@@ -114,6 +114,47 @@ def test_repo_root_none_skips_repo_layer(home):
     assert load(None, home).source == "local"
 
 
+# --- CI 方針 ---------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("policy", [None, "auto", "required", "disabled"])
+@pytest.mark.parametrize("layer", ["repo", "local"])
+def test_ci_policy_from_repo_or_local(repo, home, policy, layer):
+    setting = 'tier = "checked"\nauto_merge = false\n'
+    if policy is not None:
+        setting += f'ci_policy = "{policy}"\n'
+    if layer == "repo":
+        write(repo / tc.REPO_CONFIG_REL, setting)
+    else:
+        write(repos_toml(home), '[repos."owner/repo"]\n' + setting)
+    cfg = load(repo, home)
+    assert cfg.source == layer and cfg.ci_policy == (policy or "auto")
+
+
+@pytest.mark.parametrize("literal", ['""', '"off"', "false", "1", '["auto"]'])
+def test_ci_policy_rejects_unknown_or_non_string_values(literal):
+    with pytest.raises(FlowError, match="ci_policy"):
+        tc.config_from_text(f'tier = "checked"\nci_policy = {literal}\n', where="test", machine_tier="checked")
+
+
+@pytest.mark.parametrize("tier", ["fast", "checked", "strict"])
+@pytest.mark.parametrize("auto_merge", [True, False])
+@pytest.mark.parametrize("policy", ["auto", "required", "disabled"])
+def test_ci_policy_matrix(tier, auto_merge, policy):
+    body = f'tier = "{tier}"\nauto_merge = {str(auto_merge).lower()}\nci_policy = "{policy}"\n'
+    if policy == "disabled" and (tier, auto_merge) != ("checked", False):
+        with pytest.raises(FlowError, match="ci_policy"):
+            tc.config_from_text(body, where="test", machine_tier=tier)
+    else:
+        assert tc.config_from_text(body, where="test", machine_tier=tier).ci_policy == policy
+
+
+def test_ci_policy_disabled_uses_resolved_auto_merge_default():
+    body = 'tier = "checked"\nci_policy = "disabled"\n'
+    assert tc.config_from_text(body, where="test", machine_tier="checked").ci_policy == "disabled"
+    with pytest.raises(FlowError, match="auto_merge = false"):
+        tc.config_from_text(body, where="test", machine_tier="fast")
+
+
 # --- ティア別の既定値導出 ---------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize(

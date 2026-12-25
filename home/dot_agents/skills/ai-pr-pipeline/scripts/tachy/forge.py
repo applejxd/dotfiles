@@ -150,7 +150,13 @@ class ForgeClient:
         got_head = head_obj.get("ref") if isinstance(head_obj, dict) else None
         if got_base != base:
             raise FlowError(f"PR #{number} の宛先が期待と違います（期待: {base} / 実際: {got_base!r}）。着地しません")
-        if got_head != head:
+        # Gitea はマージ後に作業ブランチが削除されると、この PR 専用の ref を返す。
+        if got_head != head and not (
+            self.kind == "gitea"
+            and pr.get("merged") is True
+            and isinstance(number, int) and not isinstance(number, bool) and number > 0
+            and got_head == f"refs/pull/{number}/head"
+        ):
             raise FlowError(f"PR #{number} の作業ブランチが期待と違います（期待: {head} / 実際: {got_head!r}）。着地しません")
         repo_obj = base_obj.get("repo") if isinstance(base_obj, dict) else None
         full = repo_obj.get("full_name") if isinstance(repo_obj, dict) else None

@@ -2,7 +2,9 @@
 
 自宅（Private / Public）と会社 PC（Org 制約：専用 Bot 不可・`CODEOWNERS` / Branch Protection 変更不可）の双方で、新規リポジトリへの導入コストゼロ・GitHub Flow 1 本で大量 PR を安全に回す標準運用手順（配布元リポジトリの `docs/adr/0046-github-flow-t3-mcp-and-three-color-merge-gate.md`・`docs/spec/merge-gate.md` を参照）。
 
-> **T3 と checked の検問**: `tachy pr` の checked は 2 つの検問を組み込む。組織規則で T3 の forge 操作が必要なときは `tachy check` で同じ検問を通し、組織指定の手段で提出する。`dotfiles` には個人機からのみ `strict` の `tachy pr`（App 名義）を使う。
+> **T3 と checked の検問**: `tachy pr` の checked は公開前検問を必ず行い、CI を待つ場合は着地前検問も行う。組織規則で T3 の forge 操作が必要なときは `tachy check` で検問を通し、組織指定の手段で提出する。`dotfiles` には個人機からのみ `strict` の `tachy pr`（App 名義）を使う。
+
+手動マージ（`auto_merge = false` または `--no-auto-merge`）の checked では、既定の `ci_policy = "auto"` で workflow を検出できなければ、`tachy pr` は `pre-open` → push → PR 提出で正常終了する。workflow があれば従来どおり CI を待ち、`pre-merge` まで実行する。`pre-open` の黄理由が `PEER_REVIEW_REQUIRED` だけなら PR を出せるが、同僚 Approve を省くものではない。他の黄理由は通常どおり停止する。以下は T3 の forge 操作で CI を待つ場合の流れ。
 
 ## 全体フロー（出口 2 扉の 3 色信号機検問）
 

@@ -29,7 +29,7 @@ pushguard() {
     esac
     case "$pg_url" in
         *%*|*\\*|*..*|*'#'*|*'?'*)
-            printf '%s\n' "[pushguard] 拒否: push 先 '$pg_url' に判定できない文字（% \\ .. # ?）が含まれます" >&2
+            printf '%s\n' '[pushguard] 拒否: push 先 URL に判定できない文字が含まれます' >&2
             return 1
             ;;
     esac
@@ -51,9 +51,25 @@ pushguard() {
             ;;
         *) return 0 ;; # ':' を含まない文字列は、git がローカルのパスとして扱う（bare.git・sub/repo.git）
     esac
+    # 許可設定にコピペできない文字を含む URL は表示せず拒否する（Python 版と同じ）。
+    case "$pg_url" in
+        *';'*|*'"'*|*'$'*|*'`'*|*'!'*|*[[:space:][:cntrl:]]*)
+            printf '%s\n' '[pushguard] 拒否: push 先 URL に判定できない文字が含まれます' >&2
+            return 1
+            ;;
+    esac
     pg_norm=$(printf '%s' "$pg_norm" | tr '[:upper:]' '[:lower:]')
     pg_norm=${pg_norm%/}
-    pg_norm="${pg_norm%.git}/"
+    case "$pg_norm" in
+        */*) pg_norm=${pg_norm%.git} ;;
+    esac
+    pg_norm="$pg_norm/"
+    case "$pg_norm" in
+        /*|*://*)
+            printf '%s\n' '[pushguard] 拒否: push 先 URL のホストまたはパスを判定できません' >&2
+            return 1
+            ;;
+    esac
     case "$pg_norm" in
         localhost/*|localhost:*/*|127.0.0.1/*|127.0.0.1:*/*|\[::1\]/*|\[::1\]:*/*) return 0 ;;
     esac
@@ -84,10 +100,23 @@ pushguard() {
     set +f
     IFS=$pg_old_ifs
     if [ -z "$pg_entries" ]; then
-        printf '%s\n' "[pushguard] 拒否: push 先 '$pg_url' を判定する許可リスト（git config pushguard.allow）が未設定です。利用者が ~/.config/git/config.local に [pushguard] allow = <host>/<owner>/ を足してください（会社の機は chezmoi init の質問でも設定できる）" >&2
+        printf '%s\n' "[pushguard] 拒否: push 先 '$pg_norm' を判定する許可リスト（git config pushguard.allow）が未設定です" >&2
     else
-        printf '%s\n' "[pushguard] 拒否: push 先 '$pg_url'（$pg_norm）は、保有する範囲（git config pushguard.allow）にありません。保有する repo なら、利用者が ~/.config/git/config.local に [pushguard] allow = <host>/<owner>/ を足してください（会社の機は chezmoi init の質問でも設定できる）" >&2
+        printf '%s\n' "[pushguard] 拒否: push 先 '$pg_norm' は、保有する範囲（git config pushguard.allow）にありません" >&2
     fi
+    pg_host=${pg_norm%%/*}
+    pg_owner=${pg_norm#*/}
+    pg_owner=${pg_owner%%/*}
+    pg_owner_prefix="$pg_host/${pg_owner:+$pg_owner/}"
+    pg_config_cmd="git config --file \"\$HOME/.config/git/config.local\" --add pushguard.allow"
+    printf '%s\n' '保有する範囲なら、必要な方だけ追加してください。' >&2
+    printf '  アカウント／Org 全体: %s "%s"\n' "$pg_config_cmd" "$pg_owner_prefix" >&2
+    if [ "$pg_norm" != "$pg_owner_prefix" ]; then
+        printf '  このリポジトリだけ: %s "%s"\n' "$pg_config_cmd" "$pg_norm" >&2
+    fi
+    printf '  直接編集するなら ~/.config/git/config.local に追記:\n[pushguard]\n    allow = %s\n' "$pg_owner_prefix" >&2
+    printf '%s\n' '  確認: git config --show-scope --includes --get-all pushguard.allow' \
+        '  会社の機は chezmoi init --prompt でも登録できます。' >&2
     return 1
 }
 pushguard "$@" || exit 1
