@@ -1,64 +1,124 @@
-{{- /* is-work (.chezmoi.username / work) と work_pi_profile で家と会社のブレストメンバーを切り替える */ -}}
 {{- $isWork := eq (includeTemplate "is-work" .) "true" -}}
 {{- $workProfile := "copilot" -}}
 {{- if and $isWork (hasKey . "work_pi_profile") -}}
 {{-   $workProfile = .work_pi_profile -}}
 {{- end -}}
-# multi-lens-brainstorm の既定メンバー定義（chezmoi 管理）。
+{{- $bedrockLabel := "体験・ドメイン・引き算" -}}
+{{- $bedrockFocus := "利用者・開発者の認知負荷と暗黙の前提見直しの観点から、直感的な体験と既存要素の削減・単純化案を設計する" -}}
 # マシン固有の上書きは同ディレクトリの roster.local.toml（chezmoi 管理外）に置く。
+profile = {{ ternary "work" "home" $isWork | toJson }}
 
-{{- if not $isWork }}
-profile = "home"
-default_provider = "github-copilot"
-
-[[providers."github-copilot".lenses]]
+# 共通レンズ定義
+[[lenses]]
 id = "structure"
 label = "構造・数理・システム整合"
-model = "github-copilot/gpt-6.2-sol:xhigh"
+{{- if $isWork }}
+focus = "状態遷移・データ構造・運用保守コスト・制約充足の観点から、エッジケースで破綻しない最小かつ堅牢な骨格を設計する"
+{{- else }}
 focus = "状態遷移・データ構造・確率やリソース収支・制約充足の観点から、エッジケースで破綻しない最小かつ堅牢な骨格を設計する"
+{{- end }}
 
-[[providers."github-copilot".lenses]]
+[[lenses]]
 id = "experience"
+{{- if $isWork }}
+label = "体験・ドメイン・大局設計"
+focus = "利用者・開発者の認知負荷・ドメインの本質・長期保守の観点から、歪みのないメンタルモデルと体験を設計する"
+{{- else }}
 label = "体験・人間心理・手触り"
-model = "github-copilot/claude-sonnet-5.5:high"
 focus = "利用者・開発者の認知負荷・感情の動き・メンタルモデルの観点から、説明不要で直感的に気持ちよく使える体験を設計する"
+{{- end }}
 
-[[providers."github-copilot".lenses]]
+[[lenses]]
 id = "inversion"
 label = "俯瞰・前提破壊・引き算"
-model = "github-copilot/gemini-4-carbon:high"
-focus = "暗黙の前提を疑い、そもそも新機能を作らずに済む別解や既存要素の大胆な廃止・統合による単純化案を設計する"
+{{- if $isWork }}
+focus = "暗黙の前提を疑い、そもそも新機能を作らずに済む別解や既存要素の廃止・統合による単純化案を設計する"
 {{- else }}
-profile = "work"
+focus = "暗黙の前提を疑い、そもそも新機能を作らずに済む別解や既存要素の大胆な廃止・統合による単純化案を設計する"
+{{- end }}
+
+# T3 Code の割当（候補は優先順）
+{{- if not $isWork }}
+[[t3.lenses]]
+id = "structure"
+candidates = [
+  { provider = "pi", model = "github-copilot/gpt-6.2-sol", options = { thinking = "xhigh" } },
+  { provider = "codex", model = "gpt-6.2-sol", options = { reasoningEffort = "xhigh" } },
+]
+
+[[t3.lenses]]
+id = "experience"
+candidates = [
+  { provider = "pi", model = "github-copilot/claude-sonnet-5.5", options = { thinking = "high" } },
+  { provider = "antigravity", model = "claude-sonnet-5-5", options = { thought_level = "high" } },
+]
+
+[[t3.lenses]]
+id = "inversion"
+candidates = [
+  { provider = "antigravity", model = "gemini-4-carbon", options = { thought_level = "high" } },
+  { provider = "pi", model = "github-copilot/gemini-4-carbon", options = { thinking = "high" } },
+]
+{{- else if eq $workProfile "bedrock" }}
+[[t3.lenses]]
+id = "structure"
+candidates = [{ provider = "pi", model = "amazon-bedrock/us.openai.gpt-6.2-sol", options = { thinking = "high" } }]
+
+[[t3.lenses]]
+id = "experience"
+label = {{ $bedrockLabel | toJson }}
+focus = {{ $bedrockFocus | toJson }}
+candidates = [{ provider = "pi", model = "amazon-bedrock/us.anthropic.claude-sonnet-5-5", options = { thinking = "high" } }]
+{{- else }}
+[[t3.lenses]]
+id = "structure"
+candidates = [{ provider = "pi", model = "github-copilot/gpt-6.2-sol", options = { thinking = "high" } }]
+
+[[t3.lenses]]
+id = "experience"
+candidates = [{ provider = "pi", model = "github-copilot/claude-opus-5.5", options = { thinking = "medium" } }]
+
+[[t3.lenses]]
+id = "inversion"
+candidates = [{ provider = "pi", model = "github-copilot/gemini-4-neon", options = { thinking = "medium" } }]
+{{- end }}
+
+# pi-subagents の割当
+[pi_subagents]
 default_provider = {{ ternary "amazon-bedrock" "github-copilot" (eq $workProfile "bedrock") | toJson }}
 
-[[providers."github-copilot".lenses]]
+{{- if not $isWork }}
+[[pi_subagents.providers."github-copilot".lenses]]
 id = "structure"
-label = "構造・数理・システム整合"
-model = "github-copilot/gpt-6.2-sol:high"
-focus = "状態遷移・データ構造・運用保守コスト・制約充足の観点から、エッジケースで破綻しない最小かつ堅牢な骨格を設計する"
+model = "github-copilot/gpt-6.2-sol:xhigh"
 
-[[providers."github-copilot".lenses]]
+[[pi_subagents.providers."github-copilot".lenses]]
 id = "experience"
-label = "体験・ドメイン・大局設計"
-model = "github-copilot/claude-opus-5.5:medium"
-focus = "利用者・開発者の認知負荷・ドメインの本質・長期保守の観点から、歪みのないメンタルモデルと体験を設計する"
+model = "github-copilot/claude-sonnet-5.5:high"
 
-[[providers."github-copilot".lenses]]
+[[pi_subagents.providers."github-copilot".lenses]]
 id = "inversion"
-label = "俯瞰・前提破壊・引き算"
-model = "github-copilot/gemini-4-neon:medium"
-focus = "暗黙の前提を疑い、そもそも新機能を作らずに済む別解や既存要素の廃止・統合による単純化案を設計する"
-
-[[providers."amazon-bedrock".lenses]]
+model = "github-copilot/gemini-4-carbon:high"
+{{- else }}
+[[pi_subagents.providers."github-copilot".lenses]]
 id = "structure"
-label = "構造・数理・システム整合"
-model = "amazon-bedrock/us.openai.gpt-6.2-sol:high"
-focus = "状態遷移・データ構造・運用保守コスト・制約充足の観点から、エッジケースで破綻しない最小かつ堅牢な骨格を設計する"
+model = "github-copilot/gpt-6.2-sol:high"
 
-[[providers."amazon-bedrock".lenses]]
+[[pi_subagents.providers."github-copilot".lenses]]
 id = "experience"
-label = "体験・ドメイン・引き算"
+model = "github-copilot/claude-opus-5.5:medium"
+
+[[pi_subagents.providers."github-copilot".lenses]]
+id = "inversion"
+model = "github-copilot/gemini-4-neon:medium"
+
+[[pi_subagents.providers."amazon-bedrock".lenses]]
+id = "structure"
+model = "amazon-bedrock/us.openai.gpt-6.2-sol:high"
+
+[[pi_subagents.providers."amazon-bedrock".lenses]]
+id = "experience"
 model = "amazon-bedrock/us.anthropic.claude-sonnet-5-5:high"
-focus = "利用者・開発者の認知負荷と暗黙の前提見直しの観点から、直感的な体験と既存要素の削減・単純化案を設計する"
+label = {{ $bedrockLabel | toJson }}
+focus = {{ $bedrockFocus | toJson }}
 {{- end }}

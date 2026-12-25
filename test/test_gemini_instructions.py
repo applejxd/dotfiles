@@ -6,6 +6,7 @@ pi・Codex と共有する汎用の節に、家の機だけ共通の家向け指
 1. 共通の節が 1 回だけ入り、tailnet と T3 Code の指示は家の機 (is-work でない) だけに入る。
 2. pi 固有の指示 (委譲・膠着時の診断・ハンドオフ札など) を出さない。
 3. agy の 1 ファイルあたりの上限 (24,000 バイト。超えると行の境界で切られる) に収まる。
+Antigravity のスキル発見設定には、T3 Code でも使える配布スキルだけを載せる。
 see docs/spec/cli-management.md#geminimd指示
 """
 
@@ -15,7 +16,7 @@ import json
 import os
 import shutil
 import subprocess
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 
@@ -23,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HOME_SRC = ROOT / "home"
 TEMPLATES = HOME_SRC / ".chezmoitemplates"
 GEMINI_TEMPLATE = HOME_SRC / "dot_gemini" / "GEMINI.md.tmpl"
+AGY_SKILLS_TEMPLATE = HOME_SRC / "dot_gemini" / "config" / "skills.json.tmpl"
 # agy が 1 つの指示ファイルを読む上限 (内蔵の docs `agy-customizations/docs/rules.md`、agy 1.6.1)。超えると行の境界で切る
 AGY_RULE_FILE_LIMIT_BYTES = 24_000
 # pi 固有の指示に出る語。GEMINI.md に出たら、共有してはいけない節が混ざっている
@@ -42,12 +44,11 @@ PI_ONLY_WORDS = (
 )
 
 
-def render(*, os_name: str, username: str) -> str:
+def execute_with_context(template: Path, context: dict) -> str:
     chezmoi = shutil.which("chezmoi")
     if chezmoi is None:
         pytest.skip("chezmoi is not installed")
-    context = {"chezmoi": {"os": os_name, "username": username, "kernel": {"osrelease": "Linux"}}}
-    wrapped = "{{ with " + json.dumps(json.dumps(context)) + " | fromJson }}" + GEMINI_TEMPLATE.read_text(encoding="utf-8") + "{{ end }}"
+    wrapped = "{{ with " + json.dumps(json.dumps(context)) + " | fromJson }}" + template.read_text(encoding="utf-8") + "{{ end }}"
     done = subprocess.run(
         [chezmoi, "--source", str(ROOT), "execute-template"],
         input=wrapped,
@@ -59,6 +60,11 @@ def render(*, os_name: str, username: str) -> str:
     )
     assert done.returncode == 0, done.stderr
     return done.stdout
+
+
+def render(*, os_name: str, username: str) -> str:
+    context = {"chezmoi": {"os": os_name, "username": username, "kernel": {"osrelease": "Linux"}}}
+    return execute_with_context(GEMINI_TEMPLATE, context)
 
 
 def section(name: str) -> str:
@@ -101,3 +107,23 @@ def test_no_pi_only_instructions_and_it_fits_the_agy_limit(username):
         assert word not in text, word
     assert len(text.encode("utf-8")) < AGY_RULE_FILE_LIMIT_BYTES
     assert text.endswith("\n") and not text.endswith("\n\n")
+
+
+@pytest.mark.parametrize("os_name", ["linux", "windows"])
+def test_agy_discovers_only_the_multi_lens_brainstorm_skill(os_name):
+    assert not AGY_SKILLS_TEMPLATE.with_suffix("").exists()
+    # chezmoi の homeDir は Windows でも / 区切り。
+    home_dir = "C:/Users/Test User" if os_name == "windows" else "/home/tester"
+    path_type = PureWindowsPath if os_name == "windows" else PurePosixPath
+    text = execute_with_context(AGY_SKILLS_TEMPLATE, {"chezmoi": {"os": os_name, "homeDir": home_dir}})
+    config = json.loads(text)
+
+    (entry,) = config["entries"]
+    assert "~" not in entry["path"]
+    skills_path = path_type(entry["path"])
+    assert skills_path.is_absolute()
+    assert skills_path == path_type(home_dir) / ".agents" / "skills"
+    assert entry["include_only"] == ["multi-lens-brainstorm"]
+    assert text == json.dumps(config, indent=2) + "\n"
+    for name in entry["include_only"]:
+        assert (HOME_SRC / "dot_agents" / "skills" / name / "SKILL.md").is_file(), name

@@ -341,16 +341,34 @@ def test_global_instructions_cover_progressive_disclosure_and_subject_scale():
 
 
 def test_multi_lens_brainstorm_skill_defines_boundaries_and_roster_workflow():
-    """multi-lens-brainstorm は隣接スキルとの境界・delegate 並列起動・掛け算と引き算統合を定める。"""
+    """隣接スキルとの境界、両バックエンドの並列起動、掛け算と引き算の統合を固定する。"""
     data, body = load_skill("multi-lens-brainstorm")
+    assert set(data) == {"name", "description"}
+    assert data["name"] == "multi-lens-brainstorm"
     assert not (DISTRIBUTED_SKILLS / "multi-lens-brainstorm" / "scripts").exists()
     for word in ("アンカリング", "council-mode", "oracle", "review-loop"):
         assert word in data["description"], word
     for marker in (
         "roster.local.toml",
         "roster.toml",
+        "orchestrator_capabilities",
+        "`providerInstanceId` または `driverKind`",
+        "同一モデルの別経路",
+        "省略したレンズを報告する",
+        "`runtimeMode` は指定せず親設定を継承する",
+        "`delegate_task` の起動に失敗した場合は原因を報告して止まり",
+        "delegate_task({",
+        "task_status",
+        'mode: "async"',
+        'role: "design"',
+        'isolation: "shared"',
+        "target: { providerInstanceId, model, options }",
         'agent: "delegate"',
         "tasks: [",
+        "【制約】ツールによるファイル作成・編集・コマンド実行・作業ツリー調査・サブエージェント起動は一切禁止。",
+        "ブリーフの事実だけに基づき、テキスト提案のみ出力する。",
+        "他レンズの存在や出力は見せず",
+        "ポーリングしない",
         "足し算",
         "掛け算",
         "引き算",

@@ -53,6 +53,7 @@ Claude Code・Copilot CLI・OpenCode は撤去した（[ADR-0037](../adr/0037-re
 | `python-migration` | なし | 依存と toolkit の版の判断・実機検証が必要 | なし |
 | `experiment-runner` | なし | ベンチマークの仮説・採否は会話が材料。離席中モードでは親が起動・停止・復帰を監督する | 下の表 |
 | `session-ops` | なし | 引き継ぎ・摩擦分析の結果を親が使う。引き継ぎの読み取り範囲は cwd のリポジトリに固定 | なし |
+| `multi-lens-brainstorm` | なし | 親がブリーフを作り、T3 Code / `pi-subagents` の子の案を統合 | なし |
 
 `allowed-tools` を持つスキル:
 
@@ -77,7 +78,7 @@ Claude Code・Copilot CLI・OpenCode は撤去した（[ADR-0037](../adr/0037-re
 | B 合意だけ親 | 費用・範囲などの合意を取る | 実行（合意は引数で受ける） | `ipynb-to-marimo-pages`・`python-migration` の実行の段 |
 | C 文脈を渡して書かせる | 会話の決定事項を要約して依頼文に入れる | 文書・差分を作る | `sdd-docs`・`instruction-ops` の追記提案 |
 | D 対話そのもの | 質問・承認 | 重い読み物・草稿・試験 | `instruction-ops` の新規作成・`github-operations`・`dotfiles-ops` |
-| E 自分が指揮役 | 子の管理（再開・停止・利用者の復帰を扱う長寿命の制御を含む） | 翻訳・レビュー・検索・取得など | `arxiv-paper-ja`・`review-loop`・`experiment-runner` の離席中モード・`slide-studio`・`imozuru` |
+| E 自分が指揮役 | 子の管理（再開・停止・利用者の復帰を扱う長寿命の制御を含む） | 翻訳・レビュー・検索・取得・独立した案出しなど | `arxiv-paper-ja`・`review-loop`・`experiment-runner` の離席中モード・`slide-studio`・`imozuru`・`multi-lens-brainstorm`（T3 Code / `pi-subagents`） |
 
 例（工程への展開）: `instruction-ops` のスキル作成は D（聞き取り）→ C（草稿）→ E（比較試験の管理）→ C（修正）。`github-operations` は D（対象・意図の確認）→ 子（現状調査・本文の準備）→ 親側の承認つき操作 → 子（読み戻し）。
 

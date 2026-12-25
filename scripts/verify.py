@@ -254,6 +254,12 @@ RULES: tuple[Rule, ...] = (
         ("test_away_guard", "test_exp", "test_chezmoi_templates"),
     ),
     Rule(
+        "multi-lens-brainstorm",
+        ("home/dot_agents/skills/multi-lens-brainstorm/**",),
+        ("test_skill_frontmatter", "test_pi_stock_config"),
+        ("templates",),
+    ),
+    Rule(
         "review-loop",
         ("home/dot_agents/skills/review-loop/scripts/*.py",),
         ("test_review_converge",),
@@ -293,7 +299,7 @@ RULES: tuple[Rule, ...] = (
         ("templates",),
     ),
     Rule(
-        "Gemini / agy の指示 (GEMINI.md)",
+        "Gemini / agy の指示とスキル発見設定",
         (
             "home/dot_gemini/**",
             "home/.chezmoitemplates/agent-instructions-common.md",

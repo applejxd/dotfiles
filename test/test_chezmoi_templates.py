@@ -790,12 +790,13 @@ def test_codex_config_is_deployed_only_to_personal_linux_and_windows(tmp_path, o
 
 
 # 実機の chezmoi に読ませる除外の一覧の対象。(置く場所) -> (os, 会社の機か, applejxd のユーザー名か) から「配るべきか」を返す。
-# 期待は docs の仕様 (検索の核は is-work でない機、PersonalShell は applejxd の Windows、Gemini の指示は家の Linux / Windows) から導く
+# 期待は docs の仕様 (検索の核は is-work でない機、PersonalShell は applejxd の Windows、Gemini の設定は家の Linux / Windows) から導く
 REAL_CHEZMOI_TARGETS = {
     ".config/agents/websearch/mcp_server.py": lambda os_name, work, personal: not work,
     ".config/agents/xsearch/mcp_server.py": lambda os_name, work, personal: not work,
-    # Gemini / agy の指示は、agy を入れる家の機 (Linux / Windows) だけ
+    # Gemini / agy の指示とスキル発見設定は、agy を入れる家の機 (Linux / Windows) だけ
     ".gemini/GEMINI.md": lambda os_name, work, personal: not work and os_name != "darwin",
+    ".gemini/config/skills.json": lambda os_name, work, personal: not work and os_name != "darwin",
     ".config/agents/env_check.py": lambda os_name, work, personal: True,  # 対照。全機に配る (Windows は `.config/*` を除外してから戻す)
     # PowerShell は Windows だけ。個人用のモジュールは applejxd のユーザー名の機だけ (他の機には配らない)
     ".config/powershell/profile.ps1": lambda os_name, work, personal: os_name == "windows",
