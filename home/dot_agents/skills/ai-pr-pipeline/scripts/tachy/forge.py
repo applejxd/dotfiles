@@ -106,6 +106,39 @@ class GhApi:
 # client
 # ---------------------------------------------------------------------------
 
+def evaluate_pr_target(
+    kind: str, pr: dict[str, Any], expected_base: str, expected_head: str, expected_repo: str,
+    *, expected_number: int | None = None, purpose: str = "write",
+) -> str | None:
+    """PR の照合に成功したら None、失敗したら拒否理由のコードを返す。"""
+    if purpose not in ("write", "read"):
+        return "purpose"
+    number = pr.get("number")
+    numbered = isinstance(number, int) and not isinstance(number, bool) and number > 0
+    if expected_number is not None and (not numbered or number != expected_number):
+        return "number"
+    base, head = pr.get("base"), pr.get("head")
+    if not isinstance(base, dict) or base.get("ref") != expected_base:
+        return "base"
+    repo = base.get("repo")
+    full = repo.get("full_name") if isinstance(repo, dict) else None
+    if not isinstance(full, str) or full.casefold() != expected_repo.casefold():
+        return "repo"
+    ref = head.get("ref") if isinstance(head, dict) else None
+    if ref == expected_head:
+        return None
+    # Gitea は終了後、作業ブランチが削除されると、この PR 専用の ref を返す。読取時だけ許す。
+    if (purpose == "read" and kind == "gitea" and (pr.get("merged") is True or pr.get("state") == "closed")
+            and numbered and ref == f"refs/pull/{number}/head"):
+        return None
+    return "head"
+
+
+def evaluate_merged_sha(expect_sha: str, actual_sha: Any) -> bool:
+    """マージ済みの HEAD が、照合に使う空でない SHA と一致するか。"""
+    return bool(expect_sha) and actual_sha == expect_sha
+
+
 class ForgeClient:
     """kind は "gitea" か "github"。API 呼び出しは api（Api または GhApi）に任せる。"""
 
@@ -138,42 +171,41 @@ class ForgeClient:
     def get_pr(self, number: int) -> dict[str, Any]:
         return self.checked_pr(self.api.call("GET", f"{self.root}/pulls/{number}", expect=(200,)))
 
-    def require_target(self, pr: dict[str, Any], base: str, head: str) -> dict[str, Any]:
-        """PR が、期待した宛先（base）・作業ブランチ（head）・repo の PR であることを確かめる。違えば FlowError（fail-closed）。
-
-        PR の作成・再利用・待機・予約・マージの各段階で呼び、途中で宛先が書き換えられたものを着地させない。
-        base.repo.full_name は必須で、`<owner>/<repo>`（大文字小文字を除く）と一致しなければならない（欠落・null も拒否）。
-        """
+    def require_target(
+        self, pr: dict[str, Any], base: str, head: str, *, expected_number: int | None = None, purpose: str = "write",
+    ) -> dict[str, Any]:
+        """PR が期待した番号・宛先・作業ブランチ・repo と一致しなければ FlowError。"""
+        repo = f"{self.owner}/{self.repo}"
+        reason = evaluate_pr_target(self.kind, pr, base, head, repo, expected_number=expected_number, purpose=purpose)
+        if reason is None:
+            return pr
         number = pr.get("number")
+        if reason == "purpose":
+            raise FlowError(f"PR の照合目的が不正です: {purpose!r}")
+        if reason == "number":
+            raise FlowError(f"PR 番号が期待と違います（期待: #{expected_number} / 実際: {number!r}）。停止します")
         base_obj, head_obj = pr.get("base"), pr.get("head")
-        got_base = base_obj.get("ref") if isinstance(base_obj, dict) else None
-        got_head = head_obj.get("ref") if isinstance(head_obj, dict) else None
-        if got_base != base:
-            raise FlowError(f"PR #{number} の宛先が期待と違います（期待: {base} / 実際: {got_base!r}）。着地しません")
-        # Gitea はマージ後に作業ブランチが削除されると、この PR 専用の ref を返す。
-        if got_head != head and not (
-            self.kind == "gitea"
-            and pr.get("merged") is True
-            and isinstance(number, int) and not isinstance(number, bool) and number > 0
-            and got_head == f"refs/pull/{number}/head"
-        ):
-            raise FlowError(f"PR #{number} の作業ブランチが期待と違います（期待: {head} / 実際: {got_head!r}）。着地しません")
+        if reason == "base":
+            got = base_obj.get("ref") if isinstance(base_obj, dict) else None
+            raise FlowError(f"PR #{number} の宛先が期待と違います（期待: {base} / 実際: {got!r}）。着地しません")
+        if reason == "head":
+            got = head_obj.get("ref") if isinstance(head_obj, dict) else None
+            raise FlowError(f"PR #{number} の作業ブランチが期待と違います（期待: {head} / 実際: {got!r}）。着地しません")
         repo_obj = base_obj.get("repo") if isinstance(base_obj, dict) else None
         full = repo_obj.get("full_name") if isinstance(repo_obj, dict) else None
-        # GitHub・Gitea とも標準の PR 応答に base.repo.full_name がある。欠落・null・非文字列は照合できないので通さない
-        if not isinstance(full, str) or full.casefold() != f"{self.owner}/{self.repo}".casefold():
-            raise FlowError(
-                f"PR #{number} の宛先 repo を照合できないか、期待と違います"
-                f"（期待: {self.owner}/{self.repo} / 実際: {full!r}）。着地しません")
-        return pr
+        raise FlowError(
+            f"PR #{number} の宛先 repo を照合できないか、期待と違います"
+            f"（期待: {repo} / 実際: {full!r}）。着地しません")
 
-    def verify_pr(self, number: int, base: str, head: str, *, require_base_sha: bool = False) -> dict[str, Any]:
-        """PR を取り直し、宛先・作業ブランチ・repo を照合して返す。
+    def verify_pr(
+        self, number: int, base: str, head: str, *, require_base_sha: bool = False, purpose: str = "write",
+    ) -> dict[str, Any]:
+        """PR を取り直し、番号・宛先・作業ブランチ・repo を照合して返す。
 
         require_base_sha=True（strict の Auto-Merge 予約）は、`base.sha` の欠落・空・非文字列も fail-closed で拒否する
         （比較元の SHA を照合できない PR は予約しない）。
         """
-        pr = self.require_target(self.get_pr(number), base, head)
+        pr = self.require_target(self.get_pr(number), base, head, expected_number=number, purpose=purpose)
         if require_base_sha:
             base_obj = pr.get("base")
             sha = base_obj.get("sha") if isinstance(base_obj, dict) else None
@@ -183,13 +215,14 @@ class ForgeClient:
 
     def find_pr(self, head: str, base: str, *, state: str = "open") -> dict[str, Any] | None:
         """head ブランチの PR を 1 件返す（無ければ None）。state は open / all。"""
+        purpose = "read" if state == "all" else "write"
         if self.kind == "gitea":
             status, data = self.api.request(
                 "GET", f"{self.root}/pulls/{urllib.parse.quote(base, safe='')}/{urllib.parse.quote(head, safe='')}")
             if status == 200 and isinstance(data, dict):
                 if state == "open" and data.get("state") != "open":
                     return None
-                return self.require_target(self.checked_pr(data), base, head)
+                return self.require_target(self.checked_pr(data), base, head, purpose=purpose)
             if status == 404:
                 return None
             raise FlowError(f"PR の取得に失敗: HTTP {status} {message_of(data)}")
@@ -201,7 +234,7 @@ class ForgeClient:
             if isinstance(pr, dict) and ((pr.get("base") or {}).get("ref") in (None, base)):
                 # 一覧の応答には `merged` が無く `merged_at` だけがある（単体の応答には両方ある）
                 pr.setdefault("merged", bool(pr.get("merged_at")))
-                return self.require_target(self.checked_pr(pr), base, head)
+                return self.require_target(self.checked_pr(pr), base, head, purpose=purpose)
         return None
 
     def create_pr(self, head: str, base: str, title: str, body: str) -> tuple[dict[str, Any], bool]:
@@ -475,14 +508,14 @@ class ForgeClient:
         waiting = {"on": bool(expect_sha), "lag": ""}
 
         def fetch() -> tuple[str, list[Run]]:
-            pr = self.get_pr(number)
-            if base is not None and head is not None:
-                self.require_target(pr, base, head)  # 待機中に宛先が変わっていたら止める
-            if pr.get("merged"):
-                raise PrGone(merged=True)
-            if pr.get("state") == "closed":
-                raise PrGone(merged=False)
+            # 待機中に宛先が変わっていたら止める。
+            pr = (self.verify_pr(number, base, head, purpose="read")
+                  if base is not None and head is not None else self.get_pr(number))
             sha = (pr.get("head") or {}).get("sha") or ""
+            if pr.get("merged") is True:
+                raise PrGone(merged=True, head_sha=sha)
+            if pr.get("state") == "closed":
+                raise PrGone(merged=False, head_sha=sha)
             if waiting["on"]:
                 if sha == expect_sha:
                     waiting["on"] = False  # 追いついた
@@ -555,9 +588,10 @@ def protection_problems(rules: list[dict[str, Any]]) -> list[str]:
 class PrGone(Exception):
     """待機中に PR が merged / closed になった。"""
 
-    def __init__(self, *, merged: bool) -> None:
+    def __init__(self, *, merged: bool, head_sha: str = "") -> None:
         super().__init__("merged" if merged else "closed")
         self.merged = merged
+        self.head_sha = head_sha
 
 
 # ---------------------------------------------------------------------------

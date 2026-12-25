@@ -18,6 +18,8 @@
   7. 保護が無い repo でも pr が先に protect を適用し、CI の緑を待たずにはマージしない
   8. この CLI が設定した必須チェック名が満たせなくなっても、pr が張り直し、現行名の成功だけで着地する
   9. 明示した必須チェック名（導出名と違う）は、pr が書き換えない（警告だけ）
+  10. 自動マージで枝が削除されても、pr --wait・status が成功する
+  11. 未マージで閉じて枝を削除した PR の status は closed。cleanup はその枝を残し、マージ済みの枝だけを消す
 
 予約が初回の pr で成立したことを示すため、ステータス更新後は PR を読んで自動マージを待つ。
 """
@@ -31,6 +33,8 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from helpers.gitea_sandbox import _ensure_loopback_url, _http_json, _wait_pr_merged
@@ -88,7 +92,9 @@ def git(cwd: Path, *args: str, env=None, check_rc: bool = True) -> subprocess.Co
     return res
 
 
-def flow(cwd: Path, token_file: Path, *args: str, timeout: float = 120) -> subprocess.CompletedProcess:
+def flow(
+    cwd: Path, token_file: Path, *args: str, timeout: float = 120, on_waiting: Callable[[], None] | None = None,
+) -> subprocess.CompletedProcess:
     env = dict(os.environ, GITEA_TOKEN_FILE=str(token_file), PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     state = TACHY_STATE[0]
     (state / "repos.toml").touch()
@@ -100,8 +106,32 @@ def flow(cwd: Path, token_file: Path, *args: str, timeout: float = 120) -> subpr
         GIT_COMMITTER_NAME="e2e", GIT_COMMITTER_EMAIL="e2e@example.invalid",
         NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost",
     )
-    return subprocess.run([sys.executable, "-B", str(TACHY), "--forge", "gitea", "--cwd", str(cwd), *args],
-                          capture_output=True, text=True, encoding="utf-8", env=env, timeout=timeout)
+    cmd = [sys.executable, "-B", "-u", str(TACHY), "--forge", "gitea", "--cwd", str(cwd), *args]
+    if on_waiting is None:
+        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", env=env, timeout=timeout)
+
+    def read_output(stream) -> str:
+        lines = []
+        scheduled = notified = False
+        for line in stream:
+            lines.append(line)
+            scheduled |= "[pr] 自動マージ: scheduled" in line
+            if scheduled and not notified and "[pr] 待機中:" in line:
+                notified = True
+                on_waiting()  # 自動マージ予約と最初の未マージ観測の後でだけ CI を緑にする。
+        return "".join(lines)
+
+    with (
+        subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", env=env) as proc,
+        ThreadPoolExecutor(max_workers=1) as executor,
+    ):
+        output = executor.submit(read_output, proc.stdout)
+        try:
+            rc = proc.wait(timeout=timeout)
+            return subprocess.CompletedProcess(cmd, rc, output.result(), "")
+        finally:
+            if proc.returncode is None:
+                proc.kill()
 
 
 def main() -> int:
@@ -289,6 +319,55 @@ def main() -> int:
         st, prot = g.api("GET", f"/repos/{owner}/{name}/branch_protections/main")
         check("必須チェックは明示した名前のまま", st == 200 and (prot.get("status_check_contexts") or []) == [explicit],
               json.dumps(prot)[:300])
+
+        print("[10] マージ後に枝を削除した Gitea 応答で pr --wait / status")
+        root = f"/repos/{owner}/{name}"
+        git(work, "checkout", "-q", "main")
+        git(work, "checkout", "-q", "-b", "ai/wait-delete")
+        (work / "wait-delete.txt").write_text("wait\n")
+        git(work, "add", "wait-delete.txt")
+        git(work, "commit", "-q", "-m", "feat: wait for merge and deletion")
+        sha = git(work, "rev-parse", "HEAD").stdout.strip()
+
+        def report_success() -> None:
+            st, _ = g.api("POST", f"{root}/statuses/{sha}", {"state": "success", "context": explicit, "description": "e2e"})
+            check("待機開始後に CI 成功を報告", st in (200, 201), f"HTTP {st}")
+
+        # マージ後の枝削除が済んだ応答を、同じ pr --wait プロセスの次回ポーリングで照合する。
+        r = flow(work, token_file, "pr", "--wait", "60", "--interval", "2", on_waiting=report_success)
+        st, pull = g.api("GET", f"{root}/pulls/main/ai%2Fwait-delete")
+        number = (pull or {}).get("number")
+        check("pr --wait が予約後にマージ完了を返す", r.returncode == 0 and "自動マージ: scheduled" in r.stdout
+              and f"マージ完了: #{number}\n" in r.stdout, r.stdout + r.stderr)
+        head = (pull or {}).get("head") or {}
+        check("マージ済み PR は自身の PR 専用 ref と同じ HEAD SHA を返す",
+              st == 200 and pull.get("merged") is True and head.get("ref") == f"refs/pull/{number}/head" and head.get("sha") == sha,
+              f"HTTP {st} PR #{number} head.ref={head.get('ref')}")
+        st, _ = g.api("GET", f"{root}/branches/ai%2Fwait-delete")
+        check("予約時に指定したマージ後の作業ブランチ削除が完了", st == 404, f"HTTP {st}")
+        r = flow(work, token_file, "status", "--head", "ai/wait-delete")
+        check("status が merged を返す", r.returncode == 0 and f"#{number} ai/wait-delete -> main: merged" in r.stdout,
+              r.stdout + r.stderr)
+
+        print("[11] 未マージで閉じ、枝を削除した Gitea 応答で status / cleanup")
+        closed_tip = git(work, "rev-parse", "ai/bypass").stdout.strip()
+        st, _ = g.api("PATCH", f"{root}/pulls/2", {"state": "closed"})
+        check("未マージの PR を閉じる", st in (200, 201), f"HTTP {st}")
+        st, _ = g.api("DELETE", f"{root}/branches/ai%2Fbypass")
+        check("未マージの PR のリモート作業ブランチを削除", st == 204, f"HTTP {st}")
+        st, pull = g.api("GET", f"{root}/pulls/2")
+        check("未マージの closed PR も自身の PR 専用 ref を返す",
+              st == 200 and pull.get("state") == "closed" and pull.get("merged") is False
+              and pull["head"]["ref"] == "refs/pull/2/head", f"HTTP {st}")
+        r = flow(work, token_file, "status", "--head", "ai/bypass")
+        check("status が closed を返す", r.returncode == 0 and "#2 ai/bypass -> main: closed" in r.stdout,
+              r.stdout + r.stderr)
+        r = flow(work, token_file, "cleanup")
+        check("cleanup は同じ SHA のマージ済み枝を削除",
+              r.returncode == 0 and "ブランチを削除: ai/wait-delete" in r.stdout
+              and not git(work, "branch", "--list", "ai/wait-delete").stdout.strip(), r.stdout + r.stderr)
+        check("cleanup は未マージの枝とその先端を残す", r.returncode == 0 and "残す: ai/bypass（PR は未マージ）" in r.stdout
+              and git(work, "rev-parse", "ai/bypass").stdout.strip() == closed_tip, r.stdout + r.stderr)
     finally:
         if not args.keep:
             g.api("DELETE", f"/repos/{owner}/{name}")
