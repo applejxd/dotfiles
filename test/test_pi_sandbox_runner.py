@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
+import itertools
 import json
 import os
 import posixpath
@@ -16,7 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -1565,6 +1566,171 @@ needs_bwrap = pytest.mark.skipif(
 )
 
 
+def test_strict_launch_exhaustive_path_boundary():
+    # 有界全探索。仕様側はコンポーネント列の前方一致で判定し、実コードの文字列照合を写さない。
+    nodes = (
+        "/", "/usr", "/usr/bin", "/usr/bin/work", "/usr/bin-work", "/jobs", "/jobs/w",
+        "/jobs/w/fixture", "/jobs/w-shadow", "/jobs/.git", "/jobs/.git/refs", "/tmp/w",
+        "/tmp/w/../q", "/jobs/w/", "//jobs/w", "jobs/w", "/jobs/./w", "/jobs//w",
+    )
+
+    def prefix(a, b):
+        a, b = PurePosixPath(a).parts, PurePosixPath(b).parts
+        return a == b[: len(a)]
+
+    def clean(p):
+        path = PurePosixPath(p)
+        return (
+            p.startswith("/") and not p.startswith("//") and str(path) == p
+            and not {"..", ".git"}.intersection(path.parts)
+            and all(not (prefix(p, r) or prefix(r, p)) for r in pib.STRICT_RUNTIME)
+        )
+
+    mounts = tuple(
+        p for p in nodes if p.startswith("/") and not p.startswith("//")
+        and str(PurePosixPath(p)) == p and ".." not in PurePosixPath(p).parts
+    )
+    decisions = set()
+    for work, fixture, mount in itertools.product(nodes, nodes, mounts):
+        expected = (
+            clean(work) and clean(fixture) and not prefix(work, fixture)
+            and not prefix(work, mount) and not prefix(fixture, mount)
+        )
+        try:
+            pib._strict_validate_paths(work, (fixture,), (mount,))
+        except pib.StrictFailure:
+            actual = False
+        else:
+            actual = True
+        assert actual == expected, (work, fixture, mount)
+        decisions.add(actual)
+    assert decisions == {False, True}
+
+    # 実行資産に再帰 bind で運ばれるマウントは、親マスクがあるものだけ省ける。
+    nodes = ("/usr/lib/wsl", "/usr/lib/wsl/lib", "/usr/lib/wsl/lib/data", "/usr/lib/wsl-ext",
+             "/usr/lib64/compat", "/usr/lib-extra", "/run", "/usr/bin/tool")
+    for selection in itertools.product((False, True), repeat=len(nodes)):
+        mounts = [p for p, chosen in zip(nodes, selection, strict=True) if chosen]
+        inside = {p for p in mounts if any(prefix(root, p) for root in pib.STRICT_RUNTIME)}
+        expected = {p for p in inside if not any(q != p and prefix(q, p) for q in inside)}
+        assert set(pib._strict_runtime_masks(mounts)) == expected, mounts
+    with pytest.raises(pib.StrictFailure, match="独立したマウント"):
+        pib._strict_runtime_masks(["/usr/lib"])
+
+
+def test_strict_launch_never_treats_misordered_flag_as_pi_argv(capsys, monkeypatch):
+    monkeypatch.setattr(pib, "parse_args", lambda *_: pytest.fail("通常 pib に降格した"))
+    for pre in (["--offline"], ["--status"], ["--help"], ["x", "--offline"]):
+        assert pib.main([*pre, "--t3-strict", "--worktree", "/work", "--", "/bin/true"]) == 125
+        outcome = json.loads(capsys.readouterr().out)
+        assert (outcome["status"], outcome["reasonCode"], outcome["retryable"]) == ("error", "INVALID_REQUEST", False)
+
+
+def _strict_cli(work, *argv, fixtures=(), cwd=None, extra_env=None):
+    flags = [item for fixture in fixtures for item in ("--fixture", str(fixture))]
+    return subprocess.run(
+        [sys.executable, "-I", "-S", str(PIB), "--t3-strict", "--worktree", str(work), *flags, "--", *argv],
+        cwd=cwd, env={**os.environ, **(extra_env or {})}, capture_output=True,
+        encoding="utf-8", timeout=20, check=False,
+    )
+
+
+@pytest.fixture
+def strict_tree(tmp_path):
+    work = tmp_path.resolve() / "active"
+    work.mkdir()
+    (work / ".git").write_text("gitdir: ../shared/.git/worktrees/active\n", encoding="utf-8")
+    (work / "local").write_text("worktree", encoding="utf-8")
+    return work
+
+
+@linux_only
+def test_strict_launch_rejects_missing_runner_without_executing(strict_tree, capsys, monkeypatch):
+    monkeypatch.setattr(pib, "_strict_exec", lambda *_: pytest.fail("隔離外で起動した"))
+    assert pib.main(["--t3-strict", "--worktree", str(strict_tree), "--", "/bin/true"]) == 125
+    assert json.loads(capsys.readouterr().out) == {
+        "status": "error", "reasonCode": "ISOLATION_UNAVAILABLE",
+        "detail": "信頼済みの bubblewrap が見つからない" if os.geteuid() else "Linux の非 root 実行が必要",
+        "retryable": False,
+    }
+
+
+@needs_bwrap
+def test_strict_launch_isolates_worktree_fixtures_processes_and_tmp(strict_tree):
+    base = strict_tree.parent
+    sibling = base / "sibling"
+    sibling.mkdir()
+    (sibling / "hidden").write_text("sibling content", encoding="utf-8")
+    git = base / "shared" / ".git" / "worktrees" / "active"
+    git.mkdir(parents=True)
+    (git / "index").write_text("shared git content", encoding="utf-8")
+    fixture = base / "input.txt"
+    fixture.write_text("fixture", encoding="utf-8")
+    (strict_tree / "link").symlink_to(sibling / "hidden")
+    (strict_tree / "git-link").symlink_to("../shared/.git/worktrees/active/index")
+    (strict_tree / "local-link").symlink_to("local")
+    # 親経路の cwd と環境を意図的に別の入力へ向け、B4 引数だけを採用することを確認する。
+    script = """\
+import json, os, pathlib, subprocess, sys
+p = pathlib.Path
+assert p.cwd() == p('/work')
+assert not p('/proc').exists()
+for mount in sys.argv[3:]:
+    assert list(p(mount).iterdir()) == []
+assert p('local-link').read_text() == 'worktree'
+assert p('/fixtures/0').read_text() == 'fixture'
+assert os.environ['HOME'] == '/tmp/home' and 'HOST_ONLY' not in os.environ
+p('/tmp/local-temp').write_text('session')
+try:
+    p('/fixtures/0').write_text('changed')
+except OSError:
+    pass
+else:
+    raise AssertionError('fixture is writable')
+assert p('.git').read_bytes() == b''
+for target in [sys.argv[1], sys.argv[2], 'link', 'git-link']:
+    assert subprocess.run(['/bin/bash', '-c', 'test ! -e "$1"', 'bash', target]).returncode == 0
+    # stdio でパスを受け取る局所 MCP 相当プロセスも同じ namespace の子になる。
+    child = subprocess.run([sys.executable, '-I', '-c',
+        'import json, pathlib, sys; print(pathlib.Path(json.load(sys.stdin)["path"]).exists())'],
+        text=True, input=json.dumps({'path': target}), capture_output=True, check=True)
+    assert child.stdout.strip() == 'False'
+print('boundary-ok')
+"""
+    result = _strict_cli(
+        strict_tree, "/usr/bin/python3", "-I", "-c", script, str(sibling / "hidden"), str(git / "index"),
+        *pib._strict_runtime_masks(pib._strict_mounts()),
+        fixtures=(fixture,), cwd=sibling, extra_env={"PIB_SANDBOX": "off", "HOST_ONLY": "not inherited"},
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert result.stdout.splitlines() == ['{"status":"ready"}', "boundary-ok"]
+    assert fixture.read_text(encoding="utf-8") == "fixture"
+    second = _strict_cli(strict_tree, "/bin/bash", "-c", 'test ! -e "$TMPDIR/local-temp"')
+    assert second.returncode == 0, (second.stdout, second.stderr)
+    assert second.stdout.splitlines() == ['{"status":"ready"}']
+
+    with tempfile.NamedTemporaryFile(prefix="pib-stage1a-", dir="/tmp") as host_file:
+        result = _strict_cli(strict_tree, "/bin/bash", "-c", 'test ! -e "$1"', "bash", host_file.name)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+
+    def deny(work, code, *, fixtures=()):
+        denied = _strict_cli(work, "/bin/echo", "must-not-start", fixtures=fixtures)
+        assert denied.returncode == 125
+        outcome = json.loads(denied.stdout)
+        assert (outcome["status"], outcome["reasonCode"], outcome["retryable"]) == ("error", code, False)
+
+    alias = strict_tree.parent / "alias"
+    alias.symlink_to(strict_tree, target_is_directory=True)
+    deny(alias, "ISOLATION_IO")
+    fixture_alias = strict_tree.parent / "fixture-link"
+    fixture_alias.symlink_to(strict_tree / "local")
+    deny(strict_tree, "INVALID_FIXTURE", fixtures=(fixture_alias,))
+    nested = strict_tree / "nested"
+    nested.mkdir()
+    (nested / ".git").write_text("gitdir: not-allowed\n", encoding="utf-8")
+    deny(strict_tree, "UNSAFE_WORKTREE")
+
+
 def unmasked_dir(prefix: str) -> Path:
     """囲いが覆わない場所 (ルートの読み取り専用の重ねで見える所) に、使い捨てのディレクトリを作る。
 
@@ -2235,13 +2401,12 @@ def test_pib_help_works_even_when_the_setup_is_broken(tmp_path):
 
 
 @linux_only
-@needs_bwrap  # pib の検査は、システムの bwrap (runner が探す場所) を見る
 def test_pib_passes_help_to_pi_when_it_is_not_the_first_argument(tmp_path):
     """先頭でない --help は、pi の引数 (pib のヘルプにしない)。"""
     home, _ = make_setup(tmp_path)
     work = tmp_path / "work"
     work.mkdir()
-    result = run_pib(home, fake_pi(tmp_path), ["-p", "--help"], cwd=work)
+    result = run_pib(home, fake_pi(tmp_path), ["-p", "--help"], cwd=work, fixture_bwrap=True)
     assert result.returncode == 0, result.stderr
     assert (tmp_path / "pi-args").read_text(encoding="utf-8").split("\n")[:-1] == [
         "1",
@@ -2424,7 +2589,6 @@ def test_pib_safe_path_keeps_the_order_and_drops_workspace_entries(tmp_path):
 
 
 @linux_only
-@needs_bwrap  # pib の検査は、システムの bwrap (runner が探す場所) を見る
 @pytest.mark.parametrize("where", ["empty", "only_workspace", "colon_link"])
 def test_pib_does_not_start_pi_from_the_workspace_when_no_safe_path_is_left(tmp_path, where):
     """整えた PATH が空だと、execvpe は作業ディレクトリの pi を実行してしまう。pi は絶対パスで起動し、見つからなければ起動しない。"""
@@ -2439,7 +2603,7 @@ def test_pib_does_not_start_pi_from_the_workspace_when_no_safe_path_is_left(tmp_
         shutil.rmtree(work / ".venv" / "bin")
         (work / ".venv" / "bin").symlink_to(f"{tmp_path}/missing:")
     path = "" if where == "empty" else str(work / ".venv" / "bin")
-    result = run_pib(home, fake_pi(tmp_path), ["-p", "x"], cwd=work, env_extra={"PATH": path})
+    result = run_pib(home, fake_pi(tmp_path), ["-p", "x"], cwd=work, env_extra={"PATH": path}, fixture_bwrap=True)
     assert result.returncode == 2, result.stderr
     assert "pi を、作業ディレクトリの外の PATH から見つけられない" in result.stderr
     assert not marker.exists()
@@ -2765,11 +2929,22 @@ def fake_pi(tmp_path):
     return bin_dir
 
 
-def run_pib(home, fake_dir, args=(), cwd=None, env_extra=None):
+def run_pib(home, fake_dir, args=(), cwd=None, env_extra=None, *, fixture_bwrap=False):
     env = {"HOME": str(home), "PATH": f"{fake_dir}{os.pathsep}{os.environ['PATH']}"}
     env.update(env_extra or {})
+    entry = [str(PIB)]
+    if fixture_bwrap:
+        # 起動引数・PATH だけの試験は bwrap を実行しない。配備前提の実行可能ファイルだけ fixture に差し替える。
+        entry = [
+            "-I", "-S", "-c",
+            "import runpy, sys\n"
+            "main = runpy.run_path(sys.argv[1])['main']\n"
+            "main.__globals__['BWRAP_PATHS'] = (sys.argv[2],)\n"
+            "raise SystemExit(main(sys.argv[3:]))\n",
+            str(PIB), str(fake_dir / "bwrap"),
+        ]
     return subprocess.run(
-        [sys.executable, str(PIB), *args],
+        [sys.executable, *entry, *args],
         capture_output=True,
         text=True,
         encoding="utf-8",
