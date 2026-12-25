@@ -25,6 +25,7 @@ import json
 import os
 import posixpath
 import re
+import select
 import shutil
 import stat
 import subprocess
@@ -81,6 +82,8 @@ pib — pi を、コマンド実行の囲い (bwrap) つきで起動する
 使い方:
   pib [--offline] [pi の引数...]   囲いつきで pi を起動する
   pib [--offline] --status         囲いの状態と、いま効いている設定を表示する
+  pib --t3-strict --worktree 作業ツリー [--fixture ファイル]... -- 実行ファイル [引数...]
+                                    T3 サーバ向けの隔離入口（pi は起動しない）
   pib --help | -h                  このヘルプ
 
 オプション (先頭にだけ置く):
@@ -965,7 +968,211 @@ def safe_path(path: str, cwd: Path) -> str:
     return os.pathsep.join(keep)
 
 
+# B4 用: 通常の pib と異なりホストの config・PATH・cwd を一切採用しない。
+# see docs/spec/sandbox/pi-sandbox-runner.md#t3-サーバ向けの強制隔離入口
+STRICT_RUNTIME = ("/usr/bin", "/usr/lib", "/usr/lib64", "/usr/include", "/usr/share")
+STRICT_READY = b'{"status":"ready"}\n'
+STRICT_PROBE = f"""\
+set -eu
+[ "$PWD" = /work ] && [ -f /work/.git ] && [ ! -s /work/.git ] && [ -w "$TMPDIR" ] || exit 125
+[ "$(/usr/bin/stat -f -c %T "$TMPDIR")" = tmpfs ] && [ ! -e /proc ] || exit 125
+printf '%s\\n' '{STRICT_READY.decode().strip()}'
+exec -- "$@"
+"""
+
+
+class StrictFailure(Exception):
+    def __init__(self, code: str, detail: str):
+        super().__init__(detail)
+        self.code = code
+
+
+def _strict_parse(argv: Sequence[str]) -> tuple[str, list[str], list[str]]:
+    if len(argv) >= 4 and argv[0] == "--worktree" and "--" in argv:
+        split = argv.index("--")
+        options = argv[2:split]
+        cmd = list(argv[split + 1 :])
+        if (
+            split >= 2 and len(options) % 2 == 0 and cmd and cmd[0]
+            and all(flag == "--fixture" for flag in options[::2])
+        ):
+            return argv[1], list(options[1::2]), cmd
+    raise StrictFailure("INVALID_REQUEST", "--worktree PATH [--fixture FILE]... -- COMMAND が必要")
+
+
+def _strict_contains(parent: str, child: str) -> bool:
+    return child == parent or child.startswith(parent.rstrip("/") + "/")
+
+
+def _strict_validate_paths(work: str, fixtures: Sequence[str], mounts: Sequence[str]) -> None:
+    for path in (work, *fixtures):
+        if not _canonical(path) or ".git" in path.split("/"):
+            raise StrictFailure("INVALID_PATH", "正規の絶対パスが必要（.git は指定不可）")
+        if any(_strict_contains(path, r) or _strict_contains(r, path) for r in STRICT_RUNTIME):
+            raise StrictFailure("INVALID_PATH", "システム実行資産と入力パスが重なる")
+        if any(_strict_contains(path, mount) for mount in mounts):
+            raise StrictFailure("MOUNT_OVERLAP", "入力パス自身または配下に別のマウントがある")
+    if len(set(fixtures)) != len(fixtures) or any(_strict_contains(work, f) for f in fixtures):
+        raise StrictFailure("INVALID_PATH", "fixture は重複しない作業ツリー外のファイルに限る")
+
+
+def _strict_mounts() -> list[str]:
+    return [
+        re.sub(r"\\(040|011|012|134)", lambda m: chr(int(m[1], 8)), line.split()[4])
+        for line in Path("/proc/self/mountinfo").read_text(errors="surrogateescape").splitlines()
+    ]
+
+
+def _strict_open(path: str, *, directory: bool) -> int:
+    # O_PATH と O_NOFOLLOW で、モデルが置いた symlink・デバイスをホスト側で開かない。
+    dirs = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open("/", dirs)
+    parts = path.split("/")[1:]
+    try:
+        for i, name in enumerate(parts):
+            flags = dirs if directory or i < len(parts) - 1 else os.O_PATH | os.O_NOFOLLOW
+            next_fd = os.open(name, flags, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _strict_regular(info: os.stat_result) -> bool:
+    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+
+
+def _strict_check_tree(fd: int, *, depth: int = 0) -> None:
+    if depth >= 128:
+        raise StrictFailure("UNSAFE_WORKTREE", "作業ツリーの走査上限を超えた")
+    with os.scandir(fd) as entries:
+        for entry in entries:
+            info = entry.stat(follow_symlinks=False)
+            if entry.name == ".git":
+                if depth == 0 and _strict_regular(info):
+                    continue  # linked worktree のポインタは読まず、隔離内では空ファイルで覆う。
+                raise StrictFailure("UNSAFE_WORKTREE", "ネストした Git 領域または不正な .git がある")
+            if stat.S_ISLNK(info.st_mode) or _strict_regular(info):
+                continue
+            if not stat.S_ISDIR(info.st_mode):
+                raise StrictFailure("UNSAFE_WORKTREE", "特殊ファイルまたはハードリンクがある")
+            child = os.open(entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            try:
+                _strict_check_tree(child, depth=depth + 1)
+            finally:
+                os.close(child)
+
+
+def _strict_runtime_masks(mounts: Sequence[str]) -> list[str]:
+    masks: list[str] = []
+    for mount in sorted(mounts):
+        if mount in STRICT_RUNTIME:
+            raise StrictFailure("MOUNT_OVERLAP", "実行資産の根が独立したマウントになっている")
+        if any(_strict_contains(root, mount) for root in STRICT_RUNTIME) and not any(
+            _strict_contains(parent, mount) for parent in masks
+        ):
+            masks.append(mount)
+    return masks
+
+
+def _strict_command(
+    bwrap: str, work_fd: int, git_mask_fd: int, fixtures: Sequence[int], mounts: Sequence[str], cmd: list[str]
+) -> list[str]:
+    args = [
+        bwrap, "--die-with-parent", "--new-session", "--unshare-user", "--disable-userns",
+        "--unshare-pid", "--unshare-net", "--unshare-ipc", "--unshare-uts", "--clearenv",
+        "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8",
+        "--setenv", "HOME", "/tmp/home", "--setenv", "TMPDIR", "/tmp",
+        "--dev", "/dev", "--tmpfs", "/tmp", "--dir", "/tmp/home",
+    ]
+    for runtime in STRICT_RUNTIME:
+        if Path(runtime).is_dir():
+            args += ["--ro-bind", runtime, runtime]
+    # ro-bind が再帰的に運ぶ WSL のドライバ領域などは、実行前に空で覆う。
+    for mask in _strict_runtime_masks(mounts):
+        if not stat.S_ISDIR(os.lstat(mask).st_mode):
+            raise StrictFailure("MOUNT_OVERLAP", "実行資産に覆えないサブマウントがある")
+        args += ["--tmpfs", mask, "--remount-ro", mask]
+    for name in ("bin", "lib", "lib64"):
+        args += ["--symlink", f"usr/{name}", f"/{name}"]
+    args += ["--bind-fd", str(work_fd), "/work", "--ro-bind-data", str(git_mask_fd), "/work/.git"]
+    for i, fd in enumerate(fixtures):
+        args += ["--ro-bind-fd", str(fd), f"/fixtures/{i}"]
+    return [
+        *args, "--remount-ro", "/", "--chdir", "/work",
+        "--", "/bin/bash", "-p", "-c", STRICT_PROBE, "pib-probe", *cmd,
+    ]
+
+
+def _strict_exec(args: list[str], fds: tuple[int, ...]) -> int:
+    with subprocess.Popen(args, cwd="/", env={}, pass_fds=fds, stdout=subprocess.PIPE) as proc:
+        try:
+            assert proc.stdout is not None
+            if not select.select([proc.stdout], [], [], 10)[0] or proc.stdout.readline(64) != STRICT_READY:
+                raise StrictFailure("ISOLATION_FAILED", "隔離の実効確認に失敗した。非隔離では起動しない")
+            out = sys.stdout.buffer
+            try:
+                out.write(STRICT_READY)
+                out.flush()
+                while chunk := proc.stdout.read1(65536):
+                    out.write(chunk)
+                    out.flush()
+                rc = proc.wait()
+                return rc if rc >= 0 else 128 - rc
+            except OSError:
+                return 1  # ready 後に制御フレームを追加しない。
+        finally:
+            if proc.poll() is None:
+                proc.kill()  # --die-with-parent により隔離内も終了する。
+
+
+def _strict_main(argv: Sequence[str]) -> int:
+    try:
+        work, fixtures, cmd = _strict_parse(argv)
+        if sys.platform != "linux" or os.geteuid() == 0:
+            raise StrictFailure("ISOLATION_UNAVAILABLE", "Linux の非 root 実行が必要")
+        bwrap = next((p for p in BWRAP_PATHS if os.access(p, os.X_OK)), None)
+        if bwrap is None:
+            raise StrictFailure("ISOLATION_UNAVAILABLE", "信頼済みの bubblewrap が見つからない")
+        mounts = _strict_mounts()
+        _strict_validate_paths(work, fixtures, mounts)
+        with contextlib.ExitStack() as stack:
+            work_fd = _strict_open(work, directory=True)
+            stack.callback(os.close, work_fd)
+            git = os.stat(".git", dir_fd=work_fd, follow_symlinks=False)
+            if not _strict_regular(git):
+                raise StrictFailure("UNSAFE_WORKTREE", "通常ファイルの .git を持つ linked worktree が必要")
+            _strict_check_tree(work_fd)
+            fixture_fds = []
+            for fixture in fixtures:
+                fd = _strict_open(fixture, directory=False)
+                stack.callback(os.close, fd)
+                if not _strict_regular(os.fstat(fd)):
+                    raise StrictFailure("INVALID_FIXTURE", "fixture はリンクではない通常ファイルに限る")
+                fixture_fds.append(fd)
+            git_mask_fd, eof = os.pipe()
+            stack.callback(os.close, git_mask_fd)
+            os.close(eof)  # bwrap は EOF までを読み、空のマスク用ファイルを作る。
+            return _strict_exec(
+                _strict_command(bwrap, work_fd, git_mask_fd, fixture_fds, mounts, cmd),
+                (work_fd, git_mask_fd, *fixture_fds),
+            )
+    except StrictFailure as exc:
+        reason = {"reasonCode": exc.code, "detail": str(exc), "retryable": False}
+    except OSError:
+        reason = {"reasonCode": "ISOLATION_IO", "detail": "隔離の入力または起動を検証できない", "retryable": False}
+    print(json.dumps({"status": "error", **reason}, ensure_ascii=False), flush=True)
+    return 125
+
+
 def main(argv: Sequence[str], env: Mapping[str, str] | None = None) -> int:
+    if argv[:1] == ["--t3-strict"]:
+        return _strict_main(argv[1:])
+    before_separator = argv[: argv.index("--")] if "--" in argv else argv
+    if "--t3-strict" in before_separator:
+        return _strict_main(())  # 順序を誤った強制起動を、通常 pib に降格させない。
     env = dict(os.environ if env is None else env)
     offline, rest, refused = parse_args(argv)
     if rest[:1] in (["--help"], ["-h"]):  # 壊れた配備でも読めるよう、検査より先に出す
