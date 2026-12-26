@@ -295,7 +295,12 @@ def test_instruction_ops_keeps_ablation_process_and_neighbour_boundaries():
     ):
         assert marker in audit, marker
     assert "(references/ablation-audit.md)" in body
-    assert "(ablation-audit.md)" in (refs / "skill-authoring.md").read_text(encoding="utf-8")
+    authoring = (refs / "skill-authoring.md").read_text(encoding="utf-8")
+    assert "(ablation-audit.md)" in authoring
+    # 新設・改稿と既存スキルの退行検査の両方から同じ指針へたどれること。
+    assert "(references/creative-design.md)" in body
+    assert "(creative-design.md)" in authoring and "(creative-design.md)" in audit
+    assert (refs / "creative-design.md").is_file()
 
 
 def test_session_ops_routes_recall_and_friction_analysis():
