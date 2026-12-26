@@ -8,5 +8,5 @@
 
 ## 個人の repo で変更を取り込むとき
 
-- 個人の Gitea・GitHub の repo では `ai-pr-pipeline` スキルに従い、`tachy pr --wait 900` で提出し、指定された検問と CI を通ってから取り込む。追加確認は不要。
-- `dotfiles` など `strict` の repo も同じ入口を使い、`tachy pr` で GitHub App 名義の提出と Auto-Merge 予約を行う。保護パスの Approve は人間を待つ。
+- 個人の Gitea・GitHub の repo では `ai-pr-pipeline` スキルのティア別手順で提出・監視し、指定された検問と CI を通ってから取り込む。追加確認は不要。
+- `dotfiles` など `strict` の repo も同じ入口を使い、`tachy pr` で GitHub App 名義の提出と Auto-Merge 予約を行う。

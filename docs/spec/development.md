@@ -391,8 +391,8 @@ chezmoi apply --exclude=scripts
 | --- | --- | --- |
 | 1. 起票 | `git worktree add -b ai/<slug> .tmp/worktrees/<slug> origin/main` | `.tmp/worktrees/<slug>` と `ai/<slug>` を作成。`main` への直接コミット禁止 |
 | 2. 提出 | `tachy pr --dry-run` → `tachy pr` | 専用 App（`applejxd-dotfiles-ai`、`contents: write` / `pull_requests: write` / `metadata: read` のみ・bypass 対象外）が `gitleaks`・非強制 push・PR 作成・Squash Auto-Merge を実行。生の `git push` / `gh pr merge` は使わない |
-| 3. ゲート | `.github/workflows/ci.yml` + `main` の Ruleset + `.github/CODEOWNERS` | `main` push と全 PR で実行。通常変更は 3 OS CI（隔離スモーク込み）＋`ci-gate` 通過後に 0 Approve で自動統合。保護パス（正本は `.github/CODEOWNERS`）は通常の PR Approve 待ち（Approve 直後に自動統合）。`.github/workflows/**` は App に権限が無いためサーバ側で物理拒否（人手 push） |
-| 4. CI 修正 | `ci_logs` で原因特定 → 同一枝で再 `tachy pr` | 自動修正は最大 2 ラウンド。原因が絞れない・保護/workflow 変更・仕様判断が必要なら停止して報告 |
+| 3. ゲート | `.github/workflows/ci.yml` + `main` の Ruleset + `.github/CODEOWNERS` | `main` push と全 PR で実行。通常変更は 3 OS CI（隔離スモーク込み）＋`ci-gate` 通過後に 0 Approve で自動統合。保護パス（正本は `.github/CODEOWNERS`）では、[提出後の監視と着地](../../home/dot_agents/skills/ai-pr-pipeline/SKILL.md#提出後の監視と着地) に従って Approve を依頼する。`.github/workflows/**` は App に権限が無いためサーバ側で物理拒否（人手 push） |
+| 4. CI 失敗対応 | `ci_logs` で原因確認 | 再試行・修正・停止条件は上記の「提出後の監視と着地」に従う。コード修正の再提出は同一枝で行う |
 | 5. 片付け | `tachy cleanup --worktrees` | リモートは GitHub 設定＋`cleanup-closed-ai-branch.yml` で削除。ローカルはマージ済みの先端 SHA を照合して対象枝と worktree を削除。ベース枝を `ff-only` で同期し、保護枝・未マージ・dirty な worktree は残す。先に `--dry-run` で確認 |
 | 6. 端末反映 | 利用者が `mise run safe-update` または `chezmoi apply` | 統合と端末反映は分離。AI は利用者の明示指示なしに適用しない |
 

@@ -67,4 +67,4 @@ tachy check pre-merge \
 - **コード変更での `REVIEW_EVIDENCE_MISSING` 丸投げ禁止**: 独立 `reviewer` 監査が委譲禁止されている場合や数行の純粋文書修正を除き、未監査のまま人間承認へ流さない。
 - **独立 `reviewer` への証跡共有**: `reviewer` は `external_directory: deny` のため `~/.agents/skills/` を直接読めない。監査に検問 JSON を渡す場合は `.tmp/review/` 内に保存してそのパスを渡す。
 - **単調強化のリポ設定（任意）**: 会社 Org や公開リポジトリでは、`git config --local mergegate.requirePeerReview true` や `git config --local mergegate.visibility public`、`git config --local --add mergegate.forbiddenPattern '<正規表現>'` を人間端末で設定しておくと、CLI 引数から弱体化できない（AI からの `git config` 書込は `pi-permission-policy.json` で `deny`）。
-- **CI 失敗時の自動修正上限**: 既存方針と同じく最大 2 ラウンドで止め、原因が絞れない・workflow 変更が必要・仕様判断が必要なら人間へ返す。
+- **監視の引き継ぎ・CI 失敗対応・Approve の条件**は [提出後の監視と着地](../SKILL.md#提出後の監視と着地) に従う。

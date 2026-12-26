@@ -26,7 +26,7 @@ chezmoi で Windows / Ubuntu / WSL / macOS の dotfiles を管理する個人用
 
 1. 個人環境の機では `git worktree add -b ai/<slug> .tmp/worktrees/<slug> origin/main` または T3 の worktree で作業枝を作り、その worktree 内だけで実装する。統合先は `main` のみ。hook は `main` と旧 `develop` への直接コミットを拒否する。
 2. 委譲する場合は契約を worktree 内の `.tmp/keep/plan/<slug>.md` に置き、絶対パスを `cwd` に指定して `worker` を非同期起動する（1 worktree 1 書き手、共有ファイルも担当を一人に絞る）。監査が必要なら子にコミットさせない。
-3. 親が検査を再実行し、影響のある差分は独立監査してからローカルコミットする（個別承認は不要）。`tachy pr --dry-run` で提出対象を確認後、`tachy pr` で PR 提出・`watch_pull_request(until: "merged")` で 3 OS CI 通過と Squash Auto-Merge を監視する（CI 失敗時の自動修正は最大 2 ラウンド上限、base 遅延時は `git fetch origin main` で追従。詳細: [ADR-0048](docs/adr/0048-tachy-v2-tiered-pipeline.md) / `ai-pr-pipeline`）。保護パス（`.github/CODEOWNERS`）は PR Approve を待ち、`.github/workflows/**` は人手 push。
+3. 親が検査を再実行し、影響のある差分は独立監査してからローカルコミットする。`tachy pr --dry-run` 後に `tachy pr` で提出し、3 OS CI・保護パスの Approve・Squash Auto-Merge は [提出後の監視と着地](home/dot_agents/skills/ai-pr-pipeline/SKILL.md#提出後の監視と着地) に従う。base 遅延時は `git fetch origin main` で追従し、`.github/workflows/**` は人手 push。
 4. マージ後は `git -C <worktree の絶対パス> clean -ndX` で消える資料を確かめ、必要なものを `.tmp/keep/` から退避して `tachy cleanup --worktrees` で片付ける。
 
 ## スキル（編集・運用の場面で読む）
