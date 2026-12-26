@@ -463,25 +463,27 @@ pi の配色テーマ `iceberg`（暗色）を配る。目的は配色の読み�
 
   | 役割 | 自宅 Copilot (`github-copilot`) | 会社 Copilot（既定・従量課金） | 会社 Bedrock（サブ） |
   | --- | --- | --- | --- |
-  | 親（起動時） | `gemini-4-neon:high` | `gemini-4-neon:medium` | `us.anthropic.claude-sonnet-5-5:medium` |
+  | 親（起動時） | `claude-sonnet-5.5:xhigh` | `gemini-4-neon:medium` | `us.anthropic.claude-sonnet-5-5:medium` |
   | `scout` | `claude-sonnet-5.5:medium` | `claude-sonnet-5.5:medium` | `us.anthropic.claude-sonnet-5-5:low` |
-  | `researcher` | `gemini-4-neon:xhigh` | `gemini-4-neon:medium` | `us.anthropic.claude-sonnet-5-5:medium` |
-  | `worker` | `gpt-6.2-sol:xhigh` | `gpt-6.2-sol:high` | `us.anthropic.claude-sonnet-5-5:medium` |
-  | `reviewer` | `claude-sonnet-5.5:high` | `claude-sonnet-5.5:high` | `us.openai.gpt-6.2-sol:high` |
-  | `evidence-auditor` | `claude-sonnet-5.5:high` | `claude-sonnet-5.5:high` | `us.openai.gpt-6.2-sol:high` |
-  | `planner` | `gemini-4-carbon:high` | `gemini-4-carbon:high` | `us.openai.gpt-6.2-sol:high` |
-  | `oracle` | `gemini-4-carbon:high` | `claude-opus-5.5:medium` | `us.openai.gpt-6.2-sol:high` |
+  | `researcher` | `claude-sonnet-5.5:high` | `gemini-4-neon:medium` | `us.anthropic.claude-sonnet-5-5:medium` |
+  | `worker` | `claude-sonnet-5.5:high` | `gpt-6.2-sol:high` | `us.anthropic.claude-sonnet-5-5:medium` |
+  | `reviewer` | `gpt-6.2-sol:xhigh` | `claude-sonnet-5.5:high` | `us.openai.gpt-6.2-sol:high` |
+  | `evidence-auditor` | `gpt-6.2-sol:xhigh` | `claude-sonnet-5.5:high` | `us.openai.gpt-6.2-sol:high` |
+  | `planner` | `gpt-6.2-sol:xhigh` | `gemini-4-carbon:high` | `us.openai.gpt-6.2-sol:high` |
+  | `oracle` | `gpt-6.2-sol:xhigh` | `claude-opus-5.5:medium` | `us.openai.gpt-6.2-sol:high` |
   | `delegate` | 設定なし（親のモデルを継ぐ） | 設定なし（親のモデルを継ぐ） | 設定なし（親のモデルを継ぐ） |
 
   子の設定先は `subagents.agentOverridesByProvider.<プロバイダ>.<役>.model`。設定では `advisor` の代わりに `oracle`、`plan` の代わりに `planner` の正規名を使う。生成元は [`modify_pi_stock_settings.py.tmpl`](../../home/.chezmoitemplates/modify_pi_stock_settings.py.tmpl) の `PROVIDER_AGENT_MODELS`、`HOME_COPILOT_MODELS`、`WORK_COPILOT_MODELS`。
 
   - **プロバイダの選択**: pi-subagents は起動時の `defaultProvider` ではなく、親が使っているモデルのプロバイダで子の設定を選ぶ。`/model` で親のプロバイダを変えても追従する。割り当てがなければ子は親のモデルを継ぐ。
   - **Bedrock の扱い**: 会社では選択したプロバイダだけに子の既定を生成する。自宅では Copilot が起動時の既定だが、手動選択に備えて Bedrock の子の設定も残す（基底定義は会社 Bedrock と同じで、`reviewer`・`evidence-auditor`・`oracle`・`planner` は `us.openai.gpt-6.2-sol:high` に統一している）。
-  - **自宅の親の既定**: 親の設定がすべて無ければ Neon `high` を置く。`dotfilesHomeCopilotParentMigrated` が未設定（`null` を含む）なら Sonnet `xhigh`・Sol `high`・Neon `medium`、v1 の `true` なら Neon `medium` だけを移行対象とする。候補とモデル別の思考レベルに個別指定がない旧既定だけを移し、世代を整数 `2` にする。以後の手動選択は戻さない。
+  - **自宅の親の既定**: 親の設定がすべて無ければ Sonnet `xhigh` を置く。`dotfilesHomeCopilotParentMigrated` が未設定（`null` を含む）なら Sol `high`・Neon `medium`、v1 の `true` なら Neon `medium`、v2 の整数 `2` なら Neon `high` だけを移行対象とする。候補とモデル別の思考レベルに個別指定がない旧既定だけを移し、世代を整数 `3` にする。以後の手動選択は戻さない。
   - **会社 Copilot の旧既定**: Copilot を有効にした最初の反映で、親が旧既定の Sonnet 5.5 `medium` と一致すると Neon `medium` に移す。休眠プロファイルから復元した値も対象で、旧既定と同じ値を手動で選んだ設定はこの一度だけ区別できない。その後は Sonnet に戻しても再移行しない。
-  - **子の既存値の移行**: 旧既定と一致するモデルだけを表の配分へ移し、それ以外の指定を保つ。自宅の `scout` は旧既定の Sonnet 5.5 `high` を `medium` へ自動移行し（`high` への再固定は `apply` のたびに戻る）、`delegate` の旧既定は解除する。会社 Copilot の `worker` は管理中の旧既定 `gpt-6.2-sol:xhigh` を `high` へ自動移行し、管理外の手動指定は保つ（ただし管理中と同じ値の手動指定は区別できない）。Bedrock の `reviewer`・`evidence-auditor`・`oracle` に残っていた旧既定 `us.openai.gpt-6.1-sol:high` も `us.openai.gpt-6.2-sol:high` へ移す。会社で Bedrock に切り替えると、Copilot の旧既定と移行・生成したモデルを除き、個別のモデル指定は残す。
+  - **子の既存値の移行**: 旧既定と一致するモデルだけを表の配分へ移し、それ以外の指定を保つ。自宅の役は、`dotfilesHomeCopilotChildMigrated` が整数 `1` でない最初の反映でだけ、旧既定（`scout` の Neon・Sonnet `high`、`researcher` の Neon、`worker` の Sol `xhigh`、`reviewer`・`evidence-auditor` の Sonnet `high`、`oracle`・`planner` の Carbon など）を表の値へ移し、`delegate` の旧既定を解除する。以後は欠けた値を補うだけで、旧既定と同じ値を選び直しても保つ。会社 Copilot の `worker` は管理中の旧既定 `gpt-6.2-sol:xhigh` を `high` へ自動移行し、管理外の手動指定は保つ（ただし管理中と同じ値の手動指定は区別できない）。Bedrock の `reviewer`・`evidence-auditor`・`oracle` に残っていた旧既定 `us.openai.gpt-6.1-sol:high` も `us.openai.gpt-6.2-sol:high` へ移す。会社で Bedrock に切り替えると、Copilot の旧既定と移行・生成したモデルを除き、個別のモデル指定は残す。
 
-  **Copilot の分担**: 親の Neon が要件整理と進行を担い、計画立案は Carbon の `planner`、複雑な方針点検は `oracle` に任せる。どちらにも `context: "fresh"` で要件・制約・関係ファイルを渡し、親の会話は継がせない。Sol が実装し、Sonnet がレビュー・証拠監査する。自宅の `scout` は調査速度のため `medium`、会社 Copilot の `worker` は思考トークンを抑えるため `high` とする。
+  **自宅の分担（作る = Sonnet、見る = Sol）**: 親・`scout`・`researcher`・`worker` は Sonnet、`reviewer`・`evidence-auditor`・`planner`・`oracle` は Sol にする。差分を書く側と監査する側が別系統になり、使うモデルは 2 つで済む。思考の深さは役で分ける。親は `xhigh`、探す `scout` は速さを優先して `medium`、調べる・作る `researcher`・`worker` は `high`、監査・計画の 4 役は `xhigh`。Sonnet は 5.5 に固定する。差分を書いたモデル（親または `worker`）が Sol のときは、[常設の指示](../../home/.chezmoitemplates/agent-instructions-stock.md)に従い `reviewer` の `model` を明示して Sonnet にする（自動の切り替えは作らない）。2026-12-27 の確認では、自宅の `pi --list-models` の `github-copilot` に Gemini・Opus は無かった。
+
+  **会社 Copilot の分担**: 親の Neon が要件整理と進行を担い、計画立案は Carbon の `planner`、複雑な方針点検は `oracle` に任せる。どちらにも `context: "fresh"` で要件・制約・関係ファイルを渡し、親の会話は継がせない。Sol が実装し、Sonnet がレビュー・証拠監査する。`worker` は思考トークンを抑えるため `high` とする。
 
   委譲とモデルの明示指定は利用者の指示を優先する。超高額モデル（`fable`・`astra` 等）は全機で利用者明示時のみ使う。
 

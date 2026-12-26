@@ -31,14 +31,16 @@ WORK_PARENT_MODELS = {
 # 手動での /model 選択や、候補が解決できないときの Pi 本体のフォールバックは制限しない。
 HOME_ENABLED_MODELS = ["github-copilot/*"]
 HOME_PARENT_MIGRATION = "dotfilesHomeCopilotParentMigrated"
-HOME_PARENT_MIGRATION_VERSION = 2
+HOME_PARENT_MIGRATION_VERSION = 3
 HOME_PARENT_DEFAULT = {
     "defaultProvider": "github-copilot",
-    "defaultModel": "gemini-4-neon",
-    "defaultThinkingLevel": "high",
+    "defaultModel": "claude-sonnet-5.5",
+    "defaultThinkingLevel": "xhigh",
 }
-LEGACY_V0_HOME_PARENT_MODELS = {"claude-sonnet-5.5": "xhigh", "gpt-6.2-sol": "high"}
-LEGACY_V1_HOME_PARENT_MODELS = {"gemini-4-neon": "medium"}
+# 各世代の旧既定 (モデル, 思考の深さ)
+LEGACY_V0_HOME_PARENTS = {("gpt-6.2-sol", "high")}
+LEGACY_V1_HOME_PARENTS = {("gemini-4-neon", "medium")}
+LEGACY_V2_HOME_PARENTS = {("gemini-4-neon", "high")}
 
 # pi のシェル。Linux (Ubuntu / WSL) だけが、コマンド実行の囲い (pib-shell) を指す。空文字なら触らない。
 # pib-shell は、環境変数 PIB_SANDBOX が立っているとき (= pib で起動したとき) だけ囲う。普段の pi は素の bash と同じ
@@ -250,17 +252,30 @@ WORK_COPILOT_MODELS = COPILOT_REVIEW_MODELS | {
     "worker": "github-copilot/gpt-6.2-sol:high",
     "oracle": "github-copilot/claude-opus-5.5:medium",
 }
-HOME_COPILOT_MODELS = COPILOT_REVIEW_MODELS | {
+# 自宅は「作る = Sonnet、見る = Sol」。差分を書く側と検証する側を別系統にする。
+# 思考の深さは、探す = medium、調べる・作る = high、監査・計画 = xhigh。
+HOME_COPILOT_MODELS = {
     "scout": "github-copilot/claude-sonnet-5.5:medium",
-    "researcher": "github-copilot/gemini-4-neon:xhigh",
-    "worker": "github-copilot/gpt-6.2-sol:xhigh",
+    "researcher": "github-copilot/claude-sonnet-5.5:high",
+    "worker": "github-copilot/claude-sonnet-5.5:high",
+    "reviewer": "github-copilot/gpt-6.2-sol:xhigh",
+    "evidence-auditor": "github-copilot/gpt-6.2-sol:xhigh",
+    "oracle": "github-copilot/gpt-6.2-sol:xhigh",
+    "planner": "github-copilot/gpt-6.2-sol:xhigh",
 }
+# 自宅の子の旧既定は、この版に達していない最初の反映でだけ置き換える (以後は欠けた値の補完だけ)。
+# 次に自宅の子の既定を変えるときは、版を上げて直前の既定を LEGACY_HOME_COPILOT_MODELS に足す。
+HOME_CHILD_MIGRATION = "dotfilesHomeCopilotChildMigrated"
+HOME_CHILD_MIGRATION_VERSION = 1
 LEGACY_WORK_COPILOT_MODELS = {
     "worker": ("github-copilot/gpt-6.2-sol:xhigh",),
 }
 LEGACY_HOME_COPILOT_MODELS = {
     "scout": ("github-copilot/gemini-4-neon:medium", "github-copilot/claude-sonnet-5.5:high"),
-    "worker": ("github-copilot/claude-sonnet-5.5:high",),
+    "researcher": ("github-copilot/gemini-4-neon:xhigh",),
+    "worker": ("github-copilot/gpt-6.2-sol:xhigh",),
+    "reviewer": ("github-copilot/claude-sonnet-5.5:high",),
+    "evidence-auditor": ("github-copilot/claude-sonnet-5.5:high",),
     "delegate": ("github-copilot/gemini-4-neon:high",),
 }
 
@@ -271,21 +286,23 @@ def set_home_parent(data: dict) -> None:
     if not (HOME_PARENT_DEFAULT.keys() & data.keys()):
         data.update(HOME_PARENT_DEFAULT)
     elif not is_exact_int(mig, HOME_PARENT_MIGRATION_VERSION):
+        # 反映済みの世代より前の旧既定は、利用者が選び直した値とみなして保つ。
         if mig is None:
-            legacy_map = LEGACY_V0_HOME_PARENT_MODELS | LEGACY_V1_HOME_PARENT_MODELS
+            legacy = LEGACY_V0_HOME_PARENTS | LEGACY_V1_HOME_PARENTS
         elif mig is True:
-            # v1 反映後に利用者が選び直した旧モデルは保つ。
-            legacy_map = LEGACY_V1_HOME_PARENT_MODELS
+            legacy = LEGACY_V1_HOME_PARENTS
+        elif is_exact_int(mig, 2):
+            legacy = LEGACY_V2_HOME_PARENTS
         else:
-            legacy_map = {}
+            legacy = set()
         model = data.get("defaultModel")
-        old_effort = legacy_map.get(model) if isinstance(model, str) else None
+        effort = data.get("defaultThinkingLevel")
         model_efforts = data.get("modelThinkingLevels")
         affected_models = {f"github-copilot/{model}", f"github-copilot/{HOME_PARENT_DEFAULT['defaultModel']}"}
         has_override = isinstance(model_efforts, dict) and bool(model_efforts.keys() & affected_models)
         if (
             data.get("defaultProvider") == "github-copilot"
-            and old_effort is not None and data.get("defaultThinkingLevel") == old_effort
+            and isinstance(model, str) and isinstance(effort, str) and (model, effort) in legacy
             and data["enabledModels"] == HOME_ENABLED_MODELS and not has_override
         ):
             data.update(HOME_PARENT_DEFAULT)
@@ -513,9 +530,10 @@ def main() -> int:
         profile_models = {}
         home_copilot = provider == "github-copilot" and not IS_WORK
         work_copilot = provider == "github-copilot" and IS_WORK
+        migrate_home = home_copilot and not is_exact_int(data.get(HOME_CHILD_MIGRATION), HOME_CHILD_MIGRATION_VERSION)
         if provider == "github-copilot":
             profile_models = HOME_COPILOT_MODELS if home_copilot else WORK_COPILOT_MODELS
-        if home_copilot:
+        if migrate_home:
             delegate = layer.get("delegate")
             if isinstance(delegate, dict) and delegate.get("model") in LEGACY_HOME_COPILOT_MODELS["delegate"]:
                 del delegate["model"]
@@ -535,6 +553,8 @@ def main() -> int:
                 # 利用者が手動で xhigh を選んだ設定は管理外なので保つ。
                 if entry.get("model") == managed.get(name):
                     legacy += LEGACY_WORK_COPILOT_MODELS[name]
+            if home_copilot and not migrate_home:
+                legacy = ()  # 移行済み。旧既定と同じ値は、利用者が選び直した値として保つ
             generated = "model" not in entry or entry["model"] in legacy
             if work_provider == "github-copilot":
                 if generated:
@@ -554,6 +574,8 @@ def main() -> int:
             data[WORK_COPILOT_MODEL_STATE] = copilot_state
         else:
             data.pop(WORK_COPILOT_MODEL_STATE, None)
+    if not IS_WORK:
+        data[HOME_CHILD_MIGRATION] = HOME_CHILD_MIGRATION_VERSION
     subagents["agentOverridesByProvider"] = by_provider
     subagents["agentOverrides"] = overrides
     data["subagents"] = subagents

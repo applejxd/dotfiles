@@ -410,15 +410,15 @@ def by_provider(out: dict) -> dict:
 def test_home_settings_assigns_models_by_role_for_copilot(home_settings_script):
     out = json.loads(run(home_settings_script, "{}"))
     models = {n: e["model"] for n, e in by_provider(out)["github-copilot"].items()}
-    # 実装は Sol、探索は Sonnet medium、レビュー・証拠監査は Sonnet high、テキスト調査は Neon、計画は Carbon。
+    # 作る側（探索・調査・実装）は Sonnet、見る側（レビュー・監査・計画）は Sol。
     assert models == {
         "scout": "github-copilot/claude-sonnet-5.5:medium",
-        "researcher": "github-copilot/gemini-4-neon:xhigh",
-        "worker": "github-copilot/gpt-6.2-sol:xhigh",
-        "reviewer": "github-copilot/claude-sonnet-5.5:high",
-        "evidence-auditor": "github-copilot/claude-sonnet-5.5:high",
-        "oracle": "github-copilot/gemini-4-carbon:high",
-        "planner": "github-copilot/gemini-4-carbon:high",
+        "researcher": "github-copilot/claude-sonnet-5.5:high",
+        "worker": "github-copilot/claude-sonnet-5.5:high",
+        "reviewer": "github-copilot/gpt-6.2-sol:xhigh",
+        "evidence-auditor": "github-copilot/gpt-6.2-sol:xhigh",
+        "oracle": "github-copilot/gpt-6.2-sol:xhigh",
+        "planner": "github-copilot/gpt-6.2-sol:xhigh",
     }
     assert "advisor" not in models  # advisor は oracle の別名。設定は正規名の oracle に書く
     assert all(m.startswith("github-copilot/") for m in models.values())
@@ -799,7 +799,7 @@ def test_work_settings_keeps_active_choices_and_inactive_custom_roles(work_copil
 
 
 def test_settings_moves_the_old_oracle_default_but_keeps_a_users_choice(home_settings_script):
-    """前の既定 (Sonnet の xhigh) は Carbon の high へ移す。利用者が別のモデルにしていれば保つ。"""
+    """前の既定 (Sonnet の xhigh) は Sol の xhigh へ移す。利用者が別のモデルにしていれば保つ。"""
     old = {
         "subagents": {
             "agentOverridesByProvider": {
@@ -809,7 +809,7 @@ def test_settings_moves_the_old_oracle_default_but_keeps_a_users_choice(home_set
         }
     }
     out = json.loads(run(home_settings_script, json.dumps(old)))
-    assert by_provider(out)["github-copilot"]["oracle"]["model"] == "github-copilot/gemini-4-carbon:high"
+    assert by_provider(out)["github-copilot"]["oracle"]["model"] == "github-copilot/gpt-6.2-sol:xhigh"
     assert by_provider(out)["amazon-bedrock"]["oracle"]["model"] == "amazon-bedrock/us.anthropic.claude-opus-5-5:high"
 
 
@@ -858,7 +858,7 @@ def test_settings_migrates_bedrock_sol_6_1_default_everywhere(work_bedrock_setti
 
 @pytest.mark.parametrize(
     "role, expected",
-    [("evidence-auditor", "github-copilot/claude-sonnet-5.5:high"), ("oracle", "github-copilot/gemini-4-carbon:high")],
+    [("evidence-auditor", "github-copilot/gpt-6.2-sol:xhigh"), ("oracle", "github-copilot/gpt-6.2-sol:xhigh")],
 )
 @pytest.mark.parametrize("version", ["6.1", "6.2"])
 def test_home_settings_moves_gpt_audit_defaults_to_the_new_default(home_settings_script, role, expected, version):
@@ -911,20 +911,77 @@ def test_home_settings_moves_the_previous_copilot_assignment(home_settings_scrip
     first = run(home_settings_script, json.dumps(old))
     copilot = by_provider(json.loads(first))["github-copilot"]
     assert copilot["scout"]["model"] == "github-copilot/claude-sonnet-5.5:medium"
-    assert copilot["researcher"]["model"] == "github-copilot/gemini-4-neon:xhigh"
-    assert copilot["worker"] == {"model": "github-copilot/gpt-6.2-sol:xhigh", "thinking": "low"}
-    assert copilot["reviewer"]["model"] == "github-copilot/claude-sonnet-5.5:high"
-    assert copilot["evidence-auditor"]["model"] == "github-copilot/claude-sonnet-5.5:high"
-    assert copilot["oracle"]["model"] == "github-copilot/gemini-4-carbon:high"
+    assert copilot["researcher"]["model"] == "github-copilot/claude-sonnet-5.5:high"
+    assert copilot["worker"] == {"model": "github-copilot/claude-sonnet-5.5:high", "thinking": "low"}
+    assert copilot["reviewer"]["model"] == "github-copilot/gpt-6.2-sol:xhigh"
+    assert copilot["evidence-auditor"]["model"] == "github-copilot/gpt-6.2-sol:xhigh"
+    assert copilot["oracle"]["model"] == "github-copilot/gpt-6.2-sol:xhigh"
     assert copilot["delegate"] == {"description": "mine"}
     assert run(home_settings_script, first) == first
 
 
+def test_home_settings_moves_the_neon_and_carbon_era_defaults(home_settings_script):
+    """直前の自宅既定（Neon・Carbon・Sol xhigh・Sonnet の監査役）はすべて新配分へ移り、再適用で変わらない。"""
+    previous = {
+        "scout": "github-copilot/claude-sonnet-5.5:medium",
+        "researcher": "github-copilot/gemini-4-neon:xhigh",
+        "worker": "github-copilot/gpt-6.2-sol:xhigh",
+        "reviewer": "github-copilot/claude-sonnet-5.5:high",
+        "evidence-auditor": "github-copilot/claude-sonnet-5.5:high",
+        "oracle": "github-copilot/gemini-4-carbon:high",
+        "planner": "github-copilot/gemini-4-carbon:high",
+    }
+    existing = {"subagents": {"agentOverridesByProvider": {"github-copilot": {n: {"model": m} for n, m in previous.items()}}}}
+    first = run(home_settings_script, json.dumps(existing))
+    assert by_provider(json.loads(first))["github-copilot"] == by_provider(json.loads(run(home_settings_script, "{}")))["github-copilot"]
+    assert run(home_settings_script, first) == first
+
+
+def test_home_settings_moves_old_child_defaults_only_once(home_settings_script):
+    """移行した後に旧既定と同じ値を選び直しても保つ。欠けた値の補完は続ける。"""
+    first = json.loads(run(home_settings_script, "{}"))
+    assert first["dotfilesHomeCopilotChildMigrated"] == 1
+    layer = by_provider(first)["github-copilot"]
+    reselected = {
+        "scout": "github-copilot/claude-sonnet-5.5:high",
+        "researcher": "github-copilot/gemini-4-neon:xhigh",
+        "worker": "github-copilot/gpt-6.2-sol:xhigh",
+        "reviewer": "github-copilot/claude-sonnet-5.5:high",
+        "oracle": "github-copilot/gemini-4-carbon:high",
+    }
+    for name, model in reselected.items():
+        layer[name]["model"] = model
+    layer["delegate"] = {"model": "github-copilot/gemini-4-neon:high"}
+    del layer["planner"]
+    second = run(home_settings_script, json.dumps(first))
+    after = by_provider(json.loads(second))["github-copilot"]
+    for name, model in reselected.items():
+        assert after[name]["model"] == model, name
+    assert after["delegate"]["model"] == "github-copilot/gemini-4-neon:high"
+    assert after["planner"]["model"] == "github-copilot/gpt-6.2-sol:xhigh"
+    assert run(home_settings_script, second) == second
+
+
+@pytest.mark.parametrize("marker", [None, True, "1", 1.0, 0])
+def test_home_settings_child_migration_requires_the_exact_marker(home_settings_script, marker):
+    existing = {
+        "dotfilesHomeCopilotChildMigrated": marker,
+        "subagents": {"agentOverridesByProvider": {"github-copilot": {"worker": {"model": "github-copilot/gpt-6.2-sol:xhigh"}}}},
+    }
+    out = json.loads(run(home_settings_script, json.dumps(existing)))
+    assert by_provider(out)["github-copilot"]["worker"]["model"] == "github-copilot/claude-sonnet-5.5:high"
+    assert out["dotfilesHomeCopilotChildMigrated"] == 1 and type(out["dotfilesHomeCopilotChildMigrated"]) is int
+
+
+def test_work_settings_has_no_home_child_marker(work_copilot_settings_script):
+    assert "dotfilesHomeCopilotChildMigrated" not in json.loads(run(work_copilot_settings_script, "{}"))
+
+
 def test_home_settings_keeps_a_users_choice_for_neon_roles(home_settings_script):
     chosen = {
-        "scout": {"model": "github-copilot/claude-sonnet-5.5:xhigh"},
+        "scout": {"model": "github-copilot/claude-sonnet-5.5:max"},
         "researcher": {"model": "github-copilot/gemini-4-neon:high"},
-        "worker": {"model": "github-copilot/claude-sonnet-5.5:xhigh"},
+        "worker": {"model": "github-copilot/claude-sonnet-5.5:max"},
         "delegate": {"model": "github-copilot/gpt-6.2-sol:high"},
     }
     existing = {"subagents": {"agentOverridesByProvider": {"github-copilot": chosen}}}
@@ -972,10 +1029,11 @@ def test_settings_keeps_a_users_model_and_other_providers(work_copilot_settings_
     assert by_provider(out)["openrouter"] == {"worker": {"model": "z/w"}}  # 知らないプロバイダの層は触らない
 
 
-HOME_PARENT = {"defaultProvider": "github-copilot", "defaultModel": "gemini-4-neon", "defaultThinkingLevel": "high"}
-NEON_MEDIUM_PARENT = {**HOME_PARENT, "defaultThinkingLevel": "medium"}
+HOME_PARENT = {"defaultProvider": "github-copilot", "defaultModel": "claude-sonnet-5.5", "defaultThinkingLevel": "xhigh"}
+NEON_HIGH_PARENT = {"defaultProvider": "github-copilot", "defaultModel": "gemini-4-neon", "defaultThinkingLevel": "high"}
+NEON_MEDIUM_PARENT = {**NEON_HIGH_PARENT, "defaultThinkingLevel": "medium"}
 SOL_PARENT = {"defaultProvider": "github-copilot", "defaultModel": "gpt-6.2-sol", "defaultThinkingLevel": "high"}
-PREVIOUS_PARENT = {"defaultProvider": "github-copilot", "defaultModel": "claude-sonnet-5.5", "defaultThinkingLevel": "xhigh"}
+SONNET_MAX_PARENT = {"defaultProvider": "github-copilot", "defaultModel": "claude-sonnet-5.5", "defaultThinkingLevel": "max"}
 HOME_PARENT_MIGRATION = "dotfilesHomeCopilotParentMigrated"
 
 
@@ -984,29 +1042,39 @@ def _parent(out: dict) -> dict:
 
 
 @pytest.mark.parametrize("existing", [
-    {}, SOL_PARENT, PREVIOUS_PARENT, NEON_MEDIUM_PARENT,
+    {}, SOL_PARENT, NEON_MEDIUM_PARENT,
     {**NEON_MEDIUM_PARENT, HOME_PARENT_MIGRATION: True},
+    {**NEON_HIGH_PARENT, HOME_PARENT_MIGRATION: 2},
 ])
-def test_home_parent_defaults_to_neon_high_and_migrates_once(home_settings_script, existing):
+def test_home_parent_defaults_to_sonnet_xhigh_and_migrates_once(home_settings_script, existing):
     first = run(home_settings_script, json.dumps(existing))
     out = json.loads(first)
     assert _parent(out) == HOME_PARENT
-    assert out[HOME_PARENT_MIGRATION] == 2 and type(out[HOME_PARENT_MIGRATION]) is int
+    assert out[HOME_PARENT_MIGRATION] == 3 and type(out[HOME_PARENT_MIGRATION]) is int
     assert run(home_settings_script, first) == first
-    for manual in (NEON_MEDIUM_PARENT, SOL_PARENT):
+    for manual in (NEON_HIGH_PARENT, NEON_MEDIUM_PARENT, SOL_PARENT):
         reselected = json.loads(run(home_settings_script, json.dumps(out | manual)))
         assert _parent(reselected) == manual
-        assert reselected[HOME_PARENT_MIGRATION] == 2
+        assert reselected[HOME_PARENT_MIGRATION] == 3
+
+
+def test_home_parent_keeps_neon_high_chosen_before_it_became_a_default(home_settings_script):
+    """印が無い機の Neon high は、この repo が配った値ではないので保つ。"""
+    out = json.loads(run(home_settings_script, json.dumps(NEON_HIGH_PARENT)))
+    assert _parent(out) == NEON_HIGH_PARENT
 
 
 @pytest.mark.parametrize(("migration", "chosen"), [
+    (True, NEON_HIGH_PARENT),
     (True, SOL_PARENT),
-    (True, PREVIOUS_PARENT),
+    (True, SONNET_MAX_PARENT),
     (False, NEON_MEDIUM_PARENT),
     (1, NEON_MEDIUM_PARENT),
     (2, NEON_MEDIUM_PARENT),
+    (2, SOL_PARENT),
+    (3, NEON_HIGH_PARENT),
     ("1", NEON_MEDIUM_PARENT),
-    (2.0, NEON_MEDIUM_PARENT),
+    (2.0, NEON_HIGH_PARENT),
 ])
 def test_home_parent_migration_preserves_manual_choices_and_distinguishes_bool_from_int(
     home_settings_script, migration, chosen,
@@ -1015,14 +1083,14 @@ def test_home_parent_migration_preserves_manual_choices_and_distinguishes_bool_f
     first = run(home_settings_script, json.dumps(existing))
     out = json.loads(first)
     assert _parent(out) == chosen
-    assert out[HOME_PARENT_MIGRATION] == 2 and type(out[HOME_PARENT_MIGRATION]) is int
+    assert out[HOME_PARENT_MIGRATION] == 3 and type(out[HOME_PARENT_MIGRATION]) is int
     assert run(home_settings_script, first) == first
 
 
 @pytest.mark.parametrize("custom", [
     {"enabledModels": ["github-copilot/gpt-6.2-sol:high", "github-copilot/*"]},
     {"modelThinkingLevels": {"github-copilot/gpt-6.2-sol": "high"}},
-    {"modelThinkingLevels": {"github-copilot/gemini-4-neon": "high"}},
+    {"modelThinkingLevels": {"github-copilot/claude-sonnet-5.5": "high"}},
 ])
 def test_home_parent_does_not_migrate_custom_model_scope_or_effort(home_settings_script, custom):
     old = SOL_PARENT | custom
@@ -1034,8 +1102,8 @@ def test_home_parent_does_not_migrate_custom_model_scope_or_effort(home_settings
 @pytest.mark.parametrize(
     "chosen",
     [
-        {**PREVIOUS_PARENT, "defaultThinkingLevel": "high"},  # 思考の深さだけ違う = 利用者の選択
-        {**PREVIOUS_PARENT, "defaultModel": "claude-opus-5.5"},
+        {**SONNET_MAX_PARENT, "defaultThinkingLevel": "medium"},  # 思考の深さだけ違う = 利用者の選択
+        {**SONNET_MAX_PARENT, "defaultModel": "claude-opus-5.5"},
         {"defaultProvider": "github-copilot"},  # 一部だけ書いてある
         {"defaultModel": None},  # 明示の null と未指定を区別する
     ],
