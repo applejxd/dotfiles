@@ -39,7 +39,7 @@ import tomllib
 from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -508,14 +508,59 @@ def _clean_stale_source_best_effort(repo_root: Path) -> None:
         clean_stale_source.clean(repo_root, False)
 
 
+class _ScriptPlan(NamedTuple):
+    """今回の apply で走る chezmoi スクリプトの内訳。"""
+
+    pending: list[str]
+    """`run_once_` / `run_onchange_` のうち今回実行される（=本当に未実行の）もの。表示・記録の対象。"""
+    always: list[str]
+    """`run_`（once / onchange 無し）で毎 apply 走るもの。常に `status` へ `R` で出るため表示から除く。"""
+    ok: bool
+    """`chezmoi status` の取得に成功したか。"""
+
+    @property
+    def will_run(self) -> list[str]:
+        """今回の apply で実際に走る全スクリプト（sudo 判定・副作用警告はこちらを使う）。"""
+        return [*self.pending, *self.always]
+
+
+# chezmoi のスクリプト命名規則: `run_[once_|onchange_][before_|after_]<名前>[.tmpl]`
+_SOURCE_SCRIPT_RE = re.compile(r"^run_(?:(once|onchange)_)?(?:(?:before|after)_)?(.+?)(?:\.tmpl)?$")
+
+
+def _source_script_conditions(repo_root: Path) -> dict[str, str]:
+    """source の `.chezmoiscripts/` のファイル名から `{ターゲットパス: always|once|onchange}` を作る。
+
+    表示を整えるための分類なので、外部コマンドは呼ばない（本番 apply 前の時間と自動切り戻しの余裕を使わない）。
+    対応が取れないスクリプトは、呼び出し側が未実行として扱う（安全側）。
+    """
+    marker = repo_root / ".chezmoiroot"
+    try:
+        source = repo_root / marker.read_text(encoding="utf-8").strip() if marker.is_file() else repo_root
+        paths = [p for p in (source / ".chezmoiscripts").rglob("run_*") if p.is_file()]
+    except OSError:
+        return {}
+    conditions: dict[str, str] = {}
+    for path in paths:
+        match = _SOURCE_SCRIPT_RE.match(path.name)
+        # `literal_` / `.literal` は属性の解釈が変わり対応が一意に決まらないので扱わない（未実行扱い）
+        if match and "literal_" not in path.name and ".literal" not in path.name:
+            target = path.parent.relative_to(source) / match.group(2)
+            conditions[target.as_posix()] = match.group(1) or "always"
+    return conditions
+
+
 def _detect_pending_scripts(
     chezmoi: str,
     repo_root: Path,
     dest_dir: Path,
     config_file: Path | None,
     state_db: Path | None,
-) -> tuple[list[str], bool]:
-    """`chezmoi status --include scripts` から今回実行予定の `R` エントリ一覧と取得成否を返す。"""
+) -> _ScriptPlan:
+    """`chezmoi status --include scripts` の `R` エントリを「未実行」と「毎回実行」に分けて返す。
+
+    毎回実行（`once_` / `onchange_` の無い `run_`）は実行履歴を持たず常に `R` になるため、未実行とは区別する。
+    """
     _clean_stale_source_best_effort(repo_root)
     cmd = [
         *_chezmoi_base_cmd(chezmoi, repo_root, dest_dir, config_file, state_db),
@@ -526,12 +571,15 @@ def _detect_pending_scripts(
     ]
     proc = _run(cmd, timeout=90)
     if proc.returncode != 0:
-        return [], False
+        return _ScriptPlan([], [], False)
     scripts: list[str] = []
     for line in proc.stdout.splitlines():
         if len(line) >= 4 and "R" in line[:2]:
             scripts.append(line[3:].strip())
-    return scripts, True
+    conditions = _source_script_conditions(repo_root)
+    pending = [sc for sc in scripts if conditions.get(sc) != "always"]
+    always = [sc for sc in scripts if conditions.get(sc) == "always"]
+    return _ScriptPlan(pending, always, True)
 
 
 def _script_uses_sudo(script_body: str) -> bool:
@@ -557,20 +605,20 @@ def _detect_sudo_scripts(
     dest_dir: Path,
     config_file: Path | None,
     state_db: Path | None,
-    pending_scripts: Sequence[str],
+    scripts: Sequence[str],
     *,
     progress: _ProgressReporter | None = None,
 ) -> list[str]:
-    """実行予定スクリプトのうち `sudo` を使用するものを展開結果 (`chezmoi cat`) から抽出する。
+    """今回の apply で走る全スクリプト（未実行・毎回実行の両方）のうち `sudo` を使用するものを展開結果 (`chezmoi cat`) から抽出する。
 
     `chezmoi cat` が失敗した場合は、対話パスワード待ちへハートビートが割り込む事故を防ぐため
     安全側で `sudo` 候補へ含め、進捗へ注意を出す。
     """
-    if os.name == "nt" or not pending_scripts:
+    if os.name == "nt" or not scripts:
         return []
     base = _chezmoi_base_cmd(chezmoi, repo_root, dest_dir, config_file, state_db)
     sudo_scripts: list[str] = []
-    for rel in pending_scripts:
+    for rel in scripts:
         proc = _run([*base, "cat", str(dest_dir / rel)], timeout=15)
         if proc.returncode != 0:
             if progress is not None:
@@ -879,17 +927,20 @@ def _cmd_update(args: argparse.Namespace) -> int:
             step3_started = time.monotonic()
             progress.step(3, total_steps, "実行予定スクリプトを確認しています (--dry-run)...")
             with _detached_worktree(repo, target_sha, work_parent) as target_wt:
-                pending_scripts, status_ok = (
-                    ([], True)
+                plan = (
+                    _ScriptPlan([], [], True)
                     if args.exclude_scripts
                     else _detect_pending_scripts(chezmoi, target_wt, dest, cfg_file, state_db)
                 )
+            pending_scripts, status_ok = plan.pending, plan.ok
             if pending_scripts:
                 progress.detail(f"実行予定スクリプト: {len(pending_scripts)} 件")
                 for sc in pending_scripts:
                     progress.detail(f"  - {sc}")
             else:
                 progress.detail("実行予定スクリプト: 0 件")
+            if plan.always:
+                progress.detail(f"（毎回実行 {len(plan.always)} 件は除外）")
             progress.step(
                 3,
                 total_steps,
@@ -925,6 +976,7 @@ def _cmd_update(args: argparse.Namespace) -> int:
         elif not can_ff_branch and from_sha != target_sha:
             _checkout_repo_at(repo, target_sha, branch="")
 
+        plan = _ScriptPlan([], [], True)
         pending_scripts: list[str] = []
         status_ok = True
         apply_ok = False
@@ -934,12 +986,14 @@ def _cmd_update(args: argparse.Namespace) -> int:
 
         try:
             if not args.exclude_scripts:
-                pending_scripts, status_ok = _detect_pending_scripts(chezmoi, repo, dest, cfg_file, state_db)
+                plan = _detect_pending_scripts(chezmoi, repo, dest, cfg_file, state_db)
+                pending_scripts, status_ok = plan.pending, plan.ok
             backup_note = "退避あり" if cfg_backup_path is not None else "退避なし"
             if args.exclude_scripts:
                 scripts_note = "scripts 除外"
             elif status_ok:
-                scripts_note = f"予定スクリプト {len(pending_scripts)} 件"
+                always_note = f"、毎回実行 {len(plan.always)} 件は除外" if plan.always else ""
+                scripts_note = f"予定スクリプト {len(pending_scripts)} 件{always_note}"
             else:
                 scripts_note = "予定スクリプト取得失敗"
             progress.step(
@@ -960,7 +1014,7 @@ def _cmd_update(args: argparse.Namespace) -> int:
                     dest,
                     cfg_file,
                     state_db,
-                    pending_scripts,
+                    plan.will_run,
                     progress=progress,
                 )
             )
@@ -1128,7 +1182,7 @@ def _cmd_update(args: argparse.Namespace) -> int:
             f"自動ロールバック{'完了' if rollback_clean else '失敗'} (合計 {_fmt_elapsed(time.monotonic() - started_all)})",
             prefix="rollback",
         )
-        scripts_may_have_run = (not args.exclude_scripts) and (bool(pending_scripts) or not status_ok)
+        scripts_may_have_run = (not args.exclude_scripts) and (bool(plan.will_run) or not status_ok)
         side_effect_warning = None
         if scripts_may_have_run:
             side_effect_warning = (
@@ -1149,6 +1203,7 @@ def _cmd_update(args: argparse.Namespace) -> int:
             "config_restored": config_restored,
             "config_backup": str(cfg_backup_path) if cfg_backup_path is not None else None,
             "pending_scripts": pending_scripts if status_ok else ["<unknown: chezmoi status failed>"],
+            "always_scripts": plan.always,
             "side_effect_warning": side_effect_warning,
         }
         save_state(state_dir, st)
@@ -1165,6 +1220,7 @@ def _cmd_update(args: argparse.Namespace) -> int:
                     "config_restored": config_restored,
                     "config_backup": str(cfg_backup_path) if cfg_backup_path is not None else None,
                     "pending_scripts": st["last_attempt"]["pending_scripts"],
+                    "always_scripts": plan.always,
                     "side_effect_warning": side_effect_warning,
                 },
                 ensure_ascii=False,

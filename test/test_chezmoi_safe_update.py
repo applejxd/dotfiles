@@ -187,8 +187,17 @@ def test_update_happy_path_preflight_failure_and_manual_rollback(tmp_path, capsy
 
 
 @needs_chezmoi
+@pytest.mark.parametrize(
+    ("pending", "always"),
+    [
+        ([".chezmoiscripts/100_linux/run_onchange_after_125_mise.sh"], [".chezmoiscripts/400_unix/440_authorized_keys.sh"]),
+        # 毎回実行だけでも apply で走るので、切り戻し時に副作用警告を出す（`bool(plan.pending)` へ退行させない）
+        ([], [".chezmoiscripts/400_unix/440_authorized_keys.sh"]),
+    ],
+    ids=["pending-and-always", "always-only"],
+)
 def test_post_smoke_failure_triggers_auto_file_rollback_and_warns_script_side_effects(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, pending, always
 ):
     repo = tmp_path / "repo"
     sha_v1 = _create_mini_dotfiles_repo(repo, marker="v1")
@@ -243,7 +252,7 @@ def test_post_smoke_failure_triggers_auto_file_rollback_and_warns_script_side_ef
     monkeypatch.setattr(
         safe_update,
         "_detect_pending_scripts",
-        lambda *args, **kwargs: ([".chezmoiscripts/100_linux/run_onchange_after_125_mise.sh"], True),
+        lambda *args, **kwargs: safe_update._ScriptPlan(list(pending), list(always), True),
     )
 
     rc = safe_update.main(["update", *common, "--target", sha_v2, "--no-fetch"])
@@ -252,7 +261,8 @@ def test_post_smoke_failure_triggers_auto_file_rollback_and_warns_script_side_ef
     assert out["ok"] is False
     assert out["rolled_back"] is True
     assert out["rolled_back_to"] == sha_v1
-    assert out["pending_scripts"] == [".chezmoiscripts/100_linux/run_onchange_after_125_mise.sh"]
+    assert out["pending_scripts"] == pending
+    assert out["always_scripts"] == always
     assert out["side_effect_warning"] is not None
     # 実機 dest のファイルは自動的に v1 へ戻っていること
     assert '"version": "v1"' in (dest / ".pi" / "agent" / "settings.json").read_text(encoding="utf-8")
@@ -833,6 +843,110 @@ def test_safe_update_emits_japanese_nm_progress_to_stderr_and_respects_quiet(tmp
     assert "[preflight" not in cap_quiet.err
 
 
+def test_detect_pending_scripts_separates_always_from_pending(tmp_path, monkeypatch):
+    """毎回走る run_ は未実行から分け、source と対応が取れないものは未実行として扱う。外部コマンドは status だけ。"""
+    scripts_dir = tmp_path / "home" / ".chezmoiscripts"
+    (scripts_dir / "000_unix").mkdir(parents=True)
+    (tmp_path / ".chezmoiroot").write_text("home\n", encoding="utf-8")
+    for name in ("run_before_005_python.sh.tmpl", "run_once_after_130_shell.sh", "run_onchange_after_125_mise.sh.tmpl"):
+        (scripts_dir / "000_unix" / name).write_text("echo x\n", encoding="utf-8")
+    # `.literal` は後ろの once のターゲット名（demo.sh.literal）と取り違えるので、always と断定しない
+    for name in ("run_after_demo.sh.literal", "run_once_after_demo.sh.literal.literal"):
+        (scripts_dir / "000_unix" / name).write_text("echo x\n", encoding="utf-8")
+    status = (
+        " R .chezmoiscripts/000_unix/005_python.sh\n"
+        " R .chezmoiscripts/000_unix/125_mise.sh\n"
+        "R  .chezmoiscripts/000_unix/130_shell.sh\n"
+        " R .chezmoiscripts/000_unix/999_unknown.sh\n"  # source に対応が無い
+        " R .chezmoiscripts/000_unix/demo.sh.literal\n"
+        " M .vimrc\n"
+    )
+    state = {"status_rc": 0}
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **_kw):
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(list(cmd), state["status_rc"], status, "")
+
+    monkeypatch.setattr(safe_update, "_run", fake_run)
+    monkeypatch.setattr(safe_update, "_clean_stale_source_best_effort", lambda _repo: None)
+    args = ("chezmoi", tmp_path, tmp_path / "dest", None, None)
+
+    plan = safe_update._detect_pending_scripts(*args)
+    assert plan.ok is True
+    assert plan.pending == [
+        ".chezmoiscripts/000_unix/125_mise.sh",
+        ".chezmoiscripts/000_unix/130_shell.sh",
+        ".chezmoiscripts/000_unix/999_unknown.sh",
+        ".chezmoiscripts/000_unix/demo.sh.literal",
+    ]
+    assert plan.always == [".chezmoiscripts/000_unix/005_python.sh"]
+    # sudo 判定・副作用警告の入力には毎回実行分も含まれる
+    assert sorted(plan.will_run) == [
+        ".chezmoiscripts/000_unix/005_python.sh",
+        ".chezmoiscripts/000_unix/125_mise.sh",
+        ".chezmoiscripts/000_unix/130_shell.sh",
+        ".chezmoiscripts/000_unix/999_unknown.sh",
+        ".chezmoiscripts/000_unix/demo.sh.literal",
+    ]
+    # 分類のために status 以外の外部コマンドを呼ばない（apply 前の待ち時間を増やさない）
+    assert len(calls) == 1 and "status" in calls[0]
+
+    # status 自体の失敗は ok=False（呼び出し側が <unknown> として安全側に警告する）
+    state["status_rc"] = 1
+    assert safe_update._detect_pending_scripts(*args) == safe_update._ScriptPlan([], [], False)
+
+
+@needs_chezmoi
+def test_source_script_conditions_match_chezmoi_dump(tmp_path):
+    """ファイル名からの分類が、実物の chezmoi が dump する condition と一致する（命名規則の適合）。"""
+    repo = tmp_path / "repo"
+    scripts_dir = repo / "home" / ".chezmoiscripts" / "100_linux"
+    scripts_dir.mkdir(parents=True)
+    (repo / ".chezmoiroot").write_text("home\n", encoding="utf-8")
+    names = [
+        f"run_{frequency}{order}{index}{frequency[:-1]}{order[:-1]}.sh{suffix}"
+        for index, (frequency, order, suffix) in enumerate(
+            (frequency, order, suffix)
+            for frequency in ("", "once_", "onchange_")
+            for order in ("", "before_", "after_")
+            for suffix in ("", ".tmpl")
+        )
+    ]
+    for name in names:
+        # run_once_ は内容のハッシュで重複除外されるので、1 件ずつ内容を変える
+        (scripts_dir / name).write_text(f"#!/bin/sh\necho {name}\n", encoding="utf-8")
+
+    cfg = tmp_path / "chezmoi.toml"
+    cfg.write_text("", encoding="utf-8")
+    proc = subprocess.run(
+        [
+            shutil.which("chezmoi"),
+            "-S",
+            str(repo),
+            "-D",
+            str(tmp_path / "dest"),
+            "-c",
+            str(cfg),
+            "--persistent-state",
+            str(tmp_path / "state.boltdb"),
+            "dump",
+            "--include",
+            "scripts",
+            "--format",
+            "json",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    expected = {name: entry["condition"] for name, entry in json.loads(proc.stdout).items()}
+    assert len(expected) == len(names)
+    assert set(expected.values()) == {"always", "once", "onchange"}
+    assert safe_update._source_script_conditions(repo) == expected
+
+
 def test_script_uses_sudo_and_preauth_unit_branches(monkeypatch, capsys):
     """_script_uses_sudo の誤検知防止と _preauth_sudo_if_needed / _sudo_keepalive の分岐を検証する。"""
     assert safe_update._script_uses_sudo("# sudo は使わない\necho '例: sudo apt-get install -y python3.12'\n") is False
@@ -1000,13 +1114,16 @@ def test_update_sudo_preauth_failure_leaves_dest_and_repo_untouched(tmp_path, mo
     monkeypatch.setattr(
         safe_update,
         "_detect_pending_scripts",
-        lambda *_a, **_kw: ([".chezmoiscripts/100_linux/121_ubuntu.sh"], True),
+        lambda *_a, **_kw: safe_update._ScriptPlan([], [".chezmoiscripts/100_linux/121_ubuntu.sh"], True),
     )
-    monkeypatch.setattr(
-        safe_update,
-        "_detect_sudo_scripts",
-        lambda *_a, **_kw: [".chezmoiscripts/100_linux/121_ubuntu.sh"],
-    )
+    sudo_inputs: list[list[str]] = []
+
+    def fake_detect_sudo(*args, **_kw):
+        # 毎回実行（always）のスクリプトも apply で走るので、sudo 判定の入力から外れてはいけない
+        sudo_inputs.append(list(args[5]))
+        return [".chezmoiscripts/100_linux/121_ubuntu.sh"]
+
+    monkeypatch.setattr(safe_update, "_detect_sudo_scripts", fake_detect_sudo)
     monkeypatch.setattr(
         safe_update,
         "_preauth_sudo_if_needed",
@@ -1028,6 +1145,8 @@ def test_update_sudo_preauth_failure_leaves_dest_and_repo_untouched(tmp_path, mo
     assert out["ok"] is False
     assert out["stage"] == "sudo_auth"
     assert out["dest_untouched"] is True
+    assert out["pending_scripts"] == []
+    assert sudo_inputs == [[".chezmoiscripts/100_linux/121_ubuntu.sh"]]
     assert '"version": "v1"' in (dest / ".pi" / "agent" / "settings.json").read_text(encoding="utf-8")
     assert _git(repo, "rev-parse", "HEAD").strip() == sha_v1
     assert _git(repo, "branch", "--show-current").strip() == "main"
