@@ -1,7 +1,7 @@
 # CHG-0069: PR パイプラインを 3 ティア設定の tachy v2 へ統一し v1 を全廃する
 
 - **状態**: In progress
-- **更新日**: 2026-12-23
+- **更新日**: 2026-12-26
 - **基準**: [ADR-0048](../adr/0048-tachy-v2-tiered-pipeline.md)（Accepted）、`develop` の `0c0ae27e`
 
 ## 要約
@@ -83,6 +83,7 @@
 
 | 日付 | 更新 | 理由 |
 | --- | --- | --- |
+| 2026-12-26 | [ai-pr-pipeline](../../home/dot_agents/skills/ai-pr-pipeline/SKILL.md#提出後の監視と着地) に提出後の監視と承認条件を集約 | strict の正常終了を CI 成功と取り違えないため |
 | 2026-12-23 | ADR-0049 の差分で旧 PR 入口・対応テスト・旧昇格入口を撤去。`ci.yml` は `main` と 3 OS スモークに対応 | ワークフロー変更の人手 push と同じ差分で旧参照を解消 |
 | 2026-12-23 | 段 3 の実機実証が完了。段 4 の入口・ポリシー・保護核・文書を切替 | v2 を標準の提出入口にするため |
 | 2026-12-23 | 段 3 を実装: `GitHubAppAuth`・Installation Token の API・`GIT_ASKPASS` push・GraphQL Auto-Merge・`CodeownersGate`・`strict` の `pr`/`doctor`/`status`/`cleanup`・`init --tier strict`・`dotfiles` の `.github/tachy.toml` と保護パスの追加（試験 470 件を新設。独立監査 3 回分の修正を含む）。段 2 を完了、段 3 を進行中（親の独立監査・実機実証待ち）へ更新 | `strict` を実動作にして段 3 の評価基準（`dotfiles` の実 PR を App 名義で着地）へ進めるため。秘密は repo 内設定から指定できない信頼境界・`gitleaks` 不在でも fail-closed・トークンを出力に出さない不変条件を、試験で固定した |
