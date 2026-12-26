@@ -54,6 +54,7 @@ Claude Code・Copilot CLI・OpenCode は撤去した（[ADR-0037](../adr/0037-re
 | `experiment-runner` | なし | ベンチマークの仮説・採否は会話が材料。離席中モードでは親が起動・停止・復帰を監督する | 下の表 |
 | `session-ops` | なし | 引き継ぎ・摩擦分析の結果を親が使う。引き継ぎの読み取り範囲は cwd のリポジトリに固定 | なし |
 | `multi-lens-brainstorm` | なし | 親がブリーフを作り、T3 Code / `pi-subagents` の子の案を統合 | なし |
+| `math-studio` | なし | 数学・数理物理の読解・研究・選択的 Lean 4 検証・PDF 執筆（会話文脈と長期ワークスペースを扱い、重要成果物では任意で独立査読を子へ委譲） | なし |
 
 `allowed-tools` を持つスキル:
 
@@ -95,7 +96,7 @@ Claude Code・Copilot CLI・OpenCode は撤去した（[ADR-0037](../adr/0037-re
 自作基盤の凍結（ADR-0030）のあと、skill を pi の運用に合わせた。
 
 - **置き場**: 自作 skill は `home/dot_agents/skills/`（配備先 `~/.agents/skills/`）に置く（以前は `home/dot_claude/skills/`）。`~/.agents/skills` の読み取りと、`python3 ~/.agents/skills/…/*.py` の実行（`-c`・`-m` を除く。読み取り扱い）は、確認なしにしてある。`uv run`・`node` などは、作業ツリー外のパスだと確認になりうる（[権限の方針](agent-config-generation.md)）。
-  - **repo 専用の skill と区別する**: このリポジトリの編集・運用専用の [dotfiles-ops](../../.agents/skills/dotfiles-ops/SKILL.md) は `.agents/skills/` に置き、配備しない。どの repo でも使う `session-ops`・`instruction-ops`・`python-migration`・`experiment-runner` は `home/dot_agents/skills/` に置く。
+  - **repo 専用の skill と区別する**: このリポジトリの編集・運用専用の [dotfiles-ops](../../.agents/skills/dotfiles-ops/SKILL.md) は `.agents/skills/` に置き、配備しない。どの repo でも使う `session-ops`・`instruction-ops`・`python-migration`・`experiment-runner`・`math-studio` は `home/dot_agents/skills/` に置く。
 - **パスの書き方**: `${CLAUDE_SKILL_DIR}` は展開されないので、`~/.agents/skills/<名前>/references/…` の形で書く。
 - **子の呼び方**: `review-loop` と `experiment-runner` の在席中モードは、`reviewer`（`pi-subagents` の組み込み）に合わせた。実機での動作は未確認。
 - **共通指示への移管**: コミットの書式・差分確認は `agent-instructions-stock.md`、Tailscale の公開手順は自宅機だけの `agent-instructions-home.md` に置く。廃止した配布スキルは `.chezmoiremove` で片付ける。予備 Claude Code 用の独立した `commit` は残す。
