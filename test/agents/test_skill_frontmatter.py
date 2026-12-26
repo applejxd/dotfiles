@@ -31,6 +31,7 @@ CONSOLIDATED_SKILLS = [
     "home/dot_agents/skills/instruction-ops/SKILL.md",
     "home/dot_agents/skills/python-migration/SKILL.md",
     "home/dot_agents/skills/experiment-runner/SKILL.md",
+    "home/dot_agents/skills/math-studio/SKILL.md",
     ".agents/skills/dotfiles-ops/SKILL.md",
 ]
 KNOWN_SKILLS = ["home/dot_agents/skills/formal-verify/SKILL.md", *CONSOLIDATED_SKILLS]
