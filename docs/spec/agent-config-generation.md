@@ -46,6 +46,8 @@ test/
     agents/test_mcp_servers.py  agents/test_modifier_wrappers.py
 ```
 
+T3 Code 接続時の完了報告と別環境への委譲スレッド整理は、各 CLI が取り込む[共通指示](../../home/.chezmoitemplates/agent-instructions-common.md#t3-code-接続時の運用)に置く。T3 Code のツールが使えるセッションだけが対象で、配布範囲やツール権限は変えない。
+
 ### コメントの書き分け
 
 設定ファイル・テンプレート・スクリプトには **その行を編集するときに要る注記** だけを置く。

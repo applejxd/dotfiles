@@ -3,7 +3,7 @@
 pi・Codex と共有する汎用の節に、家の機だけ共通の家向け指示と T3 Code 向けの委譲指示を足す。
 守ることは次の 3 つ。
 
-1. 共通の節が 1 回だけ入り、tailnet と T3 Code の指示は家の機 (is-work でない) だけに入る。
+1. 共通の節が 1 回だけ入り、tailnet と agy 固有の T3 Code 委譲指示は家の機 (is-work でない) だけに入る。
 2. pi 固有の指示 (委譲・膠着時の診断・ハンドオフ札など) を出さない。
 3. agy の 1 ファイルあたりの上限 (24,000 バイト。超えると行の境界で切られる) に収まる。
 Antigravity のスキル発見設定には、T3 Code でも使える配布スキルだけを載せる。
@@ -85,7 +85,7 @@ def test_common_section_is_in_every_machine_and_the_home_section_only_at_home(os
 
 
 @pytest.mark.parametrize("os_name", ["linux", "windows"])
-def test_t3_delegation_instructions_are_only_in_the_home_profile(os_name):
+def test_agy_t3_delegation_instructions_are_only_in_the_home_profile(os_name):
     home = render(os_name=os_name, username="applejxd")
     work = render(os_name=os_name, username="worker")
     heading = "## T3 Code での委譲と役割分担"
@@ -94,8 +94,8 @@ def test_t3_delegation_instructions_are_only_in_the_home_profile(os_name):
     assert home.index(heading) > home.index(section("agent-instructions-home.md"))
     t3_section = home.split(heading, 1)[1]
     assert heading not in work
+    # ツール名は共通の別環境委譲規約にも出るため、agy 固有の指示だけを検査する。
     for marker in (
-        "delegate_task",
         "自宅機でのみ使う",
         "ADR-0037",
         "自作 MCP の宣言は Pi に集約し、agy には追加しない",
