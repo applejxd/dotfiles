@@ -94,7 +94,17 @@ def test_t3_delegation_instructions_are_only_in_the_home_profile(os_name):
     assert home.index(heading) > home.index(section("agent-instructions-home.md"))
     t3_section = home.split(heading, 1)[1]
     assert heading not in work
-    for marker in ("delegate_task", "github-copilot/claude-sonnet-5.5", "github-copilot/gpt-6.2-sol", "gpt-6.3-astra"):
+    for marker in (
+        "delegate_task",
+        "自宅機でのみ使う",
+        "ADR-0037",
+        "自作 MCP の宣言は Pi に集約し、agy には追加しない",
+        "X 検索は `xsearch`、ウェブ検索は `websearch` が使える Pi 環境",
+        "調査・実装・テスト・レビューは `delegate_task` で Pi に積極的に委譲する",
+        "github-copilot/claude-sonnet-5.5",
+        "github-copilot/gpt-6.2-sol",
+        "gpt-6.3-astra",
+    ):
         assert marker in t3_section
         assert marker not in work
 
