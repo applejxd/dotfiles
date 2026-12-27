@@ -320,7 +320,7 @@ Windows の実機の `codex.exe` 0.179.0 に旧設定を渡すと `approval_poli
 - **agy が読むこと**: 2026-12-20 に実機（agy 1.6.1・Linux）で、旧 `GEMINI.md` の記憶（`train_clock` の 3 行）を、モデルが参照できた（観測。中身の申告はモデル自身のもの）。内蔵の docs（`agy-customizations/docs/rules.md`）は、ディレクトリごとの `GEMINI.md` / `AGENTS.md` の探索と、**1 ファイル 24,000 バイト・全体の常時ルール 20,000 トークン**の上限を書く。`~/.gemini/GEMINI.md` を全体の指示として読むことは、この docs には書かれていない（上の観測だけが根拠）。生成物は上限より十分小さく、試験が 24,000 バイト未満を見る。
 - **旧ファイルの置き換え**: Linux の実機の旧版（408 バイト）は、Gemini CLI の `save_memory` が書いた「Gemini Added Memories」（`train_clock` の 3 行。2025-08）だけだった。**`chezmoi apply` で置き換わり、旧内容は残らない**（利用者が了承。2026-12-20）。Windows には `GEMINI.md` が無い。以後、Gemini CLI が記憶を書き足しても、次の `apply` で消える。残したい指示は `agent-instructions-*.md` か `GEMINI.md.tmpl` に書く。
 - **変えるとき**: 汎用の好みは `agent-instructions-common.md`（pi・Codex にも効く）。Gemini / agy だけに効かせたい指示は `GEMINI.md.tmpl` に足す。
-- **検証**: `test/test_gemini_instructions.py` は、共通の節が 1 回、家の節と T3 Code の指示・モデル ID は家の機だけに出ることを確認する。pi 固有の語がないこと、24,000 バイト未満で末尾改行が 1 個であることも確認する。`test/test_chezmoi_templates.py` は、実際の chezmoi で Linux / Windows / macOS の配布範囲を確認する。**試験の範囲外**: 実環境での `chezmoi apply` と T3 Code 上でのモデル起動。
+- **検証**: `test/test_gemini_instructions.py` は、共通の節が 1 回、家の節と agy 固有の T3 Code 委譲指示・モデル ID は家の機だけに出ることを確認する。pi 固有の語がないこと、24,000 バイト未満で末尾改行が 1 個であることも確認する。`test/test_chezmoi_templates.py` は、実際の chezmoi で Linux / Windows / macOS の配布範囲を確認する。**試験の範囲外**: 実環境での `chezmoi apply` と T3 Code 上でのモデル起動。
 - **撤去条件**: agy と Gemini CLI を使わなくなったとき。`home/dot_gemini/`・`.chezmoiignore.tmpl` の `.gemini` の行・`test/test_gemini_instructions.py`・`scripts/verify.py` の規則・この節を消す。維持費は小さい（共通の節の変更が自動で反映される）。
 
 **Antigravity のスキル発見**: `~/.gemini/config/skills.json` の `entries` から、共通スキルの `multi-lens-brainstorm` だけを登録する。
