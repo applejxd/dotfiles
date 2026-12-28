@@ -781,18 +781,9 @@ def test_multi_lens_brainstorm_roster_switches_between_home_and_work_profiles(tm
     assert [lens["id"] for lens in t3_lenses] == (lens_ids[:2] if bedrock else lens_ids)
     if home:
         expected_candidates = [
-            [
-                ("pi", "github-copilot/gpt-6.2-sol", {"thinking": "xhigh"}),
-                ("codex", "gpt-6.2-sol", {"reasoningEffort": "xhigh"}),
-            ],
-            [
-                ("pi", "github-copilot/claude-sonnet-5.5", {"thinking": "high"}),
-                ("antigravity", "claude-sonnet-5-5", {"thought_level": "high"}),
-            ],
-            [
-                ("antigravity", "gemini-4-carbon", {"thought_level": "high"}),
-                ("pi", "github-copilot/gemini-4-carbon", {"thinking": "high"}),
-            ],
+            [("pi", "github-copilot/gpt-6.2-sol", {"thinking": "xhigh"})],
+            [("pi", "github-copilot/claude-sonnet-5.6", {"thinking": "xhigh"})],
+            [("pi", "github-copilot/grok-4.7", {"thinking": "high"})],
         ]
     elif bedrock:
         expected_candidates = [
@@ -801,9 +792,9 @@ def test_multi_lens_brainstorm_roster_switches_between_home_and_work_profiles(tm
         ]
     else:
         expected_candidates = [
-            [("pi", "github-copilot/gpt-6.2-sol", {"thinking": "high"})],
-            [("pi", "github-copilot/claude-opus-5.5", {"thinking": "medium"})],
-            [("pi", "github-copilot/gemini-4-neon", {"thinking": "medium"})],
+            [("pi", "github-copilot/gpt-6.3-astra", {"thinking": "high"})],
+            [("pi", "github-copilot/claude-sonnet-5.6", {"thinking": "xhigh"})],
+            [("pi", "github-copilot/gemini-4-carbon", {"thinking": "high"})],
         ]
     assert [
         [(c["provider"], c["model"], c["options"]) for c in lens["candidates"]] for lens in t3_lenses
@@ -817,8 +808,8 @@ def test_multi_lens_brainstorm_roster_switches_between_home_and_work_profiles(tm
     assert set(pi["providers"]) == ({"github-copilot"} if home else {"github-copilot", "amazon-bedrock"})
     copilot_lenses = pi["providers"]["github-copilot"]["lenses"]
     copilot_models = (
-        ["gpt-6.2-sol:xhigh", "claude-sonnet-5.5:high", "gemini-4-carbon:high"]
-        if home else ["gpt-6.2-sol:high", "claude-opus-5.5:medium", "gemini-4-neon:medium"]
+        ["gpt-6.2-sol:xhigh", "claude-sonnet-5.6:xhigh", "grok-4.7:high"]
+        if home else ["gpt-6.3-astra:high", "claude-sonnet-5.6:xhigh", "gemini-4-carbon:high"]
     )
     assert copilot_lenses == [
         {"id": ident, "model": f"github-copilot/{model}"}

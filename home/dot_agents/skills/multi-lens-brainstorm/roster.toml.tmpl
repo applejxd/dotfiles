@@ -41,24 +41,15 @@ focus = "暗黙の前提を疑い、そもそも新機能を作らずに済む�
 {{- if not $isWork }}
 [[t3.lenses]]
 id = "structure"
-candidates = [
-  { provider = "pi", model = "github-copilot/gpt-6.2-sol", options = { thinking = "xhigh" } },
-  { provider = "codex", model = "gpt-6.2-sol", options = { reasoningEffort = "xhigh" } },
-]
+candidates = [{ provider = "pi", model = "github-copilot/gpt-6.2-sol", options = { thinking = "xhigh" } }]
 
 [[t3.lenses]]
 id = "experience"
-candidates = [
-  { provider = "pi", model = "github-copilot/claude-sonnet-5.5", options = { thinking = "high" } },
-  { provider = "antigravity", model = "claude-sonnet-5-5", options = { thought_level = "high" } },
-]
+candidates = [{ provider = "pi", model = "github-copilot/claude-sonnet-5.6", options = { thinking = "xhigh" } }]
 
 [[t3.lenses]]
 id = "inversion"
-candidates = [
-  { provider = "antigravity", model = "gemini-4-carbon", options = { thought_level = "high" } },
-  { provider = "pi", model = "github-copilot/gemini-4-carbon", options = { thinking = "high" } },
-]
+candidates = [{ provider = "pi", model = "github-copilot/grok-4.7", options = { thinking = "high" } }]
 {{- else if eq $workProfile "bedrock" }}
 [[t3.lenses]]
 id = "structure"
@@ -72,15 +63,15 @@ candidates = [{ provider = "pi", model = "amazon-bedrock/us.anthropic.claude-son
 {{- else }}
 [[t3.lenses]]
 id = "structure"
-candidates = [{ provider = "pi", model = "github-copilot/gpt-6.2-sol", options = { thinking = "high" } }]
+candidates = [{ provider = "pi", model = "github-copilot/gpt-6.3-astra", options = { thinking = "high" } }]
 
 [[t3.lenses]]
 id = "experience"
-candidates = [{ provider = "pi", model = "github-copilot/claude-opus-5.5", options = { thinking = "medium" } }]
+candidates = [{ provider = "pi", model = "github-copilot/claude-sonnet-5.6", options = { thinking = "xhigh" } }]
 
 [[t3.lenses]]
 id = "inversion"
-candidates = [{ provider = "pi", model = "github-copilot/gemini-4-neon", options = { thinking = "medium" } }]
+candidates = [{ provider = "pi", model = "github-copilot/gemini-4-carbon", options = { thinking = "high" } }]
 {{- end }}
 
 # pi-subagents の割当
@@ -94,23 +85,23 @@ model = "github-copilot/gpt-6.2-sol:xhigh"
 
 [[pi_subagents.providers."github-copilot".lenses]]
 id = "experience"
-model = "github-copilot/claude-sonnet-5.5:high"
+model = "github-copilot/claude-sonnet-5.6:xhigh"
+
+[[pi_subagents.providers."github-copilot".lenses]]
+id = "inversion"
+model = "github-copilot/grok-4.7:high"
+{{- else }}
+[[pi_subagents.providers."github-copilot".lenses]]
+id = "structure"
+model = "github-copilot/gpt-6.3-astra:high"
+
+[[pi_subagents.providers."github-copilot".lenses]]
+id = "experience"
+model = "github-copilot/claude-sonnet-5.6:xhigh"
 
 [[pi_subagents.providers."github-copilot".lenses]]
 id = "inversion"
 model = "github-copilot/gemini-4-carbon:high"
-{{- else }}
-[[pi_subagents.providers."github-copilot".lenses]]
-id = "structure"
-model = "github-copilot/gpt-6.2-sol:high"
-
-[[pi_subagents.providers."github-copilot".lenses]]
-id = "experience"
-model = "github-copilot/claude-opus-5.5:medium"
-
-[[pi_subagents.providers."github-copilot".lenses]]
-id = "inversion"
-model = "github-copilot/gemini-4-neon:medium"
 
 [[pi_subagents.providers."amazon-bedrock".lenses]]
 id = "structure"
