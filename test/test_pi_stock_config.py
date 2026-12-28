@@ -792,7 +792,7 @@ def test_multi_lens_brainstorm_roster_switches_between_home_and_work_profiles(tm
         ]
     else:
         expected_candidates = [
-            [("pi", "github-copilot/gpt-6.3-astra", {"thinking": "high"})],
+            [("pi", "github-copilot/gpt-6.2-sol", {"thinking": "xhigh"})],
             [("pi", "github-copilot/claude-sonnet-5.6", {"thinking": "xhigh"})],
             [("pi", "github-copilot/gemini-4-carbon", {"thinking": "high"})],
         ]
@@ -809,7 +809,7 @@ def test_multi_lens_brainstorm_roster_switches_between_home_and_work_profiles(tm
     copilot_lenses = pi["providers"]["github-copilot"]["lenses"]
     copilot_models = (
         ["gpt-6.2-sol:xhigh", "claude-sonnet-5.6:xhigh", "grok-4.7:high"]
-        if home else ["gpt-6.3-astra:high", "claude-sonnet-5.6:xhigh", "gemini-4-carbon:high"]
+        if home else ["gpt-6.2-sol:xhigh", "claude-sonnet-5.6:xhigh", "gemini-4-carbon:high"]
     )
     assert copilot_lenses == [
         {"id": ident, "model": f"github-copilot/{model}"}
