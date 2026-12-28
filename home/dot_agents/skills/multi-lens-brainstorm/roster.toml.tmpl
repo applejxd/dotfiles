@@ -63,7 +63,7 @@ candidates = [{ provider = "pi", model = "amazon-bedrock/us.anthropic.claude-son
 {{- else }}
 [[t3.lenses]]
 id = "structure"
-candidates = [{ provider = "pi", model = "github-copilot/gpt-6.3-astra", options = { thinking = "high" } }]
+candidates = [{ provider = "pi", model = "github-copilot/gpt-6.2-sol", options = { thinking = "xhigh" } }]
 
 [[t3.lenses]]
 id = "experience"
@@ -93,7 +93,7 @@ model = "github-copilot/grok-4.7:high"
 {{- else }}
 [[pi_subagents.providers."github-copilot".lenses]]
 id = "structure"
-model = "github-copilot/gpt-6.3-astra:high"
+model = "github-copilot/gpt-6.2-sol:xhigh"
 
 [[pi_subagents.providers."github-copilot".lenses]]
 id = "experience"
