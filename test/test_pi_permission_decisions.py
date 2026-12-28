@@ -16,7 +16,9 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
+from itertools import product
 from pathlib import Path
 
 import pytest
@@ -25,6 +27,8 @@ ROOT = Path(__file__).resolve().parents[1]
 POLICY = ROOT / "home" / ".chezmoitemplates" / "pi-permission-policy.json"
 PROJECT_POLICY = ROOT / ".pi" / "extensions" / "pi-permission-system" / "config.json"
 CSN_RULES = ROOT / "home" / "dot_cc-safety-net" / "rules"
+CSN_POLICY_MODIFIER = CSN_RULES.parent / "modify_policy.json.py"
+CSN_BRANCH_RULE = "git.branch-force-delete"
 DRIVER = ROOT / "test" / "agents" / "pi_stock" / "permission_check.mjs"
 CASES = json.loads((ROOT / "test" / "agents" / "pi_stock" / "permission_cases.json").read_text(encoding="utf-8"))
 
@@ -712,7 +716,7 @@ def test_project_config_recipe(tmp_path):
         assert [[a["path"], a["effect"]] for a in access_entries] == [[expected_env_check, "read"]], access_entries
 
 
-def _explain(home: Path, workdir: Path, cmd: str) -> tuple[str, str]:
+def _explain(home: Path, workdir: Path, cmd: str) -> dict:
     env = {**os.environ, "CC_SAFETY_NET_HOME": str(home)}
     done = subprocess.run(
         [NODE_BIN, str(CSN_CLI), "explain", "--json", cmd],
@@ -725,8 +729,80 @@ def _explain(home: Path, workdir: Path, cmd: str) -> tuple[str, str]:
         check=False,
     )
     assert done.returncode == 0, done.stderr[-1000:]
-    data = json.loads(done.stdout)
-    return data["result"], data.get("ruleId") or ""
+    return json.loads(done.stdout)
+
+
+def _render_csn_policy(raw: bytes) -> bytes:
+    return subprocess.run(
+        [sys.executable, str(CSN_POLICY_MODIFIER)],
+        input=raw, capture_output=True, check=True, timeout=10,
+    ).stdout
+
+
+def test_cc_safety_net_policy_only_adds_the_hint():
+    """関連する設定の有無を全探索し、既存の値と冪等性を検査する。"""
+    for safety, overrides, other_message, own_message in product((False, True), repeat=4):
+        original = {"version": 1}
+        if safety:
+            original["safety"] = {"level": "strict", "overrides": {"fail_closed": True}}
+        protection = {}
+        if overrides:
+            protection["overrides"] = {"git.reset-hard": "on", CSN_BRANCH_RULE: "on"}
+        messages = {}
+        if other_message:
+            messages["git.reset-hard"] = {"reason": "作業中の変更を確認してください。"}
+        if own_message:
+            messages[CSN_BRANCH_RULE] = {"reason": "利用者が設定した案内。"}
+        if messages:
+            protection["messages"] = messages
+        if protection:
+            original["destructive_command_protection"] = protection
+        raw = json.dumps(original).encode("utf-8")
+        rendered = _render_csn_policy(raw)
+        assert _render_csn_policy(rendered) == rendered
+        if own_message:
+            assert rendered == raw
+            continue
+        actual = json.loads(rendered)
+        actual_protection = actual["destructive_command_protection"]
+        hint = actual_protection["messages"].pop(CSN_BRANCH_RULE)
+        assert hint["intent"] == "use_alternative"
+        assert "`tachy cleanup --worktrees --dry-run`" in hint["reason"]
+        assert "`tachy cleanup --worktrees`" in hint["reason"]
+        if not actual_protection["messages"]:
+            del actual_protection["messages"]
+        if not actual_protection:
+            del actual["destructive_command_protection"]
+        assert actual == original
+
+
+@pytest.mark.parametrize("raw", [
+    b"{", b"\xff", b"null", b"[]", b"{}", b'{"version":true}', b'{"version":2}',
+    b'{"version":1,"destructive_command_protection":null}',
+    b'{"version":1,"destructive_command_protection":{"messages":[]}}',
+])
+def test_cc_safety_net_policy_does_not_repair_invalid_input(raw):
+    assert _render_csn_policy(raw) == raw
+
+
+@needs_csn
+def test_cc_safety_net_branch_force_delete_hint(tmp_path):
+    home = tmp_path / "csn"
+    home.mkdir()
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    cmds = ["git branch -D ai/example", "git -C . branch --delete --force ai/example", "git branch -d ai/example"]
+    expected = [("blocked", CSN_BRANCH_RULE), ("blocked", CSN_BRANCH_RULE), ("allowed", None)]
+    before = [_explain(home, workdir, cmd) for cmd in cmds]
+    policy = _render_csn_policy(b"")
+    (home / "policy.json").write_bytes(policy)
+    after = [_explain(home, workdir, cmd) for cmd in cmds]
+    hint = json.loads(policy)["destructive_command_protection"]["messages"][CSN_BRANCH_RULE]["reason"]
+    for old, new, (result, rule_id) in zip(before, after, expected, strict=True):
+        assert old["configValid"] and new["configValid"]
+        assert (old["result"], old.get("ruleId")) == (new["result"], new.get("ruleId")) == (result, rule_id)
+        if result == "blocked":
+            assert old["reason"] != hint and new["reason"] == hint
 
 
 @needs_csn
@@ -740,9 +816,9 @@ def test_cc_safety_net_decisions_match_the_table(tmp_path):
     with ThreadPoolExecutor(max_workers=8) as pool:
         results = list(pool.map(lambda c: _explain(home, workdir, c["cmd"]), cases))
     bad = [
-        f"{c['cmd']!r}: 期待 {c['csn']} / 実際 {r[0]} ({r[1]})"
+        f"{c['cmd']!r}: 期待 {c['csn']} / 実際 {r['result']} ({r.get('ruleId', '')})"
         for c, r in zip(cases, results, strict=True)
-        if r[0] != c["csn"]
+        if r["result"] != c["csn"]
     ]
     assert not bad, "\n".join(bad)
 
