@@ -4,6 +4,7 @@
 //   jiti       jiti のディレクトリ (拡張の TypeScript を読む)
 //   aliasRoot  @earendil-works/* を含む node_modules (pi 本体の install)
 //   policy     config.json の中身 (permission / commandEffects / shellTools)。45.0.0 以降は auto-approve がセッション単位 (既定 off) のため yoloMode は書かない
+//   bashCwd    bash 判定表の相対引数の解決起点 (任意)。設定読込や access の cwd は変えない
 //   project    作業ツリーの .pi/extensions/pi-permission-system/config.json の中身 (任意)
 //   globalLocal  ~/.pi/agent/extensions/pi-permission-system/config.local.json の中身 (任意。46.1.0 の global-local スコープ)
 //   projectLocal 作業ツリーの .pi/extensions/pi-permission-system/config.local.json の中身 (任意。46.1.0 の project-local スコープ)
@@ -83,6 +84,7 @@ const manager = new PermissionManager({ agentDir, flavor: activeFlavor });
 manager.configureForCwd(cwd);
 const resolver = new PermissionResolver(manager, { getRuleset: () => [] });
 const normalizer = new PathNormalizer(activeFlavor, cwd);
+const bashNormalizer = input.bashCwd ? new PathNormalizer(activeFlavor, input.bashCwd) : normalizer;
 await warmBashParser();
 if (!BashProgram.parseSync("true", normalizer)) {
   console.error("bash のパーサーが温まらない");
@@ -93,7 +95,7 @@ const rules = manager.getComposedConfigRules();
 const out = { bash: [], surface: [], access: [], alias: [], agentBash: [], mcpTools: [] };
 const declared = foldDeclaredCommandEffects({}, input.policy.commandEffects, "global");
 for (const cmd of input.bash ?? []) {
-  const r = resolveBashAdvisoryCheck(cmd, undefined, resolver, normalizer);
+  const r = resolveBashAdvisoryCheck(cmd, undefined, resolver, bashNormalizer);
   out.bash.push({ state: r.state, pattern: r.matchedPattern ?? null });
 }
 for (const [agent, cmd] of input.agentBash ?? []) {

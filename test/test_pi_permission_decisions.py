@@ -93,6 +93,7 @@ def run_engine(
     *,
     flavor: str | None = None,
     bash=(),
+    bash_cwd=None,
     surface=(),
     access=(),
     alias=(),
@@ -111,6 +112,7 @@ def run_engine(
         "flavor": flavor,
         "policy": json.loads(POLICY.read_text(encoding="utf-8")),
         "bash": list(bash),
+        "bashCwd": bash_cwd,
         "surface": [[s[0], _home(s[1], flavor=flavor)] for s in surface],
         "access": [_home(c, flavor=flavor) for c in access],
         "alias": [[a[0], [_home(v, flavor=flavor) for v in a[1]]] for a in alias],
@@ -135,31 +137,36 @@ def run_engine(
     return json.loads(done.stdout)
 
 
+# 相対引数の絶対表記に TMPDIR や mkdtemp の語（例: -m）が混ざると、別の規則が勝つ。
+BASH_FIXTURE_CWD = "C:/perm_project_fixture" if os.name == "nt" else "/perm_project_fixture"
+
+
 @needs_engine
 def test_permission_engine_matches_the_decision_tables(tmp_path):
     # 同じ入力・レスポンスの検査を一つの pytest 項目にし、worksteal でもエンジンを一度だけ起動する。
     result = run_engine(
         tmp_path,
         bash=[*[c["cmd"] for c in CASES["bash"]], *(cmd for cmd, _ in _tachy_apply_scope_cases())],
+        bash_cwd=BASH_FIXTURE_CWD,
         surface=CASES["surface"],
         access=[c[0] for c in CASES["access"]],
         alias=CASES.get("alias", []),
         mcp_tools=[f"mcp__t3-code__{tool}" for tool, _ in T3_TOOLS],
     )
     failures = []
-    for check in (
-        _check_bash_decisions,
-        _check_bash_rule_coverage,
-        _check_surface_decisions,
-        _check_alias_decisions,
-        _check_t3_mcp_decisions,
-        _check_bash_path_effects,
+    for name, fn in (
+        ("_check_bash_decisions", lambda: _check_bash_decisions(result)),
+        ("_check_bash_rule_coverage", lambda: _check_bash_rule_coverage(result, tmp_path)),
+        ("_check_surface_decisions", lambda: _check_surface_decisions(result)),
+        ("_check_alias_decisions", lambda: _check_alias_decisions(result)),
+        ("_check_t3_mcp_decisions", lambda: _check_t3_mcp_decisions(result)),
+        ("_check_bash_path_effects", lambda: _check_bash_path_effects(result)),
     ):
         try:
-            check(result)
+            fn()
         except (AssertionError, KeyError, ValueError) as exc:
             # 判定のずれだけでなく、応答のキー欠落や表との件数ずれもまとめて示す。
-            failures.append(f"{check.__name__} ({type(exc).__name__}): {exc}")
+            failures.append(f"{name} ({type(exc).__name__}): {exc}")
     assert not failures, "\n".join(failures)
 
 
@@ -173,11 +180,19 @@ def _check_bash_decisions(engine_result):
     assert not bad, "\n".join(bad)
 
 
-def _check_bash_rule_coverage(engine_result):
+def _check_bash_rule_coverage(engine_result, tmp_path):
     """方針の bash の規則は、表のどれかの例が当たる (当たらない規則は、書き間違いか、表の不足)。"""
     policy_rules = set(json.loads(POLICY.read_text(encoding="utf-8"))["permission"]["bash"]) - {"*"}
     hit = {g["pattern"] for g in engine_result["bash"][:len(CASES["bash"])]}
     assert not (policy_rules - hit), f"表のどの例も当たらない規則: {sorted(policy_rules - hit)}"
+
+    # cwd に -m があると到達規則は変わるが、判定は deny のまま（表の固定 cwd は到達検査のため）。
+    command = "python3 ./tachy_cli.py init --apply"
+    index = next(i for i, case in enumerate(CASES["bash"]) if case["cmd"] == command)
+    fixed = engine_result["bash"][index]
+    (with_suffix,) = run_engine(tmp_path, bash=[command], bash_cwd=f"{BASH_FIXTURE_CWD}-m")["bash"]
+    assert fixed["state"] == with_suffix["state"] == "deny", (fixed, with_suffix)
+    assert fixed["pattern"] != with_suffix["pattern"], (fixed, with_suffix)
 
 
 def test_docker_command_effects_stays_narrow_to_exec_and_guards_env_file():
