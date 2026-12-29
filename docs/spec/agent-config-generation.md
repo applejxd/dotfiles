@@ -46,7 +46,16 @@ test/
     agents/test_mcp_servers.py  agents/test_modifier_wrappers.py
 ```
 
-T3 Code 接続時の完了報告、別環境への委譲スレッド整理、多ターン委譲での PR 通知・監視の引き継ぎは、各 CLI が取り込む[共通指示](../../home/.chezmoitemplates/agent-instructions-common.md#t3-code-接続時の運用)に置く。T3 Code のツールが使えるセッションだけが対象で、配布範囲やツール権限は変えない。
+委譲でスレッド・プロジェクト・ホストをまたぐときは、対象と引き継ぎ先を明示し、権限を広げずに必要な資料を渡す。運用の正本は次のように分ける。
+
+| 判断すること | 正本 |
+| --- | --- |
+| 監査資料の渡し方・代理承認しない境界 | [共通指示: 独立監査と権限境界](../../home/.chezmoitemplates/agent-instructions-common.md#独立監査と権限境界) |
+| 作業先・多ターン通知・スレッドの終了 | [共通指示: T3 Code 接続時の運用](../../home/.chezmoitemplates/agent-instructions-common.md#t3-code-接続時の運用) |
+| GitHub / Gitea の PR 監視と着地 | [ai-pr-pipeline](../../home/dot_agents/skills/ai-pr-pipeline/SKILL.md#提出後の監視と着地) |
+| agy の委譲先・役割別モデル | [Gemini / agy の指示](cli-management.md#geminimd指示) |
+
+別 worktree を監査側から開いて不要な承認を出すのではなく、差分と周辺資料を依頼側から渡す。配布範囲、Pi の権限設定、T3 向け sandbox の opt-in は変えない。T3 固有の節は T3 ツールが使えるセッションだけに適用する。
 
 ### コメントの書き分け
 
@@ -506,7 +515,7 @@ pi の配色テーマ `iceberg`（暗色）を配る。目的は配色の読み�
   - **実測**: 2026-11-10 に Linux の使い捨て project agent で確認（[権限の frontmatter の実測](../research/agents/subagent-permission-frontmatter-2026-11.md)）。さらに 2026-12-01 に Windows 実機（`pi-subagents@0.87.0`・`@gotgenes/pi-permission-system@42.0.0`・`cc-safety-net@2.7.6` 時点）で user 配下 `~/.pi/agent/agents/worker.md` による T0 試験 5 項目（`git push`・`git -C . push`・`git reset --hard`・`printenv`・作業ツリー外 `read`）の全拒否を確認済み（[T0 境界実測](../research/agents/subagent-safety-boundary-t0-2026-12.md)。最新版 `0.91.0` / `46.1.0` / `2.9.0` 反映後の再実測と、背景の子の `ask` 転送は**未確認**）。`external_directory: deny` で作業ツリー外の `read` と bash のパス引数は即座に拒否され（`/etc/hostname`・`/etc`・`/tmp`・`~/.agents/skills/…`・`~/.pi/agent/settings.json`。pi 本体の `~/.pi/agent/npm/…` は読めた）、作業ツリーの中は通った。`skills: <名>` と `inheritSkills: false` で、子には指定した skill だけが見えた。
   - **書式の制約**: pi-subagents は `permission:` の値に `allow`・`ask`・`deny` の単一の値だけを許す。permission-system の docs にある入れ子の形（`external_directory:` の下にパターン）は、agent 定義が `Invalid agent definitions` になる。bash のルールも書けない。
   - **維持費と撤去条件**: 6 つの組み込みの prompt の写しを持つ（markdownlint は除外。`.markdownlint-cli2.jsonc`）。`pi-subagents` の版を上げたら、写し直す（試験 `test_agent_files_match_the_builtin_except_permission` が、パッケージの組み込みとの食い違いを検出する）。`agentOverrides` が `permission` を扱えるようになるか、子の既定の権限を設定で変えられるようになったら、写しをやめる。
-  - 作業ツリーが worktree の子（`cwd` に feature の worktree）では、本体の `.tmp/` や共有の `~/.agents/skills` を読めない。`reviewer` 等へスキル仕様を参照させる場合も `external_directory: deny` は緩めず、親が参照仕様の抜粋を worktree 内の `.tmp/review/` へ書き出して渡す（入れ子許可書式の制約・非同期 `ask` ハング再発防止・`COPIED_AGENTS` 無改変契約の維持）。
+  - 作業ツリーが worktree の子（`cwd` に feature の worktree）では、本体の `.tmp/` や共有の `~/.agents/skills` を読めない。`reviewer` 等へスキル仕様を参照させる場合も `external_directory: deny` は緩めず、親が参照仕様の抜粋を依頼本文か、共有している worktree 内の `.tmp/review/` で渡す（入れ子許可書式の制約・非同期 `ask` ハング再発防止・`COPIED_AGENTS` 無改変契約の維持）。
 - **カスタム定義 `planner.md`**（`home/dot_pi/agent/agents/`）: 読み取り専用の計画担当。`defaultContext: fresh`、別名 `plan`（`advertise: true` は pi-subagents 0.91.0 で廃止されたので外した。`subagent_agents` が有効な agent を全て列挙する）。`read`・`grep`・`find`・`ls` と親への問い合わせ `contact_supervisor` だけを使い、`external_directory: deny` を適用する。
   - **理由・維持費・撤去条件（[ADR-0031](../adr/0031-evaluate-existing-extensions-first.md)）**: `pi-subagents@0.91.0`（2026-12-21 に組み込み 13 件の一覧で確認。0.90.0 と同じ）に組み込みの `plan` / `planner` 役は無く、既存の `oracle` は親の方針に対する一貫性・ドリフト点検用（組み込み写し）でゼロからの実装計画立案とは役割が異なるため、拡張コードではなく標準の Markdown エージェント定義 1 本と `PROVIDER_AGENT_MODELS` 2 行だけで構成した（[発火実測](../research/agents/context-strategy-and-planner-2026-12.md)）。ユーザー定義は組み込みより優先されるため、将来 `pi-subagents` 本体に同等の読み取り専用計画役が組み込まれた場合は `external_directory: deny` 付与の要否を確認して統合または削除する。
 - **常設の委譲の指示**: 自宅・会社で共通の [`agent-instructions-stock.md`](../../home/.chezmoitemplates/agent-instructions-stock.md) を `~/.pi/agent/AGENTS.md` に配る。利用者の依頼または適用される常設指示が起動の根拠であり、規模や複雑さだけでは起動しない。

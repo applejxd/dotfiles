@@ -11,8 +11,6 @@
 
 `dotfiles` の保護パスでは人間の通常 PR 承認を待つ。App は `.github/workflows/` を送らない。PR は `main` に直接統合する。端末の安全更新は人間が行う。
 
-レビュー契約・判定に必要な資料は親が `.tmp/review/` にまとめる。reviewer は外部ディレクトリを直接読まない。
-
 ## checked の手動マージと CI
 
 `auto_merge = false` または `pr --no-auto-merge` では、自動マージせず PR を残す。`ci_policy` は repo 設定またはローカル repo 設定に書く。

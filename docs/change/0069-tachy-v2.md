@@ -83,6 +83,7 @@
 
 | 日付 | 更新 | 理由 |
 | --- | --- | --- |
+| 2026-12-29 | [共通指示](../../home/.chezmoitemplates/agent-instructions-common.md#t3-code-接続時の運用) は委譲と引き継ぎ、[ai-pr-pipeline](../../home/dot_agents/skills/ai-pr-pipeline/SKILL.md#提出後の監視と着地) は forge 別の監視を担当 | 別 worktree 参照の代理承認・複数の監視担当を避ける |
 | 2026-12-29 | [ai-pr-pipeline](../../home/dot_agents/skills/ai-pr-pipeline/SKILL.md#提出後の監視と着地) に GitHub 以外の PR の待機・引き継ぎを追記 | 別環境・別リポジトリの親が監視登録した Gitea PR は、CI 通過時に T3 で自動起床しなかった |
 | 2026-12-29 | [`git branch -D` の遮断文言](../spec/agent-config-generation.md#cc-safety-net-の規則)に `tachy cleanup` の案内を追加。現行手順の旧コマンドは 0 件 | マージ後の手作業依頼を防ぐため |
 | 2026-12-26 | [ai-pr-pipeline](../../home/dot_agents/skills/ai-pr-pipeline/SKILL.md#提出後の監視と着地) に提出後の監視と承認条件を集約 | strict の正常終了を CI 成功と取り違えないため |

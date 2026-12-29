@@ -343,16 +343,19 @@ def test_gitea_sandbox_disable_actions_in_up_and_attach(tmp_path, monkeypatch):
 
 
 def test_layer4_reviewer_external_directory_deny_and_tmp_review_docs():
-    """層 4: reviewer.md の external_directory: deny を維持しつつスキル/仕様へ .tmp/review/ 運用が明記されていること。"""
+    """層 4: reviewer の deny を保ち、スキルと仕様から監査資料の共通指示へたどれる。"""
     reviewer_md = (ROOT / "home" / "dot_pi" / "agent" / "agents" / "reviewer.md").read_text(encoding="utf-8")
     assert "external_directory: deny" in reviewer_md
+    heading = "独立監査と権限境界"
+    common = (ROOT / "home" / ".chezmoitemplates" / "agent-instructions-common.md").read_text(encoding="utf-8")
+    assert f"## {heading}\n" in common
     for doc_path in (
         SKILL_DIR / "SKILL.md",
-        SKILL_DIR / "references" / "cli-and-ops.md",
+        SKILL_DIR / "references" / "t3-github-flow.md",
         ROOT / "docs" / "spec" / "agent-config-generation.md",
     ):
         body = doc_path.read_text(encoding="utf-8")
-        assert ".tmp/review/" in body, str(doc_path)
+        assert heading in body, str(doc_path)
 
 
 @pytest.mark.parametrize("name, eol", [("executable_tachy", b"\n"), ("tachy.cmd", b"\r\n")])
