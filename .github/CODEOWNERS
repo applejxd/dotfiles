@@ -1,4 +1,4 @@
-# ADR-0049 の保護核。scripts/ci_policy.py と同期する。
+# ADR-0049 / ADR-0050 の保護核。scripts/ci_policy.py と同期する。
 # 末尾に `*` を置かない（通常変更を 0 Approve で統合するため）。
 
 # CODEOWNERS 全候補
@@ -18,8 +18,15 @@
 /scripts/gitleaks_prepush.py @applejxd
 
 # 配布境界・実機の安全更新
+/.chezmoiroot @applejxd
+/mise.toml @applejxd
 /home/.chezmoiignore.tmpl @applejxd
+/home/.chezmoiremove @applejxd
+/home/.chezmoiexternal.toml.tmpl @applejxd
 /scripts/chezmoi_safe_update.py @applejxd
+/scripts/isolated_smoke.py @applejxd
+/scripts/clean_stale_source.py @applejxd
+/scripts/fleet_update.py @applejxd
 
 # 権限・MCP・サンドボックス・Pi 拡張・ハンドオフ
 /.pi/extensions/pi-permission-system/ @applejxd
@@ -27,11 +34,8 @@
 /home/.chezmoitemplates/pi-mcp-servers.toml @applejxd
 /home/.chezmoitemplates/pi-permission-policy.json @applejxd
 /home/dot_cc-safety-net/ @applejxd
+/home/dot_config/agents/ @applejxd
 /home/dot_config/pi-sandbox/ @applejxd
-/home/dot_local/bin/executable_pi-sandbox-runner @applejxd
-/home/dot_local/bin/executable_pib @applejxd
-/home/dot_local/bin/executable_pib-* @applejxd
-/home/dot_local/bin/executable_ph @applejxd
 /home/dot_pi/agent/modify_mcp.json.py.tmpl @applejxd
 /home/dot_pi/agent/extensions/ @applejxd
 /home/dot_pi/agent/local-packages/ @applejxd
@@ -39,7 +43,45 @@
 # App 鍵・Git hooks・chezmoiscripts
 /home/dot_config/dotfiles-ai/ @applejxd
 /home/dot_config/git/hooks/ @applejxd
+/home/dot_config/git/config.tmpl @applejxd
+/home/create_dot_gitconfig @applejxd
 /home/.chezmoiscripts/ @applejxd
+
+# 配布時に評価されるテンプレートと modify スクリプト
+/home/.chezmoitemplates/pi-stock-packages @applejxd
+/home/.chezmoitemplates/claude-permissions.json @applejxd
+/home/.chezmoitemplates/claude-mcp-servers.json @applejxd
+/home/.chezmoitemplates/modify_json.py.tmpl @applejxd
+/home/.chezmoitemplates/sudo-keepalive.sh.tmpl @applejxd
+/home/.chezmoitemplates/apt-noninteractive.sh.tmpl @applejxd
+/home/.chezmoitemplates/retry-marker.sh.tmpl @applejxd
+/home/.chezmoitemplates/agent-cli-install.sh.tmpl @applejxd
+/home/.chezmoitemplates/powershell/ @applejxd
+/home/modify_private_dot_claude.json @applejxd
+/home/dot_claude/modify_private_settings.json @applejxd
+/home/dot_codex/modify_private_config.toml.py.tmpl @applejxd
+/home/dot_pi/agent/modify_compaction.json.py.tmpl @applejxd
+/home/dot_t3/userdata/modify_private_client-settings.json.py.tmpl @applejxd
+/home/dot_t3/userdata/modify_private_settings.json.py.tmpl @applejxd
+/home/AppData/Local/Packages/Microsoft.WindowsTerminal_8wekyb3d8bbwe/LocalState/modify_settings.json.py @applejxd
+/home/AppData/Roaming/Keypirinha/User/modify_easysearch.ini @applejxd
+/home/AppData/Roaming/Keypirinha/User/modify_filescatalog.ini @applejxd
+/home/AppData/Roaming/Keypirinha/User/modify_websearch.ini @applejxd
+
+# シェル起動・mise・PowerShell・PATH 上の実行ファイル
+/home/dot_bashrc @applejxd
+/home/dot_bash_profile @applejxd
+/home/dot_profile @applejxd
+/home/dot_zshenv @applejxd
+/home/dot_zshrc.tmpl @applejxd
+/home/dot_zshrc.d/ @applejxd
+/home/dot_config/shell/ @applejxd
+/home/dot_config/mise/ @applejxd
+/home/Documents/PowerShell/profile.ps1.tmpl @applejxd
+/home/Documents/WindowsPowerShell/profile.ps1.tmpl @applejxd
+/home/dot_config/powershell/ @applejxd
+/home/dot_local/bin/ @applejxd
+/home/dot_local/share/zsh/site-functions/_krun @applejxd
 
 # ホストで実行される設定とエージェント定義
 /home/.chezmoi.toml.tmpl @applejxd
@@ -48,9 +90,7 @@
 /.pre-commit-config.yaml @applejxd
 /home/dot_pi/agent/agents/ @applejxd
 
-# tachy の入口・本体・検問コア
-/home/dot_local/bin/executable_tachy @applejxd
-/home/dot_local/bin/tachy.cmd @applejxd
+# tachy の本体・検問コア
 /home/dot_agents/skills/ai-pr-pipeline/scripts/tachy_cli.py @applejxd
 /home/dot_agents/skills/ai-pr-pipeline/scripts/tachy/ @applejxd
 /home/dot_agents/skills/ai-pr-pipeline/scripts/merge_gate.py @applejxd

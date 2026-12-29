@@ -186,6 +186,227 @@ def test_update_happy_path_preflight_failure_and_manual_rollback(tmp_path, capsy
     assert _git(client, "rev-parse", "HEAD").strip() == sha_v2
 
 
+@pytest.mark.parametrize(
+    "token",
+    [
+        "--source=/tmp/repo", "--dest=/tmp/home", "--target=HEAD", "--branch=main", "--no-fetch", "--no-init",
+        "--state-dir=/tmp/state", "--chezmoi-config=/tmp/config", "--chezmoi-state=/tmp/db", "--min-entries=0",
+        "--to=HEAD", "--keep-checkout", "--dry", "--exclude", "--apply-t=1", "--qui", "HEAD",
+        "--apply-timeout=-1", "--apply-timeout=0", "--apply-timeout=3601",
+    ],
+)
+def test_apply_main_rejects_unregistered_arguments(token, monkeypatch):
+    def unexpected(_args):
+        pytest.fail("引数を拒否する前に apply-main が起動した")
+
+    monkeypatch.setattr(safe_update, "_cmd_apply_main", unexpected)
+    with pytest.raises(SystemExit) as exc:
+        safe_update.main(["apply-main", token])
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("seconds", [1, 2, 3599, 3600])
+def test_apply_main_accepts_valid_timeout(seconds, monkeypatch):
+    def dispatched(args):
+        assert args.apply_timeout == seconds
+        return 0
+
+    monkeypatch.setattr(safe_update, "_cmd_apply_main", dispatched)
+    assert safe_update.main(["apply-main", "--apply-timeout", str(seconds)]) == 0
+
+
+@pytest.fixture
+def apply_main_repos(tmp_path):
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    _git(origin, "init", "-q", "-b", "main")
+    _git(origin, "commit", "-q", "--allow-empty", "-m", "base")
+    client = tmp_path / "home" / ".local" / "share" / "chezmoi"
+    client.parent.mkdir(parents=True)
+    _git(tmp_path, "clone", "-q", "-b", "main", str(origin), str(client))
+    _git(origin, "commit", "-q", "--allow-empty", "-m", "next")
+    origin_url = _git(client, "remote", "get-url", "origin").strip()
+    return client, origin, origin_url
+
+
+def _use_apply_main_fixture(monkeypatch, home, repo, origin_url):
+    apply = safe_update._cmd_apply_main
+
+    def run(args):
+        return apply(args, expected_home=home, expected_source=repo, allowed_origin_urls={origin_url})
+
+    monkeypatch.setattr(safe_update, "_cmd_apply_main", run)
+    monkeypatch.setattr(safe_update, "ROOT", repo)
+    monkeypatch.setattr(Path, "home", lambda: home)
+
+
+@pytest.mark.parametrize("home_matches", [True, False])
+@pytest.mark.parametrize("source_matches", [True, False])
+@pytest.mark.parametrize(
+    ("origin_url", "trusted"),
+    [
+        ("https://github.com/applejxd/dotfiles", True),
+        ("https://github.com/applejxd/dotfiles.git", True),
+        ("git@github.com:applejxd/dotfiles", True),
+        ("git@github.com:applejxd/dotfiles.git", True),
+        ("ssh://git@github.com/applejxd/dotfiles", True),
+        ("ssh://git@github.com/applejxd/dotfiles.git", True),
+        ("https://github.com/applejxd/other.git", False),
+        ("https://example.com/applejxd/dotfiles.git", False),
+        (None, False),  # ローカルパスを指す通常の clone。
+    ],
+)
+def test_apply_main_identity_gate_exhaustive_small_scope(
+    apply_main_repos, home_matches, source_matches, origin_url, trusted, tmp_path, monkeypatch, capsys,
+):
+    repo, origin, _ = apply_main_repos
+    home = tmp_path / "home"
+    monkeypatch.setenv("USERPROFILE" if os.name == "nt" else "HOME", str(home))
+    if not source_matches:
+        repo = tmp_path / "other-clone"
+        _git(tmp_path, "clone", "-q", "-b", "main", str(origin), str(repo))
+    if origin_url is not None:
+        _git(repo, "remote", "set-url", "origin", origin_url)
+    monkeypatch.setattr(safe_update, "ROOT", repo)
+    apply = safe_update._cmd_apply_main
+    monkeypatch.setattr(
+        safe_update, "_cmd_apply_main",
+        lambda args: apply(args, expected_home=home if home_matches else tmp_path / "real-home"),
+    )
+    called = []
+
+    def update(args, *, verify_main):
+        called.append((args.source, args.dest))
+        verify_main()
+        return 0
+
+    monkeypatch.setattr(safe_update, "_cmd_update", update)
+    rc = safe_update.main(["apply-main", "--dry-run"])
+    allowed = home_matches and source_matches and trusted
+    assert rc == (0 if allowed else 1)
+    assert called == ([(repo.resolve(), home.resolve())] if allowed else [])
+    error = capsys.readouterr().err
+    if not home_matches:
+        assert "実ユーザーのホームと一致しません" in error
+    elif not source_matches:
+        assert "既定の本体 checkout" in error
+    elif not trusted:
+        assert "信頼済みの applejxd/dotfiles" in error
+
+
+@pytest.mark.parametrize("checkout", ["main", "main-old", "detached", "linked-main"])
+@pytest.mark.parametrize("remote", ["ff", "diverged", "stale", "missing"])
+def test_apply_main_gate_exhaustive_small_scope(apply_main_repos, checkout, remote, tmp_path, monkeypatch, capsys):
+    repo, origin, origin_url = apply_main_repos
+    if remote == "diverged":
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "local only")
+    elif remote == "stale":
+        # fetch は成功するが既存の origin/main は更新されない。
+        _git(repo, "config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other")
+    elif remote == "missing":
+        _git(repo, "remote", "remove", "origin")
+    if checkout == "main-old":
+        _git(repo, "checkout", "-q", "-b", checkout)
+    elif checkout == "detached":
+        _git(repo, "checkout", "-q", "--detach")
+    elif checkout == "linked-main":
+        _git(repo, "checkout", "-q", "-b", "other")
+        linked = tmp_path / "linked"
+        _git(repo, "worktree", "add", "-q", str(linked), "main")
+        repo = linked
+
+    local_sha = _git(repo, "rev-parse", "HEAD").strip()
+    remote_sha = _git(origin, "rev-parse", "HEAD").strip()
+    dest = tmp_path / "dest"
+    _use_apply_main_fixture(monkeypatch, dest, repo, origin_url)
+    monkeypatch.setattr(safe_update, "DEFAULT_STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(safe_update.shutil, "which", lambda _: "chezmoi")
+    preflight_shas = []
+
+    def preflight(repo_arg, sha, *_args, **_kwargs):
+        assert repo_arg == repo.resolve()
+        preflight_shas.append(sha)
+        return safe_update.isolated_smoke.SmokeReport(True, "isolated", os.name, str(repo), str(dest))
+
+    monkeypatch.setattr(safe_update, "_preflight_commit", preflight)
+    rc = safe_update.main(["apply-main", "--dry-run", "--exclude-scripts", "-q"])
+    allowed = (checkout, remote) == ("main", "ff")
+    assert rc == (0 if allowed else 1)
+    assert preflight_shas == ([remote_sha, local_sha] if allowed else [])
+    assert not dest.exists()
+    assert _git(repo, "rev-parse", "HEAD").strip() == local_sha
+    if allowed:
+        assert json.loads(capsys.readouterr().out)["to_sha"] == remote_sha
+
+
+@pytest.mark.parametrize("options", [[], ["--exclude-scripts"], ["--dry-run"], ["--dry-run", "--exclude-scripts"]])
+def test_apply_main_uses_fixed_paths_and_scrubs_child_environment(
+    apply_main_repos, options, tmp_path, monkeypatch, capsys,
+):
+    repo, origin, origin_url = apply_main_repos
+    local_sha = _git(repo, "rev-parse", "HEAD").strip()
+    remote_sha = _git(origin, "rev-parse", "HEAD").strip()
+    dest = tmp_path / "dest"
+    state_dir = tmp_path / "state"
+    # 古い state の切り戻し先は入口に影響しない。
+    safe_update.save_state(state_dir, {"last_good_sha": "not-a-commit"})
+    _use_apply_main_fixture(monkeypatch, dest, repo, origin_url)
+    monkeypatch.setattr(safe_update, "DEFAULT_STATE_DIR", state_dir)
+    monkeypatch.setattr(safe_update.shutil, "which", lambda _: "chezmoi")
+    seen = []
+    real_run = safe_update._run
+    overrides = (
+        "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM",
+        "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE", "GIT_NAMESPACE",
+        "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_ASKPASS", "GIT_PROXY_COMMAND", "GIT_NO_REPLACE_OBJECTS", "GIT_UNKNOWN_KEY",
+    )
+
+    def run(cmd, **kwargs):
+        effective_env = kwargs.get("env") or os.environ
+        assert {k: v for k, v in effective_env.items() if k.startswith("GIT_")} == {"GIT_NO_REPLACE_OBJECTS": "1"}
+        if cmd[0] == "git":
+            seen.append(tuple(cmd[1:]))
+            return real_run(cmd, **kwargs)
+        seen.append(tuple(cmd[1:]))
+        # chezmoi の実機処理は呼ばず、組み立てたコマンドだけを検査する。
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(safe_update, "_run", run)
+    preflight_shas = []
+
+    def preflight(_repo, sha, *_args, **_kwargs):
+        preflight_shas.append(sha)
+        return safe_update.isolated_smoke.SmokeReport(True, "isolated", os.name, str(repo), str(dest))
+
+    monkeypatch.setattr(safe_update, "_preflight_commit", preflight)
+    monkeypatch.setattr(safe_update, "_clean_stale_source_best_effort", lambda _: None)
+    monkeypatch.setattr(safe_update.isolated_smoke, "check_destination", lambda *_args, **_kwargs: [])
+    with monkeypatch.context() as injected:
+        for key in overrides:
+            injected.setenv(key, "injected")
+        assert safe_update.main(["apply-main", "--quiet", "--apply-timeout", "10", *options]) == 0
+        assert all(os.environ[key] == "injected" for key in overrides)
+
+    assert ("fetch", "origin", "main") in seen
+    assert ("merge-base", "--is-ancestor", local_sha, remote_sha) in seen
+    assert preflight_shas == [remote_sha, local_sha]
+    full_args = ("-S", str(repo.resolve()), "--working-tree", str(repo.resolve()), "-D", str(dest.resolve()))
+    result = json.loads(capsys.readouterr().out)
+    if "--dry-run" in options:
+        assert result["dry_run"] is True
+        assert not any("apply" in cmd or "init" in cmd for cmd in seen)
+        assert _git(repo, "rev-parse", "HEAD").strip() == local_sha
+    else:
+        assert result["branch_ff_updated"] is True
+        assert (*full_args, "init", "--force", "--no-tty", "--promptDefaults") in seen
+        extra = ("--exclude", "scripts,externals") if "--exclude-scripts" in options else ()
+        assert (*full_args, "apply", "--no-tty", "--force", *extra) in seen
+        assert _git(repo, "rev-parse", "HEAD").strip() == remote_sha
+    assert _git(repo, "branch", "--show-current").strip() == "main"
+    assert not dest.exists()
+
+
 @needs_chezmoi
 @pytest.mark.parametrize(
     ("pending", "always"),

@@ -1,6 +1,6 @@
 # main への自動統合と端末安全更新パイプライン
 
-`ai/*` の PR は、3 OS CI と隔離スモークを通して `main` に統合する（[ADR-0049](../adr/0049-dotfiles-github-flow-single-main.md)）。端末への適用は利用者が行い、失敗時は管理ファイルを自動で切り戻す（[ADR-0045](../adr/0045-stage3-smoke-promotion-and-safe-update.md)）。
+`ai/*` の PR は、3 OS CI と隔離スモークを通して `main` に統合する（[ADR-0049](../adr/0049-dotfiles-github-flow-single-main.md)）。端末への適用は統合と分離し、利用者が行うか、明示指示を受けたエージェントが本体 `main` で行う（[ADR-0050](../adr/0050-allow-agent-safe-update-with-hardened-boundary.md)）。
 
 > **他のリポジトリ**: [ADR-0048](../adr/0048-tachy-v2-tiered-pipeline.md) の `tachy` は `fast`（CI）、`checked`（3 色検問＋CI）、`strict`（GitHub App＋CODEOWNERS）を選べる。この文書は `dotfiles` の strict 運用を扱う。会社機から `dotfiles` への書き込みは行わない。
 
@@ -14,7 +14,7 @@
 | 2. PR 提出 | `tachy pr`（専用 GitHub App `applejxd-dotfiles-ai`、`gitleaks` 走査＋`ai/*` 非強制 push＋Auto-Merge 予約） | 不要 |
 | 3. 3 OS CI と権限境界 | `.github/workflows/ci.yml`（`policy`・`static`・`linux`・`windows`・`macos` → `ci-gate`）＋ `main` の Ruleset ＋ `.github/CODEOWNERS` | 通常パスは**無承認**／保護パスは通常の **PR Approve**／`.github/workflows/**` は**人手 push** |
 | 4. 終了後の自動片付け | リモート: `delete_branch_on_merge` ＋ `cleanup-closed-ai-branch.yml` ／ ローカル: `tachy cleanup --worktrees` | 不要 |
-| 5. 端末反映 | `mise run safe-update`（`scripts/chezmoi_safe_update.py`） | 実行は人手、失敗時のファイル切り戻しは自動 |
+| 5. 端末反映 | 本体 `main` で `mise run safe-update` | エージェントは利用者の明示指示がある場合のみ。失敗時は管理ファイルを自動で切り戻す |
 
 ## 隔離スモーク検査（`scripts/isolated_smoke.py`）
 
@@ -50,11 +50,19 @@ uv run --no-project python scripts/isolated_smoke.py check-dest "$HOME"
 
 `ci.yml` の Linux・Windows・macOS ジョブは pytest の後に、ランナーの一時領域を使って隔離スモークを実行する。結果は `ci-gate` に集約する（macOS ランナー未割り当て時の扱いは [CI 仕様](testing.md#3-os-の-github-actionsciyml-と-ci-gate)を参照）。
 
-配布境界の `home/.chezmoiignore.tmpl` と実機更新の `scripts/chezmoi_safe_update.py` は保護核の 38 パターンに含む。対象変更は CI に加え Code Owner の通常 PR Approve が必要となる。`.github/workflows/**` を含む変更の push は人が行う。
+保護核の 74 パターンは [`.github/CODEOWNERS`](../../.github/CODEOWNERS) と [`scripts/ci_policy.py`](../../scripts/ci_policy.py) で一致させる。配布境界・実機更新処理・実行テンプレートと `modify_`・権限とパッケージ定義・Git/シェル起動設定・PATH 上の実行ファイルなどを含む。対象変更は CI に加え Code Owner の通常 PR Approve が必要となる。`.github/workflows/**` を含む変更の push は人が行う。
 
 ## 端末の安全更新と自動切り戻し（`scripts/chezmoi_safe_update.py`）
 
-各端末（Windows / Ubuntu / WSL / macOS）で dotfiles を取り込んで適用するときの安全な入口。
+各端末（Windows / Ubuntu / WSL / macOS）の本体リポジトリのルートで実行する。
+旧 `develop` など非 `main` ブランチの端末では、本体で `git switch main` してから `mise run safe-update` を実行する。
+
+- `apply-main` の適用元は `~/.local/share/chezmoi`、適用先は `Path.home()` に固定する。POSIX では実 UID のホームと実パスが一致しない場合に拒否する。
+- `.git` がディレクトリで、Git の管理ディレクトリと共通ディレクトリが一致し、現在のブランチが `main` の場合に限る。linked worktree と detached HEAD は拒否する。
+- `GIT_*` 環境変数はすべて除去し、`GIT_NO_REPLACE_OBJECTS=1` のみ設定する。解決後の `origin` URL が信頼済みの `applejxd/dotfiles` を指すことを確認してから `git fetch origin main` を実行し、取得した `origin/main` へ fast-forward 可能なときだけ進む。
+- CLI は `--dry-run`、`--exclude-scripts`、`-q` / `--quiet`、`--apply-timeout`（1〜3600 秒）だけを受け付ける。エージェントの [bash 許可形](agent-config-generation.md#permission-system-の設定) はその一部に限る。`status` / `rollback` の直接実行や `fleet-update` は人間向け。
+
+隔離プレフライトは構成の破損を見つける検査であり、任意コードを封じ込めるセキュリティ境界ではない。適用を許す条件は [セキュリティ仕様](security.md#端末の反映と安全更新の境界) に置く。
 
 ```bash
 # 隔離プレフライト → 本番 init/apply → 実機スモーク（失敗時は直前 SHA へ自動切り戻し）
@@ -62,12 +70,12 @@ uv run --no-project python scripts/isolated_smoke.py check-dest "$HOME"
 mise run safe-update
 
 # 事前確認のみ（実機 $HOME を変えずに隔離プレフライトと実行予定 scripts 一覧を表示）
-uv run --no-project python scripts/chezmoi_safe_update.py update --dry-run
+mise run safe-update -- --dry-run
 
-# スクリプトを実行せず管理ファイルだけ安全更新する
-uv run --no-project python scripts/chezmoi_safe_update.py update --exclude-scripts
+# scripts と externals を除外して管理ファイルを安全更新する
+mise run safe-update -- --exclude-scripts
 
-# 現在の記録（last_good_sha と直近の試行結果）を見る
+# 人間専用: 現在の記録（last_good_sha と直近の試行結果）を見る
 uv run --no-project python scripts/chezmoi_safe_update.py status
 
 # 直前の正常世代（または指定 SHA）へ管理ファイルを手動で切り戻す
@@ -86,11 +94,11 @@ uv run --no-project python scripts/chezmoi_safe_update.py rollback --to <commit-
 記録先は `~/.local/state/dotfiles-safe-update/state.json`（一時ファイル + `os.replace` によるアトミック更新、同ディレクトリの `update.lock` で二重起動を排他）。
 
 1. **クリーン確認**: source リポジトリに未コミット変更がある場合は何もせず中止する。
-2. **第 1 段（実機無傷の隔離プレフライト）**: 更新先 SHA（および `last_good_sha` 未記録の初回実行時は切り戻し候補の現在 HEAD）を一時 detached worktree で `isolated_smoke.py` に通す。不合格なら**実機 `$HOME` と source ブランチに一切触れず**終了コード 1 で止まる（注: プレフライトは `BW_SESSION` を遮断して走るため、Bitwarden テンプレート固有の展開は本番段でのみ評価される）。
+2. **第 1 段（実機無傷の隔離プレフライト）**: 更新先 SHA と、異なる場合の更新前 `HEAD`（従来の `update` では `last_good_sha` 未記録時のみ更新前 `HEAD`）を一時 detached worktree で `isolated_smoke.py` に通す。不合格なら**実機 `$HOME` と source ブランチに一切触れず**終了コード 1 で止まる（注: プレフライトは `BW_SESSION` を遮断して走るため、Bitwarden テンプレート固有の展開は本番段でのみ評価される）。
 3. **予定スクリプトの採取**: `chezmoi status --include scripts` から今回走る一覧を控え、source の `.chezmoiscripts/` のファイル名（chezmoi の命名規則）で「未実行」（`run_once_` / `run_onchange_`。`pending_scripts`）と「毎回実行」（`once_` / `onchange_` の無い `run_`。`always`）に分ける。毎回実行は実行履歴を持たず常に `R` で出るため、予定スクリプトの件数・一覧と `pending_scripts` には含めず、除外した件数だけを別に表示する（切り戻し時の JSON と `state.json` の `always_scripts` にだけ一覧を残す）。ただし sudo 判定と副作用警告の対象には毎回実行も含める。分類はファイル名を読むだけで、本番 apply 前に外部コマンドや待ちを足さない。名前から対応が取れないスクリプトは未実行として扱い、`status` 自体の取得失敗は `<unknown>` として安全側に警告する。
 4. **既存 `chezmoi.toml` の退避と恒久 source からの本番適用**: 本番 `chezmoi init` 実行前に既存の `chezmoi.toml` が存在すれば、`~/.local/state/dotfiles-safe-update/last_chezmoi.toml.bak` へ原子的にバックアップを退避する（さらに `home/.chezmoi.toml.tmpl` 側でも既存 `[data]` を自動温存する）。また、`.chezmoi.workingTree` や `.chezmoi.sourceDir` を使うテンプレート（`ccd`・`chezmoi.toml` hooks 等）に使い捨てパスを焼き込まないよう、**本体 `source` ディレクトリ自身**を更新先 SHA に向けて `chezmoi init --force` → `chezmoi apply --no-tty --force`（注意: `--force` のため実機 `$HOME` 側の未 `re-add` 手動編集は上書きされる）を実行し、直後に実機 `$HOME` へ `check-dest` スモークを走らせる。
 5. **成功時**: `last_good_sha`（および退避した場合は `last_chezmoi_config_backup`）をアトミック更新して終了コード 0 で完了する。
-6. **第 2 段（失敗時の自動ファイル切り戻し）**: 本番 `apply`（タイムアウト・中断を含む）または実機 `check-dest` が失敗した場合、退避済みの `last_chezmoi.toml.bak` が構文正当な TOML であれば `chezmoi.toml` を原子的に復元した上で、本体 `source` を直前の正常 SHA（`last_good_sha`、未記録なら事前検証済みの更新前 `HEAD`）へ戻し、本体 `source` から `--exclude scripts,externals` で管理ファイル群を自動復元して終了コード 1 を返す（退避済み `chezmoi.toml` を復元できた場合は旧世代の `init` 再実行を省略して手動 `[data]` の上書きを防ぐ。退避ファイルが破損していた場合や復元に失敗した場合は例外でロールバック全体を中断せず、旧世代の `init` へフォールバックする）。手動 `rollback` 実行時も適用前に `last_chezmoi.toml.bak` を退避し、有効な既存 `chezmoi.toml` がある場合は旧世代 `init` による手動 `[data]` 消失を避けるため `init` を省略する（適用・スモーク失敗時は退避バックアップから復元する）。
+6. **第 2 段（失敗時の自動ファイル切り戻し）**: 本番 `apply`（タイムアウト・中断を含む）または実機 `check-dest` が失敗した場合、退避済みの `last_chezmoi.toml.bak` が構文正当な TOML であれば `chezmoi.toml` を原子的に復元した上で、本体 `source` を検証済みの更新前 `HEAD`（従来の `update` では記録済みなら `last_good_sha`）へ戻し、本体 `source` から `--exclude scripts,externals` で管理ファイル群を自動復元して終了コード 1 を返す（退避済み `chezmoi.toml` を復元できた場合は旧世代の `init` 再実行を省略して手動 `[data]` の上書きを防ぐ。退避ファイルが破損していた場合や復元に失敗した場合は例外でロールバック全体を中断せず、旧世代の `init` へフォールバックする）。手動 `rollback` 実行時も適用前に `last_chezmoi.toml.bak` を退避し、有効な既存 `chezmoi.toml` がある場合は旧世代 `init` による手動 `[data]` 消失を避けるため `init` を省略する（適用・スモーク失敗時は退避バックアップから復元する）。
 
 ### 自動では戻らない境界（chezmoi scripts・新規追加ファイル）
 
@@ -105,7 +113,7 @@ uv run --no-project python scripts/chezmoi_safe_update.py rollback --to <commit-
 
 ## 複数端末の一括安全更新と idle セッション再読込（`scripts/fleet_update.py`）
 
-T3 Code にリンク済みの全環境を二重管理せずに自動発見し、各端末で `scripts/chezmoi_safe_update.py update` を並列実行した上で、更新成功端末の idle エージェントセッションだけを安全に再読込する**人間実行向け CLI**。AI エージェントの `chezmoi` / `~/.pi/agent/**` 権限境界は一切変更しない。
+T3 Code にリンク済みの全環境を二重管理せずに自動発見し、各端末で `scripts/chezmoi_safe_update.py update` を並列実行した上で、更新成功端末の idle エージェントセッションだけを安全に再読込する**人間実行向け CLI**。他ホストにも適用するため、エージェントは実行しない。
 
 ```bash
 # 対象ホスト一覧の事前確認（無破壊）

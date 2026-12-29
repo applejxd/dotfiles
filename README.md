@@ -98,6 +98,7 @@ chezmoi apply
 ### 更新
 
 リポジトリの `mise.toml` は `~/.local/share/chezmoi` にあるため、どのディレクトリからでも動く `-C` 指定で実行します（未 trust の初回だけ Unix は `mise trust ~/.local/share/chezmoi`、Windows PowerShell は `mise trust "$HOME\.local\share\chezmoi"` が必要です）。
+旧 `develop` など非 `main` ブランチの端末では、本体リポジトリで `git switch main` してから `mise run safe-update` を実行してください。
 
 ```bash
 # Ubuntu / WSL / macOS（推奨: 隔離プレフライト → init/apply → 実機スモーク。失敗時は直前世代へ管理ファイルを自動切り戻し）
@@ -115,7 +116,7 @@ mise -C "$HOME\.local\share\chezmoi" run safe-update
 | 目的 | コマンド（PowerShell では `~` を `"$HOME"` へ置き換え） | 対象 OS |
 | --- | --- | --- |
 | マシン固有設定（`no_sudo` / `work_pi_profile`）の対話再設定 | `chezmoi init --prompt`（反映込み `chezmoi init --prompt --apply`） | 全 OS（非個人機） |
-| 管理ファイルだけ安全更新（scripts 除外） | `uv run --no-project python ~/.local/share/chezmoi/scripts/chezmoi_safe_update.py update --exclude-scripts` | 全 OS |
+| 管理ファイルだけ安全更新（scripts 除外） | `mise -C ~/.local/share/chezmoi run safe-update -- --exclude-scripts` | 全 OS |
 | 直前正常世代へ管理ファイルを戻す | `uv run --no-project python ~/.local/share/chezmoi/scripts/chezmoi_safe_update.py rollback` | 全 OS |
 | T3 Code リンク済み全ホストを並列安全更新 | `mise -C ~/.local/share/chezmoi run fleet-update` | 全 OS |
 | zinit 管理の zsh プラグイン・zeno キャッシュ更新 | `mise -C ~/.local/share/chezmoi run dotfiles-update` | Linux / WSL / macOS（zsh 導入済み） |
@@ -150,8 +151,8 @@ pi          # 通常起動（確認は permission-system が行う）
 
 ## 安全上の注意
 
-- **`chezmoi apply` / `mise run safe-update` は境界の外で、人間が実行します。**
-  `chezmoi diff` もテンプレートが外部コマンドを実行するため、最初の審査には使いません（[`chezmoi apply` は人間が行う](docs/spec/security.md#chezmoi-apply-は人間が行う)）。
+- **生の `chezmoi apply` / `chezmoi update` と `mise run fleet-update` は人間専用です。** エージェントは利用者から明示指示がある場合だけ、本体 `main` で `mise run safe-update` を実行できます。
+  `chezmoi diff` もテンプレートが外部コマンドを実行するため、最初の審査には使いません（[端末の反映と安全更新の境界](docs/spec/security.md#端末の反映と安全更新の境界)）。
 - 境界が守る範囲・守らない範囲は [何を守り、何を守らないか](docs/spec/security.md#何を守り何を守らないか) を参照してください。
 
 ## 困ったとき（早見表）

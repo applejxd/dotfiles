@@ -38,6 +38,7 @@ _spec.loader.exec_module(policy)
         "home/.chezmoitemplates/pi-mcp-servers.toml",
         "home/.chezmoitemplates/pi-permission-policy.json",
         "home/dot_cc-safety-net/rules/dotfiles-guard/rulebook.json",
+        "home/dot_config/agents/agentcore_websearch_mcp.py",
         "home/dot_config/dotfiles-ai/private_app.pem.tmpl",
         "home/dot_config/pi-sandbox/runner.toml",
         "home/dot_config/pi-sandbox/handoff.toml",
@@ -52,6 +53,7 @@ _spec.loader.exec_module(policy)
         "home/.chezmoiscripts/100_linux/run_once_after_121_ubuntu.sh.tmpl",
         "scripts/gitleaks_prepush.py",
         "home/.chezmoiignore.tmpl",
+        "home/.chezmoiremove",
         "scripts/chezmoi_safe_update.py",
         "scripts/ci_policy.py",
         "home/dot_pi/agent/extensions/../extensions/x.py",
@@ -77,6 +79,26 @@ _spec.loader.exec_module(policy)
         "home/dot_pi/agent/modify_settings.json.py.tmpl",
         ".pre-commit-config.yaml",
         "home/dot_pi/agent/agents/worker.md",
+        ".chezmoiroot",
+        "mise.toml",
+        "home/.chezmoiexternal.toml.tmpl",
+        "scripts/isolated_smoke.py",
+        "scripts/clean_stale_source.py",
+        "scripts/fleet_update.py",
+        "home/.chezmoitemplates/pi-stock-packages",
+        "home/.chezmoitemplates/powershell/nested/a.ps1.tmpl",
+        "home/dot_config/git/config.tmpl",
+        "home/create_dot_gitconfig",
+        "home/dot_config/shell/shellrc.sh.tmpl",
+        "home/dot_config/mise/config.toml.tmpl",
+        "home/dot_local/bin/executable_krun",
+        "home/dot_local/bin/krun.cmd",
+        "home/dot_local/share/zsh/site-functions/_krun",
+        "home/dot_local/bin/executable_pi-t3",
+        "home/dot_local/bin/pi-t3.cmd",
+        "home/dot_local/bin/executable_zeno-server-wrapper",
+        "home/dot_local/bin/executable_pib-handoff/child",
+        "home/dot_local/bin/executable_pibfoo",
         # Windows パス区切り・大文字小文字・./ 付きでもすり抜けないこと
         r".github\workflows\ci.yml",
         "HOME/.chezmoitemplates/PI-PERMISSION-POLICY.JSON",
@@ -98,20 +120,13 @@ def test_protected_paths_are_detected(path: str):
         ".agents/skills/dotfiles-ops/SKILL.md",
         "home/dot_pi/agent/prompts/fleet.md",
         "home/dot_pi/agent/AGENTS.md.tmpl",
-        "home/dot_config/shell/shellrc.sh.tmpl",
         "docs/spec/development.md",
         "docs/adr/0044-github-app-auto-merge-and-3os-ci.md",
-        "home/dot_local/bin/executable_krun",
-        "home/dot_local/bin/krun.cmd",
-        "home/dot_local/bin/executable_pi-t3",
-        "home/dot_local/bin/pi-t3.cmd",
-        "home/dot_local/bin/executable_zeno-server-wrapper",
         ".gitattributes",
         ".python-version",
-        "mise.toml",
         "pyproject.toml",
-        "home/.chezmoiexternal.toml.tmpl",
         "home/.chezmoiignore.tmpl.backup",
+        "home/.chezmoiremove.backup",
         "home/dot_config/ai-pr/private_gitea-bot.token.tmpl",
         "home/dot_config/ai-pr/private_profiles.json.tmpl",
         "scripts/agents/validate_mcp.py",
@@ -121,7 +136,7 @@ def test_protected_paths_are_detected(path: str):
         "scripts/pi_sandbox_selftest.py",
         "scripts/verify.py",
         "scripts/verify_stamp.py",
-        "scripts/isolated_smoke.py",
+        "scripts/isolated_smoke.py.backup",
         "scripts/chezmoi_safe_update.py.backup",
         "test/agents/agents_common.py",
         "test/agents/conftest.py",
@@ -135,8 +150,11 @@ def test_protected_paths_are_detected(path: str):
         "test/test_ci_policy.py",
         "test/test_isolated_smoke.py",
         "test/test_chezmoi_safe_update.py",
-        "home/dot_local/bin/executable_pib-handoff/child",
-        "home/dot_local/bin/executable_pibfoo",
+        "home/dot_local/bin-old/x",
+        "home/dot_local/share/zsh/site-functions/_krun.bak",
+        "home/dot_config/agents-old/x.py",
+        "home/dot_config/mise-old/config.toml.tmpl",
+        "home/.chezmoitemplates/powershell-old/x",
         ".github/actions-old/x",
         "home/dot_pi/agent/agents-old/worker.md",
         "docs/codeowners-not-a-candidate",
@@ -365,9 +383,7 @@ def test_codeowners_covers_every_ci_policy_rule_and_blocks_case_evasion():
 
 
 # ci_policy の正規表現（PROTECTED_PATTERNS_CASED）が表す CODEOWNERS のグロブ。正規表現を足したら、ここにも足す。
-CI_POLICY_PATTERN_GLOBS = {
-    r"^home/dot_local/bin/executable_pib-[^/]*$": "home/dot_local/bin/executable_pib-*",
-}
+CI_POLICY_PATTERN_GLOBS: dict[str, str] = {}
 
 
 def test_codeowners_and_ci_policy_entries_match_in_both_directions():
@@ -376,7 +392,8 @@ def test_codeowners_and_ci_policy_entries_match_in_both_directions():
         ln.strip() for ln in (ROOT / ".github" / "CODEOWNERS").read_text(encoding="utf-8").splitlines()
         if ln.strip() and not ln.strip().startswith("#")
     ]
-    owners = {ln.split()[0].lstrip("/") for ln in lines}
+    assert all(ln.startswith("/") for ln in lines), "保護パスはリポジトリの根を基準にする"
+    owners = {ln.split()[0].removeprefix("/") for ln in lines}
     assert len(owners) == len(lines), "CODEOWNERS に重複したパターンがあります"
 
     policy_regexes = {p.pattern for p in policy.PROTECTED_PATTERNS_CASED}
@@ -385,7 +402,8 @@ def test_codeowners_and_ci_policy_entries_match_in_both_directions():
     policy_tokens |= set(CI_POLICY_PATTERN_GLOBS.values())
 
     assert owners == policy_tokens
-    assert len(owners) == 38
+    assert len(owners) == 74
+    assert f"保護核の {len(owners)} パターン" in (ROOT / "docs/spec/automation-pipeline.md").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("token", sorted(co_token for co_token in (
