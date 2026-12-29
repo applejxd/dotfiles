@@ -34,7 +34,11 @@ CONSOLIDATED_SKILLS = [
     "home/dot_agents/skills/math-studio/SKILL.md",
     ".agents/skills/dotfiles-ops/SKILL.md",
 ]
-KNOWN_SKILLS = ["home/dot_agents/skills/formal-verify/SKILL.md", *CONSOLIDATED_SKILLS]
+KNOWN_SKILLS = [
+    "home/dot_agents/skills/formal-verify/SKILL.md",
+    "home/dot_agents/skills/test-design/SKILL.md",
+    *CONSOLIDATED_SKILLS,
+]
 
 
 def test_skill_files_are_discovered():

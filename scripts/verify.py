@@ -331,6 +331,15 @@ RULES: tuple[Rule, ...] = (
         ("test_formal_verify_skill",),
     ),
     Rule(
+        "test-design",
+        (
+            "home/dot_agents/skills/test-design/**",
+            "home/dot_agents/skills/formal-verify/references/routing-and-guide.md",
+            "home/.chezmoitemplates/agent-instructions-common.md",
+        ),
+        ("test_test_design_skill",),
+    ),
+    Rule(
         "ai-pr-pipeline スキルと汎用 CLI",
         (
             "home/dot_agents/skills/ai-pr-pipeline/**",
