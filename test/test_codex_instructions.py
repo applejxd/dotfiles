@@ -3,7 +3,7 @@
 AGENTS.md は pi と共有する汎用の節 (`agent-instructions-common.md`) と家の機の節だけから生成する。pi 固有の指示 (委譲・
 膠着時の診断・権限の回避) は混ぜない。実行規則は、`allow` が「サンドボックスの外で承認なしに実行」を意味するので、
 許可・確認・禁止の一覧を試験に写して固定する (規則を変えるときは、この一覧も同じ変更で直す)。
-実機の Codex を使わず、描画した本文と、Starlark の部分集合 (`prefix_rule(...)` の呼び出しだけ) を Python で評価して確かめる。
+描画と規則一覧は Codex なしでも検査する。Codex があれば `execpolicy check` で実際の Starlark 読み込みと代表判定も照合する。
 see docs/spec/cli-management.md#codex-の設定
 """
 
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -223,8 +224,8 @@ def test_no_rule_allows_a_command_that_can_run_other_commands_outside_the_sandbo
                 assert command not in NEVER_ALLOW, f"{name}: {rule.key()}"
 
 
-def test_every_rule_example_matches_as_the_rule_declares():
-    """Codex が読み込み時にする内蔵の確認 (match / not_match) を、実機なしで同じ形で行う。"""
+def test_every_rule_example_matches_as_the_rule_declares(tmp_path):
+    """CLI 未導入でも例を検査し、導入済みなら Codex 自身による規則読み込みも検査する。"""
     checked = 0
     for name, rule in all_rules():
         assert rule.match, f"{name}: {rule.key()} に match の例が無い"
@@ -235,6 +236,67 @@ def test_every_rule_example_matches_as_the_rule_declares():
             assert not rule.matches(shlex.split(example)), f"{name}: {example!r} が {rule.key()} に合ってしまう"
             checked += 1
     assert checked >= 60
+
+    codex = shutil.which("codex")
+    if codex is None:
+        return
+
+    version = "Codex（バージョン未取得）"
+
+    def invoke(*args):
+        try:
+            return subprocess.run(
+                [codex, *args],
+                env=dict(os.environ, CODEX_HOME=str(tmp_path)),
+                cwd=tmp_path,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+                timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            pytest.fail(f"{version}: {args!r}: {error}")
+
+    result = invoke("--version")
+    assert result.returncode == 0 and result.stdout.strip(), (version, result.stdout, result.stderr)
+    version = result.stdout.strip()
+    help_result = invoke("execpolicy", "check", "--help")
+    if help_result.returncode and re.search(
+        r"(?:(?:unrecognized|unknown) (?:subcommand|command)|unexpected argument) ['`\"](?:execpolicy|check)['`\"]",
+        help_result.stderr + "\n" + help_result.stdout,
+    ):
+        # 旧版では実エンジンのみ対象外。上で実行した規則例の検査結果は有効。
+        return
+    assert help_result.returncode == 0, (version, help_result.stdout, help_result.stderr)
+
+    rules_args = [arg for path in sorted(RULES_DIR.glob("*.rules")) for arg in ("--rules", str(path))]
+    # execpolicy は argv を照合するだけで実行しない。利用者の default.rules は入力しない。
+    for argv, expected in (
+        (["git", "status", "--short"], "allow"),
+        (["git", "push", "origin", "main"], "prompt"),
+        (["python3", "-m", "pip", "--version"], "forbidden"),
+        (["git", "rev-parse", "--show-toplevel"], None),
+    ):
+        result = invoke("execpolicy", "check", *rules_args, "--", *argv)
+        assert result.returncode == 0, (version, argv, result.stdout, result.stderr)
+        try:
+            decision = json.loads(result.stdout)
+        except json.JSONDecodeError as error:
+            pytest.fail(f"{version}: {argv!r}: 判定結果が JSON ではない: {error}")
+        context = (version, argv, expected, decision)
+        assert isinstance(decision, dict), context
+        assert decision.get("decision") == expected, context
+        if expected is None:
+            assert decision.get("matchedRules") == [], context
+
+
+def test_push_with_trailing_force_option_is_not_auto_approved():
+    """位置付き forbidden は後置オプションに届かない。少なくとも確認を残す。"""
+    argv = ["git", "push", "origin", "main", "--force"]
+    decisions = {r.decision for _, r in all_rules() if r.matches(argv)}
+    assert decisions & {"prompt", "forbidden"}
 
 
 @pytest.mark.parametrize(

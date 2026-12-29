@@ -1496,12 +1496,107 @@ def test_313_mise_script_is_utf8_bom_and_uses_official_mise_run_installer():
     assert 'throw "mise reshim failed' in mise_block
 
 
+@pytest.fixture(scope="module")
+def powershell_parse_inputs(tmp_path_factory):
+    """追跡中の PS スクリプト・モジュール・マニフェストを列挙し、テンプレートは自宅・会社向けに描画する。"""
+    work = tmp_path_factory.mktemp("powershell-parse")
+    patterns = [f"*{ext}{suffix}" for ext in (".ps1", ".psm1", ".psd1") for suffix in ("", ".tmpl")]
+    sources = subprocess.check_output(
+        ["git", "ls-files", "-z", "--", *patterns], cwd=ROOT, timeout=15,
+    ).decode("utf-8").split("\0")
+    chezmoi = shutil.which("chezmoi")
+    assert chezmoi, "PowerShell のテンプレート検証には chezmoi が必要"
+    targets = {}
+    for relative in filter(None, sources):
+        source = ROOT / relative
+        if source.suffix != ".tmpl":
+            targets[relative] = str(source)
+            continue
+        template = source.read_text(encoding="utf-8-sig")
+        rendered = set()
+        for profile, username in (("home", "applejxd"), ("work", "test-user")):
+            context = {
+                "work": profile == "work",
+                "chezmoi": {
+                    "os": "windows",
+                    "hostname": "test-host",
+                    "username": username,
+                    "homeDir": "C:/Users/Test User",
+                    "workingTree": "C:/Users/Test User/dotfiles",
+                },
+            }
+            wrapped = "{{ with " + json.dumps(json.dumps(context)) + " | fromJson }}" + template + "{{ end }}"
+            result = subprocess.run(
+                [chezmoi, "--config", str(work / "chezmoi.toml"), "--source", str(ROOT), "execute-template"],
+                input=wrapped.encode("utf-8"), capture_output=True, check=False, timeout=15,
+            )
+            label = f"{relative} [{profile}]"
+            assert result.returncode == 0, f"{label}: {result.stderr.decode('utf-8', errors='replace')}"
+            text = result.stdout.decode("utf-8-sig")
+            assert "<no value>" not in text, f"{label}: テンプレートの値が未定義"
+            # 配布条件で空になることや、両プロファイルで同じ出力になることは正常。
+            if text.strip() and text not in rendered:
+                rendered.add(text)
+                path = work / profile / Path(relative).with_suffix("")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8-sig")
+                targets[label] = str(path)
+        assert rendered, f"{relative}: 自宅・会社のどちらにも ParseFile に渡せる本文がない"
+    assert any(label.endswith(".ps1") for label in targets)
+    assert any(".ps1.tmpl [" in label for label in targets)
+    return targets
+
+
+def test_powershell_sources_can_be_prepared_for_parsefile(powershell_parse_inputs):
+    """非 Windows でも、全テンプレートの描画失敗と UTF-8 破損は検出する。"""
+    for label, path in powershell_parse_inputs.items():
+        try:
+            Path(path).read_text(encoding="utf-8-sig")
+        except UnicodeDecodeError as error:
+            pytest.fail(f"{label}: {error}")
+
+
+def _assert_powershell_parsefile(exe, manifest):
+    # スクリプトを起動せず、Parser の構文エラーだけを集約する。
+    harness = """
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$targets = Get-Content -LiteralPath $env:PARSE_MANIFEST -Encoding UTF8 -Raw | ConvertFrom-Json
+$failed = $false
+foreach ($target in $targets.PSObject.Properties) {
+    $errors = $null
+    [System.Management.Automation.Language.Parser]::ParseFile($target.Value, [ref]$null, [ref]$errors) | Out-Null
+    foreach ($errorItem in $errors) {
+        $failed = $true
+        $location = '{0}:{1}:{2}' -f $target.Name, $errorItem.Extent.StartLineNumber, $errorItem.Extent.StartColumnNumber
+        Write-Output ('{0}: {1}' -f $location, $errorItem.Message)
+    }
+}
+if ($failed) { exit 1 }
+"""
+    parse_proc = subprocess.run(
+        [exe, "-NoProfile", "-NonInteractive", "-Command", harness],
+        env=dict(os.environ, PARSE_MANIFEST=str(manifest)),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=60,
+    )
+    assert parse_proc.returncode == 0, f"{exe} ParseFile: {parse_proc.stdout}\n{parse_proc.stderr}"
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell 専用試験")
-def test_313_mise_powershell_51_and_7_syntax_and_winget_lock_fallback(tmp_path):
-    """展開済み 313_mise.ps1 が PS 5.1 / pwsh 7 で構文正当かつ公式導入・self-update・User PATH 重複排除・ロック警告続行を満たす。"""
+def test_313_mise_powershell_51_and_7_syntax_and_winget_lock_fallback(tmp_path, powershell_parse_inputs):
+    """全 PowerShell 資産の構文と、313_mise.ps1 の導入・再実行・失敗時の挙動を検証する。"""
     shells = [(name, shutil.which(name)) for name in ("powershell", "pwsh")]
     available = [(name, exe) for name, exe in shells if exe]
     assert available, "powershell または pwsh が見つかりません"
+    manifest = tmp_path / "parse-manifest.json"
+    manifest.write_text(json.dumps(powershell_parse_inputs), encoding="utf-8")
+    for _, exe in available:
+        _assert_powershell_parsefile(exe, manifest)
 
     csc_candidates = list(Path(os.environ.get("SYSTEMROOT", r"C:\Windows")).glob("Microsoft.NET/Framework*/v4.*/csc.exe"))
     assert csc_candidates, ".NET Framework csc.exe が見つかりません"
@@ -1545,25 +1640,7 @@ def test_313_mise_powershell_51_and_7_syntax_and_winget_lock_fallback(tmp_path):
         fake_home_posix = fake_home.as_posix()
         rendered_path.write_text(_render_313_mise_script(fake_home_posix), encoding="utf-8-sig")
 
-        # 1. 構文解析チェック (PowerShell 5.1 / pwsh 7)
-        harness = (
-            "$errors = $null; "
-            "[System.Management.Automation.Language.Parser]::ParseFile($env:TARGET_SCRIPT, [ref]$null, [ref]$errors) | Out-Null; "
-            "if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }"
-        )
-        parse_proc = subprocess.run(
-            [exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", harness],
-            env=dict(os.environ, TARGET_SCRIPT=str(rendered_path)),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-            timeout=60,
-        )
-        assert parse_proc.returncode == 0, f"{shell} parse failed: {parse_proc.stdout}\n{parse_proc.stderr}"
-
-        # 2. 初回導入経路: 偽 winget.cmd は list=0 (旧版あり), uninstall=-1978335150 (0x8A150052 ロック失敗)
+        # 初回導入経路: 偽 winget.cmd は list=0 (旧版あり), uninstall=-1978335150 (0x8A150052 ロック失敗)
         (fake_bin / "winget.cmd").write_text(
             "@echo off\r\n"
             'if "%1"=="list" exit /b 0\r\n'
