@@ -17,7 +17,7 @@
 - cwd が `.tmp/worktrees/<slug>/` のとき、本体（`~/.local/share/chezmoi`）と他 worktree は作業ツリー外で `cd`・`ls`・`cat` に ask が出る。参照は `git show origin/main:<パス>`・`git diff origin/main...HEAD`・`git show ai/<slug>:<パス>` を使う。
 - `cd` は worktree 内の絶対パスのみ（`cd ~/…`・`cd $VAR` は不可。[上流の不具合](../../../../docs/spec/temporary-workarounds.md#pi-permission-system-の-cd-先の誤判定)）。
 - `.tmp/` は worktree と一緒に消える。再利用するものはコミット、残したい資料は `.tmp/keep/`、使い捨ては `.tmp/<話題>/` に置く（`TMPDIR` を本体や `/tmp` に一本化しない）。
-- 本体へ触るのは、利用者が指示した `chezmoi apply` / `mise run safe-update` だけ。chezmoi のソースは本体（`main`）なので、`ai/*` PR の統合と反映まで実機には反映されない。
+- エージェントが本体を更新するのは、利用者が明示指示した `mise run safe-update` のみ。生の `chezmoi apply` / `update`、`mise run fleet-update`、`tachy init --apply` は人間専用。`ai/*` worktree では端末反映を行わず、PR の統合と本体 `main` での反映を分ける。
 
 ## chezmoi の作法
 

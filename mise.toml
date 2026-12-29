@@ -37,7 +37,7 @@ run = "uv run --no-project python scripts/isolated_smoke.py isolate"
 
 [tasks."safe-update"]
 description = "隔離プレフライト後に chezmoi 更新適用し、失敗時は直前正常世代へ管理ファイルを自動切り戻す"
-run = "uv run --no-project python scripts/chezmoi_safe_update.py update"
+run = "uv run --no-project python scripts/chezmoi_safe_update.py apply-main"
 
 [tasks."fleet-update"]
 description = "T3 Code リンク環境を自動発見し全ホストを並列安全更新＋idle セッション安全リロードする"

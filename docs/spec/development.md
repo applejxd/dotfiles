@@ -394,7 +394,7 @@ chezmoi apply --exclude=scripts
 | 3. ゲート | `.github/workflows/ci.yml` + `main` の Ruleset + `.github/CODEOWNERS` | `main` push と全 PR で実行。通常変更は 3 OS CI（隔離スモーク込み）＋`ci-gate` 通過後に 0 Approve で自動統合。保護パス（正本は `.github/CODEOWNERS`）では、[提出後の監視と着地](../../home/dot_agents/skills/ai-pr-pipeline/SKILL.md#提出後の監視と着地) に従って Approve を依頼する。`.github/workflows/**` は App に権限が無いためサーバ側で物理拒否（人手 push） |
 | 4. CI 失敗対応 | `ci_logs` で原因確認 | 再試行・修正・停止条件は上記の「提出後の監視と着地」に従う。コード修正の再提出は同一枝で行う |
 | 5. 片付け | `tachy cleanup --worktrees` | リモートは GitHub 設定＋`cleanup-closed-ai-branch.yml` で削除。ローカルはマージ済みの先端 SHA を照合して対象枝と worktree を削除。ベース枝を `ff-only` で同期し、保護枝・未マージ・dirty な worktree は残す。先に `--dry-run` で確認 |
-| 6. 端末反映 | 利用者が `mise run safe-update` または `chezmoi apply` | 統合と端末反映は分離。AI は利用者の明示指示なしに適用しない |
+| 6. 端末反映 | 本体 `main` で `mise run safe-update` | 統合と端末反映は分離。AI は明示指示時だけ実行可。生の `chezmoi apply` / `update` と `mise run fleet-update` は人間専用 |
 
 ### 既存作業の移行と worktree の制約
 

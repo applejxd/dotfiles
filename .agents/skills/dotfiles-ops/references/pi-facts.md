@@ -10,7 +10,9 @@
 | `git commit`（`ai/*` の worktree でも） | 確認なし |
 | `git push*`・`sudo *` | 拒否 |
 | `gh` の変更系 | 確認（5 分未応答で拒否。YOLO 切り前提） |
-| `chezmoi apply` / `chezmoi update` | 拒否（完全一致の安全な `--dry-run` / `-n` 形を除く。隔離適用検証は `mise run smoke:isolated`、実機反映は人間が `mise run safe-update`） |
+| `chezmoi apply` / `chezmoi update` | 拒否（`apply` の完全一致の `--dry-run` / `-n` 形を除く。隔離適用検証は `mise run smoke:isolated`） |
+| `mise run safe-update` | 引数なしまたは `--` に続く `--dry-run` / `--exclude-scripts` の完全一致 5 形を許可。実行は利用者の明示指示があるときだけ本体 `main` で行う |
+| `mise run fleet-update`・更新 Python スクリプト直接呼出し | 拒否 |
 | `git config` / `git -C <dir> config` | 書き込みは拒否。`user.name` / `user.email` だけ確認。読み取り（`--get`・`--list` 等）は確認なし |
 | `git worktree remove` | `.tmp/worktrees/` 配下で `--force`・`-f`・`..` 無しなら確認なし。ほかは確認 |
 | `git reset --hard`・`git checkout -- <path>`・`git restore`・`git clean -f`・`git branch -D` | 拒否（cc-safety-net） |
@@ -29,6 +31,6 @@ Windows では `python3` の代わりに `py -3` または `uv run --no-project 
 
 ## 反映の注意
 
-- 実機 `$HOME` への `chezmoi apply` / `update` は人間専用（AI からは `deny`）。隔離検証は `mise run smoke:isolated` を使う。
+- 実機への生 `chezmoi apply` / `update` と複数端末の反映は人間専用。隔離検証は `mise run smoke:isolated` を使う。`safe-update` の明示指示が無ければ反映せず、準備完了だけを報告する。
 - 人間が実機で `chezmoi apply` する際、sudo が要るスクリプトが止まる場合は `chezmoi apply --exclude=scripts`。
 - `chezmoi update` は `git pull --autostash --rebase` を固定実行するため、未 push コミットがある間は使わない（詳細: [chezmoi の落とし穴](pitfalls.md)）。

@@ -536,7 +536,7 @@
           <span>保護パス</span>
           <span class="badge b-human">通常 PR Approve</span>
         </div>
-        <p>38 パターン。権限・配布境界・実機更新などを保護。</p>
+        <p>74 パターン。権限・配布境界・実機更新などを保護。</p>
         <p><code>.github/CODEOWNERS</code> 一致 → <strong>通常の PR Approve 待ち</strong> → Approve 直後に自動統合</p>
       </div>
 
@@ -598,8 +598,8 @@
   <!-- Stage 5 -->
   <section class="stage" data-stage="5" data-stage-routes="update">
     <div class="stage-head">
-      <div class="stage-title"><span class="num">5</span><span>端末の安全更新・自動切り戻し（ADR-0045）</span></div>
-      <span class="badge b-human">利用者が起動</span>
+      <div class="stage-title"><span class="num">5</span><span>端末の安全更新・自動切り戻し（ADR-0050）</span></div>
+      <span class="badge b-human">エージェントは明示指示時のみ</span>
     </div>
     <div class="subbox branch-info" data-branch="update">
         <div class="subbox-title">
@@ -607,8 +607,9 @@
           <span class="badge b-auto">自動ファイル切り戻し</span>
         </div>
         <ul>
-          <li><strong>第 1 段（実機無傷プレフライト）</strong>: 更新先 SHA を一時 worktree ＋ <code>isolated_smoke</code> で事前検証。失敗時は実機 <code>$HOME</code> に一切触れず停止</li>
-          <li><strong>第 2 段（自動切り戻し）</strong>: 本番 <code>apply</code>（恒久 <code>source</code> から実行）または実機 <code>check-dest</code> 失敗時、直前の正常 SHA（<code>last_good_sha</code>）へ戻して管理ファイルを自動復元</li>
+          <li><strong>入口</strong>: <code>apply-main</code> は本体の <code>main</code> と今回取得した <code>origin/main</code> への fast-forward 更新に限定</li>
+          <li><strong>プレフライト</strong>: 一時 worktree と <code>isolated_smoke</code> で構成の破損を検査。セキュリティ境界ではない</li>
+          <li><strong>自動切り戻し</strong>: 本番 <code>apply</code> または実機 <code>check-dest</code> の失敗時、検証済みの更新前 <code>HEAD</code> から管理ファイルを復元</li>
           <li><strong>副作用境界の明示</strong>: <code>run_*</code> が走っていた場合はパッケージ・OS 設定等の外部副作用が自動では戻らない旨と対象スクリプト一覧を警告出力</li>
         </ul>
     </div>
@@ -647,7 +648,7 @@
           <tr>
             <td><strong>端末適用での環境破壊</strong></td>
             <td><code>isolated_smoke.py</code> による実機前プレフライト</td>
-            <td>失敗時は <code>last_good_sha</code> へ管理ファイルを自動復元（<code>run_*</code> の外部副作用は警告明示）</td>
+            <td>失敗時は検証済みの更新前 <code>HEAD</code> から管理ファイルを自動復元（<code>run_*</code> の外部副作用は警告明示）</td>
           </tr>
         </tbody>
       </table>
@@ -675,7 +676,7 @@
     },
     update: {
       title: "端末の安全更新・自動切り戻し",
-      desc: "利用者が <code>mise run safe-update</code> で端末を更新します。隔離プレフライトを行い、実機適用後に失敗した場合は管理ファイルを復元します。"
+      desc: "本体 <code>main</code> で <code>mise run safe-update</code> を実行します。エージェントは利用者の明示指示がある場合のみ実行できます。"
     }
   };
 

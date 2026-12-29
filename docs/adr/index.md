@@ -24,7 +24,8 @@
 | [0046](0046-github-flow-t3-mcp-and-three-color-merge-gate.md) | GitHub Flow＋T3 Code MCP＋決定論 3 色検問と `tachy` 段階縮退 | 決定論 3 色検問（`merge_gate.py`）のコア仕様を定める（Gitea 方針・`ask` は 0047、縮退方針は 0048 で改定） |
 | [0047](0047-fast-pr-conformance-contract-and-single-skill-ssot.md) | 高速 PR は「着地コマンド 1 本」を全 repo の既定にし、サーバ側保護は自動の追加強化とする | 全 repo の段 0/1 着地契約・push 先ガード・T3 Issue 消化・bundle を定める（CLI 名と 3 経路統合は 0048 で改定） |
 | [0048](0048-tachy-v2-tiered-pipeline.md) | PR パイプラインを 3 ティア設定の `tachy v2` に統一し、v1 と分散スクリプトを全廃する | 全 repo を単一 CLI `tachy`（`fast` / `checked` / `strict`）と `.github/tachy.toml` 2 層設定へ統一し、v1 を一括全廃。`dotfiles` の保護核は 0049 で改定 |
-| [0049](0049-dotfiles-github-flow-single-main.md) | dotfiles は GitHub Flow の main 1 本に統一する | 昇格を廃止し、3 OS 隔離スモークを PR の CI に集約 |
+| [0049](0049-dotfiles-github-flow-single-main.md) | dotfiles は GitHub Flow の main 1 本に統一する | 昇格を廃止し、3 OS 隔離スモークを PR の CI に集約。保護核と端末反映は 0050 で改定 |
+| [0050](0050-allow-agent-safe-update-with-hardened-boundary.md) | 安全更新は本体 main に限り明示指示時に許可する | 保護核を拡充し、端末反映の入口を `safe-update` に限定する |
 
 ## 全 ADR 一覧
 
@@ -44,7 +45,8 @@
 | [0046](0046-github-flow-t3-mcp-and-three-color-merge-gate.md) | GitHub Flow（単一 `main`）＋ T3 Code 標準 MCP ＋ 決定論的 3 色検問へ移行し、`tachy` を段階縮退する | Accepted | 2026-12-18 | 第 1 弾着地、`tachy` 後方互換維持、0047 が 2 点を部分改定 |
 | [0047](0047-fast-pr-conformance-contract-and-single-skill-ssot.md) | 高速 PR は「着地コマンド 1 本」を全 repo の既定にし、サーバ側保護は自動の追加強化とする | Accepted | 2026-12-20 | 0046 の Gitea 方針・`ask` 維持を改める。0048 が CLI 統一と改名（Q7）を改定 |
 | [0048](0048-tachy-v2-tiered-pipeline.md) | PR パイプラインを 3 ティア設定の tachy v2 に統一し、v1 と分散スクリプトを全廃する | Accepted | 2026-12-22 | `tachy v2`（3 ティア）は有効。0049 が昇格と保護核を改定 |
-| [0049](0049-dotfiles-github-flow-single-main.md) | dotfiles は GitHub Flow の main 1 本に統一する | Accepted | 2026-12-23 | 0045・0048 を部分改定 |
+| [0049](0049-dotfiles-github-flow-single-main.md) | dotfiles は GitHub Flow の main 1 本に統一する | Accepted | 2026-12-23 | 0045・0048 を部分改定。0050 が保護核と端末反映を改定 |
+| [0050](0050-allow-agent-safe-update-with-hardened-boundary.md) | 安全更新は本体 main に限り明示指示時に許可する | Accepted | 2026-12-29 | 0049 の保護核と端末反映を部分改定 |
 
 撤去した旧 ADR 群（0001・0002・0004〜0009・0012〜0019・0021〜0028・0030・0034）の本文はタグ `archive/custom-harness-2026-11-12` から参照できる。また本整理で他 ADR へ統合した旧 ADR 7 本（0011・0020・0032・0033・0035・0041・0042）の統合前原文は `git log -p -- docs/adr/<旧ファイル名>` で参照できる。
 

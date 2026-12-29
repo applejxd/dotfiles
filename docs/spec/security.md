@@ -15,7 +15,7 @@
 - [秘密情報の管理](#秘密情報の管理)（[保護対象と置き場所](#保護対象と置き場所) / [SSH 公開鍵の追加](#ssh-公開鍵の-authorized_keys-への追加) / [Hugging Face login](#hugging-face-のトークンの-login) / [脅威と守らないもの](#脅威と守らないもの)）
 - [Bitwarden連携](#bitwarden連携)（[age 秘密鍵の扱い](#age-秘密鍵の扱い) / [廃止した仕組み](#廃止した仕組み-chezmoi-本体の-age-暗号化)）
 - [全リポジトリ共通の Git hook](#全リポジトリ共通の-git-hook)
-- [AI エージェントの実行境界（Ubuntu / WSL）](#ai-エージェントの実行境界ubuntu--wsl)（[何を守り、何を守らないか](#何を守り何を守らないか) / [`chezmoi apply` は人間が行う](#chezmoi-apply-は人間が行う)）
+- [AI エージェントの実行境界（Ubuntu / WSL）](#ai-エージェントの実行境界ubuntu--wsl)（[何を守り、何を守らないか](#何を守り何を守らないか) / [端末の反映と安全更新の境界](#端末の反映と安全更新の境界)）
 
 ## 秘密情報の管理
 
@@ -201,7 +201,7 @@ chezmoi 本体の age 暗号化（`~/.config/chezmoi/key.txt` と `.chezmoi.toml
 - **`commit-msg`**: AI ツールの典型共同著者タグ・noreply メール・宣伝フッターの混入拒否（人間の `Co-Authored-By` は通す）。
 - **`pre-push`（push 先のガード。[ADR-0047](../adr/0047-fast-pr-conformance-contract-and-single-skill-ssot.md) §2）**: 意図しない repo への push（他人の repo、会社と私物の取り違え）を止める。CI の品質ゲートとは別の関門である。
   - 判定: git が渡す push 先 URL（`$2`。`pushInsteadOf` の書き換え後。試験で確認）の持ち主が、global・system の git 設定（`~/.config/git/config` と、それが include する `config.local`）の `pushguard.allow` に無ければ拒否する。`git config --show-scope` で scope が `global`・`system` のものだけを読む（`--global` は、実機にある空の `~/.gitconfig` を優先して XDG 側を読まないため使わない。実測）。値は `<host>/<owner>/`（host 全体は `<host>/`。スキームは無視、大文字小文字は区別しない。SSH の host 別名は、URL に書かれた別名のまま足す）。repo 側の設定（`.git/config`）と、`-c`・`GIT_CONFIG_COUNT` で足した許可リストは読まない。
-  - 置き場: 個人の機は `github.com/applejxd/` を既定で持つ（`config.tmpl`）。NAS の Gitea や会社の org など公開リポジトリに書けない値は、機ごとの `~/.config/git/config.local` の `[pushguard]` に足す（[置き場の一覧](shell.md#マシン固有の設定の置き場)）。会社の機は既定を持たず、足すまでネットワーク宛の push はすべて拒否する。会社の機は、`chezmoi init` の質問（[data] `pushguard_allow`。[会社機の対話設定](development.md#会社機の対話設定chezmoi-init---prompt)）でも足せる。答えは `config.tmpl` が検証して `allow` へ展開し、形の違うものと host 全体は捨てる。`chezmoi.toml` は AI の書き込みを path で止めていないが、展開は人間専用の `chezmoi apply` を通る（受容）。`config.local` と `hooks/` への AI の書き込みは、既存の `path_write` deny が止める。
+  - 置き場: 個人の機は `github.com/applejxd/` を既定で持つ（`config.tmpl`）。NAS の Gitea や会社の org など公開リポジトリに書けない値は、機ごとの `~/.config/git/config.local` の `[pushguard]` に足す（[置き場の一覧](shell.md#マシン固有の設定の置き場)）。会社の機は既定を持たず、足すまでネットワーク宛の push はすべて拒否する。会社の機は、`chezmoi init` の質問（[data] `pushguard_allow`。[会社機の対話設定](development.md#会社機の対話設定chezmoi-init---prompt)）でも足せる。答えは `config.tmpl` が検証して `allow` へ展開し、形の違うものと host 全体は捨てる。`chezmoi.toml` は AI の書き込みを path で止めていない。展開は人間専用の生 `chezmoi apply` または明示指示を受けた安全更新を通る（受容）。`config.local` と `hooks/` への AI の書き込みは、既存の `path_write` deny が止める。
   - 対象外・拒否側: ローカルのパス（`:` を含まない相対のパスを含む）・`file://`・ループバック（`localhost`・`127.0.0.1`・`[::1]`。使い捨ての Gitea などへの push を止めない）は対象外。userinfo（`evil@host`）・scp 形式・ポートの違い・前方一致（`applejxd-evil`）・ホスト偽装・`..`・`%`・バックスラッシュ・`#`・`?`（authority の偽装）は、正規化して照合するか、判定せず拒否する（判定表は `test/test_git_global_hooks.py`）。
   - 残余（受容）: 利用者の `git push --no-verify`（AI は方針で止まる）、repo 側の `core.hooksPath` による共通フックの上書き（Husky など）、`pull_request_merge` の `repository` 引数による他 repo の API マージ（push ではなく、権限エンジンは MCP を名前単位でしか判定しない。最後は使うトークンの権限）。T3 の `pull_request_create` の push は git の CLI で行われ、**Full access のスレッドではこのフックを通って止まる**（2026-12-20、T3 0.1.17-fork.1・provider pi で実測）。**Full access 未満（`auto-accept-edits`）のスレッドでは、承認の質問（push 先は表示されない）の後にフックが実行されず、保有しない宛先にも push できた**（実測。原因は、pi の MCP クライアントが承認の質問を出せず、T3 がフックを無効にして push する仕様）。T3 fork に、承認を求められないとき push せず失敗させる修正を入れた（2026-12-20、fork の `stable` に取り込み済み。`0.1.17-fork.2` として配置し、2026-12-21 に実機で確認した: Full access 未満の `pull_request_create` は、push も PR 作成もせず失敗する）。Full access の経路は変わらない。
 - **ローカル hook と `.pre-commit-config.yaml` へのチェイン委譲**: `core.hooksPath` 単独では各リポジトリの `.git/hooks/` が無視され、`pre-commit install` も `core.hooksPath` 設定下では拒否されるため、クライアント/サーバー標準 21 種のディスパッチャを用意して `<git-dir>/hooks/<hook>`（worktree では `<git-common-dir>/hooks/<hook>` も）へ `exec` 委譲し、`pre-commit` / `pre-push` でローカル hook 未設置かつ `.pre-commit-config.yaml` がある場合は `pre-commit hook-impl` へ自動フォールバックする（`pre-commit` 未導入時は警告を出して続行。明示インストールしたい場合は Unix: `GIT_CONFIG_GLOBAL=/dev/null uv run pre-commit install`、PowerShell: `$env:GIT_CONFIG_GLOBAL='NUL'; uv run pre-commit install; Remove-Item Env:GIT_CONFIG_GLOBAL`）。なお Husky v9 等のリポジトリローカル `core.hooksPath` が設定されているリポジトリでは Git の仕様上ローカル設定が優先される（既知の限界）。
@@ -238,11 +238,26 @@ permission 規則のうち**ワークスペース内を対象とするものは�
 - ローカルの Git 履歴も失いうる（`.git` は書き込み可能領域の中）
 - 信頼済みリモートへ push 済みの内容は、**ローカルの破壊だけでは**失われない（復旧にはリモート側の保持と可用性が要る）
 
-### `chezmoi apply` は人間が行う
+### 端末の反映と安全更新の境界
 
-**単なるファイル複製ではない。** 変更されたコードをホスト権限へ移す操作なので、
-`.chezmoiscripts/`・mise タスク・シェル起動設定・Git hooks・ランチャーが
-審査対象に入る。
+**端末反映はコードをホスト権限で動かす操作である。** 生の `chezmoi apply` / `update`、複数端末の `mise run fleet-update`、リモート保護を変える `tachy init --apply` は人間専用とする。
+
+エージェントが `mise run safe-update` を使える条件は [ADR-0050](../adr/0050-allow-agent-safe-update-with-hardened-boundary.md) に従う。
+
+- **配布元**: `.github/CODEOWNERS` の保護核は `main` への統合前に Code Owner が審査する。`.chezmoiscripts/`、`.chezmoiremove`、mise タスク、実行テンプレート、シェル起動設定、Git hooks、ランチャー、`home/dot_config/agents/`、zsh 補完 `_krun` が対象に入る。
+- **実行入口**: `apply-main` は既定の本体のクリーンな `main` から、信頼済みの `origin` を今回 fetch して fast-forward 可能な更新だけを適用する。POSIX は実 UID のホームとの一致を検証する。任意の source、宛先、対象 SHA は指定できない。
+  `origin` の URL は `github.com/applejxd/dotfiles` の正規形式だけを許可する。SSH のホスト別名など、許可リストにない URL では停止する（fail-closed）。
+- **実行の意思**: 利用者の明示指示が必要。シェルの許可判定は明示指示を検証しない。指示がなければ準備完了だけを報告する。
+
+隔離プレフライトは構成の破損を検出するものであり、セキュリティ境界ではない。`modify_` やテンプレートの実行もあるため、未審査の作業コピーには使わない。端末上の既存設定とツールチェーンは信頼済みであることが前提となる。
+
+次の残余リスクを受容する。
+
+- 保護核の外にある `*.tmpl` は適用時に評価され得る。
+- 低頻度の起動設定 `dot_vimrc`、`dot_tmux.conf`、`dot_gdbinit`、`dot_latexmkrc`、`dot_xsession*`、`AppData/Roaming/Keyhac/` は保護核に含めない。
+- `PATH`、`XDG_CONFIG_HOME`、`mise.local.toml`、gitignore 対象によるローカルの上書きは、保護核やクリーン判定では検出できない。
+- 従来の bash 許可判定では `chezmoi init`、`mise exec -- chezmoi apply`、実行ファイルのフルパス指定を網羅しない。これらはエージェントの許可された更新手段ではない。
+- シェルの文字列照合では `mise run 'fleet-*'` のようなタスク名グロブや引用符によるタスク名の分割を防ぎきれない。`mise trust` 済みの作業ツリー内での `mise.toml` の差し替えも検出しない。
 
 > **`chezmoi diff` を最初の審査に使わないこと。** テンプレートを評価するため
 > `output` 関数が外部コマンドを実行する。`git diff` も外部 diff・textconv・

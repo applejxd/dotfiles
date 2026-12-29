@@ -36,7 +36,7 @@ import tempfile
 import threading
 import time
 import tomllib
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -51,6 +51,15 @@ import isolated_smoke  # noqa: E402
 ROOT = SCRIPT_DIR.parent
 DEFAULT_STATE_DIR = Path.home() / ".local" / "state" / "dotfiles-safe-update"
 CHEZMOI_CONFIG_BACKUP_NAME = "last_chezmoi.toml.bak"
+_APPLY_MAIN_ORIGIN_URLS = frozenset(
+    url + suffix
+    for url in (
+        "https://github.com/applejxd/dotfiles",
+        "git@github.com:applejxd/dotfiles",
+        "ssh://git@github.com/applejxd/dotfiles",
+    )
+    for suffix in ("", ".git")
+)
 _ERROR_DETAIL_MAX_CHARS = 600
 DEFAULT_HEARTBEAT_SECONDS = 15.0
 DEFAULT_SUDO_KEEPALIVE_SECONDS = 45.0
@@ -811,7 +820,73 @@ def _cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_update(args: argparse.Namespace) -> int:
+@contextlib.contextmanager
+def _apply_main_git_environment() -> Iterator[None]:
+    # 掃除・chezmoi hook を含む間接的な Git 起動にも同じ環境を継承させる。
+    saved = {key: os.environ.pop(key) for key in tuple(os.environ) if key.startswith("GIT_")}
+    os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
+    try:
+        yield
+    finally:
+        os.environ.pop("GIT_NO_REPLACE_OBJECTS", None)
+        os.environ.update(saved)
+
+
+def _require_main_checkout(repo: Path, expected_source: Path, allowed_origin_urls: Collection[str]) -> None:
+    if repo.resolve() != expected_source.resolve():
+        raise SafeUpdateError("apply-main は既定の本体 checkout でのみ実行できます。")
+    if not (repo / ".git").is_dir():
+        raise SafeUpdateError("apply-main は本体の Git チェックアウト専用です（linked worktree 不可）。")
+    git_dir = _git(repo, "rev-parse", "--git-dir").stdout.strip()
+    common_dir = _git(repo, "rev-parse", "--git-common-dir").stdout.strip()
+    if (repo / git_dir).resolve() != (repo / common_dir).resolve():
+        raise SafeUpdateError("apply-main は linked worktree では実行できません。")
+    head = _git(repo, "symbolic-ref", "--quiet", "HEAD", check=False)
+    if head.returncode != 0 or head.stdout.strip() != "refs/heads/main":
+        raise SafeUpdateError("apply-main は現在のブランチが main のときだけ実行できます。")
+
+    origin = _git(repo, "remote", "get-url", "origin", check=False)
+    if origin.returncode != 0 or origin.stdout.strip() not in allowed_origin_urls:
+        raise SafeUpdateError("apply-main は信頼済みの applejxd/dotfiles を origin にしている場合だけ実行できます。")
+
+
+def _cmd_apply_main(
+    args: argparse.Namespace,
+    *,
+    expected_home: Path | None = None,
+    expected_source: Path | None = None,
+    allowed_origin_urls: Collection[str] = _APPLY_MAIN_ORIGIN_URLS,
+) -> int:
+    home = Path.home().resolve()
+    if expected_home is None:
+        if os.name == "posix":
+            import pwd
+
+            try:
+                expected_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+            except KeyError as exc:
+                raise SafeUpdateError("apply-main の実ユーザーのホームを特定できません。") from exc
+        else:
+            expected_home = home
+    if home != expected_home.resolve():
+        raise SafeUpdateError("apply-main のホームが実ユーザーのホームと一致しません。")
+
+    repo = ROOT.resolve()
+    source = expected_source if expected_source is not None else home / ".local" / "share" / "chezmoi"
+    args.source = repo
+    args.dest = home
+    args.state_dir = DEFAULT_STATE_DIR
+
+    def verify_main() -> None:
+        _require_main_checkout(repo, source, allowed_origin_urls)
+
+    with _apply_main_git_environment():
+        verify_main()
+        return _cmd_update(args, verify_main=verify_main)
+
+
+def _cmd_update(args: argparse.Namespace, *, verify_main: Callable[[], None] | None = None) -> int:
+    strict_main = verify_main is not None
     chezmoi = shutil.which("chezmoi")
     if not chezmoi:
         raise SafeUpdateError("chezmoi が PATH に見つかりません")
@@ -834,14 +909,25 @@ def _cmd_update(args: argparse.Namespace) -> int:
 
         from_sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
         cur_branch = _git(repo, "branch", "--show-current").stdout.strip()
+        if strict_main and cur_branch != "main":
+            raise SafeUpdateError("apply-main の開始後に main から切り替わりました。")
         st = load_state(state_dir)
         recorded_good = st.get("last_good_sha")
-        has_recorded_good = isinstance(recorded_good, str) and bool(recorded_good)
+        # 厳格な入口では状態ファイルで切り戻し先を差し替えず、開始時の main だけを候補にする。
+        has_recorded_good = not strict_main and isinstance(recorded_good, str) and bool(recorded_good)
         fallback_good_sha = str(recorded_good) if has_recorded_good else from_sha
 
         # 1. 更新先 SHA の解決（--target 未指定時は origin/<branch> を fetch して解決）
         step1_started = time.monotonic()
-        if args.target:
+        if strict_main:
+            progress.step(1, total_steps, "更新先コミットを確認しています... (branch=main, origin を fetch)")
+            _git(repo, "fetch", "origin", "main")
+            target_sha = _git(repo, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}").stdout.strip()
+            fetched_sha = _git(repo, "rev-parse", "--verify", "FETCH_HEAD^{commit}").stdout.strip()
+            if target_sha != fetched_sha:
+                raise SafeUpdateError("今回 fetch した main と origin/main が一致しません。")
+            can_ff_branch = True
+        elif args.target:
             progress.step(1, total_steps, f"更新先コミットを確認しています... (target={args.target})")
             if not args.no_fetch:
                 _git(repo, "fetch", "origin", check=False)
@@ -965,6 +1051,10 @@ def _cmd_update(args: argparse.Namespace) -> int:
             return 0
 
         # 3. 本番 init 前に既存の chezmoi.toml を state_dir へ原子的に退避し、source を更新先へ向ける
+        if verify_main is not None:
+            verify_main()
+            if _git(repo, "rev-parse", "HEAD").stdout.strip() != from_sha or _git(repo, "status", "--porcelain").stdout.strip():
+                raise SafeUpdateError("プレフライト中に source が変更されました。")
         step3_started = time.monotonic()
         progress.step(3, total_steps, "既存 chezmoi.toml の退避と実行予定スクリプトの確認を行っています...")
         effective_cfg_path = _resolve_chezmoi_config_path(chezmoi, repo, dest, cfg_file)
@@ -1371,6 +1461,24 @@ def _add_common_paths(p: argparse.ArgumentParser) -> None:
     p.add_argument("--min-entries", type=int, default=50, help="スモーク時の最低エントリ数")
 
 
+def _bounded_apply_timeout(value: str) -> int:
+    seconds = int(value)
+    if not 1 <= seconds <= 3600:
+        raise argparse.ArgumentTypeError("--apply-timeout は 1〜3600 秒を指定してください。")
+    return seconds
+
+
+def _add_update_options(p: argparse.ArgumentParser, *, bounded_timeout: bool = False) -> None:
+    p.add_argument("--exclude-scripts", action="store_true", help="scripts と externals を除外してファイルのみ適用する")
+    p.add_argument(
+        "--apply-timeout", type=_bounded_apply_timeout if bounded_timeout else int, default=3600,
+        help="本番 apply のタイムアウト秒数（1〜3600、既定 3600）" if bounded_timeout
+        else "本番 apply のタイムアウト秒数（0 以下で無制限、既定 3600）",
+    )
+    p.add_argument("--dry-run", action="store_true", help="隔離プレフライトと実行予定スクリプト確認だけ行う")
+    p.add_argument("-q", "--quiet", action="store_true", help="標準エラーへの日本語進捗出力を抑止する")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="隔離プレフライト＋自動ファイル切り戻し付き chezmoi 安全更新 CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -1385,11 +1493,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_up.add_argument("--target", default=None, help="特定のコミット/ref へ適用する（試験・検証用）")
     p_up.add_argument("--no-fetch", action="store_true", help="git fetch を省略する")
     p_up.add_argument("--no-init", action="store_true", help="chezmoi init --force を省略する")
-    p_up.add_argument("--exclude-scripts", action="store_true", help="scripts と externals を除外してファイルのみ適用する")
-    p_up.add_argument("--apply-timeout", type=int, default=3600, help="本番 apply のタイムアウト秒数（0 以下で無制限、既定 3600）")
-    p_up.add_argument("--dry-run", action="store_true", help="隔離プレフライトと実行予定スクリプト確認だけ行う")
-    p_up.add_argument("-q", "--quiet", action="store_true", help="標準エラーへの日本語進捗出力を抑止する")
+    _add_update_options(p_up)
     p_up.set_defaults(func=_cmd_update)
+
+    p_main = sub.add_parser(
+        "apply-main", help="本体 main を origin/main へ fast-forward して実ユーザーのホームに適用する", allow_abbrev=False,
+    )
+    _add_update_options(p_main, bounded_timeout=True)
+    p_main.set_defaults(
+        func=_cmd_apply_main,
+        chezmoi_config=None, chezmoi_state=None, min_entries=50, no_init=False,
+    )
 
     p_rb = sub.add_parser("rollback", help="指定 SHA または last_good_sha の管理ファイルへ切り戻す")
     _add_common_paths(p_rb)

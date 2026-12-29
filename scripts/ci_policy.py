@@ -17,9 +17,10 @@ import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from pathlib import Path
 
-# ADR-0049 の保護核。CODEOWNERS と同じ綴りを保持し、ケース違いも別途検出する。
+# ADR-0049 / ADR-0050 の保護核。CODEOWNERS と同じ綴りを保持し、ケース違いも別途検出する。
 PROTECTED_EXACT_CASED: frozenset[str] = frozenset(
     (
+        ".chezmoiroot",
         ".github/CODEOWNERS",
         ".github/tachy.toml",
         ".gitleaks.toml",
@@ -28,23 +29,52 @@ PROTECTED_EXACT_CASED: frozenset[str] = frozenset(
         "CODEOWNERS",
         "docs/CODEOWNERS",
         "home/.chezmoi.toml.tmpl",
+        "home/.chezmoiexternal.toml.tmpl",
         "home/.chezmoiignore.tmpl",
+        "home/.chezmoiremove",
+        "home/.chezmoitemplates/agent-cli-install.sh.tmpl",
+        "home/.chezmoitemplates/apt-noninteractive.sh.tmpl",
+        "home/.chezmoitemplates/claude-mcp-servers.json",
+        "home/.chezmoitemplates/claude-permissions.json",
+        "home/.chezmoitemplates/modify_json.py.tmpl",
         "home/.chezmoitemplates/modify_pi_permission_config.py.tmpl",
         "home/.chezmoitemplates/modify_pi_stock_settings.py.tmpl",
         "home/.chezmoitemplates/pi-mcp-servers.toml",
         "home/.chezmoitemplates/pi-permission-policy.json",
+        "home/.chezmoitemplates/pi-stock-packages",
+        "home/.chezmoitemplates/retry-marker.sh.tmpl",
+        "home/.chezmoitemplates/sudo-keepalive.sh.tmpl",
+        "home/AppData/Local/Packages/Microsoft.WindowsTerminal_8wekyb3d8bbwe/LocalState/modify_settings.json.py",
+        "home/AppData/Roaming/Keypirinha/User/modify_easysearch.ini",
+        "home/AppData/Roaming/Keypirinha/User/modify_filescatalog.ini",
+        "home/AppData/Roaming/Keypirinha/User/modify_websearch.ini",
+        "home/Documents/PowerShell/profile.ps1.tmpl",
+        "home/Documents/WindowsPowerShell/profile.ps1.tmpl",
+        "home/create_dot_gitconfig",
         "home/dot_agents/skills/ai-pr-pipeline/scripts/merge_gate.py",
         "home/dot_agents/skills/ai-pr-pipeline/scripts/tachy_cli.py",
-        "home/dot_local/bin/executable_ph",
-        "home/dot_local/bin/executable_pi-sandbox-runner",
-        "home/dot_local/bin/executable_pib",
-        "home/dot_local/bin/executable_tachy",
-        "home/dot_local/bin/tachy.cmd",
+        "home/dot_bash_profile",
+        "home/dot_bashrc",
+        "home/dot_claude/modify_private_settings.json",
+        "home/dot_codex/modify_private_config.toml.py.tmpl",
+        "home/dot_config/git/config.tmpl",
+        "home/dot_local/share/zsh/site-functions/_krun",
+        "home/dot_pi/agent/modify_compaction.json.py.tmpl",
         "home/dot_pi/agent/modify_mcp.json.py.tmpl",
         "home/dot_pi/agent/modify_settings.json.py.tmpl",
+        "home/dot_profile",
+        "home/dot_t3/userdata/modify_private_client-settings.json.py.tmpl",
+        "home/dot_t3/userdata/modify_private_settings.json.py.tmpl",
+        "home/dot_zshenv",
+        "home/dot_zshrc.tmpl",
+        "home/modify_private_dot_claude.json",
+        "mise.toml",
         "scripts/chezmoi_safe_update.py",
         "scripts/ci_policy.py",
+        "scripts/clean_stale_source.py",
+        "scripts/fleet_update.py",
         "scripts/gitleaks_prepush.py",
+        "scripts/isolated_smoke.py",
     )
 )
 PROTECTED_EXACT: frozenset[str] = frozenset(p.lower() for p in PROTECTED_EXACT_CASED)
@@ -54,20 +84,25 @@ PROTECTED_PREFIXES_CASED: tuple[str, ...] = (
     ".github/workflows/",
     ".pi/extensions/pi-permission-system/",
     "home/.chezmoiscripts/",
+    "home/.chezmoitemplates/powershell/",
     "home/dot_agents/skills/ai-pr-pipeline/scripts/tachy/",
     "home/dot_cc-safety-net/",
+    "home/dot_config/agents/",
     "home/dot_config/dotfiles-ai/",
     "home/dot_config/git/hooks/",
+    "home/dot_config/mise/",
     "home/dot_config/pi-sandbox/",
+    "home/dot_config/powershell/",
+    "home/dot_config/shell/",
+    "home/dot_local/bin/",
     "home/dot_pi/agent/agents/",
     "home/dot_pi/agent/extensions/",
     "home/dot_pi/agent/local-packages/",
+    "home/dot_zshrc.d/",
 )
 PROTECTED_PREFIXES: tuple[str, ...] = tuple(p.lower() for p in PROTECTED_PREFIXES_CASED)
 
-PROTECTED_PATTERNS_CASED: tuple[re.Pattern[str], ...] = (
-    re.compile(r"^home/dot_local/bin/executable_pib-[^/]*$"),
-)
+PROTECTED_PATTERNS_CASED: tuple[re.Pattern[str], ...] = ()
 PROTECTED_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     re.compile(p.pattern, re.IGNORECASE) for p in PROTECTED_PATTERNS_CASED
 )
