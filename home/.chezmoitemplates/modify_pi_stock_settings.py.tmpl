@@ -133,8 +133,9 @@ COMPACTION_MODEL_RESERVES = {
 }
 
 
-def is_exact_int(value: object, target: int) -> bool:
-    return not isinstance(value, bool) and isinstance(value, int) and value == target
+def migration_version(value: object) -> int:
+    # bool の True は親の旧形式。整数世代としては数えない。
+    return value if type(value) is int else 0
 
 
 def is_in_ints(value: object, targets: tuple[int, ...]) -> bool:
@@ -283,15 +284,16 @@ LEGACY_HOME_COPILOT_MODELS = {
 def set_home_parent(data: dict) -> None:
     data.setdefault("enabledModels", list(HOME_ENABLED_MODELS))
     mig = data.get(HOME_PARENT_MIGRATION)
+    version = migration_version(mig)
     if not (HOME_PARENT_DEFAULT.keys() & data.keys()):
         data.update(HOME_PARENT_DEFAULT)
-    elif not is_exact_int(mig, HOME_PARENT_MIGRATION_VERSION):
+    elif version < HOME_PARENT_MIGRATION_VERSION:
         # 反映済みの世代より前の旧既定は、利用者が選び直した値とみなして保つ。
         if mig is None:
             legacy = LEGACY_V0_HOME_PARENTS | LEGACY_V1_HOME_PARENTS
         elif mig is True:
             legacy = LEGACY_V1_HOME_PARENTS
-        elif is_exact_int(mig, 2):
+        elif version == 2:
             legacy = LEGACY_V2_HOME_PARENTS
         else:
             legacy = set()
@@ -306,7 +308,7 @@ def set_home_parent(data: dict) -> None:
             and data["enabledModels"] == HOME_ENABLED_MODELS and not has_override
         ):
             data.update(HOME_PARENT_DEFAULT)
-    data[HOME_PARENT_MIGRATION] = HOME_PARENT_MIGRATION_VERSION
+    data[HOME_PARENT_MIGRATION] = max(version, HOME_PARENT_MIGRATION_VERSION)
 
 
 def preferred_model_pattern(scoped: list[str], preferred: str) -> str:
@@ -505,6 +507,7 @@ def main() -> int:
     by_provider = subagents.get("agentOverridesByProvider")
     if not isinstance(by_provider, dict):
         by_provider = {}
+    home_child_version = migration_version(data.get(HOME_CHILD_MIGRATION))
     for provider, roles in PROVIDER_AGENT_MODELS.items():
         if work_provider is not None and provider != work_provider:
             # 非選択側には既定を生成しない。前の既定だけ除き、利用者の上書きは切り替え直すときのために残す。
@@ -530,7 +533,7 @@ def main() -> int:
         profile_models = {}
         home_copilot = provider == "github-copilot" and not IS_WORK
         work_copilot = provider == "github-copilot" and IS_WORK
-        migrate_home = home_copilot and not is_exact_int(data.get(HOME_CHILD_MIGRATION), HOME_CHILD_MIGRATION_VERSION)
+        migrate_home = home_copilot and home_child_version < HOME_CHILD_MIGRATION_VERSION
         if provider == "github-copilot":
             profile_models = HOME_COPILOT_MODELS if home_copilot else WORK_COPILOT_MODELS
         if migrate_home:
@@ -575,7 +578,7 @@ def main() -> int:
         else:
             data.pop(WORK_COPILOT_MODEL_STATE, None)
     if not IS_WORK:
-        data[HOME_CHILD_MIGRATION] = HOME_CHILD_MIGRATION_VERSION
+        data[HOME_CHILD_MIGRATION] = max(home_child_version, HOME_CHILD_MIGRATION_VERSION)
     subagents["agentOverridesByProvider"] = by_provider
     subagents["agentOverrides"] = overrides
     data["subagents"] = subagents
