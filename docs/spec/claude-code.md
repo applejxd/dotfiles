@@ -2,7 +2,7 @@
 
 pi が主で、Claude Code は予備のハーネスとする（[ADR-0037](../adr/0037-retire-custom-profile-and-other-harnesses.md)）。導入は自動化せず、すでに導入済みの機に標準設定だけを配る。会社 PC で使う前提とし、家の機だけの設定（Tailscale の指示など）は置かない。
 pi の設定とは共有しない。pi の指示・権限方針・プロンプト・スキルから反映できるものを手で写した静的なスナップショットであり、pi 側を直しても追随しない。
-試験の対象外とする（[試験の対象外](#試験の対象外)）。
+最小の modify 契約だけを継続検査し、ルール判定やスキル文言の網羅試験は対象外とする（[試験の対象外](#試験の対象外)）。
 
 [ドキュメント一覧へ戻る](../index.md)
 
@@ -112,8 +112,9 @@ deny は合計 129（Bash 75・Read 35・Edit 19）、ask は 133。deny と ask
 
 ## 試験の対象外
 
-Claude Code の設定には、**試験を置かない**（利用者の決定、2026-11-18。維持するコードを減らす。[ADR-0037](../adr/0037-retire-custom-profile-and-other-harnesses.md) の教訓: pi 以外のハーネスの試験が、全体の約 84% を占めた）。
-`scripts/verify.py` の規則は、`home/dot_claude/**` と `claude-permissions.json` の変更に、Claude 専用の試験を選ばず、テンプレートの検査だけを足す（この規則が無いと、どの規則にも当たらず全件に回る）。パスが重なる共通の規則（`modify_*` の「modify ラッパー」・`.chezmoitemplates` の「共有テンプレート」）の試験は、ほかと同じく選ばれる（それらは Claude を対象にしていない）。`test_skill_frontmatter` の「配布先の更新漏れ」の検査からは、`home/dot_claude/skills/` を明示して除いた（`SKILL_ROOTS`・pre-commit の frontmatter の検査にも足していない）。
+Claude Code の設定には、**ルール判定シミュレータやスキル文言の網羅試験を置かない**（維持するコードを減らす。[ADR-0037](../adr/0037-retire-custom-profile-and-other-harnesses.md) の教訓: pi 以外のハーネスの試験が、全体の約 84% を占めた）。
+一方、設定ファイル破損の影響が大きい `modify_private_settings.json` / `modify_private_dot_claude.json` については、初回生成・冪等性・未管理キー保持・不正 JSON 拒否・宣言の妥当性を [`test/test_claude_config_modify.py`](../../test/test_claude_config_modify.py) で最小限に継続検査する（2026-12-29 追加）。
+`scripts/verify.py` の規則は、`home/dot_claude/**` と `claude-permissions.json` / `claude-mcp-servers.json` の変更に `test_claude_config_modify` とテンプレートの検査を選ぶ。`test_skill_frontmatter` の「配布先の更新漏れ」の検査からは、`home/dot_claude/skills/` を明示して除いた（`SKILL_ROOTS`・pre-commit の frontmatter の検査にも足していない）。
 
 変えるときは、次を手で確かめる（MCP は、上の「MCP」の「確認（手で）」）。
 

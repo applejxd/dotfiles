@@ -199,6 +199,7 @@ RULES: tuple[Rule, ...] = (
         ),
         (
             "test_chezmoi_templates",
+            "test_chezmoi_deploy_boundary_formal",
             "test_git_global_hooks",
             "test_pi_stock_config",
             "test_raspi_detection",
@@ -352,6 +353,7 @@ RULES: tuple[Rule, ...] = (
             "test_ai_pr_pipeline_skill",
             "test_fast_merge_gate",
             "test_fast_merge_gate_formal",
+            "test_tachy_codeowners_formal",
             "test_tachy_pr_lifecycle_formal",
             "test_tachy_v2*",
             "test_chezmoi_templates",
@@ -366,17 +368,18 @@ RULES: tuple[Rule, ...] = (
         ),
         ("test_ai_pr_pipeline_skill", "test_tachy_v2*"),
     ),
-    # Claude Code (予備のハーネス) は、利用者の決定で、専用の試験を置かない (docs/spec/claude-code.md#試験の対象外)。
-    # この規則が無いと、規則に当たらないパスとして全件に回る。
-    # パスが重なる共通の規則の試験は、ほかと同じく選ばれる
+    # Claude Code (予備のハーネス) は、ルール判定シミュレータやスキル文言の網羅試験を置かず、
+    # modify テンプレートの最小契約 (初回生成・冪等性・未管理キー保持・不正 JSON 拒否) だけ継続検査する
+    # (docs/spec/claude-code.md#試験の対象外)。
     Rule(
-        "Claude Code の設定 (予備のハーネス。専用の試験なし)",
+        "Claude Code の設定 (予備のハーネス。modify の最小契約のみ検査)",
         (
             "home/dot_claude/**",
             "home/modify_private_dot_claude.json",
             "home/.chezmoitemplates/claude-permissions.json",
             "home/.chezmoitemplates/claude-mcp-servers.json",
         ),
+        ("test_claude_config_modify",),
         lints=("templates",),
     ),
     Rule(
