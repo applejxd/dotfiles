@@ -13,6 +13,7 @@ import importlib.util
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -1013,7 +1014,7 @@ def test_audit_kill_stops_only_processes_whose_cwd_is_in_the_worktree(gitrepo, s
 
     assert audit_exit(run_id, "--kill") == guard.EXIT_CONTINUE
     out = capsys.readouterr().out
-    assert inside.wait(timeout=5) is not None
+    assert inside.wait(timeout=5) in (-signal.SIGTERM, -signal.SIGKILL)
     assert str(inside.pid) in out.split("止めた pid:")[1]
     assert outside.poll() is None
 

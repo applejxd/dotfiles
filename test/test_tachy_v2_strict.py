@@ -2544,9 +2544,8 @@ def test_windows_askpass_is_an_ascii_cmd_that_delegates_to_python_for_non_ascii_
     assert not cmd.parent.exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX の sh 用。Windows の .cmd は別の検査で確認する")
 def test_posix_askpass_works_from_a_non_ascii_directory(tmp_path):
-    if os.name == "nt":
-        return  # POSIX の sh は Windows では検証しない（Windows は上の .cmd の試験）
     parent = tmp_path / "一時 ü"
     parent.mkdir()
     repo = make_repo(tmp_path, branch=None)

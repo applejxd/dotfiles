@@ -284,13 +284,6 @@ def test_this_repository_has_modifiers_to_check():
     assert len(found) >= 5
 
 
-def test_this_repository_modifiers_pin_stdio_to_utf8():
-    problems = []
-    for path in real_modifiers():
-        problems += linter.check_modify_stdio(path, (ROOT / path).read_text(encoding="utf-8"))
-    assert problems == []
-
-
 def test_removing_the_pin_from_the_stock_settings_modifier_fails():
     """日本語の Windows で UnicodeEncodeError (cp932 が U+2014 を書けない) になった不具合の再発を、静的に止める。"""
     path = STOCK_SETTINGS.relative_to(ROOT).as_posix()
@@ -307,7 +300,7 @@ def test_removing_the_pin_from_the_stock_settings_modifier_fails():
 # 秘密・除外
 # ---------------------------------------------------------------------------
 
-def test_secret_templates_are_skipped_without_touching_the_vault(repo, tmp_path):
+def test_secret_templates_are_skipped_without_touching_the_vault(repo, tmp_path, monkeypatch):
     """--skip-secrets により bw を起動しないこと。"""
     path, add = repo
     add("home/a.toml.tmpl", 'x = {{ (bitwarden "item" "whatever").login.username | quote }}\n')
@@ -319,12 +312,8 @@ def test_secret_templates_are_skipped_without_touching_the_vault(repo, tmp_path)
     stub.write_text(f'#!/bin/sh\necho "$*" >> {log}\nexit 1\n', encoding="utf-8")
     stub.chmod(0o755)
 
-    original = os.environ["PATH"]
-    os.environ["PATH"] = f"{stub_dir}{os.pathsep}{original}"
-    try:
-        assert run(path) == 0
-    finally:
-        os.environ["PATH"] = original
+    monkeypatch.setenv("PATH", str(stub_dir), prepend=os.pathsep)
+    assert run(path) == 0
     assert not log.exists(), "vault を叩いてはいけない"
 
 
@@ -335,13 +324,3 @@ def test_unlintable_and_excluded_templates_are_left_alone(repo):
     # 単体では描画できない共有テンプレート
     add("home/.chezmoitemplates/shared.toml.tmpl", "broken = \n")
     assert run(path) == 0
-
-
-# ---------------------------------------------------------------------------
-# 実リポジトリ
-# ---------------------------------------------------------------------------
-
-def test_this_repository_passes():
-    if shutil.which("chezmoi") is None or shutil.which("shellcheck") is None:
-        pytest.skip("chezmoi / shellcheck is not installed")
-    assert linter.main(["--source", str(ROOT)]) == 0

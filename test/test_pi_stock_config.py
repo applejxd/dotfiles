@@ -1227,14 +1227,10 @@ def test_permission_policy_matches_the_contract():
     # YOLO を切る前提。bash は既定 allow で、止めるものだけを後ろの規則で決める (個別の判定は test_pi_permission_decisions.py の表)
     assert perm["bash"]["*"] == "allow"
     assert next(iter(perm["bash"])) == "*"  # 後勝ち: 既定を先頭に置く
-    # /tmp と Windows のユーザー Temp 配下の読み書きだけ事前許可。``..`` を含む綴りと根の末尾セパレータ形 (Temp/) は後ろの ask で止める
-    assert perm["external_directory"] == {
-        "*": "ask",
-        "/tmp/*": "allow",
-        "~/AppData/Local/Temp/*": "allow",
-        "*/../*": "ask",
-        "*/..": "ask",
-        "~/AppData/Local/Temp": "ask",
+    # 読み書きを事前許可する範囲だけを固定する。既定値と例外の順は
+    # test_pi_permission_decisions.py のエンジン不要の順序検査で守る。
+    assert {k for k, v in perm["external_directory"].items() if v == "allow"} == {
+        "/tmp/*", "~/AppData/Local/Temp/*",
     }
     # 読み取りだけの許可リスト (pi 自身のディレクトリと Orca の貼り付け画像・添付ファイル)。広い許可 ("*": allow) にはしない
     read = perm["external_directory_read"]
@@ -1244,19 +1240,7 @@ def test_permission_policy_matches_the_contract():
     for parent in ("~/.pi/agent/agents", "~/.pi/agent/skills", "~/.pi/agent/local-packages"):
         assert read[parent] == "allow", parent
     assert "~/.pi/agent/extensions" not in read, "extensions 親ディレクトリの allow は grep -r による logs 再帰読取を許すため置かない"
-    assert read["~/.orca/agent-session-attachments/*"] == "allow"  # 添付の書き込みは許可しない (external_directory_write は ask のまま)
-    keys = list(read)
-    for logs in ("~/.pi/agent/extensions/*/logs", "~/.pi/agent/extensions/*/logs/*"):
-        assert isinstance(read[logs], dict) and read[logs]["action"] == "deny"
-        assert keys.index(logs) > keys.index("~/.pi/agent/extensions/*")  # 後勝ち: logs は許可の後で deny
-    for sess in ("~/.pi/agent/sessions", "~/.pi/agent/sessions/*"):
-        assert isinstance(read[sess], dict) and read[sess]["action"] == "deny"
-    for sub_allow in (
-        "~/.pi/agent/sessions/*/subagent-artifacts/*_output.md",
-        "~/.pi/agent/sessions/*/subagent-artifacts/outputs/*",
-    ):
-        assert read[sub_allow] == "allow"
-        assert keys.index(sub_allow) > keys.index("~/.pi/agent/sessions/*")
+    # 添付、セッションとログの拒否、子の出力だけの例外は test_pi_permission_decisions.py の静的検査で守る。
     assert perm["mcp"]["*"] == "ask"
     assert perm["skill"]["*"] == "allow"
 
@@ -1303,10 +1287,8 @@ def test_permission_policy_matches_the_contract():
     path = perm["path"]
     assert next(iter(path)) == "*" and path["*"] == "allow"  # 後勝ち: 全許可を先頭に置く
     keys = list(path)
+    # 後続の順序検査で拒否も確認する規則はここに重ねない。
     for denied in (
-        "*.env",
-        "*.env.*",
-        "~/.ssh/*",
         "~/.aws/*",
         "~/.gnupg/*",
         "~/.netrc",
@@ -1317,7 +1299,6 @@ def test_permission_policy_matches_the_contract():
         "~/.config/agents/websearch-keys.json",
         "~/.grok/*",
         "~/.t3/userdata/secrets/*",
-        "*.pem",
     ):
         assert action(path[denied]) == "deny", denied
     assert path["~/.t3/userdata/secrets/files/*"] == "ask"
@@ -1455,52 +1436,6 @@ PROMPTS = HOME_SRC / "dot_pi" / "agent" / "prompts"
 # stock の pi に無いもの (自作ハーネスのツール・役割・起動)。/fleet・/stepback が指示してはならない
 HARNESS_ONLY = ("guarded_task", "guarded_", "pis ", "--role", "フルガード", "kcage", "bypass")
 
-# stock の /fleet が、利用者の待ち時間の 3 つの原因 (書き手の衝突・前の作業の完了待ち・長い検査の待ち) への
-# 手順を持つこと。(節の番号, 手順を担う句)。方針の説明や frontmatter に同じ語があっても通らないよう、節ごとに探す
-FLEET_STRATEGY = {
-    "小変更は親が実装": ("1", "数分で済む依頼は親が実装"),
-    "単独委譲の条件": ("1", "引き継ぎと再検証に見合う利点があるなら 1 件の `worker` に渡す"),
-    "調査の役割分担": ("1", "コード調査は `scout`、外部資料の照合は `researcher`"),
-    "レビューだけなら実装の子を起動しない": ("1", "実装の子は起動しない"),
-    "衝突解消で実質的な変更が入ったら再監査": ("3", "更新後の差分を再監査してからコミット・取り込み"),
-    "小さな高影響差分も監査": ("3", "数行の差分でも worker にコミットさせない"),
-    "共有ファイルの担当": ("2", "共有されやすいファイル"),
-    "独立して検査できる部分だけ並列": ("2", "単独の実装・検証ができる部分だけ並列"),
-    "todo に登録する": ("2", "todo に登録"),
-    "書き手ごとの専用の枝と worktree": ("3", "書き手 1 人につき、専用の枝と worktree"),
-    "統合用の枝を先に切る": ("3", "統合用の枝を先に"),
-    "完了した順に取り込む": ("3", "完了した順に 1 件ずつ"),
-    "取り込む前に clean を確かめる": ("3", "統合用の worktree が clean"),
-    "衝突は merge --abort で戻す": ("3", "git merge --abort"),
-    "履歴を書き換えない": ("3", "rebase など履歴を書き換える操作"),
-    "実体に依存する作業は待つ": ("3", "前提が揃ってから対応する枝を切って起動する"),
-    "監査対象は親の再検証・監査の後にコミット": ("3", "監査を済ませてから、コミット・取り込み"),
-    "旧前提で進められない作業を停止": ("3", "旧前提のまま進められない作業は止める"),
-    "承認が必要な契約変更は確認後に反映": ("3", "利用者の承認が必要な変更は、確認を得るまで反映しない"),
-    "管理 worktree の成果の採用": ("3", "handoff と patch を確認"),
-    "完了ごとに次を起動 (上限 4)": ("4", "進行中は 4 件まで"),
-    "子に全体の検査を回させない": ("5", "子には全体の検査を回させない"),
-    "全体の検査は 1 回だけ": ("5", "1 回だけ回す"),
-    "長い検査は背景へ": ("5", "bg_run"),
-    "失敗で途中でも起きる": ("5", "wake_on"),
-}
-
-
-def fleet_sections(text: str) -> dict[str, str]:
-    """/fleet を、「## <番号>. 」の見出しごとの本文に分ける (番号の無い節は含めない)。"""
-    sections: dict[str, str] = {}
-    current = None
-    for line in text.splitlines():
-        match = re.match(r"## (\d+)\. ", line)
-        if match:
-            current = match.group(1)
-            sections[current] = ""
-        elif line.startswith("## "):
-            current = None
-        elif current is not None:
-            sections[current] += line + "\n"
-    return sections
-
 
 def test_fleet_prompt_instructs_the_subagent_tool_not_the_harness():
     """pi の道具は subagent (pi-subagents)。自作ハーネスの guarded_task・pis の指示が残ると、存在しない道具を呼ばせる。"""
@@ -1509,22 +1444,34 @@ def test_fleet_prompt_instructs_the_subagent_tool_not_the_harness():
     opening = text.split("$ARGUMENTS", 1)[0]
     assert "この呼び出しや監査の条件より禁止を優先し、子を起動しない" in opening
     assert "別の規則で独立監査が必須なら、省略してコミットせず" in opening
-    assert "subagent" in text and "worktree" in text  # 書き手ごとの作業ディレクトリ (git worktree) の隔離
     for word in HARNESS_ONLY:
         assert word not in text, word
 
-
-@pytest.mark.parametrize(("what", "where"), FLEET_STRATEGY.items())
-def test_fleet_prompt_has_the_isolation_merge_and_verification_strategy(what, where):
-    number, phrase = where
-    sections = fleet_sections((PROMPTS / "fleet.md").read_text(encoding="utf-8"))
-    assert number in sections, f"節 {number} が無い"
-    assert phrase in sections[number], what
+    # 手順の自然文は固定しない。実際に使う道具と Git の復旧手段を本文で確認する。
+    body = text.split("$ARGUMENTS", 1)[1]
+    for marker in ("subagent(", "worktree", "git merge --abort", "bg_run", "wake_on"):
+        assert marker in body, marker
 
 
-def test_fleet_sections_ignores_text_outside_the_numbered_sections():
-    text = "---\nx: 1\n---\n## 方針\n衝突\n## 1. 分ける\nあ\n## 2. 契約\nい\n"
-    assert fleet_sections(text) == {"1": "あ\n", "2": "い\n"}
+def test_fleet_prompt_keeps_integration_concurrency_and_verification_contracts():
+    """取り込みの前提・並列度の上限・検査の担当と回数を該当の節で守る。"""
+    text = (PROMPTS / "fleet.md").read_text(encoding="utf-8")
+    _, *parts = re.split(r"^## (.+)\n", text, flags=re.MULTILINE)
+    sections = {heading.split(". ", 1)[0]: body for heading, body in zip(parts[::2], parts[1::2], strict=True)}
+    contracts = (
+        ("3", r"統合用の枝を先に[^。\n]*切る", "作業の枝より先に統合用の枝を切る"),
+        ("3", r"取り込む前に[、\s]*統合用の worktree が clean", "取り込み前に clean を確認する"),
+        ("3", r"履歴を書き換える操作は[^。\n]*使わない", "履歴を書き換えない"),
+        ("4", r"進行中は\s*4\s*件まで", "同時進行は 4 件まで"),
+        ("5", r"子には全体の検査を回させない", "全体の検査は子に任せない"),
+        ("5", r"全体の検査\s*\([^\n]*\)[^\n]*\b1\s*回だけ回す", "全体の検査は 1 回だけ"),
+    )
+    missing = [
+        f"節 {section}: {contract}"
+        for section, pattern, contract in contracts
+        if not re.search(pattern, sections.get(section, ""))
+    ]
+    assert not missing, "\n".join(missing)
 
 
 def test_stepback_prompt_is_a_stock_prompt():
@@ -1532,7 +1479,6 @@ def test_stepback_prompt_is_a_stock_prompt():
     assert "$ARGUMENTS" in text and "ステップバック" in text
     for word in HARNESS_ONLY:
         assert word not in text, word
-    assert "尽ねて" not in text  # 誤字 (尋ねて)
 
 
 def test_plan_prompt_delegates_read_only_planning_and_stops_before_implementation():

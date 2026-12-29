@@ -932,21 +932,33 @@ def test_noninteractive_env_injects_apt_and_needrestart_defaults_without_overwri
     assert custom["NEEDRESTART_SUSPEND"] == "1"
 
 
-def test_run_streaming_forwards_output_emits_heartbeat_and_handles_timeout(capsys):
+def test_run_streaming_forwards_output_emits_heartbeat_and_handles_timeout(capsys, tmp_path):
     """_run_streaming がリアルタイム出力・無音ハートビート・タイムアウト (exit 124) を安全に処理する。"""
-    progress = safe_update._ProgressReporter(enabled=True, prefix="safe-update")
+    release = tmp_path / "heartbeat-seen"
 
-    # 1. stdout/stderr 混在出力のリアルタイム転送 + 無音時ハートビート
+    class ObservedProgress(safe_update._ProgressReporter):
+        saw_stdout = False
+
+        def detail(self, message):
+            super().detail(message)
+            if message == "[apply] LINE_ONE":
+                self.saw_stdout = True
+            elif self.saw_stdout and message.startswith("[apply] 実行中..."):
+                release.touch()
+
+    # 最初の stdout が転送され、無音中の通知が出てから子の stderr を出す。
     py_script = (
         "import sys, time\n"
+        "from pathlib import Path\n"
         "print('LINE_ONE', flush=True)\n"
-        "time.sleep(0.25)\n"
+        "while not Path(sys.argv[1]).exists():\n"
+        "    time.sleep(0.01)\n"
         "print('ERR_TWO', file=sys.stderr, flush=True)\n"
     )
     proc = safe_update._run_streaming(
-        [sys.executable, "-c", py_script],
+        [sys.executable, "-c", py_script, str(release)],
         timeout=10,
-        progress=progress,
+        progress=ObservedProgress(enabled=True, prefix="safe-update"),
         stream_prefix="apply",
         heartbeat_sec=0.08,
     )
@@ -960,8 +972,9 @@ def test_run_streaming_forwards_output_emits_heartbeat_and_handles_timeout(capsy
     assert "[apply] 実行中..." in cap.err
 
     # 2. タイムアウト時に exit 124 を返して子プロセスを確実に終了させる
+    progress = safe_update._ProgressReporter(enabled=True, prefix="safe-update")
     proc_to = safe_update._run_streaming(
-        [sys.executable, "-c", "import time; time.sleep(10)"],
+        [sys.executable, "-c", "from threading import Event; Event().wait(timeout=10)"],
         timeout=0.2,
         progress=progress,
         stream_prefix="apply",
@@ -1168,8 +1181,8 @@ def test_source_script_conditions_match_chezmoi_dump(tmp_path):
     assert safe_update._source_script_conditions(repo) == expected
 
 
-def test_script_uses_sudo_and_preauth_unit_branches(monkeypatch, capsys):
-    """_script_uses_sudo の誤検知防止と _preauth_sudo_if_needed / _sudo_keepalive の分岐を検証する。"""
+def test_script_uses_sudo_and_empty_preauth():
+    """sudo の誤検知を防ぎ、候補が空なら事前認証しない。"""
     assert safe_update._script_uses_sudo("# sudo は使わない\necho '例: sudo apt-get install -y python3.12'\n") is False
     assert safe_update._script_uses_sudo("command -v sudo >/dev/null 2>&1 || exit 0\n") is False
     assert safe_update._script_uses_sudo("echo pseudo\npseudo_cmd\n") is False
@@ -1178,16 +1191,16 @@ def test_script_uses_sudo_and_preauth_unit_branches(monkeypatch, capsys):
     assert safe_update._script_uses_sudo("sudo env DEBIAN_FRONTEND=noninteractive apt-get update\n") is True
 
     progress = safe_update._ProgressReporter(enabled=True, prefix="safe-update")
-    scripts = [".chezmoiscripts/100_linux/121_ubuntu.sh"]
-
-    # Windows 分岐は対象外（os.name を nt にしなくても sudo_scripts 空で即 return）
     ok_empty, bin_empty, reason_empty = safe_update._preauth_sudo_if_needed(
         sudo_scripts=[], progress=progress, total_steps=6
     )
     assert (ok_empty, bin_empty, reason_empty) == (True, None, "not_needed")
 
-    if os.name == "nt":
-        return
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows は sudo の事前認証・keepalive を使わない")
+def test_posix_detects_sudo_and_handles_preauth_and_keepalive(monkeypatch, capsys):
+    progress = safe_update._ProgressReporter(enabled=True, prefix="safe-update")
+    scripts = [".chezmoiscripts/100_linux/121_ubuntu.sh"]
 
     # _detect_sudo_scripts の実ロジック（chezmoi cat・パス結合・失敗時の安全側扱い・空リスト）
     cat_calls: list[list[str]] = []

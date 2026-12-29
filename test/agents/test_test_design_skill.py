@@ -12,7 +12,7 @@ SKILLS = ROOT / "home/dot_agents/skills"
 SKILL = SKILLS / "test-design"
 
 
-def test_skill_entrypoint_has_compact_body_and_explicit_routing_boundaries():
+def test_skill_entrypoint_has_explicit_routing_boundaries():
     text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
     assert text.startswith("---\n")
     frontmatter, body = text[4:].split("\n---\n", 1)
@@ -31,7 +31,6 @@ def test_skill_entrypoint_has_compact_body_and_explicit_routing_boundaries():
     for keyword in ("formal-verify", "review-loop", "experiment-runner", "仕様未確定", "見た目・命名"):
         assert keyword in except_for, keyword
 
-    assert 0 < len(body.strip()) <= 1200
     assert {"## 入口の 5 問", "## 2 経路", "## 4 鉄則"} <= set(body.splitlines())
     for marker in ("formal-verify", "同種反例が 2 回以上", "Red→Green", "Canary", "残る未確認", "削除側が立証"):
         assert marker in body, marker

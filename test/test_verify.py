@@ -8,7 +8,6 @@ import posixpath
 import re
 import subprocess
 import sys
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -36,9 +35,9 @@ def _plan_real(*paths: str):
     return verify.plan(list(paths), TEST_FILES, exists=lambda _p: True)
 
 
-def test_full_run_is_parallel_with_worksteal():
-    cmd = verify.pytest_command(["test/"])
-    assert "pytest-xdist" in cmd
+def test_t2_uses_worksteal_and_randomizes_order():
+    cmd, = verify.full_stages()[-1]
+    assert "pytest-xdist" in cmd and "pytest-randomly" in cmd
     assert cmd[-4:] == ["-n", str(verify.jobs()), "--dist", "worksteal"]
 
 
@@ -62,6 +61,7 @@ def test_small_selections_stay_serial_and_large_ones_go_parallel():
     assert "pytest-xdist" not in few and "-n" not in few
     many = verify.pytest_command(["test/test_a.py", "test/test_b.py", "test/test_c.py"])
     assert "pytest-xdist" in many and many[-4:] == ["-n", str(verify.jobs()), "--dist", "worksteal"]
+    assert all("pytest-randomly" not in cmd for cmd in (few, many))
 
 
 @pytest.mark.parametrize("path", [
@@ -543,19 +543,22 @@ def test_no_shell_true_in_source():
 # --- 全件検査の排他ロック (リポジトリ全体で 1 本だけ) ---
 
 _HOLDER = """
-import importlib.util, os, sys, time
+import importlib.util, os, sys
 from pathlib import Path
 spec = importlib.util.spec_from_file_location("verify", sys.argv[1])
 v = importlib.util.module_from_spec(spec)
 sys.modules["verify"] = v
 spec.loader.exec_module(v)
+if sys.argv[5] == "1":
+    v.LOCK_NOTICE_INTERVAL = 0  # 最初の競合で通知する
 try:
     h = v.acquire_all_lock(Path(sys.argv[2]), float(sys.argv[3]))
 except v.LockTimeout as exc:
     print(exc, file=sys.stderr)
     raise SystemExit(3)
 print(f"ACQUIRED {os.getpid()}", flush=True)
-time.sleep(float(sys.argv[4]))
+if sys.argv[4] == "1":
+    sys.stdin.buffer.read(1)  # 解放の合図か EOF まで保持する
 """
 
 
@@ -572,11 +575,12 @@ def repo(tmp_path):
     return r
 
 
-def _holder(tmp_path: Path, root: Path, timeout: float, hold: float) -> subprocess.Popen:
+def _holder(tmp_path: Path, root: Path, timeout: float, *, hold=False, notify=False) -> subprocess.Popen:
     script = tmp_path / "holder.py"
     script.write_text(_HOLDER, encoding="utf-8")
     return subprocess.Popen(
-        [sys.executable, "-X", "utf8", str(script), str(SCRIPT), str(root), str(timeout), str(hold)],
+        [sys.executable, "-X", "utf8", str(script), str(SCRIPT), str(root), str(timeout), str(int(hold)), str(int(notify))],
+        stdin=subprocess.PIPE if hold else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         encoding="utf-8",
@@ -612,41 +616,36 @@ def _stop_holder(p: subprocess.Popen, pid: int | None = None) -> None:
 
 
 def test_lock_second_process_waits_until_first_exits(tmp_path, repo):
-    a = _holder(tmp_path, repo, 5, 1.5)
-    _wait_acquired(a)
-    t0 = time.monotonic()
-    b = _holder(tmp_path, repo, 10, 0)
-    _wait_acquired(b)
-    assert time.monotonic() - t0 >= 0.8  # a が持っている間は待った
-    assert a.wait(5) == 0 and b.wait(5) == 0
+    with _holder(tmp_path, repo, 5, hold=True) as a:
+        pid_a = _wait_acquired(a)
+        with _holder(tmp_path, repo, 10, notify=True) as b:
+            notice = b.stderr.readline()
+            assert "待っている" in notice and str(pid_a) in notice
+            assert a.poll() is None
+            a.stdin.close()
+            assert a.wait(timeout=5) == 0
+            out, err = b.communicate(timeout=15)
+            assert b.returncode == 0 and out.startswith("ACQUIRED "), err
 
 
 def test_lock_released_when_holder_is_killed(tmp_path, repo):
-    a = _holder(tmp_path, repo, 5, 60)
-    pid_a = _wait_acquired(a)
-    _stop_holder(a, pid_a)
-    t0 = time.monotonic()
-    b = _holder(tmp_path, repo, 0, 0)
-    _wait_acquired(b)  # stale にならず、待たずに取れる
-    assert time.monotonic() - t0 < 5
-    assert b.wait(5) == 0
-
-
-def test_lock_timeout_exits_3_and_names_holder(tmp_path, repo):
-    a = _holder(tmp_path, repo, 5, 20)
-    pid_a = _wait_acquired(a)
-    try:
-        t0 = time.monotonic()
-        b = _holder(tmp_path, repo, 1, 0)
-        _, err = b.communicate(timeout=15)
-        assert b.returncode == 3
-        assert 0.8 <= time.monotonic() - t0 < 10
-        assert str(pid_a) in err
-        c = _holder(tmp_path, repo, 0, 0)  # 0 は待たずに即失敗
-        _, err0 = c.communicate(timeout=15)
-        assert c.returncode == 3 and str(pid_a) in err0
-    finally:
+    with _holder(tmp_path, repo, 5, hold=True) as a:
+        pid_a = _wait_acquired(a)
         _stop_holder(a, pid_a)
+    with _holder(tmp_path, repo, 0) as b:
+        out, err = b.communicate(timeout=15)
+        assert b.returncode == 0 and out.startswith("ACQUIRED "), err
+
+
+@pytest.mark.parametrize("timeout", [0, 1])
+def test_lock_timeout_exits_3_and_names_holder(tmp_path, repo, timeout):
+    with _holder(tmp_path, repo, 5, hold=True) as a:
+        pid_a = _wait_acquired(a)
+        with _holder(tmp_path, repo, timeout, notify=True) as b:
+            out, err = b.communicate(timeout=15)
+            assert out == "" and b.returncode == 3
+            assert "実行中のため終了" in err and str(pid_a) in err
+            assert ("待っている" in err) == (timeout > 0)
 
 
 def test_lock_is_shared_by_worktrees_but_not_by_other_repos(tmp_path, repo):
@@ -655,13 +654,13 @@ def test_lock_is_shared_by_worktrees_but_not_by_other_repos(tmp_path, repo):
     other = tmp_path / "other"
     other.mkdir()
     _git(other, "init", "-q")
-    a = _holder(tmp_path, repo, 5, 20)
+    a = _holder(tmp_path, repo, 5, hold=True)
     pid_a = _wait_acquired(a)
     try:
-        b = _holder(tmp_path, wt, 0, 0)
+        b = _holder(tmp_path, wt, 0)
         b.communicate(timeout=15)
         assert b.returncode == 3  # 同じリポジトリの別 worktree は同じロック
-        c = _holder(tmp_path, other, 0, 0)
+        c = _holder(tmp_path, other, 0)
         _wait_acquired(c)  # 別リポジトリは独立
         assert c.wait(5) == 0
     finally:
@@ -723,7 +722,7 @@ def test_import_does_not_take_lock(tmp_path, repo):
     try:
         assert p.stdout is not None
         assert p.stdout.readline().strip() == "IMPORTED"
-        h = _holder(tmp_path, repo, 0, 0)
+        h = _holder(tmp_path, repo, 0)
         _wait_acquired(h)  # import しただけの者はロックを持たない
         assert h.wait(5) == 0
     finally:

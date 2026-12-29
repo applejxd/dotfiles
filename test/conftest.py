@@ -2,7 +2,7 @@
 
 開発者の実機に `core.hooksPath` や `commit.gpgSign` が適用されていても、
 使い捨てリポジトリを作る各テストがホストの global / system Git 設定や外部 `GIT_*` 環境変数に
-引きずられないように遮断する（`test/agents/conftest.py` と同等の保護）。
+引きずられないように遮断する。配下の `test/agents/` にも適用する。
 """
 
 from __future__ import annotations

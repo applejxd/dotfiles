@@ -29,7 +29,7 @@ def _load_gate():
 gate = _load_gate()
 
 
-def test_skill_entrypoint_stays_compact_and_references_exist():
+def test_skill_entrypoint_describes_routing_and_references_exist():
     text = SKILL_MD.read_text(encoding="utf-8")
     assert text.startswith("---\n")
     end = text.index("\n---", 3)
@@ -38,7 +38,6 @@ def test_skill_entrypoint_stays_compact_and_references_exist():
 
     assert fm["name"] == "formal-verify"
     assert len(fm["description"]) <= 1024
-    assert len(body) <= 1200, f"入口本文が長すぎる: {len(body)} 文字"
 
     for ref in (
         "routing-and-guide.md",

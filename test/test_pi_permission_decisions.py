@@ -135,21 +135,35 @@ def run_engine(
     return json.loads(done.stdout)
 
 
-@pytest.fixture(scope="module")
-def engine_result(tmp_path_factory):
-    tmp = tmp_path_factory.mktemp("perm")
-    return run_engine(
-        tmp,
+@needs_engine
+def test_permission_engine_matches_the_decision_tables(tmp_path):
+    # 同じ入力・レスポンスの検査を一つの pytest 項目にし、worksteal でもエンジンを一度だけ起動する。
+    result = run_engine(
+        tmp_path,
         bash=[*[c["cmd"] for c in CASES["bash"]], *(cmd for cmd, _ in _tachy_apply_scope_cases())],
         surface=CASES["surface"],
         access=[c[0] for c in CASES["access"]],
         alias=CASES.get("alias", []),
         mcp_tools=[f"mcp__t3-code__{tool}" for tool, _ in T3_TOOLS],
     )
+    failures = []
+    for check in (
+        _check_bash_decisions,
+        _check_bash_rule_coverage,
+        _check_surface_decisions,
+        _check_alias_decisions,
+        _check_t3_mcp_decisions,
+        _check_bash_path_effects,
+    ):
+        try:
+            check(result)
+        except (AssertionError, KeyError, ValueError) as exc:
+            # 判定のずれだけでなく、応答のキー欠落や表との件数ずれもまとめて示す。
+            failures.append(f"{check.__name__} ({type(exc).__name__}): {exc}")
+    assert not failures, "\n".join(failures)
 
 
-@needs_engine
-def test_bash_decisions_match_the_table(engine_result):
+def _check_bash_decisions(engine_result):
     """表の (コマンド → 判定)。ずれは、規則の書き間違い・通常の作業を止める誤判定・危険な形の見逃しのどれか。"""
     bad = []
     scope = [{"cmd": cmd, "perm": expected} for cmd, expected in _tachy_apply_scope_cases()]
@@ -159,8 +173,7 @@ def test_bash_decisions_match_the_table(engine_result):
     assert not bad, "\n".join(bad)
 
 
-@needs_engine
-def test_every_bash_rule_is_exercised_by_the_table(engine_result):
+def _check_bash_rule_coverage(engine_result):
     """方針の bash の規則は、表のどれかの例が当たる (当たらない規則は、書き間違いか、表の不足)。"""
     policy_rules = set(json.loads(POLICY.read_text(encoding="utf-8"))["permission"]["bash"]) - {"*"}
     hit = {g["pattern"] for g in engine_result["bash"][:len(CASES["bash"])]}
@@ -403,8 +416,7 @@ def test_child_agents_keep_nohup_denied(tmp_path):
     assert not bad, "\n".join(bad)
 
 
-@needs_engine
-def test_surface_decisions_match_the_table(engine_result):
+def _check_surface_decisions(engine_result):
     bad = []
     for case, got in zip(CASES["surface"], engine_result["surface"], strict=True):
         if got["action"] != case[2]:
@@ -455,8 +467,7 @@ def test_sandbox_control_paths_are_denied_by_an_explicit_rule(tmp_path):
     assert not bad, "\n".join(bad)
 
 
-@needs_engine
-def test_alias_decisions_match_the_table(engine_result):
+def _check_alias_decisions(engine_result):
     """symlink の別名と解決後の実体を合わせた判定 (値のどれかに一致した、設定上で最後の規則が勝つ)。
 
     別名が allow に一致すれば、実体が既定の ask でも allow になる。実体側が、allow より後ろの ask に一致するときだけ ask に戻る。
@@ -468,8 +479,7 @@ def test_alias_decisions_match_the_table(engine_result):
     assert not bad, "\n".join(bad)
 
 
-@needs_engine
-def test_t3_mcp_decisions_match_the_table(engine_result):
+def _check_t3_mcp_decisions(engine_result):
     """T3 の MCP ツールの判定。対象の生成は、手で書かず、実ゲートの ``normalizeInput`` をそのまま通す。
 
     allow は、意図した規則 (``t3-code:<名前>``) が当たって allow になる。ほかは既定の ask (``*``)。
@@ -483,8 +493,7 @@ def test_t3_mcp_decisions_match_the_table(engine_result):
     assert not bad, "\n".join(bad)
 
 
-@needs_engine
-def test_bash_path_effects_match_the_table(engine_result):
+def _check_bash_path_effects(engine_result):
     """bash のトークンの向き (read / write / unproven)。commandEffects の宣言と、それを外す旗が、意図どおりに効くこと。
 
     向きは surface の判定と合わせて読む: unproven は読み取りと書き込みの両方を調べ、厳しい方になる。

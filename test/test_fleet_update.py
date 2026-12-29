@@ -899,9 +899,17 @@ def test_fleet_update_emits_nm_progress_heartbeat_and_respects_quiet(tmp_path, m
         fleet_update.HostTarget(name="slow-host", kind="ssh", source="static", target="slow.example.test"),
     ]
 
+    heartbeat = threading.Event()
+    emit = fleet_update._emit_fleet_progress
+
+    def observe_progress(enabled, message):
+        emit(enabled, message)
+        if enabled and message.startswith("[fleet-update] 実行中...") and "完了 1/2" in message:
+            heartbeat.set()
+
     def fake_execute(host, **_kwargs):
         if host.name == "slow-host":
-            time.sleep(0.22)
+            assert heartbeat.wait(timeout=5), "fast-host 完了後のハートビートが届かなかった"
         return fleet_update.HostExecutionResult(
             name=host.name,
             kind=host.kind,
@@ -914,10 +922,12 @@ def test_fleet_update_emits_nm_progress_heartbeat_and_respects_quiet(tmp_path, m
         )
 
     monkeypatch.setattr(fleet_update, "execute_host_update", fake_execute)
+    monkeypatch.setattr(fleet_update, "_emit_fleet_progress", observe_progress)
 
     res = fleet_update.run_fleet_update(hosts, max_workers=2, progress=True, heartbeat_sec=0.07)
     cap = capsys.readouterr()
     assert [r.name for r in res] == ["fast-host", "slow-host"]
+    assert all(r.ok for r in res), res
     assert cap.out == ""
     assert "[fleet-update 1/2] fast-host (local):" in cap.err
     assert "[fleet-update 2/2] slow-host (ssh):" in cap.err
