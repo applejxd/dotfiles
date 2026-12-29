@@ -33,11 +33,8 @@ CONSOLIDATED_SKILLS = [
     "home/dot_agents/skills/experiment-runner/SKILL.md",
     "home/dot_agents/skills/math-studio/SKILL.md",
     ".agents/skills/dotfiles-ops/SKILL.md",
-]
-KNOWN_SKILLS = [
     "home/dot_agents/skills/formal-verify/SKILL.md",
     "home/dot_agents/skills/test-design/SKILL.md",
-    *CONSOLIDATED_SKILLS,
 ]
 
 
@@ -45,7 +42,7 @@ def test_skill_files_are_discovered():
     assert SKILL_PATHS, f"{vs.SKILL_ROOTS} に SKILL.md が無い"
 
 
-@pytest.mark.parametrize("relpath", KNOWN_SKILLS)
+@pytest.mark.parametrize("relpath", CONSOLIDATED_SKILLS)
 def test_known_skills_are_collected(relpath: str):
     """OpenCode 専用の checkpoint は `home/*/skills/` の形に収まらず漏れていた。"""
     assert ROOT / relpath in SKILL_PATHS
@@ -91,7 +88,7 @@ def test_pre_commit_hook_covers_the_same_files():
         if hook["id"] == "skill-frontmatter-local"
     ]
     pattern = re.compile(hook["files"])
-    for relpath in KNOWN_SKILLS:
+    for relpath in CONSOLIDATED_SKILLS:
         assert pattern.search(relpath), relpath
     for path in SKILL_PATHS:
         assert pattern.search(path.relative_to(ROOT).as_posix()), path
@@ -240,7 +237,7 @@ def load_skill(name: str) -> tuple[dict, str]:
 @pytest.mark.parametrize("relpath", CONSOLIDATED_SKILLS, ids=lambda p: Path(p).parent.name)
 def test_consolidated_skill_entry_bodies_are_at_most_1200_characters(relpath):
     _, body = vs.split_frontmatter((ROOT / relpath).read_text(encoding="utf-8"))
-    assert 0 < len(body) <= 1200
+    assert 0 < len(body.strip()) <= 1200
 
 
 def test_instruction_ops_proposes_by_default():

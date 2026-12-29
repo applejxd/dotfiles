@@ -13,6 +13,8 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 AI_PR_DIR = ROOT / "home" / "dot_agents" / "skills" / "ai-pr-pipeline" / "scripts"
 VERIFY_GATE_PATH = ROOT / "home" / "dot_agents" / "skills" / "formal-verify" / "scripts" / "verify_gate.py"
@@ -86,8 +88,8 @@ def _pi_t3_priority_independent_spec(
     assert explored == 900
 
 
-def test_formal_pi_t3_sandbox_opt_in_priority_exhaustive_and_canary_audit(tmp_path):
-    """pi-t3 優先順位・fail-safe 900 状態全数探索＋5 種変異 Canary 監査＋Linux 実スクリプト差分同値検証。"""
+def test_formal_pi_t3_sandbox_opt_in_priority_exhaustive_and_canary_audit():
+    """pi-t3 の優先順位と安全側への失敗を 900 状態の全数探索と変異 5 種で検証する。"""
 
     def mutant_ledger_beats_explicit_off(c, u, ls, mk):
         if c in ("0", "off", "false") and ls == "has_target" and mk != "none":
@@ -131,9 +133,10 @@ def test_formal_pi_t3_sandbox_opt_in_priority_exhaustive_and_canary_audit(tmp_pa
     assert report["status"] == "VERIFIED"
     assert len(report["killed_mutants"]) == 5
 
-    # 実 executable_pi-t3 との Spec-Lock 差分照合（Linux / bash 環境）
-    if not sys.platform.startswith("linux") or not shutil.which("bash"):
-        return
+
+@pytest.mark.skipif(sys.platform == "win32", reason="pi-t3 の POSIX ラッパーは /bin/bash で動く")
+def test_pi_t3_sandbox_matches_formal_reference(tmp_path):
+    """実 executable_pi-t3 の出力を参照モデルと照合する。"""
     fake_home = tmp_path / "home"
     fake_bin = tmp_path / "bin"
     fake_home.mkdir()
@@ -200,7 +203,7 @@ def test_formal_pi_t3_sandbox_opt_in_priority_exhaustive_and_canary_audit(tmp_pa
         userenv_p = shell_dir / "userenv.sh"
         userenv_p.write_text(f"export PIB_SANDBOX={u_val}\n" if u_val else "", encoding="utf-8")
 
-        env = {"HOME": str(fake_home), "PATH": f"{fake_bin}:/usr/bin:/bin"}
+        env = {"HOME": str(fake_home), "PATH": f"{fake_bin}:{Path(sys.executable).parent}:/usr/bin:/bin"}
         if c_val is not None:
             env["PIB_SANDBOX"] = c_val
         proc = subprocess.run(

@@ -139,7 +139,6 @@ def test_protected_paths_are_detected(path: str):
         "scripts/isolated_smoke.py.backup",
         "scripts/chezmoi_safe_update.py.backup",
         "test/agents/agents_common.py",
-        "test/agents/conftest.py",
         "test/test_verify.py",
         "test/test_verify_stamp.py",
         "test/test_pi_permission_decisions.py",
@@ -178,18 +177,19 @@ def test_valid_conventional_titles_pass(title: str):
 
 
 @pytest.mark.parametrize(
-    "title",
+    ("title", "reason_fragment"),
     [
-        "",
-        "Update dot_vimrc",
-        "fix(vim): 末尾ピリオドあり.",
-        "fix(vim): " + "a" * 70,
-        "fix(vim): 1行目\n2行目",
-        "unknown: 未知のタイプ",
+        ("", "空です"),
+        ("Update dot_vimrc", "Conventional Commits"),
+        ("fix(vim): 末尾ピリオドあり.", "ピリオド"),
+        ("fix(vim): " + "a" * 70, "文字以内"),
+        ("fix(vim): 1行目\n2行目", "改行"),
+        ("unknown: 未知のタイプ", "Conventional Commits"),
     ],
 )
-def test_invalid_titles_are_rejected(title: str):
-    assert policy.validate_pr_title(title) is not None
+def test_invalid_titles_are_rejected(title: str, reason_fragment: str):
+    reason = policy.validate_pr_title(title)
+    assert reason is not None and reason_fragment in reason
 
 
 def test_evaluate_gate_requires_strict_success_and_blocks_skipped():

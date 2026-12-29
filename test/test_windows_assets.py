@@ -706,33 +706,6 @@ def test_scoop_setup_skips_installed_apps_and_invalid_git_config():
     assert "scoop install failed for" in script
 
 
-def test_powershell_sources_start_with_a_utf8_bom():
-    """Windows PowerShell 5.1 は BOM の無い .ps1 を ANSI コードページとして読む。
-
-    日本語コメントが CP932 として解釈されると、行末の 2 バイト目が改行を
-    飲み込んでコメントが次行まで伸びる。直後がコードだと、そのコードは
-    エラーも警告も出さずに実行されなくなる。
-
-    `.chezmoitemplates/` 配下は includeTemplate で他ファイルへ埋め込まれるため
-    対象外（先頭以外に BOM が現れてしまう）。
-    """
-    sources = [
-        path
-        for directory in ("home", "scripts")
-        for pattern in ("**/*.ps1", "**/*.ps1.tmpl", "**/*.psm1", "**/*.psd1")
-        for path in (ROOT / directory).glob(pattern)
-        if ".chezmoitemplates" not in path.parts
-    ]
-    assert sources
-
-    missing = [
-        str(path.relative_to(ROOT))
-        for path in sources
-        if not path.read_bytes().startswith(b"\xef\xbb\xbf")
-    ]
-    assert missing == []
-
-
 # PowerShell の出力は UTF-8 とは限らない (Windows PowerShell 5.1 は OEM コードページ)
 ENCODING_EXEMPT = {"test/test_powershell_interactive.py"}
 

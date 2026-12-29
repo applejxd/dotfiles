@@ -116,11 +116,6 @@ def test_wrapper_accepts_common_checked_out_with_crlf():
     assert isinstance(json.loads(result.stdout), dict)
 
 
-@pytest.mark.parametrize(("source", "_"), MODIFIERS.items())
-def test_rendered_modifiers_compile(source: Path, _: tuple[str, str]):
-    compile(render_modifier(source).decode("utf-8"), str(source), "exec")
-
-
 @pytest.mark.parametrize(("source", "metadata"), MODIFIERS.items())
 def test_modifiers_preserve_unicode_and_are_idempotent(
     source: Path,

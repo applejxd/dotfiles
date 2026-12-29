@@ -359,7 +359,7 @@ Linux 側の定義（`shellrc.sh`・`fzf/*.sh`・`functions/*.sh`・`.zshrc.d/`�
 | 項目 | 設計と理由 |
 | --- | --- |
 | `Documents` 外に実体を置く | OneDrive のフォルダーリダイレクト時も読まれるよう、実体を `~/.config/powershell/` に置き、ローダーだけ `MyDocuments` へ再配置する。パスは `{{ .chezmoi.homeDir }}` で埋め込む |
-| UTF-8 BOM 必須 | PowerShell 5.1 は BOM なし `.ps1` を CP932 扱いし、日本語コメント直後の行を無警告で飲み込む（`test_powershell_sources_start_with_a_utf8_bom` で強制） |
+| UTF-8 BOM 必須 | PowerShell 5.1 は BOM なし `.ps1` を CP932 扱いし、日本語コメント直後の行を無警告で飲み込む。`powershell-utf8-bom` hook で強制し、[`test/test_git_global_hooks.py`](../../test/test_git_global_hooks.py) の `test_check_ps1_bom_rejects_missing_bom_and_skips_chezmoitemplates` で検出と対象外を確認する |
 | トップレベル dot-source | 関数内で dot-source すると定義がローカルスコープに閉じる（`test_init_cache_is_dot_sourced_at_the_top_level` で強制） |
 | 対話 / 非対話の分離 | `profile.ps1` は AllHosts のため、プロンプト・キーバインド・`commands/*.ps1` は対話時のみ実行する（`docker` の `dclean` 等は権限規則がコマンド名しか見ないため、非対話で定義すると権限規則を素通りする）。判定は stdio リダイレクトに加え起動引数（`-Command` / `-File` / `-EncodedCommand` / `-NonInteractive`、ただし `-NoExit` は対話）を見る。`*:Encoding = utf8` と Console エンコーディングは非対話でも設定する |
 | 起動高速化（.NET API + キャッシュ） | 対話ブロック前は `Test-Path` / `Get-Command` 等の重い cmdlet を避け .NET API で書く。`mise activate` は `%LOCALAPPDATA%\PowerShellProfileCache` にキャッシュする（`oh-my-posh init` はセッション ID 依存のためキャッシュしない） |

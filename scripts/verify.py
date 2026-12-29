@@ -32,7 +32,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 PYTEST_OPTS = ["-q"]
-# 並列化 (pytest-xdist)。方式の選び方と実測は docs/change/closed/0028-verification-speed-and-delegation.md。
+# pytest-xdist の worksteal は、重い試験ファイルも複数ワーカーで分担する。
+# 方式の選び方と実測は docs/change/closed/0028-verification-speed-and-delegation.md。
 # 既定はコア数の半分 (全コアだと実行中に PC が重くなる)。VERIFY_JOBS / --jobs で上書き。
 # see docs/spec/development.md#検証の方針と選択実行
 
@@ -101,7 +102,6 @@ RULES: tuple[Rule, ...] = (
             "test/conftest.py",
             "uv.lock",
             "test/agents/agents_common.py",
-            "test/agents/conftest.py",
         ),
         full=True,
         windows=True,
@@ -652,6 +652,9 @@ def pytest_command(
         cmd += ["--with", "pyyaml"]
     if parallel:
         cmd += ["--with", "pytest-xdist"]
+    if full_suite:
+        # T2 だけ実行順を変え、試験が互いの状態に依存していないか確かめる。
+        cmd += ["--with", "pytest-randomly"]
     if (
         os.name == "nt"
         and (full_suite or POWERSHELL_INTERACTIVE_TEST in files)
