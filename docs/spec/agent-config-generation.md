@@ -90,7 +90,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 - **症状**: 出力に cp932 で書けない文字があると `UnicodeEncodeError: 'cp932' codec can't encode character '\u2014'` で apply が止まる。`settings.json` の出力は、調査の子の system prompt（`pi-agent-prompt-researcher`）に U+2014（EM DASH）を含むので、必ず当たる。cp932 で書ける文字（日本語など）だけの出力は、エラーにならず cp932 のバイト列を返して、chezmoi が UTF-8 として読み、文字化けする。入力側も同じで、UTF-8 の JSON を cp932 として読み誤る。
 - **検査**: `scripts/lint_templates.py` が、`modify_*.py.tmpl`（描画できない `home/.chezmoitemplates/` の共有テンプレートを含む）の**ソース**を見て、`sys.stdin` / `sys.stdout` を text で使うのに、使う前の固定が無いものを落とす。`.buffer` 経由のバイト列の入出力（`modify_json.py.tmpl`）は対象外。`print()`・`input()` のように `sys.stdin` / `sys.stdout` を名指ししない入出力は見ない。新しい `modify_*.py.tmpl` を足すときは、同じ 2 行を置く。
-- **実行で確かめない理由**: Windows の CI（`windows.yml`）は `PYTHONUTF8=1` で回す（[Windows の GitHub Actions](testing.md#windows-の-github-actions)）ので、この不具合は実行の試験では捕まらない。Linux では既定が UTF-8 で、cp932 を再現できるのは `PYTHONIOENCODING=cp932` を渡した子プロセスだけ。そこで固定の有無を静的に見る。
+- **実行で確かめない理由**: `ci.yml` の Windows レーンは `PYTHONUTF8=1` で回す（[Windows の GitHub Actions](testing.md#windows-の-github-actions)）ので、この不具合は実行の試験では捕まらない。Linux では既定が UTF-8 で、cp932 を再現できるのは `PYTHONIOENCODING=cp932` を渡した子プロセスだけ。そこで固定の有無を静的に見る。
 - **改行**: `reconfigure(encoding=...)` は改行の変換を変えない。Windows の text の標準出力は `\n` を `\r\n` にする（既存の挙動で、この規則の対象外）。
 
 #### 旧版が書いた cp932 のファイルの移行

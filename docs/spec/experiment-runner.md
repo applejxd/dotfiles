@@ -16,12 +16,14 @@
 | --- | --- |
 | 実行環境 | 標準ライブラリの `python3`（スクリプトは `python3 ~/.agents/skills/experiment-runner/scripts/*.py` で実行）。外部依存なし |
 | モード分離 | 在席中のベンチマーク改善（①）から無断で離席中モード（②）へ昇格しない。②は利用者が離席と戻る時刻を明示したときだけ使う |
-| 回帰試験 | スキル内 `tests/`（正本側で実行）に加え、このリポジトリの 3 OS CI でも `test/test_exp.py` と `test/agents/test_away_guard.py` で継続検証する |
+| 回帰試験 | 3 OS CI と `verify` はスキル内の `tests/test_exp.py` と `test/agents/test_away_guard.py` を実行 |
 
 ## このリポジトリでの扱い
 
 - `home/.chezmoiignore.tmpl` で、テスト実行時に作られる作業領域（`.pytest_cache`・`.ruff_cache`・`.tmp`・`__pycache__`）を配布・取り込みの対象から外す。
 - スキルの試験（`tests/`）と評価（`evals/`）は、スキルの中に置いたまま配布する。
+- `test/agents/test_away_guard.py` には、配布除外と監査対象プロセスの終了シグナルの検査がある。
+  終了シグナルの検査が正本に入った版を同期するまで、このリポジトリ側の試験を残す。
 - Python の整形・lint と Markdown lint は、上流（skill-lab）の書き方のまま無改変で保つため、このリポジトリの対象から外す（`pyproject.toml` の `extend-exclude` と `.markdownlint-cli2.jsonc` の `ignores`）。
 - 同期ファイル名は `skill-lab` の `git archive` と一致させ（`scripts/away_guard.py`・`scripts/exp.py`）、`SKILL.md` の呼び出し方（`python3 ~/.agents/skills/...`）と既存 4 スキルの方針に揃える。
 - `SKILL.md` の frontmatter は上流（skill-lab）のまま無改変で保ち、自動選択の対象にする（`disable-model-invocation` なし）。理由は [スキルの frontmatter の方針](skill-frontmatter.md#手動起動disable-model-invocation)。
@@ -37,4 +39,5 @@ python3 scripts/sync_skill_lab.py experiment-runner --commit "$commit"
 python3 scripts/sync_skill_lab.py experiment-runner --commit "$commit" --check
 ```
 
-置き換えたら `test/test_exp.py`・`test/agents/test_away_guard.py` との整合を確認し、`ai/*` worktree でコミットして PR を提出する。シンボリックリンクにしない理由は [video-studio](video-studio.md) の同名の節と同じ。
+置き換えたらスキル内の `tests/test_exp.py` が引き続き CI と `verify` の対象に入ることを確認する。
+`test/agents/test_away_guard.py` も実行し、整合を確認してから `ai/*` worktree で PR を提出する。シンボリックリンクにしない理由は [video-studio](video-studio.md) の同名の節と同じ。

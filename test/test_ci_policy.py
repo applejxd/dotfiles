@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import itertools
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -437,18 +438,39 @@ def test_ci_workflow_structure_keeps_always_gate_and_trusted_base():
     assert "gitleaks git --log-opts" in policy_script
 
 
-def test_primary_workflows_run_on_main_push_and_ci_runs_isolated_smokes():
+def test_ci_runs_on_main_push_and_keeps_each_os_verification():
     yaml = pytest.importorskip("yaml")
-    for name in ("ci.yml", "linux.yml"):
-        workflow = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"))
-        assert workflow["on"]["push"]["branches"] == ["main"]
-        assert "pull_request" in workflow["on"]
-        if name != "ci.yml":
-            continue
-        for lane in ("linux", "windows", "macos"):
-            scripts = [s.get("run", "") for s in workflow["jobs"][lane]["steps"]]
-            junit = next(i for i, script in enumerate(scripts) if "check-junit" in script)
-            temp = "$env:RUNNER_TEMP" if lane == "windows" else "$RUNNER_TEMP"
-            assert scripts[junit + 1] == (
-                f'uv run --python 3.13 --no-project python scripts/isolated_smoke.py isolate --work-dir "{temp}"'
-            )
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    assert workflow["on"]["push"]["branches"] == ["main"]
+    assert "pull_request" in workflow["on"]
+
+    exp_test = "home/dot_agents/skills/experiment-runner/tests/test_exp.py"
+    common = {
+        "test/agents/",
+        "test/test_chezmoi_deploy_boundary_formal.py",
+        "test/test_claude_config_modify.py",
+        "test/test_codex_config_modify.py",
+        "test/test_krun.py",
+        "test/test_t3code_settings.py",
+        "test/test_tachy_codeowners_formal.py",
+        exp_test,
+    }
+    required_targets = {
+        "linux": {"test/", exp_test},
+        "windows": common | {"test/test_powershell_functions.py", "test/test_wsl_persistence.py"},
+        "macos": common | {"test/test_bootstrap_scripts.py", "test/test_shell_startup.py"},
+    }
+    budgets = {"linux": (3500, 120), "windows": (1800, 80), "macos": (1900, 75)}
+    for lane, (min_passed, max_skipped) in budgets.items():
+        scripts = [s.get("run", "") for s in workflow["jobs"][lane]["steps"]]
+        junit = next(i for i, script in enumerate(scripts) if "check-junit" in script)
+        pytest_step, _, gate_flags = scripts[junit].partition("check-junit")
+        targets = set(re.findall(r"\b(?:test|home)/\S*", pytest_step))
+        assert required_targets[lane] <= targets, (lane, required_targets[lane] - targets)
+        assert all((ROOT / path).exists() for path in targets), (lane, targets)
+        assert gate_flags.split()[-4:] == ["--min-passed", str(min_passed), "--max-skipped", str(max_skipped)]
+
+        temp = "$env:RUNNER_TEMP" if lane == "windows" else "$RUNNER_TEMP"
+        assert scripts[junit + 1] == (
+            f'uv run --python 3.13 --no-project python scripts/isolated_smoke.py isolate --work-dir "{temp}"'
+        )

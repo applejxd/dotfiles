@@ -32,6 +32,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 PYTEST_OPTS = ["-q"]
+EXPERIMENT_EXP_TEST = "home/dot_agents/skills/experiment-runner/tests/test_exp.py"
+FULL_TEST_TARGETS = ("test/", EXPERIMENT_EXP_TEST)
 # pytest-xdist の worksteal は、重い試験ファイルも複数ワーカーで分担する。
 # 方式の選び方と実測は docs/change/closed/0028-verification-speed-and-delegation.md。
 # 既定はコア数の半分 (全コアだと実行中に PC が重くなる)。VERIFY_JOBS / --jobs で上書き。
@@ -99,7 +101,6 @@ RULES: tuple[Rule, ...] = (
             ".pre-commit-config.yaml",
             "mise.toml",
             "conftest.py",
-            "test/conftest.py",
             "uv.lock",
             "test/agents/agents_common.py",
         ),
@@ -129,7 +130,7 @@ RULES: tuple[Rule, ...] = (
             "home/dot_local/bin/krun.cmd",
             "home/dot_local/share/zsh/site-functions/_krun",
         ),
-        ("test_krun", "test_pk", "test_chezmoi_templates", "test_windows_assets"),
+        ("test_krun", "test_chezmoi_templates", "test_windows_assets"),
     ),
     Rule(
         "websearch の核と MCP サーバ",
@@ -648,8 +649,10 @@ def resolve_tests(patterns: Sequence[str], test_files: Sequence[str]) -> list[st
 def pytest_command(
     files: Sequence[str], *, yaml: bool = True, ignore: Sequence[str] = ()
 ) -> list[str]:
-    full_suite = list(files) == ["test/"]
-    parallel = full_suite or len(files) >= PARALLEL_MIN_FILES
+    full_suite = tuple(files) == FULL_TEST_TARGETS
+    # pytest は明示渡ししたファイルを --ignore だけでは除外しない。
+    targets = [f for f in files if f not in ignore]
+    parallel = full_suite or len(targets) >= PARALLEL_MIN_FILES
     cmd = ["uv", "run", "--with", "pytest"]
     if yaml:
         cmd += ["--with", "pyyaml"]
@@ -668,7 +671,7 @@ def pytest_command(
         *cmd,
         "--no-project",
         "pytest",
-        *files,
+        *targets,
         *PYTEST_OPTS,
         *[f"--ignore={f}" for f in sorted(ignore)],
         *(parallel_opts() if parallel else []),
@@ -712,7 +715,7 @@ def full_stages(
     if t1:
         stages.append(t1)
     if test_files is None or set(test_files) - set(done):
-        stages.append([pytest_command(["test/"], ignore=done)])
+        stages.append([pytest_command(FULL_TEST_TARGETS, ignore=done)])
     return stages
 
 
@@ -812,7 +815,10 @@ def plan(
 
 
 def discover_test_files(root: Path = ROOT) -> list[str]:
-    return sorted(p.relative_to(root).as_posix() for p in (root / "test").rglob("test_*.py"))
+    files = [p.relative_to(root).as_posix() for p in (root / "test").rglob("test_*.py")]
+    if (root / EXPERIMENT_EXP_TEST).is_file():
+        files.append(EXPERIMENT_EXP_TEST)
+    return sorted(files)
 
 
 def collect_changed(run: Callable[[list[str]], str], base: str = "HEAD") -> list[str]:

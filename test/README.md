@@ -6,11 +6,11 @@
 
 | 種類 | 入口 | 詳細 |
 | --- | --- | --- |
-| Python のテスト（`test/agents/`、`test/test_*.py`） | [AGENTS.md の検証表](../AGENTS.md#検証) | [開発ガイド](../docs/spec/development.md#変更の種類ごとの検証) |
+| Python のテスト（`test/` とスキル内の `test_exp.py`） | [AGENTS.md の検証表](../AGENTS.md#検証) | [開発ガイド](../docs/spec/development.md#変更の種類ごとの検証) |
 | Windows / PowerShell（対話テストを含む） | 下の「Windows / PowerShell」 | [Windows / PowerShell のテスト](../docs/spec/testing.md#windows--powershell-のテスト) |
 | 新しい機械での cold start（Docker） | `mise run e2e -- [service] [mode]` | [Docker での cold start 検証](../docs/spec/testing.md#docker-での-cold-start-検証) |
 | hook の配備と判定（Docker） | 下の「hook の配備と判定」 | — |
-| GitHub Actions | `.github/workflows/e2e.yml`、`windows.yml` | [e2e](../docs/spec/testing.md#github-actions)、[Windows](../docs/spec/testing.md#windows-の-github-actions) |
+| GitHub Actions | `.github/workflows/ci.yml`、`e2e.yml` | [3 OS の CI](../docs/spec/testing.md#3-os-の-github-actionsciyml-と-ci-gate)、[e2e](../docs/spec/testing.md#github-actions) |
 
 ## Windows / PowerShell
 

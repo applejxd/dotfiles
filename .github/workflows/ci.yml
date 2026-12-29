@@ -179,8 +179,9 @@ jobs:
           PYTHONUTF8: "1"
         run: |
           uv run --python 3.13 --with pytest --with pyyaml --with pytest-xdist --no-project \
-            pytest test/ --junitxml="$RUNNER_TEMP/linux-junit.xml" -q -ra -n auto --dist worksteal
-          python3 scripts/ci_policy.py check-junit "$RUNNER_TEMP/linux-junit.xml" --min-passed 1200 --max-skipped 120
+            pytest test/ home/dot_agents/skills/experiment-runner/tests/test_exp.py \
+            --junitxml="$RUNNER_TEMP/linux-junit.xml" -q -ra -n auto --dist worksteal
+          python3 scripts/ci_policy.py check-junit "$RUNNER_TEMP/linux-junit.xml" --min-passed 3500 --max-skipped 120
 
       - name: Isolated chezmoi apply + startup smoke (Linux)
         env:
@@ -218,24 +219,29 @@ jobs:
             test/test_authorized_keys.py `
             test/test_check_refs.py `
             test/test_check_staged_drop.py `
+            test/test_chezmoi_deploy_boundary_formal.py `
             test/test_chezmoi_templates.py `
             test/test_ci_policy.py `
+            test/test_claude_config_modify.py `
             test/test_clean_stale_source.py `
+            test/test_codex_config_modify.py `
             test/test_docs_state.py `
-            test/test_exp.py `
+            home/dot_agents/skills/experiment-runner/tests/test_exp.py `
             test/test_imozuru.py `
+            test/test_krun.py `
             test/test_lint_docs.py `
             test/test_modify_legacy_cp932.py `
             test/test_pi_compaction_config.py `
             test/test_pi_stock_config.py `
             test/test_pi_subagents_config.py `
             test/test_pi_theme.py `
-            test/test_pk.py `
             test/test_powershell_functions.py `
             test/test_raspi_detection.py `
             test/test_review_converge.py `
             test/test_sync_skill_lab.py `
             test/test_t3code_remote_access.py `
+            test/test_t3code_settings.py `
+            test/test_tachy_codeowners_formal.py `
             test/test_tachy_v2_config.py `
             test/test_verify.py `
             test/test_verify_stamp.py `
@@ -243,9 +249,10 @@ jobs:
             test/test_websearch_mcp.py `
             test/test_windows_assets.py `
             test/test_windows_terminal_settings.py `
+            test/test_wsl_persistence.py `
             test/test_wsl_timesync_script.py `
             --junitxml="$junit" -q -ra -n auto --dist worksteal
-          uv run --python 3.13 --no-project python scripts/ci_policy.py check-junit "$junit" --min-passed 1200 --max-skipped 120
+          uv run --python 3.13 --no-project python scripts/ci_policy.py check-junit "$junit" --min-passed 1800 --max-skipped 80
 
       - name: Isolated chezmoi apply + startup smoke (Windows)
         env:
@@ -280,25 +287,30 @@ jobs:
             test/test_bootstrap_scripts.py \
             test/test_check_refs.py \
             test/test_check_staged_drop.py \
+            test/test_chezmoi_deploy_boundary_formal.py \
             test/test_chezmoi_templates.py \
             test/test_ci_policy.py \
+            test/test_claude_config_modify.py \
             test/test_clean_stale_source.py \
+            test/test_codex_config_modify.py \
             test/test_docs_state.py \
-            test/test_exp.py \
+            home/dot_agents/skills/experiment-runner/tests/test_exp.py \
             test/test_imozuru.py \
+            test/test_krun.py \
             test/test_lint_docs.py \
             test/test_modify_legacy_cp932.py \
             test/test_pi_compaction_config.py \
             test/test_pi_stock_config.py \
             test/test_pi_subagents_config.py \
             test/test_pi_theme.py \
-            test/test_pk.py \
             test/test_raspi_detection.py \
             test/test_review_converge.py \
             test/test_shell_functions.py \
             test/test_shell_startup.py \
             test/test_sync_skill_lab.py \
             test/test_t3code_remote_access.py \
+            test/test_t3code_settings.py \
+            test/test_tachy_codeowners_formal.py \
             test/test_tachy_v2_config.py \
             test/test_verify.py \
             test/test_verify_stamp.py \
@@ -309,7 +321,7 @@ jobs:
             test/test_wsl_timesync_script.py \
             test/test_zshenv_tmpdir.py \
             --junitxml="$RUNNER_TEMP/macos-junit.xml" -q -ra -n auto --dist worksteal
-          python3 scripts/ci_policy.py check-junit "$RUNNER_TEMP/macos-junit.xml" --min-passed 1200 --max-skipped 120
+          python3 scripts/ci_policy.py check-junit "$RUNNER_TEMP/macos-junit.xml" --min-passed 1900 --max-skipped 75
 
       - name: Isolated chezmoi apply + startup smoke (macOS)
         env:
