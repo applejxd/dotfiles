@@ -1,6 +1,6 @@
 """`~/.gemini/GEMINI.md` (Gemini CLI・agy の全体の指示) の生成 (`home/dot_gemini/GEMINI.md.tmpl`) の試験。
 
-pi・Codex と共有する汎用の節に、家の機だけ共通の家向け指示と T3 Code 向けの委譲指示を足す。
+Pi と共有する汎用の節に、家の機だけ共通の家向け指示と T3 Code 向けの委譲指示を足す。
 守ることは次の 3 つ。
 
 1. 共通の節が 1 回だけ入り、tailnet と agy 固有の T3 Code 委譲指示は家の機 (is-work でない) だけに入る。
@@ -114,9 +114,14 @@ def test_agy_t3_delegation_instructions_are_only_in_the_home_profile(os_name):
         "調査・実装・テスト・レビューは `delegate_task` で Pi に積極的に委譲する",
         "github-copilot/claude-sonnet-5.5",
         "github-copilot/gpt-6.2-sol",
-        "gpt-6.3-astra",
+        '`providerInstanceId: "pi"`、`model: "openai-codex/gpt-6.3-astra"`、`thinking: "high"`',
     ):
         assert marker in t3_section
+        assert marker not in work
+    assert 'providerInstanceId: "codex"' not in t3_section
+
+    for marker in ("## 自宅機での実行先", "`codex --cloud`", "`codex exec --cloud`", "`copilot --cloud`", "`agy --remote-agent`"):
+        assert marker in home
         assert marker not in work
 
 

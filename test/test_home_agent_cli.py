@@ -1,4 +1,4 @@
-"""家の機だけに AI CLI (agy・codex) を導入する chezmoi スクリプトの試験。
+"""家の機だけに AI CLI (agy・codex・copilot) を導入する chezmoi スクリプトの試験。
 
 Linux (Ubuntu / WSL) 側は描画して実際に bash で動かす (curl は偽物)。
 Windows 側の PowerShell は動かせないので静的に見る (実機の実行結果は docs に記録)。
@@ -21,10 +21,11 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 LINUX = ROOT / "home/.chezmoiscripts/100_linux/run_after_128_home_agent_cli.sh.tmpl"
 WINDOWS = ROOT / "home/.chezmoiscripts/300_windows/310_packages/run_after_316_home_agent_cli.ps1.tmpl"
-CLIS = ("agy", "codex")
+CLIS = ("agy", "codex", "copilot")
 SH_URLS = {
     "agy": "https://antigravity.google/cli/install.sh",
     "codex": "https://chatgpt.com/codex/install.sh",
+    "copilot": "https://gh.io/copilot-install",
 }
 PS1_URLS = {
     "agy": "https://antigravity.google/cli/install.ps1",
@@ -99,6 +100,7 @@ done
 case "$url" in
   *antigravity*) cli=agy ;;
   *chatgpt*) cli=codex ;;
+  https://gh.io/copilot-install) cli=copilot ;;
   *) exit 22 ;;
 esac
 case " $FAIL_CLIS " in *" $cli "*) exit 22 ;; esac
@@ -109,6 +111,7 @@ cp "$INSTALLERS/$cli.sh" "$out"
 # agy の実物は、PATH に関わらず既存の rc ファイルへ追記する (2026-12-19 実測) ので、それも真似る。
 FAKE_INSTALLER = r"""#!/bin/sh
 dir="$HOME/.local/bin"
+if [ "__CLI__" = copilot ]; then dir="${PREFIX:?PREFIX が必要}/bin"; fi
 while [ $# -gt 0 ]; do
   case "$1" in -d) dir="$2"; shift ;; esac
   shift
@@ -127,12 +130,13 @@ exit 0
 RC_APPEND = {
     "agy": 'for f in .bashrc .zshrc .profile; do [ -f "$HOME/$f" ] && echo "# Added by installer" >> "$HOME/$f"; done',
     "codex": "true",
+    "copilot": 'command -v copilot >/dev/null || echo "# Added by installer" >> "$HOME/.profile"',
 }
 SEED_RC = {".bashrc": "# seed bashrc\n", ".zshrc": "# seed zshrc\n", ".profile": "# seed profile\n"}
 
 
 class Host:
-    """偽の HOME と、呼ばれた引数を記録する偽の `curl`。agy・codex は最初は PATH に無い。"""
+    """偽の HOME と、呼ばれた引数を記録する偽の `curl`。3 つの CLI は最初は PATH に無い。"""
 
     def __init__(self, tmp_path: Path):
         self.home = tmp_path / "home"
@@ -151,7 +155,7 @@ class Host:
                 encoding="utf-8",
             )
         self.log = tmp_path / "curl.log"
-        # PATH は bin だけにして、実物の curl / agy / codex に届かないようにする。スクリプトが使う道具だけを写す
+        # PATH は bin だけにして、実物の curl や CLI に届かないようにする。スクリプトが使う道具だけを写す
         for tool in ("bash", "sh", "mktemp", "rm", "mkdir", "chmod", "cat", "cp", "mv", "tail", "timeout"):
             found = shutil.which(tool)
             if found is not None and os.name != "nt":
@@ -220,7 +224,7 @@ def host(tmp_path) -> Host:
     return h
 
 
-def test_linux_installs_both_with_the_official_installers(host):
+def test_linux_installs_all_with_the_official_installers(host):
     result = host.run()
     assert result.returncode == 0, result.stderr
     for name in CLIS:
@@ -229,7 +233,7 @@ def test_linux_installs_both_with_the_official_installers(host):
         # 取得先は公式のインストーラー
         assert SH_URLS[name] in host.curl_calls()
     # 本体を pipe で流さず、-o でファイルへ取る
-    assert host.curl_calls().count(" -o ") == 2
+    assert host.curl_calls().count(" -o ") == len(CLIS)
 
 
 @pytest.mark.parametrize("present", CLIS)
@@ -240,8 +244,7 @@ def test_linux_skips_a_cli_that_is_already_on_path(host, present):
     assert f"{present} は導入済みです" in result.stdout
     assert SH_URLS[present] not in host.curl_calls(), "導入済みなら取得しない"
     assert not host.cli(present).exists()
-    other = next(n for n in CLIS if n != present)
-    assert host.cli(other).exists(), "片方が導入済みでも、もう片方は入れる"
+    assert all(host.cli(n).exists() for n in CLIS if n != present), "他の CLI は導入する"
 
 
 @pytest.mark.parametrize("present", CLIS)
@@ -257,15 +260,14 @@ def test_linux_skips_a_cli_that_is_already_in_local_bin(host, present):
 
 @pytest.mark.parametrize("broken", CLIS)
 @pytest.mark.parametrize("mode", ["fail", "no_place"], ids=["取得失敗", "コマンドが入らない"])
-def test_linux_failure_warns_but_does_not_stop_the_other(host, broken, mode):
+def test_linux_failure_warns_but_does_not_stop_the_others(host, broken, mode):
     # 外部インストーラーの一時的な不調で apply 全体を止めない。run_after_ なので次の apply で走り直す
     result = host.run(**{mode: (broken,)})
     assert result.returncode == 0, result.stderr
     assert not host.cli(broken).exists()
     assert f"{broken} の導入に失敗しました" in result.stderr
     assert f"{broken} を導入しました" not in result.stdout
-    other = next(n for n in CLIS if n != broken)
-    assert host.cli(other).exists(), "片方が失敗しても、もう片方は入れる"
+    assert all(host.cli(n).exists() for n in CLIS if n != broken), "他の CLI は導入する"
 
 
 def test_linux_without_curl_is_skipped_quietly(host):
@@ -312,14 +314,14 @@ def test_linux_agy_leaves_no_staging_files_behind(host):
     result = host.run()
     assert result.returncode == 0, result.stderr
     leftovers = sorted(p.name for p in (host.home / ".local" / "bin").iterdir())
-    assert leftovers == ["agy", "codex"], leftovers
+    assert leftovers == sorted(CLIS), leftovers
 
 
 def test_linux_installers_run_under_a_time_limit():
     # インストーラー自身の通信には期限が無い。回線の不調で apply を止めないよう、外から打ち切る
     text = LINUX.read_text(encoding="utf-8")
-    # agy (使い捨ての HOME で実行) と、それ以外 (codex) の両方の経路
-    assert text.count('timeout 600 "$2" "$3"') == 2
+    # agy (使い捨ての HOME)、copilot (PREFIX を固定)、codex の 3 経路
+    assert text.count('timeout 600 "$2" "$3"') == len(CLIS)
 
 
 def test_linux_ignores_windows_shims_that_wsl_adds_to_path():
@@ -361,7 +363,8 @@ def test_windows_script_is_static_and_safe():
     assert "iex" not in script.split()
     assert "Invoke-WebRequest -UseBasicParsing -Uri $Cli.Url -OutFile $installer -TimeoutSec $fetchTimeoutSec" in script
     assert "'-File', \"`\"$installer`\"\"" in script, "-File のパスは空白を含みうるので二重引用符で囲む"
-    assert "Start-Process -FilePath $hostExe" in script
+    assert "Invoke-CliInstaller -FilePath $hostExe -ArgumentList $argList" in script
+    assert "Start-Process -FilePath $FilePath -ArgumentList $ArgumentList" in script
     # 終了コードで成否を見る。期限を超えたら止める
     assert "$null = $proc.Handle" in script
     assert "$proc.WaitForExit($installTimeoutMs)" in script
@@ -383,7 +386,7 @@ def test_windows_script_is_static_and_safe():
     assert "Add-UserPathEntry -Path $cli.BinDir" in script
     assert "setx" not in script
     assert "SetEnvironmentVariable" not in script
-    # 失敗は警告で終えて apply を止めない。片方が失敗しても次へ進む (catch は警告を出して continue)
+    # 失敗は警告で終えて apply を止めない。対象の CLI が失敗しても次へ進む (catch は警告を出して continue)
     catch = re.search(r"Install-Cli -Cli \$cli\n\s*\} catch \{(.*?)\n\s*\}\n", script, re.DOTALL)
     assert catch is not None
     assert "Write-Warning" in catch.group(1)
@@ -395,3 +398,17 @@ def test_windows_script_is_static_and_safe():
     )
     assert path_guard is not None
     assert "Write-Warning" in path_guard.group(1)
+
+
+def test_windows_copilot_uses_winget_only_when_missing():
+    # WinGet 管理のバイナリだけを非対話で入れ、再適用で更新しない。
+    script = _render(WINDOWS, {"chezmoi": {"username": "local"}, "work": False})
+    guard = "if (-not (Get-Command copilot -CommandType Application -ErrorAction SilentlyContinue))"
+    _, sep, install = script.partition(guard)
+    assert sep
+    assert "Get-Command winget -CommandType Application" in install
+    assert "Invoke-CliInstaller -FilePath $winget.Source" in install
+    assert "'install', '--id', 'GitHub.Copilot', '--exact', '--source', 'winget'" in install
+    assert {"'--no-upgrade'", "'--disable-interactivity'"} <= set(install.replace(",", "").split())
+    assert install.index("GitHub.Copilot") < install.index("Update-PathFromEnvironment") < install.index(guard)
+    assert "Write-Warning" in install

@@ -224,7 +224,6 @@ jobs:
             test/test_ci_policy.py `
             test/test_claude_config_modify.py `
             test/test_clean_stale_source.py `
-            test/test_codex_config_modify.py `
             test/test_docs_state.py `
             home/dot_agents/skills/experiment-runner/tests/test_exp.py `
             test/test_imozuru.py `
@@ -292,7 +291,6 @@ jobs:
             test/test_ci_policy.py \
             test/test_claude_config_modify.py \
             test/test_clean_stale_source.py \
-            test/test_codex_config_modify.py \
             test/test_docs_state.py \
             home/dot_agents/skills/experiment-runner/tests/test_exp.py \
             test/test_imozuru.py \

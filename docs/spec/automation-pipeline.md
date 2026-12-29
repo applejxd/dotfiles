@@ -50,7 +50,7 @@ uv run --no-project python scripts/isolated_smoke.py check-dest "$HOME"
 
 `ci.yml` の Linux・Windows・macOS ジョブは pytest の後に、ランナーの一時領域を使って隔離スモークを実行する。結果は `ci-gate` に集約する（macOS ランナー未割り当て時の扱いは [CI 仕様](testing.md#3-os-の-github-actionsciyml-と-ci-gate)を参照）。
 
-保護核の 74 パターンは [`.github/CODEOWNERS`](../../.github/CODEOWNERS) と [`scripts/ci_policy.py`](../../scripts/ci_policy.py) で一致させる。配布境界・実機更新処理・実行テンプレートと `modify_`・権限とパッケージ定義・Git/シェル起動設定・PATH 上の実行ファイルなどを含む。対象変更は CI に加え Code Owner の通常 PR Approve が必要となる。`.github/workflows/**` を含む変更の push は人が行う。
+保護核の 73 パターンは [`.github/CODEOWNERS`](../../.github/CODEOWNERS) と [`scripts/ci_policy.py`](../../scripts/ci_policy.py) で一致させる。配布境界・実機更新処理・実行テンプレートと `modify_`・権限とパッケージ定義・Git/シェル起動設定・PATH 上の実行ファイルなどを含む。対象変更は CI に加え Code Owner の通常 PR Approve が必要となる。`.github/workflows/**` を含む変更の push は人が行う。
 
 ## 端末の安全更新と自動切り戻し（`scripts/chezmoi_safe_update.py`）
 

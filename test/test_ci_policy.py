@@ -403,7 +403,7 @@ def test_codeowners_and_ci_policy_entries_match_in_both_directions():
     policy_tokens |= set(CI_POLICY_PATTERN_GLOBS.values())
 
     assert owners == policy_tokens
-    assert len(owners) == 74
+    assert len(owners) == 73
     assert f"保護核の {len(owners)} パターン" in (ROOT / "docs/spec/automation-pipeline.md").read_text(encoding="utf-8")
 
 
@@ -449,7 +449,6 @@ def test_ci_runs_on_main_push_and_keeps_each_os_verification():
         "test/agents/",
         "test/test_chezmoi_deploy_boundary_formal.py",
         "test/test_claude_config_modify.py",
-        "test/test_codex_config_modify.py",
         "test/test_krun.py",
         "test/test_t3code_settings.py",
         "test/test_tachy_codeowners_formal.py",

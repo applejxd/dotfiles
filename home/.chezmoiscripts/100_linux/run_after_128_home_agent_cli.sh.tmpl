@@ -3,19 +3,19 @@
 
 set -euo pipefail
 
-# 家の機 (is-work が false) だけに、AI CLI の agy (Antigravity CLI) と codex (OpenAI Codex CLI) を公式インストーラーで導入する。Ubuntu / WSL 共通。
+# 家の機 (is-work が false) だけに、agy とクラウド実行用の codex / copilot を公式インストーラーで導入する。Ubuntu / WSL 共通。
 # PATH 上に既にあるものは触らない。更新は chezmoi では行わない。
-# 失敗しても apply は止めず、run_after_ なので次の apply で走り直す。片方が失敗しても、もう片方は続ける。
+# 失敗しても他の CLI と apply は止めず、run_after_ なので次の apply で再試行する。
 # see docs/spec/cli-management.md#家の機だけの-ai-cli
 
-# codex のインストーラーは、~/.local/bin が PATH に無いと rc ファイル (chezmoi の管理下) へ追記する。先に通しておく
+# codex / copilot のインストーラーに rc ファイルの変更をさせないよう、配置先を先に PATH へ通す
 PATH="${HOME}/.local/bin:${PATH}"
 export PATH
 # codex のインストーラーは、既定だと最後に端末へ「Start Codex now?」と尋ねる
 export CODEX_NON_INTERACTIVE=1
 
 if ! command -v curl >/dev/null 2>&1; then
-    echo "⚠️  curl が無いので agy / codex を飛ばします (次の apply で再試行)" >&2
+    echo "⚠️  curl が無いので agy / codex / copilot を飛ばします (次の apply で再試行)" >&2
     exit 0
 fi
 
@@ -43,6 +43,10 @@ run_installer() {
                 && cp "${workdir}/agy-bin/agy" "${HOME}/.local/bin/.agy.$$" \
                 && chmod 0755 "${HOME}/.local/bin/.agy.$$" \
                 && mv -f "${HOME}/.local/bin/.agy.$$" "${HOME}/.local/bin/agy"
+            ;;
+        copilot)
+            # PREFIX は ~/.local に固定し、その bin を上で PATH に通しているので rc 変更の質問が出ない
+            PREFIX="${HOME}/.local" timeout 600 "$2" "$3" </dev/null
             ;;
         *)
             timeout 600 "$2" "$3" </dev/null
@@ -79,4 +83,5 @@ install_cli() {
 
 install_cli agy https://antigravity.google/cli/install.sh bash
 install_cli codex https://chatgpt.com/codex/install.sh sh
+install_cli copilot https://gh.io/copilot-install bash
 {{- end }}

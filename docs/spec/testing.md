@@ -57,7 +57,7 @@ Python の Windows 環境変数復元処理は空文字列を削除してしま�
 | `ci-gate` | `ubuntu-24.04` | `if: always()` で全ジョブの `success` を検証（依存失敗による `skipped` 通過を禁止。例外は下の `macos` の `abandoned` だけ）。保護パスの人手承認は `main` の Ruleset ＋ `.github/CODEOWNERS`（通常 PR Approve）が担う |
 
 共通コアには `test_krun`、`test_tachy_v2_config`、配備境界と CODEOWNERS の形式検査を含む。
-Claude・Codex・T3 Code の設定変換と、[スキル内の exp 回帰試験](experiment-runner.md#契約と依存)も 3 OS で実行する。
+Claude・T3 Code の設定変換と、[スキル内の exp 回帰試験](experiment-runner.md#契約と依存)も 3 OS で実行する。
 WSL 永続化の試験は Windows レーンでタスクスケジューラと `wsl.exe` を模擬する。
 
 JUnit 検査の閾値は `ci.yml` から `scripts/ci_policy.py check-junit` に渡す。
