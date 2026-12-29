@@ -108,3 +108,27 @@ def test_common_instructions_mention_test_design_and_evidence_boundaries():
     assert "`test-design` スキルを使う" in text
     for marker in ("実物確認と報告せず", "未確認境界", "無断で弱体化・skip・削除せず", "同じ故障の重複テストは避ける"):
         assert marker in text, marker
+
+
+def test_retrospective_audit_is_bounded_and_counts_only_reproduced_failures():
+    text = (SKILL / "references/audit-and-speed.md").read_text(encoding="utf-8")
+    audit = text.split("\n## 3. 検出力監査\n", 1)[1].split("\n## ", 1)[0]
+    _, heading, rest = audit.partition("\n### 過去故障の遡及確認（CI・スイート全体の見直し時のみ）\n")
+    assert heading, "検出力監査に遡及確認の小節がない"
+    section = rest.split("\n### ", 1)[0]
+    for marker in (
+        "単発の変更や修正では使わない",
+        "最大 20 件程度",
+        "故障の型に束ね",
+        "修正前",
+        "同等の故障注入",
+        "狙った理由で落ち",
+        "修正後",
+        "通った件だけを数える",
+        "未再現",
+        "数値目標や単独の防止率スコアは置かない",
+        "3 列報告表",
+        "件数と理由",
+        "](verify-design.md#3-故障から引く低コスト候補)",
+    ):
+        assert marker in section, marker
