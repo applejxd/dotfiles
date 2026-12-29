@@ -71,6 +71,29 @@ def test_entrypoint_links_to_required_reference_sections(reference, headings):
         assert f"## {index}. {heading}" in lines
 
 
+def test_test_design_description_includes_ci_check_design():
+    text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    description = yaml.safe_load(text.split("---\n", 2)[1])["description"]
+    use_for = description.split("で使う。", 1)[0]
+    assert "CI に載せる検査の設計・拡充" in use_for
+
+
+def test_ai_pr_pipeline_description_routes_beyond_minimal_ci_to_test_design():
+    text = (SKILLS / "ai-pr-pipeline/SKILL.md").read_text(encoding="utf-8")
+    description = yaml.safe_load(text.split("---\n", 2)[1])["description"]
+    _, boundary = description.split("で使う。", 1)
+    assert "最小 CI を超える検査・テストの設計は test-design" in boundary
+
+
+@pytest.mark.parametrize("document", ["SKILL.md", "references/cli-and-ops.md"])
+def test_ai_pr_pipeline_docs_route_ci_check_design_to_test_design(document):
+    text = (SKILLS / "ai-pr-pipeline" / document).read_text(encoding="utf-8")
+    if document == "SKILL.md":
+        text = text.split("\n---\n", 1)[1]
+    markers = ("最小 CI", "追加・拡充", "`test-design`", "`formal-verify`")
+    assert any(all(marker in line for marker in markers) for line in text.splitlines()), document
+
+
 def test_formal_verify_routes_ordinary_test_design_back_to_test_design():
     guide = (SKILLS / "formal-verify/references/routing-and-guide.md").read_text(encoding="utf-8")
     excluded = guide.split("### 形式手法が効かない 4 領域", 1)[1].split("\n### ", 1)[0]
