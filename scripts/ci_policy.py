@@ -242,7 +242,10 @@ def evaluate_junit(
     min_passed: int,
     max_skipped: int,
 ) -> tuple[bool, list[str]]:
-    """0 件収集・失敗・想定外の大量 skip を不合格にする。"""
+    """0 件収集・失敗・passed 下限割れ・skip 上限超過を不合格にする。
+
+    レーン別の閾値は ci.yml が渡す（docs/spec/testing.md）。
+    """
     reasons: list[str] = []
     if stats["tests"] <= 0:
         reasons.append("収集されたテストが 0 件です")
@@ -394,7 +397,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_gate.add_argument("--approval", default="", help="承認ジョブの結果")
     p_gate.set_defaults(func=_cmd_check_gate)
 
-    p_junit = sub.add_parser("check-junit", help="JUnit XML の 0 件収集・skip 超過を検査する")
+    p_junit = sub.add_parser("check-junit", help="JUnit XML を検査し、passed 下限と skip 上限を適用する")
     p_junit.add_argument("xml", help="pytest --junitxml の出力ファイル")
     p_junit.add_argument("--min-passed", type=int, required=True, help="最低限必要な passed 件数")
     p_junit.add_argument("--max-skipped", type=int, required=True, help="許容する最大 skipped 件数")

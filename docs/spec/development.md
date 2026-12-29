@@ -254,7 +254,7 @@ Windows PowerShell 5.1 の ConPTY セッションで読み込み、プロンプ�
 | 環境 | 実行できる範囲 |
 | --- | --- |
 | Windows (pwsh) | 静的 + 対話 |
-| GitHub Actions（`windows.yml`） | 静的と agent 設定のテスト。対話は回さない（[範囲](testing.md#windows-の-github-actions)） |
+| GitHub Actions（`ci.yml` の Windows レーン） | 静的と agent 設定などのテスト。対話は回さない（[範囲](testing.md#windows-の-github-actions)） |
 | WSL / Linux | 静的のみ（`uv run --with pytest --no-project pytest test/test_windows_assets.py -q`） |
 
 対話テストは `os.name != "nt"` で全件 skip するため、WSL で失敗が 0 件でも
@@ -423,4 +423,4 @@ chezmoi apply --exclude=scripts
 - `krun -n <話題>`（または `krun --dry-run <話題>`）は実行せず、入口のパスと先頭のコメントだけを見る。実行するときは、実際のパスを必ず先に表示する
 - 置き場: `$KRUN_ROOT`（未設定時は互換の `$PK_ROOT`）→ カレントから上へ探した `.tmp/keep` → `~/.local/share/chezmoi/.tmp/keep`
 - 守り: 置き場の外を指すシンボリックリンクの入口・`..` や `/` を含む話題名を拒否する。**スクリプトの中身を信頼してよいという保証ではない**（AI が書いたものを利用者が実行する、という信頼の前提は従来の `sh <パス>` と同じ。不安なときは `-n` で先頭のコメントを読む）
-- 対象: Linux・macOS・WSL・Windows（`sh` と Python 3 が要る）。Windows では `krun.cmd`（`-X utf8` 付き。`py -3` が起動できなければ `WindowsApps` を除く `python.exe` にフォールバック）経由で `~/.local/bin/krun` を呼び、`executable_krun` 本体が PATH に `sh` が無ければ Git for Windows の `sh.exe` を補完して MSYS 互換パスで `subprocess.call` 実行する（PowerShell 対話/非対話・cmd・Git Bash のすべてで同じ入口）。Tab 補完は PowerShell には無い。試験は `test/test_krun.py`（CI 互換シムとして `test/test_pk.py` を維持）と `test/test_powershell_functions.py`
+- 対象: Linux・macOS・WSL・Windows（`sh` と Python 3 が要る）。Windows では `krun.cmd`（`-X utf8` 付き。`py -3` が起動できなければ `WindowsApps` を除く `python.exe` にフォールバック）経由で `~/.local/bin/krun` を呼び、`executable_krun` 本体が PATH に `sh` が無ければ Git for Windows の `sh.exe` を補完して MSYS 互換パスで `subprocess.call` 実行する（PowerShell 対話/非対話・cmd・Git Bash のすべてで同じ入口）。Tab 補完は PowerShell には無い。試験は `test/test_krun.py` と `test/test_powershell_functions.py`

@@ -51,12 +51,28 @@ Python の Windows 環境変数復元処理は空文字列を削除してしま�
 | --- | --- | --- |
 | `policy` | `ubuntu-24.04` | PR タイトルの Conventional Commits 検査・`check-case`（大文字小文字すり抜け拒否）・`gitleaks` 秘密検査・GitHub `codeowners/errors` 0 件検査 |
 | `static` | `ubuntu-24.04` | `mise` 導入後に `pre-commit`（commit 段・pre-push 段の `lint-templates-local` を含む）、全 `*.sh` の `shellcheck`、`test_verify`・`test_ci_policy` |
-| `linux` | `ubuntu-24.04` | `chezmoi`・`zsh`・`vim` 導入後に `test/` 全件の pytest |
-| `windows` | `windows-2025` | `PYTHONUTF8=1` で共通コア + `test_windows_assets`・`test_powershell_functions`・`test_windows_terminal_settings`・`test_t3code_remote_access`・`test_krun`（`ci.yml` は当面 `test_pk` 互換シム経由で実行） |
-| `macos` | `macos-latest` | 共通コア + `test_bootstrap_scripts`（BSD `date` 含む）・`test_shell_*`・`test_zshenv_tmpdir`・`test_krun`（`ci.yml` は当面 `test_pk` 互換シム経由で実行） |
+| `linux` | `ubuntu-24.04` | `test/` 全件とスキル内の `test_exp.py` |
+| `windows` | `windows-2025` | 共通コアと Windows 資産・PowerShell 関数・WSL 永続化 |
+| `macos` | `macos-latest` | 共通コアと bootstrap（BSD `date` 含む）・シェル起動 |
 | `ci-gate` | `ubuntu-24.04` | `if: always()` で全ジョブの `success` を検証（依存失敗による `skipped` 通過を禁止。例外は下の `macos` の `abandoned` だけ）。保護パスの人手承認は `main` の Ruleset ＋ `.github/CODEOWNERS`（通常 PR Approve）が担う |
 
-Linux・Windows・macOS の各ジョブは pytest と JUnit 検査の後に `isolated_smoke.py isolate` を実行する。Windows・macOS の共通テスト一覧には `test_tachy_v2_config` を含む。
+共通コアには `test_krun`、`test_tachy_v2_config`、配備境界と CODEOWNERS の形式検査を含む。
+Claude・Codex・T3 Code の設定変換と、[スキル内の exp 回帰試験](experiment-runner.md#契約と依存)も 3 OS で実行する。
+WSL 永続化の試験は Windows レーンでタスクスケジューラと `wsl.exe` を模擬する。
+
+JUnit 検査の閾値は `ci.yml` から `scripts/ci_policy.py check-junit` に渡す。
+0 件収集・失敗・エラーは件数にかかわらず不合格とし、passed 下限割れと skip 上限超過も拒否する。
+
+| レーン | passed 下限 | skip 上限 |
+| --- | ---: | ---: |
+| `static` | 120 | 0 |
+| `linux` | 3,500 | 120 |
+| `windows` | 1,800 | 80 |
+| `macos` | 1,900 | 75 |
+
+3 OS の閾値は [PR #206](https://github.com/applejxd/dotfiles/pull/206) の実測値（Linux 4,138 / 113、Windows 2,189 / 66、macOS 2,314 / 58 の passed / skipped）を基準とする。
+Linux は `krun` 重複収集の解消、Windows は設定変換の POSIX 専用試験など、レーンごとの差に余裕を持たせる。
+各 OS は pytest と JUnit 検査の後に `isolated_smoke.py isolate` を実行する。
 
 **`macos` の割り当て失敗（`abandoned`）だけは、未検証のまま通す**: GitHub ホストの macOS ランナーは容量が逼迫しがちで、割り当てられないままジョブが見放される（直近 50 run のうち 3 run、再実行で救われた分を除いた下限。連続することもある。[記録](../research/agents/ci-macos-runner-abandoned-2026-12.md)）。これは失敗ではなく「実行されなかった」ので、`scripts/ci_policy.py` の `evaluate_gate` は `macos` の `abandoned` に限って通し、Actions の画面に注釈（`::warning`）を出す。`failure`・`cancelled`（後続 push による取り消しを含む）・`skipped`、および `macos` 以外の `abandoned`、保護パスの承認ジョブの `abandoned` は、従来どおり不合格。割り当て失敗の PR は macOS の検証を経ずに通るため、取り込み後の `main` への push で、CI と隔離スモークを改めて確認できる。
 
@@ -66,27 +82,12 @@ Linux・Windows・macOS の各ジョブは pytest と JUnit 検査の後に `iso
 
 ## Linux の GitHub Actions
 
-> 移行期間として並走中。`ci.yml` の `linux` ジョブが後継（`zsh` 導入・JUnit 0 件収集/skip 上限検査付き）。`ci.yml` の安定運用後に人手 push で廃止予定。
-
-`.github/workflows/linux.yml` が `ubuntu-24.04` の素の runner で pytest の全件を回す
-（`uv run … pytest test/ -n auto --dist worksteal`。`scripts/verify.py` の全件と同じ並列の設定）。
-`main` への push、`pull_request`、手動実行で起動する。chezmoi を入れる（無いとテンプレートの試験が
-モジュールごと skip）。`pi`・`mise`・`zsh` などが無いと skip される試験は skip のまま。
-
-素の runner の近似（空の `HOME`・最小の `PATH`・git の identity なし）で全件を回した結果は
-[testing 仕様の実測メモ](../research/testing/testing-spec-notes.md#記録-e1--素の-runner-の近似での全件実行2026-10-22)。
-**本物の runner での結果は未確認で、push 後の初回の実行で確かめる。**
-近似では拾えない差: runner には `node` や `shellcheck` が入っていることがあり、
-その分の skip が実際には実行されて落ちる可能性がある。
+`ci.yml` の `linux` ジョブが `chezmoi`・`zsh`・`vim` を導入し、pytest を `-n auto --dist worksteal` で回す。
+ランナーにないツールに依存する試験は skip し、JUnit 検査で増加を監視する。
 
 ## Windows の GitHub Actions
 
-> 移行期間として並走中。`ci.yml` の `windows` ジョブが後継（共通コア＋Windows 資産・PowerShell 関数・JUnit 検査付き）。`ci.yml` の安定運用後に人手 push で廃止予定。
-
-`.github/workflows/windows.yml` が `windows-2025` の runner で `test/agents/` と
-`test/test_windows_assets.py` を回す。Windows 関連のパス（`*.ps1`、PowerShell の設定、`300_windows/`、
-共有テンプレート、pi の設定、`scripts/agents/`、対象のテスト）への push と、手動実行で起動する。
-
+`ci.yml` の `windows` ジョブで、`test/agents/` と `test/test_windows_assets.py` を含む対象一覧を実行する。
 pytest は `PYTHONUTF8=1` で回す。生成器（`scripts/agents/generate.py`）を起動する modify_ のラッパーと、
 テスト自身の `read_text` を同じ UTF-8 モードに揃えるため。
 揃えないと日本語を cp1252 で書けずに落ち、JSON が途中で切れる。
@@ -339,7 +340,7 @@ OVERALL STATUS: FAILED
 現状:
 
 - 主力の CI は `ci.yml`（`policy`・`static`〔pre-commit / `lint_templates` / shellcheck〕・`linux`・`windows`・`macos`・`ci-gate`）。`main` の Ruleset は `ci-gate` を必須チェックに強制し、保護パスの承認は `.github/CODEOWNERS`（通常 PR Approve）で行う。未マージ close 時の `ai/*` 自動削除は `cleanup-closed-ai-branch.yml`。
-- 旧ワークフロー `linux.yml`・`windows.yml` は移行期間として並走中。cold start の検証は `e2e.yml`（毎月 2 日の schedule と手動）。
+- cold start の検証は `e2e.yml`（毎月 2 日の schedule と手動）。
 - リポジトリは public
 
 ## 既知の未達
@@ -352,7 +353,6 @@ OVERALL STATUS: FAILED
 
 - 2 フェーズ bootstrap の本物の `bw` での確認（`bootstrap` モードはスタブで流れだけを見る）
 - `arm2404`（arm64、Pi 扱いなし）での `apply`
-- 旧ワークフロー `linux.yml`・`windows.yml` の整理（人手 push が必要）
 
 ### 未検証のまま残っているもの
 

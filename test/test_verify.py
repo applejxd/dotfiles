@@ -80,13 +80,13 @@ def test_pytest_command_adds_pywinpty_only_for_windows_interactive_tests(monkeyp
         verify, "os", SimpleNamespace(name=os_name, environ=os.environ, cpu_count=os.cpu_count)
     )
     interactive = "test/test_powershell_interactive.py"
-    for targets in ([interactive], ["test/"]):
+    for targets in ([interactive], verify.FULL_TEST_TARGETS):
         cmd = verify.pytest_command(targets)
         assert ("pywinpty" in cmd) == (os_name == "nt")
         if os_name == "nt":
             at = cmd.index("pywinpty")
             assert cmd[at - 1] == "--with" and at < cmd.index("--no-project")
-    assert "pywinpty" not in verify.pytest_command(["test/"], ignore=[interactive])
+    assert "pywinpty" not in verify.pytest_command(verify.FULL_TEST_TARGETS, ignore=[interactive])
     assert "pywinpty" not in verify.pytest_command(["test/test_windows_assets.py"])
 
 
@@ -94,7 +94,7 @@ def _pytest_targets(result) -> set[str]:
     targets: set[str] = set()
     for cmd in result.commands:
         if "pytest" in cmd:
-            targets.update(a for a in cmd if a.startswith("test/") and a.endswith(".py"))
+            targets.update(a for a in cmd if a.startswith(("test/", "home/")) and a.endswith(".py"))
     return targets
 
 
@@ -285,7 +285,10 @@ def test_file_a_test_reads_selects_that_test():
         ("home/dot_agents/skills/session-ops/SKILL.md", "test/agents/test_friction_scan.py"),
         ("home/dot_agents/skills/session-ops/SKILL.md", "test/agents/test_session_recall.py"),
         ("home/dot_agents/skills/experiment-runner/SKILL.md", "test/agents/test_away_guard.py"),
-        ("home/dot_agents/skills/experiment-runner/SKILL.md", "test/test_exp.py"),
+        (
+            "home/dot_agents/skills/experiment-runner/SKILL.md",
+            "home/dot_agents/skills/experiment-runner/tests/test_exp.py",
+        ),
         ("home/dot_agents/skills/sdd-docs/SKILL.md", "test/test_docs_state.py"),
         (
             "home/dot_pi/agent/modify_mcp.json.py.tmpl",
@@ -351,6 +354,24 @@ def test_full_run_is_staged_cheap_first_and_t2_is_the_complement():
     assert commands[-1] == t2 and len(commands) == sum(map(len, stages))
     # T1 が空なら段は 2 つ (T0 / T2)
     assert len(verify.full_stages([], [])) == 2
+
+
+@pytest.mark.parametrize("local_selected", [False, True])
+@pytest.mark.parametrize("exp_selected", [False, True])
+def test_local_and_vendored_test_are_run_once_across_t1_and_t2(local_selected, exp_selected):
+    exp_test = "home/dot_agents/skills/experiment-runner/tests/test_exp.py"
+    local_test = "test/test_krun.py"
+    tests = [local_test, exp_test]
+    selected = [test for test, use_t1 in zip(tests, (local_selected, exp_selected), strict=True) if use_t1]
+    # T2 を空にしない別ファイルを置き、T1 に選ばれた直指定ファイルが再実行されないことも見る。
+    stages = verify.full_stages(selected, test_files=[*tests, "test/test_ci_policy.py"])
+    t2, = stages[-1]
+    t1 = stages[1] if len(stages) == 3 else []
+    t1_targets = _pytest_targets(SimpleNamespace(commands=t1))
+    assert "test/" in t2
+    for test in tests:
+        in_t2 = test in t2 if test == exp_test else f"--ignore={test}" not in t2
+        assert (test in t1_targets) + in_t2 == 1, (test, t1, t2)
 
 
 def test_selective_plan_runs_cheap_checks_before_tests():
