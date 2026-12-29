@@ -80,6 +80,17 @@ def test_common_section_is_in_every_machine_and_the_home_section_only_at_home(os
         assert text.startswith("# 個人用カスタム指示（Gemini / Antigravity 用）\n")
         assert text.count(section("agent-instructions-common.md")) == 1
         assert text.count("## 応答・書式・検証") == 1
+        for marker in (
+            "差分パッチ全文",
+            "同じ worktree 内の `.tmp/review/`",
+            "`bash`・別 worktree への `cd`・作業ツリー外の読取を禁止",
+            '`t3_thread_send`（`mode: "queue"`）',
+            "監視状況（`tachy pr --wait` 中／監視なし）",
+            "受領ターン",
+            "`watch_pull_request`",
+            "`archive 可` / `settle 可（保留・後で確認）` / `継続`",
+        ):
+            assert text.count(marker) == 1, marker
     assert section("agent-instructions-home.md") in home
     assert "tailscale" not in work  # 会社の機へ家の機の節 (tailnet) を出さない
 

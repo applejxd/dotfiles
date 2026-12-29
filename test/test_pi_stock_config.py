@@ -623,7 +623,7 @@ def test_stock_agents_md_has_the_same_delegation_policy_at_home_and_work(tmp_pat
             "問いが 1 件でも、複数モジュールの依存・挙動は `scout`、複数の一次資料の照合は `researcher`",
             "少数回の検索・公式資料 1 件で済めば親が調べる",
             "互換性・権限・安全に影響する変更は、数行でもコミット前に新しいコンテキストの読み取り専用 `reviewer` が独立監査",
-            "要件・差分（ファイルで渡す）・検査結果と未検証事項を渡し、実装者の自己評価は渡さない",
+            "資料の渡し方は共通指示「独立監査と権限境界」に従う",
             "契約に目的・範囲・禁止事項・読む資料・停止条件・検査コマンドを書く",
             "親は同じ検査を再実行",
             "`async: true` で起動して応答を終え、完了通知で再開",
@@ -631,6 +631,7 @@ def test_stock_agents_md_has_the_same_delegation_policy_at_home_and_work(tmp_pat
             "承認が要る操作（`chezmoi apply`・外部書き込み。`push` は deny）と秘密は子に任せない",
         ):
             assert marker in section
+        assert text.count("## 独立監査と権限境界\n") == 1
         policy.append(section)
     assert policy[0] == policy[1]
 

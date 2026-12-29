@@ -33,12 +33,13 @@ GitHub / Gitea のどちらも `tachy` を使う。組織の認証・承認・�
 ## 提出後の監視と着地
 
 - **マージ主体は 1 つ**: `strict` は GitHub の Auto-Merge、`fast` / `checked` の client 自動着地は稼働中の `tachy pr --wait` だけに任せる。Gitea でサーバ予約済みの場合はサーバだけに任せ、手動マージ設定なら自動マージしない。別のマージ操作を重ねない。
-- **監視担当は 1 人**: `tachy pr --wait` が監視中は別の監視を始めない。未マージで終了したら親または担当 1 人が引き継ぎ、GitHub の PR は T3 の `watch_pull_request`、使えない環境では forge の監視手段で見届ける。client 着地を再開するなら、別監視を止めてから `tachy pr --wait` に戻す。
-- **Gitea など GitHub 以外の forge**: `watch_pull_request` 単独の自動起床に頼らず、提出時は `tachy pr --wait 900` で CI 完了を見届けることを優先する。未完了で戻ったら、引き継いだ担当が対象リポジトリで `tachy status` を確認し、着地は最新の `origin/main` でも照合する。
+- **監視担当は 1 人**: `tachy pr --wait` が監視中は別の監視を始めない。未マージで終了したら親または担当 1 人に引き継ぐ。client 着地を再開するなら別監視を止めてから `tachy pr --wait` に戻す。
+- **GitHub**: T3 では親がエージェントの共通指示「T3 Code 接続時の運用」に従って受領ターンに確認・監視する。委譲された子は T3 の監視登録をしない。T3 が使えない環境では監視担当が forge の監視手段を使う。
+- **Gitea など GitHub 以外**: 別環境・別リポジトリの親から T3 の PR 読取・監視だけで解決・自動起床するとは限らない。提出時に対象リポジトリで `tachy pr --wait 900` を使い、CI 完了を見届ける。未完了で戻ったら担当が対象リポジトリで `tachy status` を確認し、着地は最新の `origin/main` でも照合する。
 - **Approve は CI の後**: `strict` の保護パスでは `--wait` でも `status: "awaiting-approval"`・終了コード `0` で即終了する。監視担当が `tachy` の結果 JSON の `head_sha`（提出・検証済み SHA）と最新 PR HEAD の一致、および同じ SHA の全必須 CI 成功を確認してから、人間へ GitHub の Approve を頼む。HEAD が変わったら再検証し、CI 未到着を成功と見なさない。
 - **CI 失敗の切り分け**: `ci_logs` で原因を確認する（T3 外では forge の同等機能）。0 ステップの `cancelled` など確認できたランナー障害は `ci_rerun` で再試行する（PR あたり最大 2 回）。コード・テスト起因なら基準や上限を緩めず修正・再検証して再提出する（PR あたり最大 2 ラウンド）。原因不明、上限到達、または人間の判断・権限が必要なら、自動対応を止めて状況を報告する。
 
-独立 reviewer は `external_directory: deny` を維持し、親が `.tmp/review/` に渡した資料だけを読む。
+独立監査の資料の渡し方と権限境界は、エージェントの共通指示「独立監査と権限境界」に従う。
 
 - [コマンドと運用](references/cli-and-ops.md)・[Gitea/GitHub の fast](references/gitea-flow.md)
 - [GitHub App 導入](references/github-setup.md)・[Gitea 導入](references/gitea-setup.md)・[ローカル E2E](references/gitea-parallel-sandbox.md)
