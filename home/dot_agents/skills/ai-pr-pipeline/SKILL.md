@@ -33,7 +33,8 @@ GitHub / Gitea のどちらも `tachy` を使う。組織の認証・承認・�
 ## 提出後の監視と着地
 
 - **マージ主体は 1 つ**: `strict` は GitHub の Auto-Merge、`fast` / `checked` の client 自動着地は稼働中の `tachy pr --wait` だけに任せる。Gitea でサーバ予約済みの場合はサーバだけに任せ、手動マージ設定なら自動マージしない。別のマージ操作を重ねない。
-- **監視担当は 1 人**: `tachy pr --wait` が監視中は別の監視を始めない。未マージで終了したら親または担当 1 人が引き継ぎ、T3 では `watch_pull_request`、使えない環境では forge の監視手段で見届ける。client 着地を再開するなら、別監視を止めてから `tachy pr --wait` に戻す。
+- **監視担当は 1 人**: `tachy pr --wait` が監視中は別の監視を始めない。未マージで終了したら親または担当 1 人が引き継ぎ、GitHub の PR は T3 の `watch_pull_request`、使えない環境では forge の監視手段で見届ける。client 着地を再開するなら、別監視を止めてから `tachy pr --wait` に戻す。
+- **Gitea など GitHub 以外の forge**: `watch_pull_request` 単独の自動起床に頼らず、提出時は `tachy pr --wait 900` で CI 完了を見届けることを優先する。未完了で戻ったら、引き継いだ担当が対象リポジトリで `tachy status` を確認し、着地は最新の `origin/main` でも照合する。
 - **Approve は CI の後**: `strict` の保護パスでは `--wait` でも `status: "awaiting-approval"`・終了コード `0` で即終了する。監視担当が `tachy` の結果 JSON の `head_sha`（提出・検証済み SHA）と最新 PR HEAD の一致、および同じ SHA の全必須 CI 成功を確認してから、人間へ GitHub の Approve を頼む。HEAD が変わったら再検証し、CI 未到着を成功と見なさない。
 - **CI 失敗の切り分け**: `ci_logs` で原因を確認する（T3 外では forge の同等機能）。0 ステップの `cancelled` など確認できたランナー障害は `ci_rerun` で再試行する（PR あたり最大 2 回）。コード・テスト起因なら基準や上限を緩めず修正・再検証して再提出する（PR あたり最大 2 ラウンド）。原因不明、上限到達、または人間の判断・権限が必要なら、自動対応を止めて状況を報告する。
 
