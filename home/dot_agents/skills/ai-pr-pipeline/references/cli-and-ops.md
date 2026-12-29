@@ -32,3 +32,5 @@ CI 必須の自動マージや fast / strict の動作は変わらない。信�
 - `tachy init --tier checked --emit-only --no-auto-merge` は、checked の設定を生成する。コミット・push は行わない。機だけで有効化する場合は `--local` を使う。
 - `tachy init --tier strict --emit-only` は、GitHub 向けの設定・CODEOWNERS を準備する。既存の CI や保護を勝手に置き換えない。
 - `--apply` は人間に引き継ぐ。保護に必要な CI や CODEOWNERS が対象枝に存在することを確認してから適用する。
+
+`init` / `pr --fix` の最小 CI を超えて CI の検査・テストを追加・拡充するときは、`test-design` で設計する（探索を要する純粋ロジックの網羅検証は `formal-verify`）。

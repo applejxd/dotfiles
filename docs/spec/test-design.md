@@ -19,6 +19,8 @@
 
 ## 適用境界
 
+[`tachy` の最小 CI](../../home/dot_agents/skills/ai-pr-pipeline/references/cli-and-ops.md#初期化と診断)を超えて CI の検査・テストを追加・拡充するときは、`test-design` で設計する。
+
 [formal-verify](verification-skills.md) は、真偽条件と探索対象を切り出せる純粋ロジックの網羅検査・証明を担う。
 3 条件をすべて満たす設計や、レビュー・デバッグで同種の反例が 2 回以上出た問題は `formal-verify` へ渡す。
 `test-design` では接続契約、実環境の観測、独立した代表例と過去反例を扱う。
