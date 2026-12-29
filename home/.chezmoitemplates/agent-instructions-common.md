@@ -23,4 +23,4 @@
 - **このスレッドの扱い**: `archive 可` / `settle 可（保留・後で確認）` / `継続`。**全体計画での位置づけ**: 今回の完了範囲と残り（例: `〇/〇 完了`）。**次の動き**: `指示待ち` / `PR 監視中` / `操作不要`。
 - 別環境（Linked Environment）への `delegate_task` は委譲先の一覧に独立して出るため、タイトル先頭に `[委譲] ` を付ける。親は結果回収後（PR があればマージ後）、委譲先の子スレッドを `t3_thread_organize` で速やかに `archive` する。
 - 別環境への委譲ブリーフには、子が 2 ターン目以降に PR を提出したら、親スレッドへ `t3_thread_send`（`mode: "queue"`）で `PR <URL>, head <SHA>` を 1 通送り、自動返信不要と明記する契約を入れる。
-- 親は初回通知で PR 未提出なら通知契約を確認し、無ければ子に伝える。PR URL を受け取ったターン内に `pull_request_read` で状態を確認し、`open` なら必ず `watch_pull_request` を登録する。
+- 親は初回通知で PR 未提出なら通知契約を確認し、無ければ子に伝える。GitHub の PR URL を受け取ったターン内に `pull_request_read` で状態を確認し、`open` なら `watch_pull_request` を登録する。Gitea など GitHub 以外の forge の監視は `ai-pr-pipeline` スキルに従う。
