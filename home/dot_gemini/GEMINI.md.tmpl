@@ -7,6 +7,13 @@
 
 {{ includeTemplate "agent-instructions-home.md" . | trim }}
 
+## 自宅機での実行先
+
+- **ローカル実行**: Pi に一本化する。Copilot / Codex のモデルも Pi を経由し、権限・スキル・MCP を統一する。例外として `agy` だけはローカル実行してよい。
+- **クラウド実行（GitHub リポジトリ）**: Codex は `codex --cloud` / `codex exec --cloud` を使い、対象ブランチを事前に push する。Antigravity は `agy --remote-agent` を使う。
+- **Copilot のクラウド実行**: `gh agent-task create --repo github.com/<owner>/<repo> --base main '<指示>'` で非対話投入し、`copilot sessions list --remote --json` で追跡する。対話型の `copilot --cloud` は未実測。所有者が異なり元リポジトリが読み取り専用なら、許可された fork を `gh repo sync` で同期してから投入する。通常の公開リポジトリは fork PR、`strict` / `tachy` 管理リポジトリはローカルの `ai/*` 枝に `git fetch` と `git merge --ff-only` で取り込んで既存の `tachy pr` 手順に合流する。
+- **Pi で行う作業**: Gitea リポジトリ、ローカル環境に依存する作業と、`tachy pr` での提出・Auto-Merge の予約はローカルの Pi で行う。
+
 ## T3 Code での委譲と役割分担
 
 Antigravity（agy）は自宅機でのみ使う。ADR-0037 に従い、`xsearch` や `websearch` などの自作 MCP の宣言は Pi に集約し、agy には追加しない。
@@ -22,7 +29,7 @@ Antigravity（agy）は自宅機でのみ使う。ADR-0037 に従い、`xsearch`
 - **探索・調査・資料照合**（`role: "research"`）: `providerInstanceId: "pi"`、`model: "github-copilot/claude-sonnet-5.5"`、`thinking: "medium"`。複雑な読解・設計調査は `"high"`。3 ファイル以上の読解や反復検索は最初から委譲し、ファイルパスと行番号を根拠に添えた要約を受け取る。
 - **実装・テスト・検証**（`role: "implementation"` / `"test"`）: `providerInstanceId: "pi"`、`model: "github-copilot/gpt-6.2-sol"`、`thinking: "high"`。難所は `"xhigh"`。数行の自明な修正や文書 1 か所なら親が直してよい。複数ファイルの編集やテスト・lint の反復は Pi に委譲する。並列編集は `isolation: "worktree"` または独立した worktree を使う。
 - **独立レビュー・監査**: 挙動・設計・互換性・権限・安全に影響する変更は、[独立監査と権限境界](#独立監査と権限境界)に従い別コンテキストで監査する。agy が `delegate_task` で直接依頼する場合は `role: "review"`、`providerInstanceId: "pi"`、`model: "github-copilot/claude-sonnet-5.5"`、`thinking: "high"`。これはシェル無しの Pi ネイティブ監査ではない。
-- **膠着時の打破**: 同じ失敗に対する修正を 2 回試しても原因を絞る証拠が得られないとき、または Sonnet / Sol / Neon で原因を絞れない難問に限り、`providerInstanceId: "codex"`、`model: "gpt-6.3-astra"`、`reasoningEffort: "high"` で 1 回だけ委譲する。Pi の権限・スキルが要る場合だけ `providerInstanceId: "pi"`、`model: "openai-codex/gpt-6.3-astra"` を使う。再現手順・否定済みの仮説・根拠を渡し、別の仮説とそれを区別できる最小の実験を求める。Astra は通常作業には使わない。
+- **膠着時の打破**: 同じ失敗に対する修正を 2 回試しても原因を絞る証拠が得られないとき、または Sonnet / Sol / Neon で原因を絞れない難問に限り、`providerInstanceId: "pi"`、`model: "openai-codex/gpt-6.3-astra"`、`thinking: "high"` で 1 回だけ委譲する。再現手順・否定済みの仮説・根拠を渡し、別の仮説とそれを区別できる最小の実験を求める。Astra は通常作業には使わない。
 
 独立した依頼は `delegate_task`（`mode: "async"`）で並列に出し、ポーリングせず通知で再開する。重要な変更・検査結果は親が確認する。
 {{- end }}

@@ -293,16 +293,6 @@ RULES: tuple[Rule, ...] = (
         ("templates",),
     ),
     Rule(
-        "Codex の設定 (config の部分管理・AGENTS.md・rules)",
-        (
-            "home/dot_codex/**",
-            "home/.chezmoitemplates/agent-instructions-common.md",
-            "home/.chezmoitemplates/agent-instructions-home.md",
-        ),
-        ("test_codex_config_modify", "test_codex_instructions", "test_chezmoi_templates"),
-        ("templates",),
-    ),
-    Rule(
         "Gemini / agy の指示とスキル発見設定",
         (
             "home/dot_gemini/**",

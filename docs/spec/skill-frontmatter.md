@@ -7,7 +7,7 @@ CLI ごとの解釈の違い、`allowed-tools` の書き方、fork の基準、�
 ## pi の解釈
 
 スキルは `~/.agents/skills` に置き、pi が読む（`home/dot_agents/skills/`。2026-11 に、pi が読まない `~/.claude/skills` から移した）。
-Claude Code・Copilot CLI・OpenCode は撤去した（[ADR-0037](../adr/0037-retire-custom-profile-and-other-harnesses.md)）が、スキルの frontmatter は、他の CLI でも読めるよう、公開の標準の形のまま保つ。
+ローカルの主ハーネスは Pi に絞った（[ADR-0037](../adr/0037-retire-custom-profile-and-other-harnesses.md)）が、スキルの frontmatter は、他の CLI でも読めるよう、公開の標準の形のまま保つ。自宅機での例外は [CLI の導入と管理](cli-management.md#家の機だけの-ai-cli) を参照。
 
 | フィールド | pi |
 | --- | --- |

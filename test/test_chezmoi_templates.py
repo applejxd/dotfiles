@@ -781,8 +781,8 @@ def test_is_work_follows_the_personal_username_unless_overridden(username, data,
         ("linux", "worker", {"work": False}, False),
     ],
 )
-def test_codex_config_is_deployed_only_to_personal_linux_and_windows(tmp_path, os_name, username, data, ignored):
-    """Codex は家の機の Linux / Windows だけに入れる。設定 (~/.codex/config.toml) も同じ範囲にだけ配る。"""
+def test_codex_legacy_skill_cleanup_is_limited_to_home_linux_and_windows(tmp_path, os_name, username, data, ignored):
+    """旧配布の Codex スキルの掃除は、自宅の Linux / Windows にだけ適用する。"""
     rendered = render(home=str(tmp_path), username=username, os_name=os_name, data=data)
 
     assert (".codex" in rendered) is ignored

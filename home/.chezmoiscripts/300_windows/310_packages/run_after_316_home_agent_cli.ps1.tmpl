@@ -2,9 +2,9 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-# 家の機 (is-work が false) だけに、AI CLI の agy (Antigravity CLI) と codex (OpenAI Codex CLI) を公式インストーラー (install.ps1) で導入する。
+# 家の機 (is-work が false) だけに、agy とクラウド実行用の codex / copilot を導入する。
 # 導入済み (PATH 上にある、または既定の場所にある) ものは再導入しない。更新は chezmoi では行わない。
-# 失敗しても apply は止めず、run_after_ なので次の apply で走り直す。片方が失敗しても、もう片方は続ける。
+# 失敗しても他の CLI と apply は止めず、run_after_ なので次の apply で再試行する。
 # see docs/spec/cli-management.md#家の機だけの-ai-cli
 
 {{ includeTemplate "powershell/env-path.ps1" }}
@@ -24,6 +24,18 @@ $clis = @(
   @{ Name = 'codex'; Url = 'https://chatgpt.com/codex/install.ps1'; BinDir = '%LOCALAPPDATA%\Programs\OpenAI\Codex\bin'; Exe = 'codex.exe'; Args = @() }
 )
 
+function Invoke-CliInstaller {
+  param([string]$FilePath, [string[]]$ArgumentList)
+  $proc = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -NoNewWindow -PassThru
+  # -Wait 無しでは、終了後の ExitCode が空になることがあるので、先にハンドルを掴む
+  $null = $proc.Handle
+  if (-not $proc.WaitForExit($installTimeoutMs)) {
+    try { $proc.Kill() } catch { Write-Verbose "kill failed: $_" }
+    throw "インストーラーが $($installTimeoutMs / 60000) 分で終わらないため止めました"
+  }
+  if ($proc.ExitCode -ne 0) { throw "インストーラーが失敗しました (exit=$($proc.ExitCode))" }
+}
+
 function Install-Cli {
   # 本体を Invoke-Expression へ流さず、取得し切ってから子プロセスで実行する (終了コードで成否を見る)
   param([Parameter(Mandatory)][hashtable]$Cli)
@@ -34,14 +46,7 @@ function Install-Cli {
     $hostExe = (Get-Process -Id $PID).Path
     # -File のパスは空白を含みうるので二重引用符で囲む
     $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$installer`"") + @($Cli.Args)
-    $proc = Start-Process -FilePath $hostExe -ArgumentList $argList -NoNewWindow -PassThru
-    # -Wait 無しでは、終了後の ExitCode が空になることがあるので、先にハンドルを掴む
-    $null = $proc.Handle
-    if (-not $proc.WaitForExit($installTimeoutMs)) {
-      try { $proc.Kill() } catch { Write-Verbose "kill failed: $_" }
-      throw "install.ps1 が $($installTimeoutMs / 60000) 分で終わらないため止めました"
-    }
-    if ($proc.ExitCode -ne 0) { throw "install.ps1 が失敗しました (exit=$($proc.ExitCode))" }
+    Invoke-CliInstaller -FilePath $hostExe -ArgumentList $argList
   } finally {
     Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
   }
@@ -74,4 +79,23 @@ foreach ($cli in $clis) {
   }
 }
 Update-PathFromEnvironment
+
+# Copilot CLI は Windows 公式の WinGet 版を使う。配置先・PATH への追加は WinGet が管理する。
+if (-not (Get-Command copilot -CommandType Application -ErrorAction SilentlyContinue)) {
+  try {
+    $winget = Get-Command winget -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $winget) { throw 'WinGet が見つかりません' }
+    Write-Host 'copilot を導入します...'
+    Invoke-CliInstaller -FilePath $winget.Source -ArgumentList @(
+      'install', '--id', 'GitHub.Copilot', '--exact', '--source', 'winget',
+      '--no-upgrade', '--silent', '--disable-interactivity', '--accept-package-agreements', '--accept-source-agreements'
+    )
+    Update-PathFromEnvironment
+    if (-not (Get-Command copilot -CommandType Application -ErrorAction SilentlyContinue)) {
+      throw 'copilot が PATH に見つかりません'
+    }
+  } catch {
+    Write-Warning "copilot の導入を確認できませんでした。次の chezmoi apply で再試行します: $_"
+  }
+}
 {{- end }}

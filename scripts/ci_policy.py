@@ -56,7 +56,6 @@ PROTECTED_EXACT_CASED: frozenset[str] = frozenset(
         "home/dot_bash_profile",
         "home/dot_bashrc",
         "home/dot_claude/modify_private_settings.json",
-        "home/dot_codex/modify_private_config.toml.py.tmpl",
         "home/dot_config/git/config.tmpl",
         "home/dot_local/share/zsh/site-functions/_krun",
         "home/dot_pi/agent/modify_compaction.json.py.tmpl",
