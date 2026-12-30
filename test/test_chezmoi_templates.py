@@ -271,7 +271,7 @@ def test_pi_sandbox_runner_is_linux_only(tmp_path, os_name, ignored):
         ".local/bin/pib",
         ".local/bin/pib-shell",
         ".local/bin/pib-handoff",
-        ".local/bin/ph",
+        ".local/bin/khron",
         ".config/pi-sandbox",
         ".config/pi-sandbox/**",
         ".pi/agent/local-packages/pi-sandbox-toggle",

@@ -305,7 +305,7 @@ def test_agy_skills_template_selects_rendering_and_distribution_checks():
     assert verify.LINT_TEMPLATES in result.commands
 
 
-@pytest.mark.parametrize("name", ["pib-handoff", "ph"])
+@pytest.mark.parametrize("name", ["pib-handoff", "khron"])
 def test_pi_sandbox_rule_selects_test_pib_handoff(name):
     path = f"home/dot_local/bin/executable_{name}"
     result = verify.plan([path], ["test/test_pib_handoff.py"], refs={})

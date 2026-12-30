@@ -1194,14 +1194,16 @@ def out_json(capsys) -> dict[str, Any]:
 
 
 def test_pr_dry_run_prints_a_structured_summary_and_writes_nothing(tmp_path, capsys):
-    repo = make_repo(tmp_path, files={"feature.txt": "x\n", ".github/workflows/ci.yml": "name: ci\n"})
+    repo = make_repo(tmp_path, files={"feature.txt": "x\n", "scripts/ci_policy.py": "x = 1\n"})
     env = StrictEnv(repo, FakeGitHub())
     assert env.run("pr", "--dry-run") == 0
     cap = capsys.readouterr()
     data = json.loads(cap.out)  # 標準出力は JSON だけ（経過は標準エラー）
+    assert data.pop("preflight")["ok"] is True
     assert data == {"dry_run": True, "tier": "strict", "auth_mode": "github-app", "platform": "github", "repo": "owner/repo",
                     "branch": "ai/x", "base": "develop", "title": "feat: x", "changed_count": 2,
-                    "protected_paths": [".github/workflows/ci.yml"]}
+                    "protected_paths": ["scripts/ci_policy.py"], "schema_version": 1, "command": "pr", "phase": "pr",
+                    "status": "dry-run", "reason_code": "OK", "next_actor": "agent", "next_action": "run-pr"}
     assert "[gate]" in cap.err and "dry-run" in cap.err
     assert env.pushes == [] and env.forge.writes() == []
 
@@ -1235,15 +1237,43 @@ def test_pr_reuses_an_existing_open_pr(tmp_path, capsys):
     assert data["created"] is False and data["auto_merge_enabled"] is True
 
 
-def test_pr_with_protected_paths_does_not_wait_forever_and_flags_human_approval(tmp_path, capsys):
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_pr_workflow_change_requires_human_push_and_resumes_at_exact_sha(tmp_path, capsys, dry_run):
     repo = make_repo(tmp_path, files={".github/workflows/ci.yml": "name: ci\n"})
+    env = StrictEnv(repo, FakeGitHub())
+    flags = ["--dry-run"] if dry_run else []
+    for push_flags, remote_sha in (([], head_sha(repo)), (["--no-push"], None), (["--no-push"], "b" * 40)):
+        env.remote_sha = remote_sha
+        assert env.run("pr", "--json", *flags, *push_flags) == 1
+        data = out_json(capsys)
+        assert data["status"] == "blocked" and data["reason_code"] == "WORKFLOWS_HUMAN_PUSH"
+        assert data["next_actor"] == "human" and data["next_action"] == "human-push-then-no-push"
+        assert f"git push origin {head_sha(repo)}:refs/heads/ai/x && tachy pr --no-push" in data["next_command"]
+        assert not env.pushes and not env.forge.writes()
+    env.remote_sha = head_sha(repo)
+    assert env.run("pr", "--json", "--no-push", *flags) == 0
+    assert out_json(capsys)["status"] == ("dry-run" if dry_run else "awaiting-approval")
+    assert env.pushes == [] and bool(env.forge.pr) == (not dry_run)
+
+
+def test_pr_workflow_preflight_blocks_a_mixed_case_path_before_push(tmp_path, capsys):
+    repo = make_repo(tmp_path, files={".GitHub/Workflows/ci.yml": "name: ci\n"})
+    env = StrictEnv(repo, FakeGitHub())
+    assert env.run("pr", "--json") == 1
+    data = out_json(capsys)
+    assert (data["status"], data["reason_code"]) == ("blocked", "WORKFLOWS_HUMAN_PUSH")
+    assert not env.pushes and not env.forge.writes()
+
+
+def test_pr_with_protected_paths_does_not_wait_forever_and_flags_human_approval(tmp_path, capsys):
+    repo = make_repo(tmp_path, files={"scripts/ci_policy.py": "x = 1\n"})
     forge = FakeGitHub()
     env = StrictEnv(repo, forge)
     assert env.run("pr", "--wait", "600") == 0
     cap = capsys.readouterr()
     data = json.loads(cap.out)
     assert data["needs_human_approval"] is True and data["status"] == "awaiting-approval" and data["auto_merge_enabled"] is True
-    assert data["protected_paths"] == [".github/workflows/ci.yml"] and "Approve 待ち" in cap.err
+    assert data["protected_paths"] == ["scripts/ci_policy.py"] and "Approve 待ち" in cap.err
     assert env.clock.t == 0  # 待機（sleep）していない
 
 
@@ -1491,6 +1521,58 @@ def test_status_shows_pr_checks_auto_merge_and_protected_paths(tmp_path, capsys)
     assert "#7 ai/x -> develop: open" in out and "Auto-Merge: 予約済み" in out and "run 1/1 件が成功" in out
     assert "保護パス 2 件" in out and ".github/workflows/ci.yml" in out and "secure/old.txt" in out
     assert forge.writes() == []
+
+
+@pytest.mark.parametrize(("check", "decision", "budget", "auto_merge", "reason", "ci"), [
+    ("success", "REVIEW_REQUIRED", 0, True, "AWAIT_APPROVAL", "green"),
+    ("success", "APPROVED", 0, True, "READY_TO_MERGE", "green"),
+    ("success", "APPROVED", 0, False, "READY_TO_MERGE", "green"),
+    (None, "REVIEW_REQUIRED", 0, True, "CI_PENDING", "pending"),
+    ("other-app", "REVIEW_REQUIRED", 0, True, "CI_PENDING", "pending"),
+    ("cancelled", "REVIEW_REQUIRED", 2, True, "RUNNER_RETRY_LIMIT", "cancelled"),
+    ("failure", "REVIEW_REQUIRED", 0, True, "CODE_FAILED", "failed"),
+    ("success", "CHANGES_REQUESTED", 0, True, "REVIEW_CHANGES_REQUESTED", "green"),
+])
+def test_status_json_strict_verifies_required_checks_and_review(
+    tmp_path, capsys, monkeypatch, check, decision, budget, auto_merge, reason, ci,
+):
+    repo = make_repo(tmp_path)
+    sha = head_sha(repo)
+    forge = FakeGitHub()
+    env = StrictEnv(repo, forge)
+    forge.pr = forge.make_pr("ai/x", "develop")
+    forge.pr["head"]["sha"] = sha
+    forge.pr["auto_merge"] = {"merge_method": "squash"} if auto_merge else None
+    forge.rules[1]["parameters"]["required_status_checks"] = [{"context": "ci", "integration_id": 42}]
+    forge.graphql = (200, {"data": {"repository": {"pullRequest": {
+        "state": "OPEN", "headRefOid": sha, "baseRefOid": forge.branch_shas["develop"], "reviewDecision": decision,
+    }}}})
+    underlying = forge.request
+
+    def request(method, path, body=None):
+        if path.startswith(f"{ROOT_PATH}/commits/{sha}/check-runs?"):
+            assert method == "GET"
+            rows = [{"id": 1, "name": "optional", "app": {"id": 42}, "head_sha": sha,
+                     "status": "completed", "conclusion": "failure"}]
+            if check is not None:
+                rows.append({"id": 2, "name": "ci", "app": {"id": 99 if check == "other-app" else 42}, "head_sha": sha,
+                             "status": "completed", "conclusion": "success" if check == "other-app" else check})
+            return 200, {"check_runs": rows, "total_count": len(rows)}
+        return underlying(method, path, body)
+
+    monkeypatch.setattr(forge, "request", request)
+    assert env.run("status", "--json", "--expect-sha", sha, "--reruns-used", str(budget)) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["reason_code"] == reason and result["auto_merge_enabled"] is auto_merge
+    if reason == "READY_TO_MERGE":
+        assert (result["status"], result["next_actor"], result["next_action"]) == (
+            ("auto-merge-scheduled", "server", "wait") if auto_merge else ("submitted", "agent", "submit")
+        )
+    assert result["approve_gate"] == {"pr_state": "open", "sha_match": True, "base_up_to_date": True,
+                                      "required_ci": ci, "review_decision": decision, "expected_sha_source": "explicit",
+                                      "awaiting_approval": decision == "REVIEW_REQUIRED", "ready": reason == "AWAIT_APPROVAL"}
+    [query] = forge.writes()
+    assert query[:2] == ("POST", "/graphql") and query[2]["query"].startswith("query(")
 
 
 def test_status_without_pr(tmp_path, capsys):

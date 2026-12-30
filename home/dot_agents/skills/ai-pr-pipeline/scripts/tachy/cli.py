@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -25,9 +26,11 @@ from .auth import DEFAULT_TOKEN_FILE
 from .common import EXIT_ERROR, FlowError, redact, require_branch, require_remote
 from .config import TIERS
 from .context import build_context
+from .contract import error_payload
+from .forge import redact_json
 from .gate import load_merge_gate
 from .onboard import cmd_init
-from .pipeline import cmd_bundle_land, cmd_cleanup, cmd_doctor, cmd_pr, cmd_status
+from .pipeline import _emit, _say, cmd_bundle_land, cmd_cleanup, cmd_doctor, cmd_pr, cmd_status
 
 VERBS = ("init", "pr", "bundle", "check", "doctor", "status", "cleanup")
 CHECK_COMMANDS = ("stamp-verify", "record-review", "pre-open", "pre-merge")
@@ -45,6 +48,13 @@ def _common(parser: argparse.ArgumentParser, *, suppress: bool) -> None:
     parser.add_argument("--remote", default=d("origin"), help="対象 remote（既定 origin）")
     parser.add_argument("--cwd", default=d(None), help="git 操作の作業ディレクトリ（既定: カレント）")
     parser.add_argument("--token-file", default=d(None), help=f"Gitea のトークンファイル（既定: GITEA_TOKEN_FILE か {DEFAULT_TOKEN_FILE}）")
+
+
+def _nonnegative(value: str) -> int:
+    count = int(value)
+    if count < 0:
+        raise argparse.ArgumentTypeError("0 以上を指定してください")
+    return count
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -97,6 +107,7 @@ def build_parser() -> argparse.ArgumentParser:
     pp.add_argument("--open-on-yellow", action="store_true",
                     help="checked: pre-open が 🟡 でも PR 作成まで進む（同僚レビュー必須だけなら指定不要）")
     pp.add_argument("--dry-run", action="store_true", help="push・PR 作成・マージをせず、解決した設定と検問だけを示す")
+    pp.add_argument("--json", action="store_true", help="結果を JSON で標準出力に、経過を標準エラーに出す")
     pp.add_argument("--grace", type=float, default=30.0, help="client: run が 1 件も現れなければ CI なしとみなすまでの秒（既定 30）")
     pp.add_argument("--wait", type=float, default=0, metavar="SEC",
                     help="マージ・失敗が確定するまで最大 SEC 秒待つ（client は待たないと着地できないため、未指定なら 1800 秒）")
@@ -126,6 +137,10 @@ def build_parser() -> argparse.ArgumentParser:
     ps = verb("status", "現在ブランチの PR と CI の状態を表示する")
     ps.add_argument("--head")
     ps.add_argument("--base")
+    ps.add_argument("--json", action="store_true", help="Approve ゲートと次の手を JSON で出力する")
+    ps.add_argument("--expect-sha", help="照合する提出済みの完全な SHA（既定: ローカルの対象枝の先端）")
+    for flag in ("--reruns-used", "--fix-rounds-used", "--base-updates-used"):
+        ps.add_argument(flag, type=_nonnegative, default=0)
 
     pk = verb("cleanup", "マージ済みの作業ブランチ（と --worktrees で worktree）を消す")
     pk.add_argument("--base", help="取り込み先（既定: 設定の base_branch ＞ repo の default branch）")
@@ -133,6 +148,7 @@ def build_parser() -> argparse.ArgumentParser:
     pk.add_argument("--worktrees", action="store_true",
                     help="マージ済みブランチの worktree も消す（未コミットの変更が無く、T3 管理でないものだけ）")
     pk.add_argument("--no-switch", action="store_true", help="現在のブランチがマージ済みでも base へ切り替えない")
+    pk.add_argument("--json", action="store_true", help="枝ごとの片付け結果を JSON で出力する")
     return p
 
 
@@ -165,6 +181,8 @@ def main(
     args = build_parser().parse_args(list(argv) if argv is not None else None)
     factory = context_factory or build_context
     ctx: Any = None
+    original_log = None
+    json_result = args.command in ("pr", "status", "cleanup") and args.json
     try:
         if args.command == "check":
             return cmd_check(args)
@@ -174,17 +192,36 @@ def main(
         if args.command == "doctor":
             ctx = factory(args, connect=False)
             return cmd_doctor(ctx, args)
-        ctx = factory(args)
+        # `pr` / `bundle land` は環境・remote の事前検査後に認証を初期化する。
+        ctx = build_context(args, connect=False) if args.command in ("pr", "bundle") and context_factory is None else factory(args)
+        if args.command in ("pr", "bundle"):
+            ctx.result.clear()
+        if json_result:
+            original_log, ctx.log = ctx.log, _say
         if args.command == "bundle":
             return cmd_bundle_land(ctx, args)
         handler = {"pr": cmd_pr, "status": cmd_status, "cleanup": cmd_cleanup}[args.command]
-        return handler(ctx, args)
+        code = handler(ctx, args)
+        if args.command == "pr" and json_result:
+            _emit(ctx, ctx.result, exit_code=code)
+        return code
     except FlowError as e:
         # 認証アダプタが知るトークン・JWT は、エラー文面に混ざっていても伏せ字にする（念のための最後の防壁）
         secrets = list(getattr(getattr(ctx, "auth", None), "known_secrets", []) or [])
         print(f"[tachy] エラー: {redact(str(e), secrets)}", file=sys.stderr)
+        if json_result:
+            extra = {"platform": getattr(ctx, "kind", "unknown")}
+            if args.command == "pr":
+                extra.update(getattr(ctx, "result", {}))
+            elif args.command == "cleanup":
+                extra.update(events=[], next_actor="human", next_action="stop")
+            reason = FlowError(str(e), "CLEANUP_ERROR") if args.command == "cleanup" else e
+            payload = error_payload(reason, command=args.command, phase=args.command, extra=extra)
+            print(json.dumps(redact_json(payload, secrets), ensure_ascii=False, indent=2))
         return EXIT_ERROR
     finally:
+        if original_log is not None:
+            ctx.log = original_log
         close = getattr(getattr(ctx, "auth", None), "close", None)
         if callable(close):
             close()  # 一時の GIT_ASKPASS（スクリプトとトークンのファイル）を確実に消す

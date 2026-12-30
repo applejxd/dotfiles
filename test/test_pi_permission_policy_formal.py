@@ -344,7 +344,7 @@ ALLOW_EXCEPTIONS = {
         # ラッパーの字面を引数に含む場合まで単一文字列モデルでは交差する。
         # 文書化済みの Git 許可だけを対象にし、実行経路の包括的な保証とはみなさない。
         *product(
-            ("*executable_ph *", "*executable_pib-handoff *", "*python* *bin/pib-handoff *"),
+            ("*executable_khron *", "*executable_pib-handoff *", "*python* *bin/pib-handoff *"),
             QUALIFIED_GIT_ALLOWS
             | {"git worktree remove *.tmp/worktrees/*"}
             | {f"git config {arg}" for arg in CONFIG_READ},

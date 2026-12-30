@@ -449,7 +449,7 @@ def test_sandbox_control_paths_are_denied_by_an_explicit_rule(tmp_path):
         "~/.local/bin/pib-shell",
         "~/.local/bin/pib",
         "~/.local/bin/pib-handoff",
-        "~/.local/bin/ph",
+        "~/.local/bin/khron",
         "~/.config/pi-sandbox/handoff.toml",
         "~/.config/pi-sandbox/runner.toml",
         "~/.config/pi-sandbox/runner.local.toml",

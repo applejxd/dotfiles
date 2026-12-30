@@ -46,7 +46,7 @@ _spec.loader.exec_module(policy)
         "home/dot_local/bin/executable_pib",
         "home/dot_local/bin/executable_pib-shell",
         "home/dot_local/bin/executable_pib-handoff",
-        "home/dot_local/bin/executable_ph",
+        "home/dot_local/bin/executable_khron",
         "home/dot_local/bin/executable_pi-sandbox-runner",
         "home/dot_pi/agent/extensions/pi-permission-system/modify_config.json.py.tmpl",
         "home/dot_pi/agent/local-packages/t3-usage-status/src/index.ts",

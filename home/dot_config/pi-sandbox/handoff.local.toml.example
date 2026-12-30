@@ -1,7 +1,7 @@
-# ph のマシン固有設定。この見本を同じ場所の handoff.local.toml（chezmoi 管理外）にコピーする。
+# khron のマシン固有設定。この見本を同じ場所の handoff.local.toml（chezmoi 管理外）にコピーする。
 # 必要なプロファイルだけ有効にする。path / data / out_dir に実パスを書くのはここだけ。
 # 注意: 作業ツリー内のコマンドを登録する場合、AI がそのコードを編集できるため、
-#       必要に応じて git diff を確認してから ph view を実行するか、作業ツリー外の固定ツールを指定する。
+#       必要に応じて git diff を確認してから khron view を実行するか、作業ツリー外の固定ツールを指定する。
 version = 1
 # max_inbox_bytes = 262144               # view 出力上限（既定 256 KiB、最大 100 MiB）
 

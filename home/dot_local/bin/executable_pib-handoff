@@ -26,6 +26,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
+from urllib.parse import unquote, urlsplit
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 INBOX_FILENAME = re.compile(
@@ -331,7 +333,7 @@ def resolve_item(
             if len(items) == 1:
                 return name, next(iter(items))
     raise HandoffError(
-        f"{kind} を特定できません。ph status または {kind} <プロファイル>:<項目> を使ってください"
+        f"{kind} を特定できません。khron status または {kind} <プロファイル>:<項目> を使ってください"
     )
 
 
@@ -494,16 +496,22 @@ def capture_bounded(
     env: Mapping[str, str],
     max_bytes: int,
     timeout_sec: int,
-    merge_stderr: bool,
+    merge_stderr: bool = False,
+    inherit_stderr: bool = False,
+    cwd: str | None = None,
 ) -> tuple[int, bytes]:
     """出力なし・パイプ閉鎖後の停止でも、同じ期限までに終了させる。"""
+    if merge_stderr and inherit_stderr:
+        raise ValueError("stderr の結合と継承は同時に指定できません")
+    stderr = None if inherit_stderr else subprocess.STDOUT if merge_stderr else subprocess.DEVNULL
     deadline = time.monotonic() + timeout_sec
     with subprocess.Popen(
         argv,
         env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT if merge_stderr else subprocess.DEVNULL,
+        stderr=stderr,
+        cwd=cwd,
     ) as proc:
         try:
             assert proc.stdout is not None
@@ -977,6 +985,135 @@ def _validate_push_hooks(git: str, repo: Repo, env: Mapping[str, str]) -> None:
         raise HandoffError("未コミットの .pre-commit-config.yaml 変更があるため中断します")
 
 
+# tachy/contract.py の schema v1。別々に配備されるため、取り込み側は未知の値を拒否する。
+_CLEANUP_EVENT_REASONS = {
+    "OK", "DRY_RUN", "PR_NOT_MERGED", "NO_PR", "UNPUSHED_COMMITS", "WORKTREE_IN_USE",
+    "PROTECTED_WORKTREE", "DIRTY_WORKTREE", "KEEP_FILES", "SWITCH_DISABLED", "BASE_MISSING",
+    "WORKTREE_REMOVE_FAILED", "SWITCH_FAILED", "BRANCH_DELETE_FAILED", "BASE_PULL_FAILED",
+}
+_SHIP_FIELDS = {
+    "schema_version": {1}, "command": {"pr"}, "phase": {"pr", "preflight"},
+    "status": {"ok", "dry-run", "submitted", "awaiting-approval", "auto-merge-scheduled", "merged", "closed",
+               "head-moved", "ci-failed", "timeout", "no-ci", "gate-red", "gate-yellow", "error", "blocked", "deferred"},
+    "reason_code": {"OK", "APPROVAL_REQUIRED", "AUTO_MERGE_SCHEDULED", "PR_CLOSED", "HEAD_MOVED", "CI_FAILED",
+                    "TIMEOUT", "NO_CI", "GATE_RED", "GATE_YELLOW", "ERROR", "WORK_PROFILE_FORBIDDEN", "REMOTE_MISMATCH",
+                    "AUTH_UNAVAILABLE", "BASE_BEHIND", "WORKFLOWS_HUMAN_PUSH", "SANDBOX_OFFLINE", "MERGED_SHA_MATCH",
+                    "PR_SHA_CHANGED", "BASE_UPDATE_LIMIT", "RUNNER_CANCELLED", "RUNNER_RETRY_LIMIT", "CODE_FAILED",
+                    "CODE_FIX_LIMIT", "CI_PENDING", "AWAIT_APPROVAL", "READY_TO_MERGE", "CLEANUP_DEFERRED", "CLEANUP_ERROR",
+                    "HUMAN_APPLY_ONLY", "TARGET_NOT_CLEANED", "REVIEW_CHANGES_REQUESTED"} | _CLEANUP_EVENT_REASONS,
+    "next_actor": {"none", "agent", "human", "ci", "server"},
+    "next_action": {"none", "run-pr", "review", "approve", "watch", "inspect", "stop", "update-base", "human-push-then-no-push",
+                    "cleanup", "submit", "rerun-ci", "fix-and-resubmit", "wait"},
+    "platform": {"github", "gitea", "unknown"},
+}
+_SHIP_OPTIONAL = {
+    "tier": {"fast", "checked", "strict"}, "auth_mode": {"github-app", "user"},
+    "dry_run": bool, "created": bool, "merged": bool, "auto_merge_enabled": bool, "needs_human_approval": bool,
+    "pr_number": int, "changed_count": int, "branch": str, "base": str, "repo": str, "title": str,
+    "message": str, "auto_merge_error": str, "next_command": str, "head_sha": str, "pr_url": (str, type(None)),
+    "protected_paths": list, "preflight": dict,
+}
+
+
+def _validated_ship_result(payload: bytes) -> tuple[dict, bytes]:
+    def reject() -> None:
+        raise ValueError("schema v1 に適合しません")
+
+    def object_of(pairs: list[tuple[str, object]]) -> dict:
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            reject()
+        return result
+
+    def invalid_constant(_: str) -> None:
+        reject()
+
+    def text(value: str, width: int = 512) -> str:
+        return "".join(char if char.isprintable() else " " for char in value[:width])
+
+    def record(value: object, required: dict, optional: dict | None = None) -> dict:
+        optional = optional or {}
+        if type(value) is not dict or not required.keys() <= value.keys() <= (required.keys() | optional.keys()):
+            reject()
+        for key, item in value.items():
+            rule = required[key] if key in required else optional[key]
+            if isinstance(rule, set):
+                if type(item) not in (str, int) or item not in rule:
+                    reject()
+            elif type(item) not in (rule if isinstance(rule, tuple) else (rule,)):
+                reject()
+        return value
+
+    try:
+        data = record(json.loads(payload.decode("utf-8"), parse_constant=invalid_constant, object_pairs_hook=object_of),
+                      _SHIP_FIELDS, _SHIP_OPTIONAL)
+        for key, item in data.items():
+            if key == "head_sha" and not re.fullmatch(r"[0-9a-f]{40,64}", item):
+                reject()
+            if key == "pr_url" and item is not None:
+                url = urlsplit(item)
+                if (not item.startswith("https://") or not url.hostname or url.username is not None or "\\" in item
+                        or len(item) > 2048 or any(not c.isprintable() or c.isspace() for c in item)):
+                    reject()
+                continue
+            if (key == "pr_number" and item < 1) or (key == "changed_count" and item < 0):
+                reject()
+            if key == "protected_paths":
+                if any(type(path) is not str for path in item):
+                    reject()
+                data[key] = [text(path) for path in item]
+            if key == "preflight":
+                record(item, {
+                    "ok": bool, "checks": list, "blocked_reason_code": _SHIP_FIELDS["reason_code"],
+                    "next_actor": _SHIP_FIELDS["next_actor"], "next_action": _SHIP_FIELDS["next_action"],
+                    "next_command": (str, type(None)),
+                })
+                for check in item["checks"]:
+                    record(check, {
+                        "name": {"work_profile", "remote_matches_target", "auth_trusted", "base_up_to_date",
+                                 "workflows_human_push", "sandbox"},
+                        "status": {"pass", "warn", "fail"}, "reason_code": _SHIP_FIELDS["reason_code"], "message": str,
+                    })
+                    check["message"] = text(check["message"])
+                if item["next_command"] is not None:
+                    item["next_command"] = text(item["next_command"], 2048)
+            if type(item) is str:
+                data[key] = text(item, 2048 if key in {"next_command", "message", "auto_merge_error"} else 512)
+        normalized = json.dumps(data, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
+        return data, normalized.encode("utf-8")
+    except (ValueError, RecursionError) as exc:
+        raise HandoffError("tachy pr の結果が JSON 契約に適合しません") from exc
+
+
+def _is_dotfiles_remote(url: str) -> bool:
+    if "://" in url:
+        try:
+            path = urlsplit(url).path
+        except ValueError as exc:
+            raise HandoffError("提出先の remote URL が不正です") from exc
+    else:
+        match = re.fullmatch(r"(?:[^@/\s]+@)?(?:\[[^\]]+\]|[^/:]+):(.+)", url)
+        path = match[1] if match else ""
+    parts = [part for part in unquote(path).casefold().split("/") if part]
+    return len(parts) >= 2 and parts[-2] == "applejxd" and parts[-1].removesuffix(".git") == "dotfiles"
+
+
+def _guard_dotfiles_ship(env: Mapping[str, str], roots: Sequence[str | None], work: str) -> None:
+    chezmoi = _find_cli("chezmoi", env, roots)
+    if chezmoi:
+        try:
+            result = subprocess.run(
+                [chezmoi, "execute-template", '{{ includeTemplate "is-work" . }}'],
+                cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                timeout=30, check=False,
+            )
+            if result.returncode == 0 and result.stdout.strip().lower() == b"false":
+                return
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    raise HandoffError("会社プロファイル、または is-work を確認できないため dotfiles の提出を中止します")
+
+
 def _ship(args, repo: Repo, home: str, env: Mapping[str, str], chezmoi_root: str) -> int:
     roots = (repo.work, repo.main)
     is_chezmoi = repo.main == chezmoi_root
@@ -1002,6 +1139,15 @@ def _ship(args, repo: Repo, home: str, env: Mapping[str, str], chezmoi_root: str
         not args.base or args.base.startswith("-") or not args.base.isprintable()
     ):
         raise HandoffError("base の指定が不正です")
+    _validate_git_config(git, repo.work, clean)
+    remote_urls = [
+        _git_read(git, repo.work, clean, "remote", "get-url", *flags, "--", remote)
+        for flags in ([], ["--push", "--all"])
+    ]
+    if any(result.returncode or not result.stdout.strip() for result in remote_urls):
+        raise HandoffError("提出先の remote URL を確認できません")
+    if is_chezmoi or any(_is_dotfiles_remote(url) for result in remote_urls for url in result.stdout.splitlines()):
+        _guard_dotfiles_ship(clean, roots, repo.work)
     if mode == "git":
         cmds = [[git, "-c", "core.fsmonitor=false", "push", "-u", remote, "HEAD"]]
         if args.pr:
@@ -1013,14 +1159,12 @@ def _ship(args, repo: Repo, home: str, env: Mapping[str, str], chezmoi_root: str
             for argv in cmds:
                 print(f"予定: {shlex.join(argv)}")
             return 0
-        _validate_git_config(git, repo.work, clean)
         _validate_push_hooks(git, repo, clean)
         for argv in cmds:
             if code := _run_cli(argv, repo.work, clean):
                 return code
         return 0
     tachy = _require_cli("tachy", clean, roots)
-    _validate_git_config(git, repo.work, clean)
     app_dir = Path(home) / ".config" / "dotfiles-ai"
     target_flags = []
     for flag in ("remote", "base"):
@@ -1073,10 +1217,83 @@ def _ship(args, repo: Repo, home: str, env: Mapping[str, str], chezmoi_root: str
     if any(result.returncode for result in commit) or not (title := commit[0].stdout.strip()):
         raise HandoffError("HEAD のコミットメッセージを読めません")
     body = commit[1].stdout.strip() or title
-    argv = [tachy, "pr", f"--title={title}", f"--body={body}"]
+    argv = [tachy, "pr", "--json", f"--title={title}", f"--body={body}"]
     if args.dry_run:
         argv.append("--dry-run")
-    return _run_cli([*argv, *target_flags], repo.work, clean)
+
+    def report_result_error(detail: str, code: int | None) -> int:
+        exit_code = _exit_code(code) if code is not None else None
+        exit_label = exit_code if exit_code is not None else "不明"
+        print(f"pib-handoff: {' '.join(detail.splitlines())}", file=sys.stderr)
+        print(f"tachy が PR を作成済みの可能性があります（exit={exit_label}）", file=sys.stderr)
+        return exit_code or 2
+
+    try:
+        code, payload = capture_bounded(
+            [*argv, *target_flags], cwd=repo.work, env=clean, max_bytes=256 * 1024, timeout_sec=2400, inherit_stderr=True,
+        )
+    except CaptureError as exc:
+        return report_result_error(f"tachy pr の結果を取得できません: {exc}", None)
+    try:
+        data, normalized = _validated_ship_result(payload)
+    except HandoffError as exc:
+        return report_result_error(str(exc), code)
+    try:
+        safe_write_inbox(repo.work, "tachy-pr.json", normalized)
+    except (HandoffError, OSError) as exc:
+        # OSError のパスは開示しない。
+        detail = (exc.strerror or "ファイルにアクセスできません") if isinstance(exc, OSError) else str(exc)
+        return report_result_error(f".tmp/inbox/tachy-pr.json に保存できません: {detail}", code)
+    print(f"tachy pr: {data['status']} / {data['reason_code']} / 次: {data['next_action']}")
+    return _exit_code(code)
+
+
+def decide_apply_gate(events: Sequence[Mapping[str, Any]], target_branch: str | None) -> tuple[bool, str]:
+    if any(event["outcome"] == "error" for event in events):
+        return False, "CLEANUP_ERROR"
+    if target_branch is None:
+        return True, "OK"
+    for event in events:
+        if event["branch"] == target_branch:
+            return (True, "OK") if event["outcome"] == "done" else (False, event.get("reason_code") or "TARGET_NOT_CLEANED")
+    return False, "TARGET_NOT_CLEANED"
+
+
+def _validated_cleanup_result(payload: bytes) -> tuple[str, list[dict]]:
+    def unique_keys(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError
+        return obj
+
+    try:
+        data = json.loads(payload.decode("utf-8"), object_pairs_hook=unique_keys)
+        if not isinstance(data, dict) or type(data.get("schema_version")) is not int or data["schema_version"] != 1:
+            raise ValueError
+        status, events = data.get("status"), data.get("events")
+        if data.get("command") != "cleanup" or status not in ("ok", "deferred", "error") or not isinstance(events, list):
+            raise ValueError
+        seen = set()
+        outcomes = set()
+        for event in events:
+            if not isinstance(event, dict) or event.keys() != {"branch", "outcome", "reason_code", "path", "line"}:
+                raise ValueError
+            branch, outcome, reason = event["branch"], event["outcome"], event["reason_code"]
+            if (outcome not in ("done", "deferred", "error") or not isinstance(reason, str)
+                    or reason not in _CLEANUP_EVENT_REASONS or (outcome == "done") != (reason == "OK")
+                    or not isinstance(event["line"], str) or not isinstance(event["path"], (str, type(None)))):
+                raise ValueError
+            if branch is not None:
+                if not isinstance(branch, str) or not branch or not branch.isprintable() or branch in seen:
+                    raise ValueError
+                seen.add(branch)
+            outcomes.add(outcome)
+        expected = "error" if "error" in outcomes else "deferred" if "deferred" in outcomes else "ok"
+        if status != expected and (status != "error" or events):
+            raise ValueError
+        return status, events
+    except (ValueError, RecursionError) as exc:
+        raise HandoffError("tachy cleanup の結果が JSON 契約に適合しません") from exc
 
 
 def _apply(args, repo: Repo, env: Mapping[str, str], chezmoi_root: str) -> int:
@@ -1087,6 +1304,20 @@ def _apply(args, repo: Repo, env: Mapping[str, str], chezmoi_root: str) -> int:
     roots = (repo.work, repo.main, target)
     clean = _host_env(env, roots)
     git = _require_cli("git", clean, roots)
+    _validate_git_config(git, target, clean)
+    target_branch = args.branch
+    if target_branch is not None:
+        if (not target_branch.startswith("ai/")
+                or _git_read(git, target, clean, "check-ref-format", f"refs/heads/{target_branch}").returncode):
+            raise HandoffError("--branch には ai/* のブランチを指定してください")
+    elif repo.main:
+        current = _git_read(git, repo.work, clean, "symbolic-ref", "--quiet", "HEAD")
+        if current.returncode not in (0, 1):
+            raise HandoffError("現在のブランチを確認できません")
+        if current.returncode == 0 and (ref := current.stdout.strip()).startswith("refs/heads/ai/"):
+            if repo.main != target:
+                raise HandoffError("反映先が別リポジトリです。反映先の ai/* を --branch で指定してください")
+            target_branch = ref.removeprefix("refs/heads/")
     refs = _git_read(
         git, target, clean, "for-each-ref", "--count=1", "--format=%(refname)", "refs/heads/ai/"
     )
@@ -1095,11 +1326,10 @@ def _apply(args, repo: Repo, env: Mapping[str, str], chezmoi_root: str) -> int:
     plan = decide_apply_plan(
         use_chezmoi=args.chezmoi,
         is_chezmoi_repo=is_chezmoi_repo,
-        has_ai_branches=bool(refs.stdout.strip()),
+        has_ai_branches=bool(refs.stdout.strip()) or target_branch is not None,
     )
-    _validate_git_config(git, target, clean)
     cmds = {
-        "cleanup": ("tachy", "cleanup", "--worktrees", *(["--dry-run"] if args.dry_run else [])),
+        "cleanup": ("tachy", "cleanup", "--worktrees", "--json", *(["--dry-run"] if args.dry_run else [])),
         "safe-update": ("mise", "run", "safe-update"),
         "status": ("pib", "--status"),
     }
@@ -1107,17 +1337,30 @@ def _apply(args, repo: Repo, env: Mapping[str, str], chezmoi_root: str) -> int:
     for step in plan:
         name, *rest = cmds[step]
         preview = args.dry_run and step != "cleanup"
-        resolved.append((preview, [name if preview else _require_cli(name, clean, roots), *rest]))
-    for preview, argv in resolved:
+        resolved.append((step, preview, [name if preview else _require_cli(name, clean, roots), *rest]))
+    for step, preview, argv in resolved:
         if preview:
             print(f"予定: {shlex.join(argv)}")
+        elif step == "cleanup":
+            try:
+                code, payload = capture_bounded(argv, cwd=target, env=clean, max_bytes=256 * 1024,
+                                                timeout_sec=2400, inherit_stderr=True)
+            except CaptureError as exc:
+                raise HandoffError(f"CLEANUP_ERROR: tachy cleanup の結果を取得できません: {exc}") from exc
+            status, events = _validated_cleanup_result(payload)
+            for event in events:
+                print("".join(c if c.isprintable() else " " for c in event["line"]))
+            allowed, reason = decide_apply_gate(events, target_branch)
+            if code or status == "error" or (not args.dry_run and not allowed):
+                reason = "CLEANUP_ERROR" if code or status == "error" else reason
+                raise HandoffError(f"{reason}: 後続の反映を中止します")
         elif code := _run_cli(argv, target, clean):
             return code
     return 0
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="ph", description="ホスト側のハンドオフゲート")
+    parser = argparse.ArgumentParser(prog="khron", description="ホスト側のハンドオフゲート")
     sub = parser.add_subparsers(dest="action", title="サブコマンド")
     sub.add_parser("status", help="この場所のプロファイルを表示")
     sub.add_parser("view", help="無毒化した観測ビューを .tmp/inbox/ に投函").add_argument(
@@ -1133,6 +1376,7 @@ def _parser() -> argparse.ArgumentParser:
     ship.add_argument("--dry-run", action="store_true")
     apply = sub.add_parser("apply", help="本体への反映と worktree の片付け")
     apply.add_argument("--chezmoi", action="store_true")
+    apply.add_argument("--branch", help="片付け完了を必須にする ai/* ブランチ")
     apply.add_argument("--dry-run", action="store_true")
     return parser
 
@@ -1151,7 +1395,7 @@ def _status(cwd: str, config: Config, current: str | None, home: str) -> int:
                 else "unset"
             )
             print(f"{label}: {value}")
-    print(f"使い方: ph <サブコマンド> ({COMMANDS})")
+    print(f"使い方: khron <サブコマンド> ({COMMANDS})")
     return 0
 
 

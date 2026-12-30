@@ -20,6 +20,7 @@ import os
 import re
 import sys
 import urllib.parse
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,7 @@ from .common import (
     EXIT_RED,
     EXIT_TIMEOUT,
     EXIT_YELLOW,
+    SUCCESS_CONCLUSIONS,
     FlowError,
     GateUnavailable,
     judge_runs,
@@ -50,6 +52,7 @@ from .config import (
     validate_entry,
 )
 from .context import Context
+from .contract import decide_next, evaluate_approve_gate, finalize
 from .forge import (
     ForgeClient,
     PrGone,
@@ -64,8 +67,9 @@ from .forge import (
 )
 from .gate import PROTECTED_BRANCHES, GateContext, GateResult, require_branch_prefix, visibility_of
 from .onboard import apply_fix, ci_missing
+from .preflight import run_preflight
 from .protect import ensure_gate, read_protection, schedule_automerge
-from .tidy import cleanup
+from .tidy import Event, cleanup
 
 # ---------------------------------------------------------------------------
 # 補助
@@ -368,6 +372,7 @@ def wait_for_merge(
             ctx.log(f"[pr] マージ完了: #{number}")
             return EXIT_OK
         if pull.get("state") == "closed":
+            ctx.result.update(status="closed", merged=False)
             ctx.log(f"[pr] マージされずクローズ: #{number}")
             return EXIT_CI_FAILED
         summary = summarize_checks(combined)
@@ -404,8 +409,10 @@ def land_client(
         except PrGone as gone:
             if gone.merged:
                 _require_merged_sha(number, expect_sha, gone.head_sha)
+                ctx.result.update(status="merged", merged=True)
                 log(f"[pr] マージ完了: #{number}（待機中に他の手段でマージされた）")
                 return EXIT_OK
+            ctx.result["status"] = "closed"
             log(f"[pr] マージされずクローズ: #{number}")
             return EXIT_CI_FAILED
         if res.state == "ok":
@@ -416,6 +423,7 @@ def land_client(
                     log(f"[pr] 検問が {verdict.badge} のため自動マージしません: #{number}（HEAD {res.sha[:8]}）")
                     return verdict.exit_code
             if not merge:
+                ctx.result["status"] = "submitted"
                 log(f"[pr] #{number}: HEAD {res.sha[:8]} の {res.detail}を確認しました。"
                     "auto_merge=false のため自動マージを省略しました（PR は open のままです）")
                 return EXIT_OK
@@ -423,6 +431,7 @@ def land_client(
             fc.verify_pr(number, base, head)  # マージ直前にも、宛先・作業ブランチ・repo を取り直して照合する
             outcome, message = fc.merge_pinned(number, res.sha, head)
             if outcome == "merged":
+                ctx.result.update(status="merged", merged=True, head_sha=res.sha)
                 log(f"[pr] マージ完了: #{number}（HEAD {res.sha[:8]} の {res.detail}を確認して squash）")
                 return EXIT_OK
             if outcome == "head-moved":
@@ -494,10 +503,63 @@ def _delete_branch_hints(ctx: Context, info: dict[str, Any]) -> list[str]:
     return hints
 
 
+def _pr_preflight(ctx: Context, *, head: str = "", base: str = "", base_sha: str = "", checked_sha: str = "",
+                  no_push: bool = False, retry_base: str | None = None) -> bool:
+    def is_ancestor() -> bool:
+        if base_sha == checked_sha:
+            return True
+        res = ctx.git(["merge-base", "--is-ancestor", base_sha, checked_sha], cwd=ctx.target.cwd)
+        if res.returncode not in (0, 1):
+            raise FlowError("base が公開予定のコミットの祖先か照合できません")
+        return res.returncode == 0
+
+    def workflows_changed() -> bool:
+        # rename 元・先の一方が workflow でも検出し、外部 diff は起動しない。
+        res = ctx.git(["diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", base_sha, checked_sha, "--"],
+                      cwd=ctx.target.cwd)
+        if res.returncode != 0:
+            raise FlowError("公開予定の workflow の変更を照合できません")
+        return any(path.casefold().startswith(".github/workflows/") for path in res.stdout.split("\0"))
+
+    def remote_at_head() -> bool:
+        try:
+            env, secrets = ctx.auth.git_env(ctx.api, ctx.target, ctx.git)
+            return remote_branch_sha(ctx.target, head, env, secrets, ctx.git) == checked_sha
+        except FlowError:
+            return False  # 一致を証明できなければ再開しない。
+
+    complete = bool(base_sha and checked_sha)
+    flight = run_preflight(
+        slug=f"{ctx.target.owner}/{ctx.target.repo}", env=os.environ,
+        check_remote=lambda: ensure_remote_matches_target(ctx.target, ctx.git),
+        auth_trusted=_auth_trusted(ctx) if base_sha else None,
+        is_ancestor=is_ancestor if complete else None,
+        workflows_changed=workflows_changed if complete and ctx.config.auth_mode == "github-app" else None,
+        remote_at_head=remote_at_head if no_push else None,
+        remote=ctx.target.remote, head=head, checked_sha=checked_sha, base=base, retry_base=retry_base,
+    )
+    ctx.result["preflight"] = flight.to_dict()
+    if not flight.ok:
+        ctx.result.update(phase="preflight", status="blocked", reason_code=flight.blocked_reason_code)
+        if flight.next_command:
+            ctx.result["next_command"] = flight.next_command
+        secrets = list(getattr(ctx.auth, "known_secrets", []) or [])
+        _say(f"[tachy] エラー: {redact(flight.checks[-1].message, secrets)}")
+        if flight.next_command:
+            _say(f"[pr] 再開手順: {flight.next_command}")
+    return flight.ok
+
+
 def cmd_pr(ctx: Context, args: Any) -> int:
-    assert ctx.fc is not None
     if ctx.config.tier == "strict":
         return cmd_pr_strict(ctx, args)
+    ctx.result.update(platform=ctx.kind, tier=ctx.config.tier, dry_run=bool(getattr(args, "dry_run", False)))
+    if not _pr_preflight(ctx):
+        return EXIT_ERROR
+    if ctx.fc is None:
+        ctx.connect()
+    establish_trust(ctx, args.base)
+    assert ctx.fc is not None
     fc, cfg, gate, log = ctx.fc, ctx.config, ctx.gate, ctx.log
     kind = ctx.kind
     dry_run = bool(getattr(args, "dry_run", False))
@@ -525,6 +587,12 @@ def cmd_pr(ctx: Context, args: Any) -> int:
     else:
         base_sha = fetch_trusted(ctx, base)
     enforce_base_policy(ctx, {default_branch: default_sha, **({} if base == default_branch else {base: base_sha})})
+
+    checked_sha = "" if remote_head else _local_sha(ctx, head)
+    ctx.result.update(branch=head, base=base, repo=f"{ctx.target.owner}/{ctx.target.repo}")
+    if not _pr_preflight(ctx, head=head, base=base, base_sha=base_sha, checked_sha=checked_sha,
+                         no_push=args.no_push, retry_base=args.base):
+        return EXIT_ERROR
 
     mode = args.mode
     if kind == "github":
@@ -575,11 +643,18 @@ def cmd_pr(ctx: Context, args: Any) -> int:
         if getattr(args, "fix", False):
             if ctx.root is None:
                 raise FlowError("git の作業ツリーを特定できません（--fix は作業ツリーで実行します）")
+            if cfg.auth_mode == "github-app":
+                raise FlowError("GitHub App 名義では --fix を使えません（.github/workflows/ は人手で足します）")
             if dry_run:
                 if ci_missing(ctx.root):
                     log("[pr] (dry-run) CI が無いため、実行時は最小 CI を 1 コミットで追加します（今回は追加しません）")
             else:
                 apply_fix(ctx.root, kind, base, head, getattr(args, "runs_on", "ubuntu-latest"), ctx.git, log)
+                fixed_sha = _local_sha(ctx, head)
+                if fixed_sha != checked_sha and not _pr_preflight(ctx, head=head, base=base, base_sha=base_sha,
+                                                                  checked_sha=fixed_sha, no_push=args.no_push):
+                    return EXIT_ERROR
+                checked_sha = fixed_sha
         elif not getattr(args, "skip_ci_check", False) and ctx.root is not None and ci_missing(ctx.root):
             if _skip_checked_ci(cfg, merge=merge, ci_missing_in_worktree=True):
                 mode = "none"
@@ -592,8 +667,7 @@ def cmd_pr(ctx: Context, args: Any) -> int:
                     log('[pr] CI を使わない repo なら auto_merge = false と ci_policy = "disabled" を設定できます')
                 return EXIT_NO_CI
 
-    # 公開する SHA は、CI の追加（--fix）まで済んだあとのローカルブランチの先端。検問も push も、この SHA だけを対象にする。
-    checked_sha = "" if remote_head else _local_sha(ctx, head)
+    # 検問と push は preflight を通した SHA を対象にする。
     hold = False
     peer_review_pending = False
     if gate.name != "none":
@@ -642,6 +716,12 @@ def cmd_pr(ctx: Context, args: Any) -> int:
     pull, created = fc.create_pr(head, base, title, pr_body)
     log(f"[pr] {'PR 作成' if created else '既存の PR を再利用'}: #{pull['number']}")
     number = int(pull["number"])
+    ctx.result.update(pr_number=number, created=created)
+    pr_url = pull.get("html_url")
+    if isinstance(pr_url, str) and pr_url.startswith("https://"):
+        ctx.result["pr_url"] = pr_url  # HTTP の自己ホスト URL は機械向け出力に載せない。
+    if pushed_sha:
+        ctx.result["head_sha"] = pushed_sha
     for hint in _delete_branch_hints(ctx, info):
         log(f"[pr] ヒント: {hint}")
 
@@ -651,6 +731,7 @@ def cmd_pr(ctx: Context, args: Any) -> int:
             log("[pr] 同僚の Approve を待ちます")
         return EXIT_YELLOW
     if mode == "none":
+        ctx.result["status"] = "awaiting-approval" if peer_review_pending else "submitted"
         url = pull.get("html_url")
         head_note = f" / {'検問済み ' if gate.name != 'none' else ''}HEAD {pushed_sha}" if pushed_sha else ""
         log(f"[pr] PR 提出完了: #{number}{f' {url}' if url else ''}{head_note}")
@@ -670,8 +751,12 @@ def cmd_pr(ctx: Context, args: Any) -> int:
         log(f"[pr] 自動マージ: {result}")
         if not result.startswith("failed"):
             if args.wait:
-                return wait_for_merge(ctx, number, timeout=args.wait, interval=args.interval,
+                code = wait_for_merge(ctx, number, timeout=args.wait, interval=args.interval,
                                       base=base, head=head, expect_sha=pushed_sha)
+                if code == EXIT_OK:
+                    ctx.result.update(status="merged", merged=True)
+                return code
+            ctx.result["status"] = "auto-merge-scheduled"
             return EXIT_OK
         if args.mode == "server":
             raise FlowError(f"自動マージを予約できません: {result}。保護（必須チェック）を `init` で確認してください")
@@ -688,10 +773,11 @@ def _say(message: str) -> None:
     print(message, file=sys.stderr)
 
 
-def _emit(ctx: Context, result: dict[str, Any]) -> None:
+def _emit(ctx: Context, result: dict[str, Any], *, exit_code: int = EXIT_OK, command: str = "pr") -> None:
     """結果の JSON（標準出力）。認証アダプタが知るトークン・JWT は、念のため全文字列から伏せ字にしてから出す。"""
     secrets = list(getattr(ctx.auth, "known_secrets", []) or [])
-    print(json.dumps(redact_json(result, secrets), ensure_ascii=False, indent=2))
+    payload = finalize(result, command=command, exit_code=exit_code, default_phase=command)
+    print(json.dumps(redact_json(payload, secrets), ensure_ascii=False, indent=2))
 
 
 def _await_pr_head(ctx: Context, number: int, base: str, head: str, sha: str) -> dict[str, Any]:
@@ -753,19 +839,33 @@ def _pinned_problem(pull: dict[str, Any], checked_sha: str, base_sha: str) -> st
 
 
 def cmd_pr_strict(ctx: Context, args: Any) -> int:
+    code = _cmd_pr_strict(ctx, args)
+    # --json なしで既存の検問停止は stderr のみ。完了結果と新規 preflight 停止は JSON。
+    if not getattr(args, "json", False) and ("changed_count" in ctx.result or ctx.result.get("status") == "blocked"):
+        _emit(ctx, ctx.result, exit_code=code)
+    return code
+
+
+def _cmd_pr_strict(ctx: Context, args: Any) -> int:
     """strict の `pr`: CODEOWNERS 検問 → App 名義で明示 SHA を非強制 push → PR 作成/再利用 → Squash Auto-Merge 予約。
 
     標準出力は JSON の結果だけ（経過は標準エラー）。保護パスに当たる PR は Code Owner の Approve が要るため、
     `--wait` でも無限に待たず「Approve 待ち」を明示して正常終了する。
     """
-    assert ctx.fc is not None
-    fc, cfg, gate = ctx.fc, ctx.config, ctx.gate
+    cfg, gate = ctx.config, ctx.gate
     if ctx.kind != "github":
         raise FlowError("strict ティア（GitHub App 名義）は GitHub（github.com）専用です")
     if getattr(args, "fix", False):
         raise FlowError("--fix は strict ティアでは使えません（.github/workflows/** は人手で足します）")
     dry_run = bool(getattr(args, "dry_run", False))
+    ctx.result.update(platform=ctx.kind, tier=cfg.tier, auth_mode=cfg.auth_mode, dry_run=dry_run)
+    if not _pr_preflight(ctx):
+        return EXIT_ERROR
+    if ctx.fc is None:
+        ctx.connect()
     establish_trust(ctx, args.base)  # 作業ブランチ由来の設定で鍵の署名・トークン発行をする前に、信頼済みの base 設定と照合する
+    fc = ctx.fc
+    assert fc is not None
     info = fc.repo_info()
     default_branch = info.get("default_branch") or "main"
     base = require_branch(args.base or cfg.base_branch or default_branch, "base")
@@ -781,10 +881,14 @@ def cmd_pr_strict(ctx: Context, args: Any) -> int:
     base_sha = default_sha if base == default_branch else fetch_trusted(ctx, base)
     enforce_base_policy(ctx, {default_branch: default_sha, **({} if base == default_branch else {base: base_sha})})
 
+    checked_sha = _local_sha(ctx, head)
+    ctx.result.update(branch=head, base=base, repo=f"{ctx.target.owner}/{ctx.target.repo}")
+    if not _pr_preflight(ctx, head=head, base=base, base_sha=base_sha, checked_sha=checked_sha,
+                         no_push=args.no_push, retry_base=args.base):
+        return EXIT_ERROR
     subject, body = head_commit_message(ctx.target.cwd, ctx.git)
     title = args.title or subject or head
     pr_body = args.body if args.body is not None else body
-    checked_sha = _local_sha(ctx, head)
     local = current_branch(ctx.target.cwd, ctx.git)
     if local != head:
         raise FlowError(f"strict は現在のブランチ（{local}）を検問するため、--head '{head}' と一致させてください")
@@ -799,14 +903,10 @@ def cmd_pr_strict(ctx: Context, args: Any) -> int:
         _say("[pr] 検問が停止判定のため停止します（push も PR 作成もしません）")
         return opened.exit_code if opened.exit_code in (EXIT_YELLOW, EXIT_RED) else EXIT_RED
     protected = list(opened.protected_paths)
-    result: dict[str, Any] = {
-        "dry_run": dry_run, "tier": cfg.tier, "auth_mode": cfg.auth_mode, "platform": ctx.kind,
-        "repo": f"{ctx.target.owner}/{ctx.target.repo}", "branch": head, "base": base, "title": title,
-        "changed_count": opened.changed_count, "protected_paths": protected,
-    }
+    result = ctx.result
+    result.update(title=title, changed_count=opened.changed_count, protected_paths=protected)
     if dry_run:
         _say(f"[pr] (dry-run) {head} -> {base} / tier={cfg.tier} gate={gate.name}（push・PR 作成・Auto-Merge 予約はしません）")
-        _emit(ctx, result)
         return EXIT_OK
 
     if _local_sha(ctx, head) != checked_sha:
@@ -834,7 +934,7 @@ def cmd_pr_strict(ctx: Context, args: Any) -> int:
     merge = cfg.auto_merge and not getattr(args, "no_auto_merge", False)
     if not merge:
         _say(f"[pr] 自動マージは予約しません: #{number}")
-        _emit(ctx, result)
+        result["status"] = "submitted"
         return EXIT_OK
     # 予約の直前に、最新の base がこの設定を許すことと、PR の宛先・作業ブランチ・repo・SHA（検問した head と比較元の base）、
     # 対象枝にサーバが実際に効かせている保護（Ruleset の実効ルール）を取り直して確かめてからサーバへ委ねる（fail-closed）
@@ -853,13 +953,11 @@ def cmd_pr_strict(ctx: Context, args: Any) -> int:
     if problem is not None:
         result["auto_merge_error"] = problem
         _say(f"[pr] Auto-Merge を予約しません: #{number}: {problem}")
-        _emit(ctx, result)
         return EXIT_ERROR
     outcome, message = fc.enable_github_automerge(node_id, checked_sha)  # expectedHeadOid: 検問・push した head 以外は予約させない
     if outcome == "failed":
         result["auto_merge_error"] = message
         _say(f"[pr] Auto-Merge を予約できません: #{number}: {message}")
-        _emit(ctx, result)
         return EXIT_ERROR
     result["auto_merge_enabled"] = True
     _say(f"[pr] Squash Auto-Merge を予約: #{number}" + ("（既に予約済み）" if outcome == "already-enabled" else ""))
@@ -869,16 +967,13 @@ def cmd_pr_strict(ctx: Context, args: Any) -> int:
         for path in protected:
             _say(f"[pr]   - {path}")
         result["status"] = "awaiting-approval"
-        _emit(ctx, result)
         return EXIT_OK
     if not args.wait:
         result["status"] = "auto-merge-scheduled"
-        _emit(ctx, result)
         return EXIT_OK
     outcome = _wait_strict(ctx, number, base, head, checked_sha, timeout=float(args.wait), interval=args.interval)
     result["status"] = outcome
     result["merged"] = outcome == "merged"
-    _emit(ctx, result)
     if outcome == "merged":
         _say(f"[pr] マージ完了: #{number}")
         return EXIT_OK
@@ -903,9 +998,15 @@ def cmd_bundle_land(ctx: Context, args: Any) -> int:
     子の PR は `pr --base bundle/<id>` で着地済みであること。`Closes #N` は子の PR の題・本文から集約して本文に入れる
     （forge は、既定の枝へのマージでしか Issue を閉じない）。
     """
-    assert ctx.fc is not None
     if ctx.config.tier == "strict":
+        if ctx.kind != "github":
+            raise FlowError("strict ティア（GitHub App 名義）は GitHub（github.com）専用です")
         raise FlowError("strict ティアは `bundle land` に未対応です（通常の `tachy pr` を使ってください）")
+    if not _pr_preflight(ctx):
+        return EXIT_ERROR
+    if ctx.fc is None:
+        ctx.connect()
+    assert ctx.fc is not None
     fc, log = ctx.fc, ctx.log
     default_branch = fc.repo_info().get("default_branch") or "main"
     enforce_base_policy(ctx, {default_branch: fetch_trusted(ctx, default_branch)})
@@ -951,12 +1052,148 @@ def cmd_bundle_land(ctx: Context, args: Any) -> int:
 # status / cleanup / doctor
 # ---------------------------------------------------------------------------
 
+def _ci_outcome(conclusions: list[str]) -> str:
+    if any(c not in SUCCESS_CONCLUSIONS | {"cancelled", "pending"} for c in conclusions):
+        return "failed"
+    if "cancelled" in conclusions:
+        return "cancelled"
+    if "pending" in conclusions:
+        return "pending"
+    return "green" if conclusions else "none"
+
+
+def _strict_required_ci(fc: ForgeClient, base: str, sha: str) -> str:
+    """実効 Ruleset の必須コンテキストを、その SHA のチェックで照合する。未到着の必須チェックは緑にしない。"""
+    required = set()
+    for rule in fc.effective_branch_rules(base):
+        if rule.get("type") != "required_status_checks":
+            continue
+        params = rule.get("parameters")
+        checks = params.get("required_status_checks") if isinstance(params, dict) else None
+        if not isinstance(checks, list) or not checks:
+            raise FlowError("必須チェックの定義を確認できません")
+        for check in checks:
+            name = check.get("context") if isinstance(check, dict) else None
+            app = check.get("integration_id") if isinstance(check, dict) else None
+            if not isinstance(name, str) or not name or (app is not None and type(app) is not int):
+                raise FlowError("必須チェックの名前・発行元を確認できません")
+            required.add((name, app if app and app > 0 else None))
+    if not required:
+        return "none"
+    rows = fc.pages(f"{fc.root}/commits/{sha}/check-runs?filter=latest", key="check_runs", what="必須チェック",
+                    ident=lambda c: c.get("id") if isinstance(c, dict) else None)
+    checks_by_name: dict[str, list[tuple[int | None, str]]] = {}
+    for row in rows:
+        if (not isinstance(row, dict) or row.get("head_sha") != sha or not isinstance(row.get("name"), str)
+                or not isinstance(row.get("status"), str)):
+            raise FlowError("チェックの応答を対象 SHA と照合できません")
+        issuer = row.get("app")
+        app_id = issuer.get("id") if isinstance(issuer, dict) else None
+        result = row.get("conclusion")
+        conclusion = result if isinstance(result, str) else "unknown"
+        checks_by_name.setdefault(row["name"], []).append(
+            (app_id, conclusion if row["status"] == "completed" else "pending"))
+    # 発行元を限定していない場合、同名の commit status も必須になる。
+    # 発行元が必須の context では、発行元を照合できるチェックランだけを採用する。
+    if any(app is None for _, app in required):
+        statuses = fc.pages(f"{fc.root}/commits/{sha}/status", key="statuses", what="コミットステータス")
+        for row in statuses:
+            if not isinstance(row, dict) or not isinstance(row.get("context"), str) or not isinstance(row.get("state"), str):
+                raise FlowError("コミットステータスを確認できません")
+            checks_by_name.setdefault(row["context"], []).append((None, row["state"]))
+    conclusions = []
+    for name, app in required:
+        matches = [result for issuer, result in checks_by_name.get(name, ()) if app is None or app == issuer]
+        conclusions.extend(matches or ["pending"])
+    return _ci_outcome(conclusions)
+
+
+def _strict_review_decision(fc: ForgeClient, number: int, sha: str, base_sha: str) -> str:
+    """単なるレビュー一覧ではなく、GitHub が必須レビューに対して下した判定を読む。"""
+    query = """query($owner: String!, $repo: String!, $number: Int!) {
+      repository(owner: $owner, name: $repo) {
+        pullRequest(number: $number) { state headRefOid baseRefOid reviewDecision }
+      }
+    }"""
+    data = fc.api.call("POST", "/graphql", {
+        "query": query, "variables": {"owner": fc.owner, "repo": fc.repo, "number": number},
+    }, expect=(200,))
+    try:
+        pr = data["data"]["repository"]["pullRequest"]
+        decision = pr["reviewDecision"]
+        if (data.get("errors") or (pr["state"], pr["headRefOid"], pr["baseRefOid"]) != ("OPEN", sha, base_sha)
+                or decision not in (None, "APPROVED", "REVIEW_REQUIRED", "CHANGES_REQUESTED")):
+            raise ValueError
+    except (KeyError, TypeError, ValueError) as exc:
+        raise FlowError("必須レビューの判定を対象 SHA と照合できません") from exc
+    return decision or ""
+
+
+def _status_json(ctx: Context, args: Any, head: str, base: str, pull: dict | None) -> int:
+    assert ctx.fc is not None
+    fc, tier = ctx.fc, ctx.config.tier
+    state, required_ci, decision = "none", "none", ""
+    sha_match = base_up_to_date = awaiting = approved = False
+    expected = args.expect_sha.lower() if args.expect_sha is not None else None
+    expected_sha_source = "explicit" if expected is not None else "local"
+    if expected is not None and not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", expected):
+        raise FlowError("--expect-sha には短縮していない SHA を指定してください")
+    pr_fields = {}
+    if pull is not None:
+        number = int(pull["number"])
+        fresh = fc.verify_pr(number, base, head, purpose="read")
+        state = "merged" if fresh.get("merged") is True else fresh.get("state")
+        if state not in ("open", "merged", "closed"):
+            raise FlowError("PR の開閉状態を確認できません")
+        raw_sha = (fresh.get("head") or {}).get("sha")
+        sha = raw_sha.lower() if isinstance(raw_sha, str) else None
+        if expected is None and state in ("open", "merged"):
+            expected = _local_sha(ctx, head)
+        sha_match = evaluate_merged_sha(expected or "", sha)
+        pr_fields = {"pr_number": number, "pr_url": fresh.get("html_url"), "head_sha": sha,
+                     "auto_merge_enabled": bool(fresh.get("auto_merge"))}
+        if state == "open" and sha_match and sha is not None:
+            base_sha = fetch_trusted(ctx, base)
+            ancestor = ctx.git(["merge-base", "--is-ancestor", base_sha, sha], cwd=ctx.target.cwd)
+            if ancestor.returncode not in (0, 1):
+                raise FlowError("PR の HEAD と最新 base の祖先関係を確認できません")
+            base_up_to_date = ancestor.returncode == 0
+            if base_up_to_date:
+                if tier == "strict":
+                    required_ci = _strict_required_ci(fc, base, sha)
+                    decision = _strict_review_decision(fc, number, sha, base_sha)
+                    awaiting = decision == "REVIEW_REQUIRED"
+                else:
+                    required_ci = _ci_outcome([
+                        (r.conclusion or "unknown") if r.status == "completed" else "pending" for r in fc.runs_for(sha)
+                    ])
+                    if ctx.config.require_peer_review:
+                        decision = fc.review_decision(number)
+                        awaiting = not decision
+                approved = decision == "APPROVED"
+    gate = evaluate_approve_gate(pr_state=state, sha_match=sha_match, base_up_to_date=base_up_to_date,
+                                 required_ci=required_ci, review_decision=decision, awaiting_approval=awaiting,
+                                 expected_sha_source=expected_sha_source)
+    budgets = {key: getattr(args, key) for key in ("reruns_used", "fix_rounds_used", "base_updates_used")}
+    status, reason, actor, action = decide_next({**gate, **budgets, "tier": tier, "approved": approved,
+                                                "auto_merge_enabled": pr_fields.get("auto_merge_enabled", False)})
+    # 変更要求は「承認不要」とは別。CI の観測値は変えず、安全側で停止する。
+    if reason == "READY_TO_MERGE" and decision == "CHANGES_REQUESTED":
+        status, reason, actor, action = "blocked", "REVIEW_CHANGES_REQUESTED", "human", "stop"
+    _emit(ctx, {**pr_fields, **budgets, "platform": ctx.kind, "tier": tier, "branch": head, "base": base,
+                "expected_sha": expected, "approve_gate": gate, "status": status, "reason_code": reason,
+                "next_actor": actor, "next_action": action}, command="status")
+    return EXIT_OK
+
+
 def cmd_status(ctx: Context, args: Any) -> int:
     assert ctx.fc is not None
     fc, cfg, log = ctx.fc, ctx.config, ctx.log
     establish_trust(ctx, args.base)  # 作業ブランチ由来の App 設定は、信頼済みの base 設定と照合してから使う
     head = args.head or current_branch(ctx.target.cwd, ctx.git)
     base = args.base or cfg.base_branch or fc.repo_info().get("default_branch") or "main"
+    if getattr(args, "json", False):
+        return _status_json(ctx, args, head, base, fc.find_pr(head, base, state="all"))
     log(f"[status] tier={cfg.tier} gate={cfg.gate} auto_merge={cfg.auto_merge}（設定元: {cfg.describe_source()}）")
     pull = fc.find_pr(head, base, state="all")
     if pull is None:
@@ -1020,21 +1257,34 @@ def cmd_cleanup(ctx: Context, args: Any) -> int:
     branch_prefix = trusted_prefix or ctx.config.branch_prefix
     protected = frozenset({*PROTECTED_BRANCHES, base, default_branch})
 
-    def update_base() -> str:
+    def update_base() -> Event:
+        def failure(message: str) -> Event:
+            return Event(None, "error", "BASE_PULL_FAILED", None, f"[cleanup] 警告: '{base}' を更新できません: {message}")
+
         try:
             env, secrets = ctx.auth.git_env(ctx.api, ctx.target, ctx.git)
         except FlowError as e:
-            return f"[cleanup] 警告: '{base}' を更新できません: {e}"
+            return failure(str(e))
         out = ctx.git(["pull", "--ff-only", "--no-recurse-submodules", "--", ctx.target.remote, base], cwd=ctx.target.cwd, env=env)
         if out.returncode != 0:
-            return f"[cleanup] 警告: '{base}' を更新できません: " + redact((out.stderr or out.stdout).strip(), secrets)[-300:]
-        return f"[cleanup] '{base}' を更新"
+            return failure(redact((out.stderr or out.stdout).strip(), secrets)[-300:])
+        return Event(None, "done", "OK", None, f"[cleanup] '{base}' を更新")
 
-    for line in cleanup(fc, ctx.git, ctx.target.cwd, base, dry_run=args.dry_run, remove_worktrees=args.worktrees,
-                        switch=not args.no_switch, update_base=update_base, protected=protected,
-                        branch_prefix=branch_prefix):
-        ctx.log(line)
-    return EXIT_OK
+    events = cleanup(fc, ctx.git, ctx.target.cwd, base, dry_run=args.dry_run, remove_worktrees=args.worktrees,
+                     switch=not args.no_switch, update_base=update_base, protected=protected,
+                     branch_prefix=branch_prefix, strict_reads=getattr(args, "json", False))
+    if not getattr(args, "json", False):
+        for event in events:
+            ctx.log(event.line)
+        return EXIT_OK
+    outcomes = {e.outcome for e in events}
+    status = "error" if "error" in outcomes else "deferred" if "deferred" in outcomes else "ok"
+    code = EXIT_ERROR if status == "error" else EXIT_OK
+    reason = {"error": "CLEANUP_ERROR", "deferred": "CLEANUP_DEFERRED", "ok": "OK"}[status]
+    _emit(ctx, {"status": status, "platform": ctx.kind, "reason_code": reason,
+                "next_actor": "none" if status == "ok" else "human", "next_action": "none" if status == "ok" else "stop",
+                "events": [asdict(event) for event in events]}, exit_code=code, command="cleanup")
+    return code
 
 
 def cmd_doctor(ctx: Context, args: Any) -> int:
