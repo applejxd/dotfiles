@@ -260,13 +260,13 @@ def test_stock_settings_from_empty_input(tmp_path):
         "dotfilesWorkCopilotModels": {
             "parentMigrated": True,
             "managedModels": {
-                "scout": "github-copilot/claude-sonnet-5.5:medium",
-                "researcher": "github-copilot/gemini-4-neon:medium",
-                "worker": "github-copilot/gpt-6.2-sol:high",
-                "reviewer": "github-copilot/claude-sonnet-5.5:high",
-                "evidence-auditor": "github-copilot/claude-sonnet-5.5:high",
-                "oracle": "github-copilot/claude-opus-5.5:medium",
-                "planner": "github-copilot/gemini-4-carbon:high",
+                "scout": "github-copilot/claude-sonnet-5.6:medium",
+                "researcher": "github-copilot/claude-sonnet-5.6:medium",
+                "worker": "github-copilot/claude-sonnet-5.6:high",
+                "reviewer": "github-copilot/gpt-6.2-sol:high",
+                "evidence-auditor": "github-copilot/gpt-6.2-sol:high",
+                "oracle": "github-copilot/gpt-6.2-sol:high",
+                "planner": "github-copilot/gpt-6.2-sol:high",
             },
         },
         "shellPath": f"{tmp_path}/.local/bin/pib-shell",  # Linux だけ (下の試験)
@@ -595,6 +595,8 @@ def test_stock_agents_md_guides_roles_across_providers_and_guards_expensive_mode
         "超高額モデル（`fable`・`astra` 等）は利用者が明示したときだけ使う",
     ):
         assert marker in provider_para, marker
+    assert "`claude-sonnet-5.6` → `claude-sonnet-5.5` → `gpt-6.2-sol`" in text
+    assert "別系統の候補が尽きたら同系統で済ませず未監査として止める" in text
 
 
 @pytest.mark.parametrize("os_name", ["linux", "windows"])
@@ -782,19 +784,19 @@ def test_multi_lens_brainstorm_roster_switches_between_home_and_work_profiles(tm
     assert [lens["id"] for lens in t3_lenses] == (lens_ids[:2] if bedrock else lens_ids)
     if home:
         expected_candidates = [
-            [("pi", "github-copilot/gpt-6.2-sol", {"thinking": "xhigh"})],
             [("pi", "github-copilot/claude-sonnet-5.6", {"thinking": "xhigh"})],
+            [("pi", "github-copilot/gpt-6.2-sol", {"thinking": "xhigh"})],
             [("pi", "github-copilot/grok-4.7", {"thinking": "high"})],
         ]
     elif bedrock:
         expected_candidates = [
-            [("pi", "amazon-bedrock/us.openai.gpt-6.2-sol", {"thinking": "high"})],
             [("pi", "amazon-bedrock/us.anthropic.claude-sonnet-5-5", {"thinking": "high"})],
+            [("pi", "amazon-bedrock/us.openai.gpt-6.2-sol", {"thinking": "high"})],
         ]
     else:
         expected_candidates = [
-            [("pi", "github-copilot/gpt-6.2-sol", {"thinking": "xhigh"})],
             [("pi", "github-copilot/claude-sonnet-5.6", {"thinking": "xhigh"})],
+            [("pi", "github-copilot/gpt-6.2-sol", {"thinking": "xhigh"})],
             [("pi", "github-copilot/gemini-4-carbon", {"thinking": "high"})],
         ]
     assert [
@@ -809,8 +811,8 @@ def test_multi_lens_brainstorm_roster_switches_between_home_and_work_profiles(tm
     assert set(pi["providers"]) == ({"github-copilot"} if home else {"github-copilot", "amazon-bedrock"})
     copilot_lenses = pi["providers"]["github-copilot"]["lenses"]
     copilot_models = (
-        ["gpt-6.2-sol:xhigh", "claude-sonnet-5.6:xhigh", "grok-4.7:high"]
-        if home else ["gpt-6.2-sol:xhigh", "claude-sonnet-5.6:xhigh", "gemini-4-carbon:high"]
+        ["claude-sonnet-5.6:xhigh", "gpt-6.2-sol:xhigh", "grok-4.7:high"]
+        if home else ["claude-sonnet-5.6:xhigh", "gpt-6.2-sol:xhigh", "gemini-4-carbon:high"]
     )
     assert copilot_lenses == [
         {"id": ident, "model": f"github-copilot/{model}"}
@@ -818,8 +820,8 @@ def test_multi_lens_brainstorm_roster_switches_between_home_and_work_profiles(tm
     ]
     if not home:
         assert pi["providers"]["amazon-bedrock"]["lenses"] == [
-            {"id": "structure", "model": "amazon-bedrock/us.openai.gpt-6.2-sol:high"},
-            {"id": "experience", "model": "amazon-bedrock/us.anthropic.claude-sonnet-5-5:high", **bedrock_experience},
+            {"id": "structure", "model": "amazon-bedrock/us.anthropic.claude-sonnet-5-5:high"},
+            {"id": "experience", "model": "amazon-bedrock/us.openai.gpt-6.2-sol:high", **bedrock_experience},
         ]
 
 

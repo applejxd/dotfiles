@@ -38,14 +38,15 @@ focus = "暗黙の前提を疑い、そもそも新機能を作らずに済む�
 {{- end }}
 
 # T3 Code の割当（候補は優先順）
+# structure は構造・数理の IQ 重視で Sonnet、experience は体験・人間心理の EQ 重視で Sol。
 {{- if not $isWork }}
 [[t3.lenses]]
 id = "structure"
-candidates = [{ provider = "pi", model = "github-copilot/gpt-6.2-sol", options = { thinking = "xhigh" } }]
+candidates = [{ provider = "pi", model = "github-copilot/claude-sonnet-5.6", options = { thinking = "xhigh" } }]
 
 [[t3.lenses]]
 id = "experience"
-candidates = [{ provider = "pi", model = "github-copilot/claude-sonnet-5.6", options = { thinking = "xhigh" } }]
+candidates = [{ provider = "pi", model = "github-copilot/gpt-6.2-sol", options = { thinking = "xhigh" } }]
 
 [[t3.lenses]]
 id = "inversion"
@@ -53,21 +54,21 @@ candidates = [{ provider = "pi", model = "github-copilot/grok-4.7", options = { 
 {{- else if eq $workProfile "bedrock" }}
 [[t3.lenses]]
 id = "structure"
-candidates = [{ provider = "pi", model = "amazon-bedrock/us.openai.gpt-6.2-sol", options = { thinking = "high" } }]
+candidates = [{ provider = "pi", model = "amazon-bedrock/us.anthropic.claude-sonnet-5-5", options = { thinking = "high" } }]
 
 [[t3.lenses]]
 id = "experience"
 label = {{ $bedrockLabel | toJson }}
 focus = {{ $bedrockFocus | toJson }}
-candidates = [{ provider = "pi", model = "amazon-bedrock/us.anthropic.claude-sonnet-5-5", options = { thinking = "high" } }]
+candidates = [{ provider = "pi", model = "amazon-bedrock/us.openai.gpt-6.2-sol", options = { thinking = "high" } }]
 {{- else }}
 [[t3.lenses]]
 id = "structure"
-candidates = [{ provider = "pi", model = "github-copilot/gpt-6.2-sol", options = { thinking = "xhigh" } }]
+candidates = [{ provider = "pi", model = "github-copilot/claude-sonnet-5.6", options = { thinking = "xhigh" } }]
 
 [[t3.lenses]]
 id = "experience"
-candidates = [{ provider = "pi", model = "github-copilot/claude-sonnet-5.6", options = { thinking = "xhigh" } }]
+candidates = [{ provider = "pi", model = "github-copilot/gpt-6.2-sol", options = { thinking = "xhigh" } }]
 
 [[t3.lenses]]
 id = "inversion"
@@ -81,11 +82,11 @@ default_provider = {{ ternary "amazon-bedrock" "github-copilot" (eq $workProfile
 {{- if not $isWork }}
 [[pi_subagents.providers."github-copilot".lenses]]
 id = "structure"
-model = "github-copilot/gpt-6.2-sol:xhigh"
+model = "github-copilot/claude-sonnet-5.6:xhigh"
 
 [[pi_subagents.providers."github-copilot".lenses]]
 id = "experience"
-model = "github-copilot/claude-sonnet-5.6:xhigh"
+model = "github-copilot/gpt-6.2-sol:xhigh"
 
 [[pi_subagents.providers."github-copilot".lenses]]
 id = "inversion"
@@ -93,11 +94,11 @@ model = "github-copilot/grok-4.7:high"
 {{- else }}
 [[pi_subagents.providers."github-copilot".lenses]]
 id = "structure"
-model = "github-copilot/gpt-6.2-sol:xhigh"
+model = "github-copilot/claude-sonnet-5.6:xhigh"
 
 [[pi_subagents.providers."github-copilot".lenses]]
 id = "experience"
-model = "github-copilot/claude-sonnet-5.6:xhigh"
+model = "github-copilot/gpt-6.2-sol:xhigh"
 
 [[pi_subagents.providers."github-copilot".lenses]]
 id = "inversion"
@@ -105,11 +106,11 @@ model = "github-copilot/gemini-4-carbon:high"
 
 [[pi_subagents.providers."amazon-bedrock".lenses]]
 id = "structure"
-model = "amazon-bedrock/us.openai.gpt-6.2-sol:high"
+model = "amazon-bedrock/us.anthropic.claude-sonnet-5-5:high"
 
 [[pi_subagents.providers."amazon-bedrock".lenses]]
 id = "experience"
-model = "amazon-bedrock/us.anthropic.claude-sonnet-5-5:high"
+model = "amazon-bedrock/us.openai.gpt-6.2-sol:high"
 label = {{ $bedrockLabel | toJson }}
 focus = {{ $bedrockFocus | toJson }}
 {{- end }}

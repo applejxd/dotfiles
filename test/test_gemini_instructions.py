@@ -112,8 +112,12 @@ def test_agy_t3_delegation_instructions_are_only_in_the_home_profile(os_name):
         "自作 MCP の宣言は Pi に集約し、agy には追加しない",
         "X 検索は `xsearch`、ウェブ検索は `websearch` が使える Pi 環境",
         "調査・実装・テスト・レビューは `delegate_task` で Pi に積極的に委譲する",
-        "github-copilot/claude-sonnet-5.5",
-        "github-copilot/gpt-6.2-sol",
+        "gemini-4-neon",
+        "別系統の候補が尽きたら同系統で済ませず未監査として止める",
+        "`claude-sonnet-5.6` → `claude-sonnet-5.5` → `gpt-6.2-sol`",
+        "フォールバック親は Pi / `github-copilot/gpt-6.2-sol`",
+        '`model: "github-copilot/claude-sonnet-5.6"`',
+        '`model: "github-copilot/gpt-6.2-sol"`',
         '`providerInstanceId: "pi"`、`model: "openai-codex/gpt-6.3-astra"`、`thinking: "high"`',
     ):
         assert marker in t3_section

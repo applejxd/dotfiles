@@ -20,15 +20,15 @@ Antigravity（agy）は自宅機でのみ使う。ADR-0037 に従い、`xsearch`
 
 `delegate_task` が使える場合の共通手順は [T3 Code 接続時の運用](#t3-code-接続時の運用)に従う。ここでは agy の役割とモデルだけを定める。
 
-- **親の役割**: Antigravity / Neon は要件整理・設計判断・方針決定・子の結果の統合・利用者への報告を担う。agy の利用枠を節約するため、MCP を使う作業に限らず、調査・実装・テスト・レビューは `delegate_task` で Pi に積極的に委譲する。
+- **親の役割**: Antigravity / Neon（`gemini-4-neon`）は要件整理・設計判断・方針決定・子の結果の統合・利用者への報告を担う。利用枠不足や障害時のフォールバック親は Pi / `github-copilot/gpt-6.2-sol`。agy の利用枠を節約するため、MCP を使う作業に限らず、調査・実装・テスト・レビューは `delegate_task` で Pi に積極的に委譲する。
 - **MCP を使う作業**: X 検索は `xsearch`、ウェブ検索は `websearch` が使える Pi 環境（例: WSL）へ委譲する。
 - **子の選び方**: Antigravity の枠を使うネイティブの子エージェント起動や swarm より、`delegate_task` 経由の Pi（GitHub Copilot 枠）を優先する。画像生成など代替がない場合だけネイティブを使う。Pi の子は Pi の権限ポリシーと `~/.agents/skills` を使えるため、`formal-verify`・`ai-pr-pipeline`・`sdd-docs` などのスキルを使う作業やコマンド実行も Pi に寄せる。
 
 役割に応じて `delegate_task` の `role` と `target` を指定する。思考設定は `target.options` に入れる。
 
-- **探索・調査・資料照合**（`role: "research"`）: `providerInstanceId: "pi"`、`model: "github-copilot/claude-sonnet-5.5"`、`thinking: "medium"`。複雑な読解・設計調査は `"high"`。3 ファイル以上の読解や反復検索は最初から委譲し、ファイルパスと行番号を根拠に添えた要約を受け取る。
-- **実装・テスト・検証**（`role: "implementation"` / `"test"`）: `providerInstanceId: "pi"`、`model: "github-copilot/gpt-6.2-sol"`、`thinking: "high"`。難所は `"xhigh"`。数行の自明な修正や文書 1 か所なら親が直してよい。複数ファイルの編集やテスト・lint の反復は Pi に委譲する。並列編集は `isolation: "worktree"` または独立した worktree を使う。
-- **独立レビュー・監査**: 挙動・設計・互換性・権限・安全に影響する変更は、[独立監査と権限境界](#独立監査と権限境界)に従い別コンテキストで監査する。agy が `delegate_task` で直接依頼する場合は `role: "review"`、`providerInstanceId: "pi"`、`model: "github-copilot/claude-sonnet-5.5"`、`thinking: "high"`。これはシェル無しの Pi ネイティブ監査ではない。
+- **スコープ確定の実装・テスト・探索**（`role: "implementation"` / `"test"` / `"research"`。目的・範囲・合格条件が決まっている作業）: `providerInstanceId: "pi"`、`model: "github-copilot/claude-sonnet-5.6"`。探索は `thinking: "medium"`、複雑な読解・実装・テストは `"high"`、難所は `"xhigh"`。3 ファイル以上の読解や反復検索は最初から委譲し、ファイルパスと行番号を根拠に添えた要約を受け取る。数行の自明な修正や文書 1 か所なら親が直してよい。複数ファイルの編集やテスト・lint の反復は Pi に委譲する。並列編集は `isolation: "worktree"` または独立した worktree を使う。
+- **スコープ未確定の設計整理・壁打ち・独立レビュー/監査**（`role: "design"` / `"review"`）: `providerInstanceId: "pi"`、`model: "github-copilot/gpt-6.2-sol"`、`thinking: "high"`。重要な監査や難所は `"xhigh"`。挙動・設計・互換性・権限・安全に影響する変更は、[独立監査と権限境界](#独立監査と権限境界)に従い、実装と別系統の別コンテキストで監査する。agy が `delegate_task` で直接依頼する監査は、シェル無しの Pi ネイティブ監査ではない。
+- **拒否時のフォールバック**: 子で過剰拒否・無回答（空応答）・content filter エラーが起きた場合は、`claude-sonnet-5.6` → `claude-sonnet-5.5` → `gpt-6.2-sol` の順に `target.model`（`github-copilot/`）を替えて委譲し直し、置き換えたことを報告する。フォールバックで実装が Sol になった場合、独立監査は別系統（`claude-sonnet-5.5` 等）へ切り替え、別系統の候補が尽きたら同系統で済ませず未監査として止める。
 - **膠着時の打破**: 同じ失敗に対する修正を 2 回試しても原因を絞る証拠が得られないとき、または Sonnet / Sol / Neon で原因を絞れない難問に限り、`providerInstanceId: "pi"`、`model: "openai-codex/gpt-6.3-astra"`、`thinking: "high"` で 1 回だけ委譲する。再現手順・否定済みの仮説・根拠を渡し、別の仮説とそれを区別できる最小の実験を求める。Astra は通常作業には使わない。
 
 独立した依頼は `delegate_task`（`mode: "async"`）で並列に出し、ポーリングせず通知で再開する。重要な変更・検査結果は親が確認する。

@@ -412,7 +412,7 @@ pi の配色テーマ `iceberg`（暗色）を配る。目的は配色の読み�
   | Bedrock の Grok 4.7（524,288 窓） | `329288` | 195k |
   | Copilot の GPT-5.4-nano（400k 窓） | `220000` | 180k |
 
-  未設定と旧既定の整数 `300000`（旧既定で `650000` を配っていた Copilot Haiku 5.5 と Bedrock `gpt-6.2-sol` は旧 `650000` も）だけを更新し、利用者が指定した別の値や `keepRecentTokens` などのキーは保つ。Copilot の `gemini-4-argon`・`gemini-3.8-flash` はカタログから消えたため、旧既定の `reserveTokens` だけを削除し、空になった項目を除く。窓 200k の `claude-haiku-4.5` など表にないモデルは補わない。
+  未設定と旧既定の整数 `300000`（旧既定で `650000` を配っていた Copilot Haiku 5.5 と Bedrock `gpt-6.2-sol` は旧 `650000` も）だけを更新し、利用者が指定した別の値や `keepRecentTokens` などのキーは保つ。Copilot の Sonnet 5.6 は旧既定を配ったことが無いので、未設定のときだけ補う（`300000` も保つ）。Copilot の `gemini-4-argon`・`gemini-3.8-flash` はカタログから消えたため、旧既定の `reserveTokens` だけを削除し、空になった項目を除く。窓 200k の `claude-haiku-4.5` など表にないモデルは補わない。
 - 試験は `test/test_pi_compaction_config.py`。
 
 ### プロンプトテンプレート
@@ -481,35 +481,40 @@ pi の配色テーマ `iceberg`（暗色）を配る。目的は配色の読み�
 
   | 役割 | 自宅 Copilot (`github-copilot`) | 会社 Copilot（既定・従量課金） | 会社 Bedrock（サブ） |
   | --- | --- | --- | --- |
-  | 親（起動時） | `claude-sonnet-5.5:xhigh` | `gemini-4-neon:medium` | `us.anthropic.claude-sonnet-5-5:medium` |
-  | `scout` | `claude-sonnet-5.5:medium` | `claude-sonnet-5.5:medium` | `us.anthropic.claude-sonnet-5-5:low` |
-  | `researcher` | `claude-sonnet-5.5:high` | `gemini-4-neon:medium` | `us.anthropic.claude-sonnet-5-5:medium` |
-  | `worker` | `claude-sonnet-5.5:high` | `gpt-6.2-sol:high` | `us.anthropic.claude-sonnet-5-5:medium` |
-  | `reviewer` | `gpt-6.2-sol:xhigh` | `claude-sonnet-5.5:high` | `us.openai.gpt-6.2-sol:high` |
-  | `evidence-auditor` | `gpt-6.2-sol:xhigh` | `claude-sonnet-5.5:high` | `us.openai.gpt-6.2-sol:high` |
-  | `planner` | `gpt-6.2-sol:xhigh` | `gemini-4-carbon:high` | `us.openai.gpt-6.2-sol:high` |
-  | `oracle` | `gpt-6.2-sol:xhigh` | `claude-opus-5.5:medium` | `us.openai.gpt-6.2-sol:high` |
+  | 親（起動時） | `gpt-6.2-sol:high` | `gemini-4-neon:medium` | `us.anthropic.claude-sonnet-5-5:medium` |
+  | `scout` | `claude-sonnet-5.6:medium` | `claude-sonnet-5.6:medium` | `us.anthropic.claude-sonnet-5-5:low` |
+  | `researcher` | `claude-sonnet-5.6:high` | `claude-sonnet-5.6:medium` | `us.anthropic.claude-sonnet-5-5:medium` |
+  | `worker` | `claude-sonnet-5.6:high` | `claude-sonnet-5.6:high` | `us.anthropic.claude-sonnet-5-5:medium` |
+  | `reviewer` | `gpt-6.2-sol:xhigh` | `gpt-6.2-sol:high` | `us.openai.gpt-6.2-sol:high` |
+  | `evidence-auditor` | `gpt-6.2-sol:xhigh` | `gpt-6.2-sol:high` | `us.openai.gpt-6.2-sol:high` |
+  | `planner` | `gpt-6.2-sol:xhigh` | `gpt-6.2-sol:high` | `us.openai.gpt-6.2-sol:high` |
+  | `oracle` | `gpt-6.2-sol:xhigh` | `gpt-6.2-sol:high` | `us.openai.gpt-6.2-sol:high` |
   | `delegate` | 設定なし（親のモデルを継ぐ） | 設定なし（親のモデルを継ぐ） | 設定なし（親のモデルを継ぐ） |
 
   子の設定先は `subagents.agentOverridesByProvider.<プロバイダ>.<役>.model`。設定では `advisor` の代わりに `oracle`、`plan` の代わりに `planner` の正規名を使う。生成元は [`modify_pi_stock_settings.py.tmpl`](../../home/.chezmoitemplates/modify_pi_stock_settings.py.tmpl) の `PROVIDER_AGENT_MODELS`、`HOME_COPILOT_MODELS`、`WORK_COPILOT_MODELS`。
 
   - **プロバイダの選択**: pi-subagents は起動時の `defaultProvider` ではなく、親が使っているモデルのプロバイダで子の設定を選ぶ。`/model` で親のプロバイダを変えても追従する。割り当てがなければ子は親のモデルを継ぐ。
   - **Bedrock の扱い**: 会社では選択したプロバイダだけに子の既定を生成する。自宅では Copilot が起動時の既定だが、手動選択に備えて Bedrock の子の設定も残す（基底定義は会社 Bedrock と同じで、`reviewer`・`evidence-auditor`・`oracle`・`planner` は `us.openai.gpt-6.2-sol:high` に統一している）。
-  - **自宅の親の既定**: 親の設定がすべて無ければ Sonnet `xhigh` を置く。`dotfilesHomeCopilotParentMigrated` が未設定（`null` を含む）なら Sol `high`・Neon `medium`、v1 の `true` なら Neon `medium`、v2 の整数 `2` なら Neon `high` だけを移行対象とする。候補とモデル別の思考レベルに個別指定がない旧既定だけを移す。整数 `3` 以上は移行済みとし、保存する世代は既存の整数と `3` の大きい方にする。`bool` は整数の世代として扱わず、以後の手動選択は戻さない。
+  - **自宅の親の既定**: 親の設定がすべて無ければ Sol `high` を置く（世代 4）。`dotfilesHomeCopilotParentMigrated` が未設定（`null` を含む）なら Sol `high`・Neon `medium`、v1 の `true` なら Neon `medium`、v2 の整数 `2` なら Neon `high`、v3 の整数 `3` なら Sonnet 5.5 `xhigh` だけを移行対象とする。候補とモデル別の思考レベルに個別指定がない旧既定だけを移す。整数 `4` 以上は移行済みとし、保存する世代は既存の整数と `4` の大きい方にする。`bool` は整数の世代として扱わず、以後の手動選択は戻さない。Neon は T3 / Antigravity の親で、単体の Pi と Neon の利用枠不足・障害時のフォールバック親は `github-copilot/gpt-6.2-sol` とする（自動の切り替えは作らない）。
+  - **自宅の世代印の移行の前提**: 親（v0→v4）と子（v0→v2）のどちらも、旧既定と完全に一致する値は自動設定と利用者指定を区別できないので、1 回だけ新既定へ移す。
   - **会社 Copilot の旧既定**: Copilot を有効にした最初の反映で、親が旧既定の Sonnet 5.5 `medium` と一致すると Neon `medium` に移す。休眠プロファイルから復元した値も対象で、旧既定と同じ値を手動で選んだ設定はこの一度だけ区別できない。その後は Sonnet に戻しても再移行しない。
-  - **子の既存値の移行**: 旧既定と一致するモデルだけを表の配分へ移し、それ以外の指定を保つ。自宅の役は、`dotfilesHomeCopilotChildMigrated` が `1` 未満の整数か、整数の世代として扱わない値の場合だけ、旧既定（`scout` の Neon・Sonnet `high`、`researcher` の Neon、`worker` の Sol `xhigh`、`reviewer`・`evidence-auditor` の Sonnet `high`、`oracle`・`planner` の Carbon など）を表の値へ移し、`delegate` の旧既定を解除する。保存する世代は既存の整数と `1` の大きい方にし、`bool` は整数の世代として扱わない。移行済みなら欠けた値だけを補い、旧既定と同じ値を選び直しても保つ。会社 Copilot の `worker` は管理中の旧既定 `gpt-6.2-sol:xhigh` を `high` へ自動移行し、管理外の手動指定は保つ（ただし管理中と同じ値の手動指定は区別できない）。Bedrock の `reviewer`・`evidence-auditor`・`oracle` に残っていた旧既定 `us.openai.gpt-6.1-sol:high` も `us.openai.gpt-6.2-sol:high` へ移す。会社で Bedrock に切り替えると、Copilot の旧既定と移行・生成したモデルを除き、個別のモデル指定は残す。
+  - **子の既存値の移行**: 旧既定と一致するモデルだけを表の配分へ移し、それ以外の指定を保つ。自宅の役は、`dotfilesHomeCopilotChildMigrated` の世代ごとに旧既定を置き換える。`1` 未満の整数か整数の世代として扱わない値なら、印の導入前の旧既定（`scout` の Neon・Sonnet 5.5 `high`、`researcher` の Neon、`worker` の Sol `xhigh`、`reviewer`・`evidence-auditor` の Sonnet `high`、`oracle`・`planner` の Carbon など）と `1` の世代の旧既定の両方を移し、`delegate` の旧既定を解除する。`1` なら `scout` の Sonnet 5.5 `medium`、`researcher`・`worker` の Sonnet 5.5 `high` だけを移す。保存する世代は既存の整数と `2` の大きい方にし、`bool` は整数の世代として扱わない。移行済みの世代の旧既定は、同じ値を選び直しても保ち、欠けた値の補完は続ける。会社 Copilot は、管理中（`managedModels` と同じ値）の直前の既定（`scout` の Sonnet 5.5、`researcher` の Neon、`worker` の Sol `high` / `xhigh`、`reviewer`・`evidence-auditor` の Sonnet 5.5、`oracle` の Opus 5.5）を新配分へ移し、管理外の手動指定は保つ（管理中と同じ値の手動指定は区別できない）。`managedModels` に役の記録があり、実値がそれと違う役は利用者の変更とみなし、旧基底の既定と一致しても上書き・削除せず、記録も残す（Bedrock への切り替えを挟んでも同じ）。今の既定と同じ値を利用者が書いていても管理中にしない。Bedrock の `reviewer`・`evidence-auditor`・`oracle` に残っていた旧既定 `us.openai.gpt-6.1-sol:high` も `us.openai.gpt-6.2-sol:high` へ移す。会社で Bedrock に切り替えると、Copilot の旧既定と移行・生成したモデルを除き、個別のモデル指定は残す。
 
-  **自宅の分担（作る = Sonnet、見る = Sol）**: 親・`scout`・`researcher`・`worker` は Sonnet、`reviewer`・`evidence-auditor`・`planner`・`oracle` は Sol にする。差分を書く側と監査する側が別系統になり、使うモデルは 2 つで済む。思考の深さは役で分ける。親は `xhigh`、探す `scout` は速さを優先して `medium`、調べる・作る `researcher`・`worker` は `high`、監査・計画の 4 役は `xhigh`。Sonnet は 5.5 に固定する。差分を書いたモデル（親または `worker`）が Sol のときは、[常設の指示](../../home/.chezmoitemplates/agent-instructions-stock.md)に従い `reviewer` の `model` を明示して Sonnet にする（自動の切り替えは作らない）。2026-12-27 の確認では、自宅の `pi --list-models` の `github-copilot` に Gemini・Opus は無かった。
+  **分担（自宅・会社 Copilot 共通）**: 目的・範囲・合格条件が決まった作業（IQ 重視: 探索・調査・実装・テスト）の `scout`・`researcher`・`worker` は `claude-sonnet-5.6`、スコープが未確定の設計整理・計画・壁打ち（EQ 重視）の `planner`・`oracle` と、実装と別系統で見る監査の `reviewer`・`evidence-auditor` は `gpt-6.2-sol` にする。T3 / Antigravity の親は Neon（`gemini-4-neon`）、単体の Pi とフォールバック親は Sol。`worker` が書いた差分と監査する側は別系統になる。自宅の思考の深さは、親 `high`、`scout` は速さを優先して `medium`、`researcher`・`worker` は `high`、監査・計画の 4 役は `xhigh`。会社は従量課金のため `scout`・`researcher` を `medium`、`worker` を `high`、監査・計画を `high` にする。差分を書いたモデル（親または `worker`）が Sol のときは、[常設の指示](../../home/.chezmoitemplates/agent-instructions-stock.md)に従い `reviewer` の `model` を明示して Sonnet にする（自動の切り替えは作らない）。
 
-  **会社 Copilot の分担**: 親の Neon が要件整理と進行を担い、計画立案は Carbon の `planner`、複雑な方針点検は `oracle` に任せる。どちらにも `context: "fresh"` で要件・制約・関係ファイルを渡し、親の会話は継がせない。Sol が実装し、Sonnet がレビュー・証拠監査する。`worker` は思考トークンを抑えるため `high` とする。
+  **自宅の Pi の親を Sol にする根拠（実測）**: 2026-12-30 に自宅の Pi 1.12.0 の `pi --list-models` を確認し、`github-copilot` に Gemini は 1 つも無く、`claude-sonnet-5.6`・`claude-sonnet-5.5`・`gpt-6.2-sol` はあった（2026-12-27 の確認でも Gemini・Opus は無し）。このため Pi の自宅親に `gemini-4-neon` は置かない。
+
+  **拒否時のフォールバック**: Sonnet 5.6 は 5.5 より拒否率が高いという報告がある（このリポジトリでは未測定）。過剰拒否・無回答（空応答）・content filter エラーが起きた場合は、`claude-sonnet-5.6` → `claude-sonnet-5.5` → `gpt-6.2-sol` の順にフォールバックする。フォールバックで実装が Sol になった場合の独立監査は別系統へ切り替え、候補が尽きたら未監査として止める。設定による自動切り替えはなく、[常設の指示](../../home/.chezmoitemplates/agent-instructions-stock.md)・[agy の指示](../../home/dot_gemini/GEMINI.md.tmpl)・`multi-lens-brainstorm` スキルに従って委譲元が `model` を替える。
+
+  **会社 Copilot の進め方**: 親の Neon が要件整理と進行を担う。`planner` と `oracle` には `context: "fresh"` で要件・制約・関係ファイルを渡し、親の会話は継がせない。
 
   委譲とモデルの明示指定は利用者の指示を優先する。超高額モデル（`fable`・`astra` 等）は全機で利用者明示時のみ使う。
 
-  **選定の根拠**: [Neon の発表](https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-4-neon/)は途中での指示修正への追従を報告している。[Anthropic の Advisor 資料](https://platform.claude.com/docs/en/agents-and-tools/tool-use/advisor-tool)は難しい判断と実行の分離を勧める。[FrontierCode 2.0](https://cognition.com/frontiercode)では Sol の実装費用が低い。実行環境が異なるため、Pi と Copilot での作業費用や品質は未測定。
+  **選定の根拠**: 利用者の方針（スコープ確定は IQ 重視の Sonnet 5.6、未確定・体験・異系統監査は EQ 重視の Sol、T3 / Antigravity の親は Neon、単体の Pi の親は Sol）による。[Neon の発表](https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-4-neon/)は途中での指示修正への追従を報告し、[Anthropic の Advisor 資料](https://platform.claude.com/docs/en/agents-and-tools/tool-use/advisor-tool)は難しい判断と実行の分離を勧める。この配分での作業費用や品質は未測定。
 
-  [Copilot の公式料金表](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing)では Sol は入力 272K トークン超で長文単価がかかる。実装の依頼は、確定した計画・差分・合格条件に絞る。配分と独立した窓・ティア別の補い方は[圧縮の設定](#圧縮の設定)を参照。
+  [Copilot の公式料金表](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing)では Sol は入力 272K トークン超で長文単価がかかる。監査・計画の依頼は、確定した計画・差分・合格条件に絞る。配分と独立した窓・ティア別の補い方は[圧縮の設定](#圧縮の設定)を参照。
 
-  **検証の範囲**: `test/test_pi_subagents_config.py` で 3 プロファイルの設定生成を検査する。Bedrock の Sol 6.2（窓 1.05M）と Sonnet 5.5（窓 1M）は Pi 1.6.1 のカタログおよび [AWS のモデルカード](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-sol.html) で確認した。会社の Pi でのツール・MCP 呼び出しと、自宅の割り当てによる品質改善は未検証。
+  **検証の範囲**: `test/test_pi_subagents_config.py` と `test/test_modify_pi_stock_formal.py` で 3 プロファイルの設定生成と移行を検査する。Bedrock の Sol 6.2（窓 1.05M）と Sonnet 5.5（窓 1M）は Pi 1.6.1 のカタログおよび [AWS のモデルカード](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-sol.html) で確認した。会社の Pi でのツール・MCP 呼び出し、会社 Copilot の Sonnet 5.6 の利用可否、割り当てによる品質改善は未検証。
 
   **見直し条件**: 計画を説明し直す回数、実装の手戻り、レビューでの見逃しを確認する。会社では再試行を含む合格 1 件あたりの費用も比較する。
 - **agent 定義の写し**（`home/dot_pi/agent/agents/{worker,reviewer,scout,oracle,researcher,evidence-auditor}.md`。配備先は `~/.pi/agent/agents/`。）: 組み込みの agent を**そのまま写し**、frontmatter に `permission: { external_directory: deny }` だけを足した。
