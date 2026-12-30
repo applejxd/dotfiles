@@ -2,18 +2,19 @@
 
 Gitea と GitHub は、PR・actions/runs・branches・issues の REST がほぼ同形なので、差分（PR の探し方・マージの動詞・
 ブランチ削除）だけを `kind` で分ける。GitHub は `gh api` 経由（`gh` の認証をそのまま使う。トークンは扱わない）。
-Gitea の `Api` はトークンを受け取るだけで、トークンの探し方は `auth.py` が持つ。
+Gitea は `gt api` 経由を既定とし、PAT を直接扱う `Api` との選択は `auth.py` が持つ。
 """
 from __future__ import annotations
 
 import json
 import os
 import re
+import shutil
 import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -39,6 +40,12 @@ _OID_RE = re.compile(r"[0-9a-f]{40,64}")
 _AUTOMERGE_MUTATION = (
     "mutation($id: ID!, $headOid: GitObjectID!) { enablePullRequestAutoMerge("
     "input: {pullRequestId: $id, mergeMethod: SQUASH, expectedHeadOid: $headOid}) { pullRequest { number } } }")
+
+
+class ApiError(FlowError):
+    def __init__(self, message: str, *, kind: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.kind, self.status = kind, status
 
 
 class ApiLike(Protocol):
@@ -98,7 +105,7 @@ class GhApi:
     def call(self, method: str, path: str, body: Any = None, *, expect: tuple[int, ...] = (200, 201, 204)) -> Any:
         status, data = self.request(method, path, body)
         if status not in expect:
-            raise FlowError(f"{method} {path}: HTTP {status} {message_of(data)}")
+            raise ApiError(f"{method} {path}: HTTP {status} {message_of(data)}", kind="http", status=status)
         return data
 
 
@@ -140,7 +147,7 @@ def evaluate_merged_sha(expect_sha: str, actual_sha: Any) -> bool:
 
 
 class ForgeClient:
-    """kind は "gitea" か "github"。API 呼び出しは api（Api または GhApi）に任せる。"""
+    """kind は "gitea" か "github"。認証と HTTP の差は api に任せる。"""
 
     def __init__(self, kind: str, api: ApiLike, owner: str, repo: str) -> None:
         if kind not in ("gitea", "github"):
@@ -608,6 +615,148 @@ def _origin(url: str) -> tuple[str, str, int]:
     return scheme, (parsed.hostname or "").lower(), port
 
 
+GtRunner = Callable[..., subprocess.CompletedProcess]
+_GT_AUTH_FIELDS = ("host", "user", "active", "credential_available", "credential_store", "git_credential_helper", "method", "error")
+_GT_CONNECTION_RE = re.compile(r"cannot reach|timed? ?out|timeout|connection refused|connection reset|no such host", re.IGNORECASE)
+
+
+def _run_gt(
+    cmd: list[str], *, input: str | None = None, env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess:
+    child_env = dict(os.environ if env is None else env)
+    child_env.update(GITEA_CLI_NO_UPDATE_NOTIFIER="1", GITEA_CLI_COLOR="never", GITEA_CLI_ERROR_FORMAT="json")
+    # gt の repo 指定 URL は --host より優先される。tachy が指定したホスト・アカウントだけを使う。
+    for name in ("GITEA_TOKEN", "GITEA_CLI_REPO", "GITEA_CLI_USER"):
+        child_env.pop(name, None)
+    try:
+        return subprocess.run(cmd, input=input, env=child_env, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=120, check=False)
+    except FileNotFoundError:
+        raise ApiError("`gt`（gitea-cli）が見つかりません", kind="cli") from None
+    except subprocess.TimeoutExpired:
+        raise ApiError("`gt` が 120 秒以内に終わりませんでした", kind="connection") from None
+    except OSError:
+        raise ApiError("`gt` を実行できません", kind="cli") from None
+
+
+def _gt_instance(url: str) -> tuple[tuple[str, str, int], str] | None:
+    try:
+        origin, p = _origin(url), urllib.parse.urlparse(url)
+    except ValueError:
+        return None
+    if origin[0] not in ("http", "https") or not origin[1] or origin[2] <= 0 or p.username is not None or p.query or p.fragment:
+        return None
+    return origin, p.path.rstrip("/")
+
+
+def _gt_credential_available(row: dict[str, Any]) -> bool:
+    return row.get("credential_available") is True and not row.get("error")
+
+
+def probe_gt_auth(
+    base_url: str, *, user: str | None = None, verify: bool = False, run: GtRunner = _run_gt, env: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """対象の gt アカウントと認証の可否を返す。認証値や gt の生エラーは持ち出さない。"""
+    search_path = None if env is None else env.get("PATH", os.defpath)
+    if shutil.which("gt", path=search_path) is None:
+        return {"credential_available": False, "error": "gt が未導入です"}
+    want = _gt_instance(base_url)
+    if want is None:
+        return {"credential_available": False, "error": "Gitea の URL が不正です"}
+    fields = (*_GT_AUTH_FIELDS, "scopes", "verified") if verify else _GT_AUTH_FIELDS
+    cmd = ["gt", "--no-input", "auth", "status", *(["--verify"] if verify else []), "--host", base_url,
+           *(["--user", user] if user else []), "--json", ",".join(fields)]
+    try:
+        res = run(cmd) if env is None else run(cmd, env=env)
+        rows = json.loads(res.stdout) if res.returncode == 0 else None
+    except (FlowError, ValueError):
+        rows = None
+    if not isinstance(rows, list):
+        return {"credential_available": False, "error": "gt auth status の結果を取得できません"}
+    matches = [row for row in rows if isinstance(row, dict)
+               and isinstance(row.get("host"), str) and _gt_instance(row["host"]) == want
+               and isinstance(row.get("user"), str) and row["user"] and (not user or row["user"] == user)]
+    if not matches:
+        return {"credential_available": False, "error": "対象の gt アカウントがありません"}
+    row = max(matches, key=lambda row: (_gt_credential_available(row), row.get("active") is True))
+    info = {k: row[k] for k in _GT_AUTH_FIELDS if k != "error" and k in row and type(row[k]) in (str, bool, type(None))}
+    info["host"] = base_url
+    info["credential_available"] = _gt_credential_available(row)
+    info["error"] = None if info["credential_available"] else "gt の保存済み資格情報を利用できません"
+    if verify:
+        scopes, verified = row.get("scopes"), row.get("verified")
+        info["scopes"] = scopes if isinstance(scopes, list) and all(isinstance(scope, str) for scope in scopes) else None
+        info["verified"] = verified if isinstance(verified, bool) else None
+    return info
+
+
+def missing_gt_scopes(scopes: Sequence[str]) -> list[str]:
+    """取得済みのスコープから、不足を補える最小スコープを返す。"""
+    granted = set(scopes)
+    if granted & {"all", "write:all"}:
+        return []
+    missing = []
+    if "write:repository" not in granted:
+        missing.append("write:repository")
+    if not granted & {"read:user", "write:user"}:
+        missing.append("read:user")
+    return missing
+
+
+def _gt_error(stderr: str) -> dict[str, Any]:
+    for line in reversed(stderr.splitlines()):
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(value, dict) and isinstance(value.get("error"), dict):
+            return value["error"]
+    return {}
+
+
+class GtApi:
+    """`gt api -i` を使い、認証値を保持せずに Gitea API を呼ぶ。"""
+
+    token = ""
+
+    def __init__(self, base_url: str, *, user: str | None = None, run: GtRunner = _run_gt) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.user = user
+        self._run = run
+
+    def request(self, method: str, path: str, body: Any = None) -> tuple[int, Any]:
+        cmd = ["gt", "--no-input", "--host", self.base_url, *(["--user", self.user] if self.user else []),
+               "api", "-i", "-X", method, path.lstrip("/"), *(["--input", "-"] if body is not None else [])]
+        res = self._run(cmd, input=json.dumps(body) if body is not None else None)
+        # gh と違い、gt はヘッダを標準エラー、API 本文を標準出力に書く。
+        stderr = res.stderr or ""
+        match = next((found for line in stderr.splitlines() if (found := _STATUS_RE.match(line))), None)
+        if match:
+            text = res.stdout or ""
+            try:
+                data = json.loads(text) if text.strip() else None
+            except ValueError:
+                data = text
+            return int(match.group(1)), data
+        error = _gt_error(stderr)
+        status = error.get("status")
+        if type(status) is int:
+            return status, {"message": error.get("message")}
+        if error.get("kind") == "authentication" or error.get("code") == 4 or res.returncode == 4:
+            raise ApiError(f"{method} {path}: gt の認証を利用できません。`gt auth login --host {self.base_url}` を実行してください",
+                           kind="auth")
+        message = error.get("message")
+        if error.get("kind") == "connection" or _GT_CONNECTION_RE.search(message if isinstance(message, str) else stderr):
+            raise ApiError(f"{method} {path}: gt は Gitea に接続できません", kind="connection")
+        raise ApiError(f"{method} {path}: gt api が失敗しました（exit {res.returncode}）", kind="cli")
+
+    def call(self, method: str, path: str, body: Any = None, *, expect: tuple[int, ...] = (200, 201, 204)) -> Any:
+        status, data = self.request(method, path, body)
+        if status not in expect:
+            raise ApiError(f"{method} {path}: HTTP {status} {message_of(data)}", kind="http", status=status)
+        return data
+
+
 def redact_json(value: Any, secrets: list[str]) -> Any:
     """JSON をデコードしたあとの全文字列（値・キー）から、トークンを伏せ字にする。"""
     if isinstance(value, str):
@@ -656,7 +805,7 @@ class Api:
         except urllib.error.HTTPError as e:
             status, raw = e.code, e.read()
         except (urllib.error.URLError, TimeoutError, OSError) as e:
-            raise FlowError(f"{method} {path}: 接続できません（{redact(str(e), [self.token])}）") from None
+            raise ApiError(f"{method} {path}: 接続できません（{redact(str(e), [self.token])}）", kind="connection") from None
         if not raw:
             return status, None
         text = redact(raw.decode("utf-8", "replace"), [self.token])
@@ -669,7 +818,7 @@ class Api:
     def call(self, method: str, path: str, body: Any = None, *, expect: tuple[int, ...] = (200, 201, 204)) -> Any:
         status, data = self.request(method, path, body)
         if status not in expect:
-            raise FlowError(f"{method} {path}: HTTP {status} {message_of(data)}")
+            raise ApiError(f"{method} {path}: HTTP {status} {message_of(data)}", kind="http", status=status)
         return data
 
 
@@ -707,7 +856,7 @@ class GitHubAppApi:
         except urllib.error.HTTPError as e:
             status, raw = e.code, e.read()
         except (urllib.error.URLError, TimeoutError, OSError) as e:
-            raise FlowError(f"{method} {path}: 接続できません（{redact(str(e), self._secrets)}）") from None
+            raise ApiError(f"{method} {path}: 接続できません（{redact(str(e), self._secrets)}）", kind="connection") from None
         if not raw:
             return status, None
         text = redact(raw.decode("utf-8", "replace"), self._secrets)
@@ -719,7 +868,7 @@ class GitHubAppApi:
     def call(self, method: str, path: str, body: Any = None, *, expect: tuple[int, ...] = (200, 201, 204)) -> Any:
         status, data = self.request(method, path, body)
         if status not in expect:
-            raise FlowError(f"{method} {path}: HTTP {status} {message_of(data)}")
+            raise ApiError(f"{method} {path}: HTTP {status} {message_of(data)}", kind="http", status=status)
         return data
 
 

@@ -54,6 +54,7 @@
 
 - 必須: 段 3 完了時点で v1 を壊さずに `tachy_cli.py pr` で `dotfiles` の実 PR 1 本を App 名義で `develop` へ着地できること。
 - 必須: 段 4 の一括切替後に `mise run verify:all`・実エンジン権限判定テスト・`merge_gate.py` の全数形式検証・Gitea E2E が全通すること。
+- Gitea 認証の移行完了条件: 新規 Windows 機と既存移行機の両方で `gt auth login` 後に `tachy doctor --forge gitea --json` を実行する。秘密値を出さずに `auth_status == "ok"` と期待する `auth_source` を確認する。この実機確認は未実施。
 - 望ましい: PR 関連スクリプト総行数を 14,919 行から 5,000 行未満へ圧縮し、スキル先頭の 3 経路振り分けを廃止すること。
 
 ## 仕様への変更案
@@ -66,6 +67,8 @@
 | `home/.chezmoiremove` | 旧スクリプトと旧 Gitea Bot 設定ディレクトリを登録 | Phase 4 で適用 |
 
 ## 実装・検証
+
+- Gitea 認証（2026-12-30）: [gitea-cli v2.0.0](https://gitea.com/gitea/cli/releases/tag/v2.0.0) とローカルのテスト用 HTTP サーバーで確認した。`gt api -i` は HTTP ヘッダを標準エラー、本文を標準出力に出し、クエリと `--input -` の JSON を転送する。実 Gitea・OS キーリング・Windows native は未確認。
 
 - 開発フロー安定化: [CLI の JSON 契約](../../home/dot_agents/skills/ai-pr-pipeline/references/cli-and-ops.md#機械判定用-json) と [ホスト専用ゲート](../spec/sandbox/pi-sandbox-runner.md#ホスト側-1-語ゲートpib-handoff--ph) を同期した。`test/test_tachy_flow_model_formal.py` は、決定表・予算境界・人間への委譲条件を有界全探索する。
 - 段 4 の独立監査への修正: `init --apply` の引用・タブなどの実行形を拒否し、Gitea PAT の既定ディレクトリを権限と sandbox で同時に保護した。ホストで実行される設定とエージェント定義の 5 パスを保護核に戻し、`mise.toml` は ADR-0048 の判断どおり対象外にした。
@@ -87,6 +90,7 @@
 | 2026-12-30 | `status --json`・`cleanup --json` と `ph apply` の完了ゲートを実装 | 提出結果と現在の承認可否を分離し、対象枝が残ったまま反映しないため |
 | 2026-12-30 | [PR #213](https://github.com/applejxd/dotfiles/pull/213) で副作用前 preflight と `pr --json` を導入 | `ph ship` と監視担当に提出結果と停止理由を渡すため |
 | 2026-12-29 | [共通指示](../../home/.chezmoitemplates/agent-instructions-common.md#t3-code-接続時の運用) は委譲と引き継ぎ、[ai-pr-pipeline](../../home/dot_agents/skills/ai-pr-pipeline/SKILL.md#提出後の監視と着地) は forge 別の監視を担当 | 別 worktree 参照の代理承認・複数の監視担当を避ける |
+| 2026-12-30 | `tachy` の Gitea 認証を認証済み `gt` 優先に変更し、`doctor` に認証経路と失敗分類を追加 | T3 の監視と認証を共用し、平文 PAT の二重管理を避ける |
 | 2026-12-29 | [ai-pr-pipeline](../../home/dot_agents/skills/ai-pr-pipeline/SKILL.md#提出後の監視と着地) に GitHub 以外の PR の待機・引き継ぎを追記 | 別環境・別リポジトリの親が監視登録した Gitea PR は、CI 通過時に T3 で自動起床しなかった |
 | 2026-12-29 | [`git branch -D` の遮断文言](../spec/agent-config-generation.md#cc-safety-net-の規則)に `tachy cleanup` の案内を追加。現行手順の旧コマンドは 0 件 | マージ後の手作業依頼を防ぐため |
 | 2026-12-26 | [ai-pr-pipeline](../../home/dot_agents/skills/ai-pr-pipeline/SKILL.md#提出後の監視と着地) に提出後の監視と承認条件を集約 | strict の正常終了を CI 成功と取り違えないため |

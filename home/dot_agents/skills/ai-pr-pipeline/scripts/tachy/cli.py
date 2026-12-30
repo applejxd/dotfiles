@@ -190,7 +190,7 @@ def main(
         if args.command == "init":
             return cmd_init(args, context_factory=factory, env=env)
         if args.command == "doctor":
-            ctx = factory(args, connect=False)
+            ctx = build_context(args, connect=False, env=env) if context_factory is None else factory(args, connect=False)
             return cmd_doctor(ctx, args)
         # `pr` / `bundle land` は環境・remote の事前検査後に認証を初期化する。
         ctx = build_context(args, connect=False) if args.command in ("pr", "bundle") and context_factory is None else factory(args)
@@ -208,6 +208,11 @@ def main(
     except FlowError as e:
         # 認証アダプタが知るトークン・JWT は、エラー文面に混ざっていても伏せ字にする（念のための最後の防壁）
         secrets = list(getattr(getattr(ctx, "auth", None), "known_secrets", []) or [])
+        if args.command == "doctor" and args.json:
+            # repo や設定の解決が診断前に失敗しても、JSON の呼び出し規約を維持する。
+            print(json.dumps(redact_json({"auth_source": None, "auth_status": "error", "remediation": "対象 repo と設定を確認してください",
+                                          "problems": [str(e)], "hints": []}, secrets), ensure_ascii=False, indent=2))
+            return EXIT_ERROR
         print(f"[tachy] エラー: {redact(str(e), secrets)}", file=sys.stderr)
         if json_result:
             extra = {"platform": getattr(ctx, "kind", "unknown")}
