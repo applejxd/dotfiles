@@ -120,7 +120,14 @@ def test_agy_t3_delegation_instructions_are_only_in_the_home_profile(os_name):
         assert marker not in work
     assert 'providerInstanceId: "codex"' not in t3_section
 
-    for marker in ("## 自宅機での実行先", "`codex --cloud`", "`codex exec --cloud`", "`copilot --cloud`", "`agy --remote-agent`"):
+    for marker in (
+        "## 自宅機での実行先",
+        "`codex --cloud`",
+        "`codex exec --cloud`",
+        "`gh agent-task create --repo github.com/<owner>/<repo> --base main '<指示>'`",
+        "対話型の `copilot --cloud` は未実測",
+        "`agy --remote-agent`",
+    ):
         assert marker in home
         assert marker not in work
 

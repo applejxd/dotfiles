@@ -214,18 +214,38 @@ Google Antigravity CLI（`agy`）、OpenAI Codex CLI（`codex`）、GitHub Copil
 ### 自宅機での実行先
 
 ローカル実行は Pi に一本化し、Copilot / Codex のモデルも Pi を経由して権限・スキル・MCP を統一します。`agy` だけは例外としてローカル実行できます。
-Gitea リポジトリ、ローカル環境に依存する作業、`tachy pr` で Auto-Merge を予約する定型 PR は、ローカルの Pi で行います。
+Gitea リポジトリとローカル環境に依存する作業は、ローカルの Pi で扱います。`tachy pr` による提出と Auto-Merge の予約も、ローカルの Pi で行います。
 
 GitHub リポジトリでクラウド実行するときは次を使い分けます。
 
 | CLI | 起動 | 前提 |
 | --- | --- | --- |
 | Codex | `codex --cloud` / `codex exec --cloud` | 対象ブランチを事前に push |
-| Copilot | `copilot --cloud` | 個人リポジトリの `compute.scope` はリポ所有者と同一アカウント |
+| Copilot | `gh agent-task create` | 認証済みの Copilot 利用アカウント |
 | Antigravity | `agy --remote-agent` | ローカル実行も可 |
 
-個人リポジトリで Copilot の認証アカウントが所有者と異なる場合は、許可される範囲でそのアカウントの fork を使います。この所有者制約は個人リポジトリでの観測に基づく運用上の前提で、fork の実行までは検証していません。
-コマンドは [Codex のリリース 0.174.0](https://github.com/openai/codex/releases/tag/rust-v0.174.0)・[0.175.0](https://github.com/openai/codex/releases/tag/rust-v0.175.0)、[Copilot CLI の使い方](https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/overview)、[Antigravity のリモート実行](https://antigravity.google/docs/learn/working-remotely/)を参照（2026-12-30 確認）。
+コマンドは [Codex のリリース 0.174.0](https://github.com/openai/codex/releases/tag/rust-v0.174.0)・[0.175.0](https://github.com/openai/codex/releases/tag/rust-v0.175.0)、[Antigravity のリモート実行](https://antigravity.google/docs/learn/working-remotely/)を参照（2026-12-30 確認）。
+
+#### Copilot のクラウド実行と fork 運用
+
+標準の投入手段は `gh agent-task create --repo github.com/<owner>/<repo> --base main '<指示>'` です。認証済みなら完全非対話で投入でき、`copilot sessions list --remote --json` で追跡できます。対話型の `copilot --cloud` は別の入口（Cloud Sandboxes）で、起動は未実測です。
+
+`uniune0611` の利用枠で `applejxd` の公開リポジトリを扱うときは、対象で許可された fork を使います。
+
+1. `gh repo sync uniune0611/<fork>` で fork の `main` を同期します。
+2. `gh agent-task create` の対象に fork を指定します。ドラフト PR の宛先は、元リポジトリではなく fork 自身の `main` です。
+3. 通常の公開リポジトリでは、fork の成果ブランチから元リポジトリの `main` へ fork PR（cross-repo PR）を出します。`dotfiles` など `strict` / `tachy` 管理のリポジトリでは、ローカルの `ai/*` 枝へ成果を `git fetch` と `git merge --ff-only FETCH_HEAD` で取り込み、既存の `tachy pr` の手順に合流します。
+
+ローカルから `uniune0611` へ push する場合は、機ごとの `~/.config/git/config.local` の `pushguard.allow` に `github.com/uniune0611/` の登録が必要です（実測）。fork からの fetch だけなら、この登録は不要です。[共通 Git hook の仕様](security.md#全リポジトリ共通の-git-hook)を参照してください。
+
+**2026-12-30 の実測**:
+
+- ドラフト PR を生成し、セッションは所有者一致の公開リポジトリで 2 分 04 秒、コラボレータ招待なしの fork で 2 分 13 秒で完了しました。fork 内の PR 宛先は `main` でした。
+- 所有者が異なり、元リポジトリに読み取り権限しかない構成では、ジョブ作成が HTTP `401 Unauthorized` で拒否されました。write コラボレータ付与時の成否は未確認です。
+- `gh repo sync` は成功しましたが、同期前後で fork の `main` は同一 SHA でした。コミットが進む同期は未確認です。
+- 元リポジトリのローカル clone への `git fetch` と `git merge --ff-only` は、clone を除いて計 0.63 秒で成功しました。元リポジトリへの cross-repo PR の作成と実マージは未確認です。
+
+公式資料（2026-12-30 確認）: [クラウドエージェントの CLI からの起動](https://docs.github.com/en/copilot/how-tos/use-copilot-agents/cloud-agent/use-cloud-agent-from-cli)、[Cloud Sandboxes](https://docs.github.com/en/copilot/concepts/security-governance-and-network-settings/about-cloud-sandboxes)、[gh repo sync](https://cli.github.com/manual/gh_repo_sync)。
 
 ### 導入と更新
 
@@ -252,7 +272,7 @@ Copilot は [公式手順](https://docs.github.com/en/copilot/how-tos/copilot-cl
 - **Windows の Copilot**: 配置と PATH は WinGet に任せます。`--no-upgrade` 付きで未導入時だけ実行し、導入後にプロセスの PATH を読み直します。更新は利用者が `winget upgrade --id GitHub.Copilot --exact` で行います。Linux で公式スクリプトから入れた版は、利用者が同じ公式スクリプトで更新します。
 - **認証と設定**: 認証やローカルの Copilot 設定・hooks は配りません。Codex は [codex の設定](#codex-の設定)を参照。agy の指示は [GEMINI.md](#geminimd指示) を生成します。
 - **維持と撤去**: 家の機の 3 CLI の導入は [ADR-0037](../adr/0037-retire-custom-profile-and-other-harnesses.md) に対する明示依頼の例外です。公式手段に委ね、版・チェックサムを持たず、上流の導入手順が変わった場合だけ追従します。使わなくなった CLI は導入スクリプトと対応する試験から外します。既存のバイナリは自動削除しません。
-- **新設した Copilot 導入の検証範囲**: Linux は偽のインストーラーで再導入の抑止と失敗時の継続を検査します。Windows は描画したスクリプトの静的検査までです。実インストーラーとクラウド実行はこの変更の検証に含みません。
+- **新設した Copilot 導入の検証範囲**: Linux は偽のインストーラーで再導入の抑止と失敗時の継続を検査します。Windows は描画したスクリプトの静的検査までです。この導入検証では実インストーラーを動かしていません。クラウド側の実測は [Copilot のクラウド実行と fork 運用](#copilot-のクラウド実行と-fork-運用)を参照してください。
 - **検証の範囲**（2026-12-19）:
   - **Linux**: 実インストーラーで、rc ファイル 6 つ（上の 5 つと `.zshenv`）を先に置いた使い捨ての `HOME` に 2 つとも導入し、rc が 1 つも変わらないこと、再実行で「導入済み」になること、`agy --version` が 1.6.1 を返すことを確認した。codex（0.179.0）は導入時に公式インストーラー自身が `--version` で検証済み。`codex --version` の単体実行は未確認。
   - **Windows**: PowerShell 5.1 で構文解析し、取得失敗の経路（警告・片方の失敗後も次へ進む・一時ファイルの残骸なし）を確かめた。さらに、ダミーのインストーラーで、成功・失敗の終了コード・期限超過（子プロセスを止める）・空白を含む一時パス・agy 型と codex 型への引数の渡し方を確かめた。

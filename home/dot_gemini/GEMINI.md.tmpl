@@ -10,8 +10,9 @@
 ## 自宅機での実行先
 
 - **ローカル実行**: Pi に一本化する。Copilot / Codex のモデルも Pi を経由し、権限・スキル・MCP を統一する。例外として `agy` だけはローカル実行してよい。
-- **クラウド実行（GitHub リポジトリ）**: Codex は `codex --cloud` / `codex exec --cloud` を使い、対象ブランチを事前に push する。Copilot は `copilot --cloud` を使い、個人リポジトリの `compute.scope` はリポ所有者と同一アカウントを前提とする。必要なら、そのアカウントが所有する fork を使う。Antigravity は `agy --remote-agent` を使う。
-- **Pi で行う作業**: Gitea リポジトリ、ローカル環境に依存する作業、`tachy pr` で Auto-Merge を予約する定型 PR は、クラウドに回さずローカルの Pi で行う。
+- **クラウド実行（GitHub リポジトリ）**: Codex は `codex --cloud` / `codex exec --cloud` を使い、対象ブランチを事前に push する。Antigravity は `agy --remote-agent` を使う。
+- **Copilot のクラウド実行**: `gh agent-task create --repo github.com/<owner>/<repo> --base main '<指示>'` で非対話投入し、`copilot sessions list --remote --json` で追跡する。対話型の `copilot --cloud` は未実測。所有者が異なり元リポジトリが読み取り専用なら、許可された fork を `gh repo sync` で同期してから投入する。通常の公開リポジトリは fork PR、`strict` / `tachy` 管理リポジトリはローカルの `ai/*` 枝に `git fetch` と `git merge --ff-only` で取り込んで既存の `tachy pr` 手順に合流する。
+- **Pi で行う作業**: Gitea リポジトリ、ローカル環境に依存する作業と、`tachy pr` での提出・Auto-Merge の予約はローカルの Pi で行う。
 
 ## T3 Code での委譲と役割分担
 
