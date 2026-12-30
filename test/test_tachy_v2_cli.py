@@ -24,10 +24,11 @@ sys.path.insert(0, str(SCRIPTS))
 from tachy import auth as tauth  # noqa: E402
 from tachy import cli, onboard, pipeline  # noqa: E402
 from tachy import config as tc  # noqa: E402
+from tachy import forge as tforge  # noqa: E402
 from tachy import gate as tgate  # noqa: E402
 from tachy.common import EXIT_CI_FAILED, FlowError, run_git  # noqa: E402
 from tachy.context import Context  # noqa: E402
-from tachy.forge import Api, ForgeClient, Target  # noqa: E402
+from tachy.forge import Api, ApiError, ForgeClient, GtApi, Target  # noqa: E402
 
 CI_FILE = """\
 name: CI
@@ -62,7 +63,9 @@ def isolated_env(tmp_path, monkeypatch):
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    for name in ("TACHY_DEFAULT_TIER", "TACHY_REPOS_CONFIG", "TACHY_CONFIG", "GITEA_URL", "GITEA_TOKEN", "GITEA_TOKEN_FILE"):
+    monkeypatch.setenv("GITEA_CLI_CONFIG_DIR", str(home / "gt"))
+    for name in ("TACHY_DEFAULT_TIER", "TACHY_REPOS_CONFIG", "TACHY_CONFIG", "GITEA_URL", "GITEA_TOKEN", "GITEA_TOKEN_FILE",
+                 "GITEA_CLI_USER", "GITEA_CLI_REPO", "PIB_SANDBOX", "PI_SANDBOX_ACTIVE", "MISE_STATE_DIR"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("TACHY_STATE", str(tmp_path / "state"))
     return home
@@ -1095,6 +1098,430 @@ def test_doctor_reports_missing_ci(tmp_path, capsys):
     env = Env(repo, FakeForge(head_sha(repo)))
     assert env.run("doctor") == 0
     assert "CI（作業ツリー）: なし" in capsys.readouterr().out
+
+
+# --- Gitea の認証と診断 -----------------------------------------------------------------------------------------------
+
+GT_URL = "http://gitea.test"
+AUTH_FIXTURE = "fixture-only-secret"
+
+
+def gt_output(*, status=None, data=None, error=None, code=0):
+    headers = f"HTTP/1.1 {status} fixture\r\nContent-Type: application/json\r\n\r\n" if status is not None else ""
+    stderr = headers + (json.dumps({"error": error}) if error is not None else "")
+    return subprocess.CompletedProcess([], code, json.dumps(data) if data is not None else "", stderr)
+
+
+@pytest.mark.parametrize("status,body", [(200, {"name": "fixture"}), (204, None), (404, {"message": "missing"}),
+                                        (401, {"message": "rejected"}), (403, {"message": "forbidden"})])
+def test_gt_api_reads_headers_from_stderr_and_body_from_stdout(status, body):
+    error = {"status": status, "message": "CLI diagnostic"} if status >= 400 else None
+    api = GtApi(GT_URL, run=lambda *a, **kw: gt_output(status=status, data=body, error=error, code=int(bool(error))))
+    assert api.request("GET", "/user") == (status, body)
+    if error:
+        with pytest.raises(ApiError) as exc:
+            api.call("GET", "/user")
+        assert (exc.value.kind, exc.value.status) == ("http", status)
+
+
+def test_gt_api_reads_http_status_after_warning_lines():
+    proc = gt_output(status=200, data={"login": "bot"}, error={"status": 403, "message": "ignored"})
+    proc.stderr = "warning: fixture\r\n\r\n" + proc.stderr
+    assert GtApi(GT_URL, run=lambda *a, **kw: proc).request("GET", "/user") == (200, {"login": "bot"})
+
+
+@pytest.mark.parametrize("error,code,kind", [({"kind": "authentication", "message": AUTH_FIXTURE}, 4, "auth"),
+                                             ({"code": 4}, 1, "auth"),
+                                             ({"kind": "failure", "message": "cannot reach: connection refused"}, 1, "connection"),
+                                             ({"kind": "usage", "message": "unknown command"}, 2, "cli")])
+def test_gt_api_classifies_headerless_error_without_echoing_cli_output(error, code, kind):
+    proc = gt_output(error=error, code=code)
+    proc.stderr = "prefix\n" + proc.stderr
+    api = GtApi(GT_URL, run=lambda *a, **kw: proc)
+    with pytest.raises(ApiError) as exc:
+        api.request("GET", "/user")
+    assert exc.value.kind == kind and AUTH_FIXTURE not in str(exc.value)
+    if kind == "auth":
+        assert f"gt auth login --host {GT_URL}" in str(exc.value)
+
+
+def test_gt_api_headerless_http_status_is_still_a_response():
+    proc = gt_output(error={"status": 404, "message": "missing"}, code=1)
+    assert GtApi(GT_URL, run=lambda *a, **kw: proc).request("GET", "/user") == (404, {"message": "missing"})
+
+
+def test_gt_api_pins_host_and_user_preserves_query_and_sends_body_on_stdin(monkeypatch, isolated_env):
+    for name in ("GITEA_TOKEN", "GITEA_CLI_REPO", "GITEA_CLI_USER"):
+        monkeypatch.setenv(name, "not-the-selected-credential")
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append((cmd, kw["input"]))
+        assert kw["env"]["HOME"] == str(isolated_env)
+        assert kw["env"]["GITEA_CLI_CONFIG_DIR"] == str(isolated_env / "gt")
+        assert kw["env"]["GITEA_CLI_NO_UPDATE_NOTIFIER"] == "1"
+        assert kw["env"]["GITEA_CLI_COLOR"] == "never"
+        assert kw["env"]["GITEA_CLI_ERROR_FORMAT"] == "json"
+        assert not {"GITEA_TOKEN", "GITEA_CLI_REPO", "GITEA_CLI_USER"} & kw["env"].keys()
+        return gt_output(status=204)
+
+    monkeypatch.setattr(tforge.subprocess, "run", run)
+    api = GtApi(GT_URL, user="bot")
+    api.call("GET", "/repos/o/r/pulls?state=open&per_page=30")
+    api.call("POST", "/repos/o/r/pulls", {"title": "題"})
+    prefix = ["gt", "--no-input", "--host", GT_URL, "--user", "bot", "api", "-i", "-X"]
+    assert calls[0] == ([*prefix, "GET", "repos/o/r/pulls?state=open&per_page=30"], None)
+    assert calls[1][0] == [*prefix, "POST", "repos/o/r/pulls", "--input", "-"]
+    assert json.loads(calls[1][1]) == {"title": "題"}
+
+
+def test_probe_gt_auth_exhausts_account_availability_active_and_explicit_selection(monkeypatch):
+    monkeypatch.setattr(tforge.shutil, "which", lambda *a, **kw: "gt")
+    want = "https://gitea.test/service/"
+    rows = []
+
+    def run(cmd):
+        assert cmd[:6] == ["gt", "--no-input", "auth", "status", "--host", want]
+        assert "--verify" not in cmd
+        assert cmd[cmd.index("--json") + 1].split(",") == [
+            "host", "user", "active", "credential_available", "credential_store", "git_credential_helper", "method", "error"]
+        assert (cmd[cmd.index("--user") + 1] if "--user" in cmd else None) == explicit
+        return gt_output(data=rows)
+
+    # 独立した候補集合と照合する。正常なら明示ユーザー（指定時）のみ、既定は active → 列挙順。
+    for explicit, a_valid, b_valid, a_active, b_active, reversed_order in product((None, "a", "b", "absent"), *[(False, True)] * 5):
+        eligible = {name for name, valid in (("a", a_valid), ("b", b_valid)) if valid}
+        active = {name for name, on in (("a", a_active), ("b", b_active)) if on}
+        order = ["b", "a"] if reversed_order else ["a", "b"]
+        rows = [{"host": host, "user": explicit or "foreign", "active": True, "credential_available": True}
+                for host in ("http://gitea.test/service", "https://gitea.test:444/service", "https://gitea.test/other",
+                             "https://unrelated.test/service")]
+        rows += [dict(host="https://GITEA.test:443/service", user=name, active=name in active, credential_available=True,
+                      error=None if name in eligible else AUTH_FIXTURE, token=AUTH_FIXTURE) for name in order]
+        if explicit is not None:
+            eligible &= {explicit}
+        expected = next((name for name in order if name in (eligible & active or eligible)), None)
+        info = tforge.probe_gt_auth(want, user=explicit, run=run)
+        assert (info.get("user") if info["credential_available"] else None) == expected
+        assert AUTH_FIXTURE not in json.dumps(info)
+
+
+def test_user_auth_exhausts_legacy_overrides_gt_fallback_and_missing_states(isolated_env, tmp_path, monkeypatch):
+    paths = {name: tmp_path / name for name in ("cli", "configured", "env-file")}
+    fallback = isolated_env / ".config" / "gitea-flow" / "token"
+    fallback.parent.mkdir()
+    old = isolated_env / ".config" / "ai-pr" / "token"
+    old.parent.mkdir()
+    old.write_text("never-read", encoding="utf-8")
+    for name, path in paths.items():
+        path.write_text(name, encoding="utf-8")
+        path.chmod(0o600)
+    probe_calls = []
+
+    def probe(url, *, user, env):
+        probe_calls.append((url, user))
+        return {"credential_available": gt_available, "user": "bot", "error": None if gt_available else "未導入"}
+
+    monkeypatch.setattr(tauth, "probe_gt_auth", probe)
+    for cli_file, config_file, env_token, env_file, gt_available, existing, sandbox, explicit_user in product((False, True), repeat=8):
+        if existing:
+            fallback.write_text("fallback", encoding="utf-8")
+            fallback.chmod(0o600)
+        else:
+            fallback.unlink(missing_ok=True)
+        env = {"GITEA_CLI_USER": "bot"} if explicit_user else {}
+        if env_token:
+            env["GITEA_TOKEN"] = "inline"
+        if env_file:
+            env["GITEA_TOKEN_FILE"] = str(paths["env-file"])
+        if sandbox:
+            env["PI_SANDBOX_ACTIVE"] = "1"
+        cfg = make_config(token_path=str(paths["configured"]) if config_file else None)
+        auth = tauth.make_auth(cfg, token_file=str(paths["cli"]) if cli_file else None, env=env)
+        probe_calls.clear()
+        choices = [("inline", env_token), ("cli", cli_file), ("configured", config_file), ("env-file", env_file),
+                   ("gt", gt_available), ("fallback", existing and not explicit_user)]
+        expected = next((name for name, present in choices if present), None)
+        if expected is None:
+            with pytest.raises(tauth.TokenError) as exc:
+                auth.make_api("gitea", GT_URL)
+            assert exc.value.code == ("policy_denied" if sandbox else "not_configured")
+        else:
+            api = auth.make_api("gitea", GT_URL)
+            if expected == "gt":
+                assert isinstance(api, GtApi) and api.token == "" and api.user == "bot"
+                assert auth.last_source == f"gt:bot@{GT_URL}"
+            else:
+                assert isinstance(api, Api) and api.token == expected
+                assert auth.last_source == ("env:GITEA_TOKEN" if expected == "inline" else f"file:{paths.get(expected, fallback)}")
+        assert probe_calls == ([] if any([cli_file, config_file, env_token, env_file]) else [(GT_URL, env.get("GITEA_CLI_USER"))])
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_user_auth_falls_back_on_missing_gt_or_login_but_not_on_a_missing_explicit_file(isolated_env, monkeypatch, missing):
+    monkeypatch.setattr(tforge.shutil, "which", lambda *a, **kw: None if missing else "gt")
+    gt_calls = []
+    original = subprocess.run
+
+    def run(cmd, **kwargs):
+        if cmd[0] == "gt":
+            gt_calls.append(cmd)
+            return gt_output(data=[])
+        return original(cmd, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    default = isolated_env / ".config" / "gitea-flow" / "token"
+    default.parent.mkdir()
+    default.write_text(AUTH_FIXTURE, encoding="utf-8")
+    default.chmod(0o600)
+    assert tauth.UserAuth().make_api("gitea", GT_URL).token == AUTH_FIXTURE
+    assert len(gt_calls) == int(not missing)
+    with pytest.raises(tauth.TokenError, match="missing-token"):
+        tauth.UserAuth(token_file=str(isolated_env / "missing-token")).make_api("gitea", GT_URL)
+    assert len(gt_calls) == int(not missing)
+
+
+@pytest.mark.parametrize("user", ["bot", " bot "])
+def test_user_auth_does_not_fall_back_for_missing_explicit_gt_account(isolated_env, monkeypatch, user):
+    monkeypatch.setattr(tforge.shutil, "which", lambda *a, **kw: "gt")
+    default = isolated_env / ".config" / "gitea-flow" / "token"
+    default.parent.mkdir()
+    default.write_text(AUTH_FIXTURE, encoding="utf-8")
+
+    def run(cmd, **kw):
+        assert cmd[cmd.index("--user") + 1] == "bot"
+        return gt_output(data=[{"host": GT_URL, "user": "other", "active": True, "credential_available": True}])
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(tauth.TokenError) as exc:
+        tauth.UserAuth(env={"GITEA_CLI_USER": user}).make_api("gitea", GT_URL)
+    assert exc.value.code == "not_configured"
+    assert f"gt auth login --host {GT_URL}" in str(exc.value) and "--user" in str(exc.value)
+
+
+@pytest.mark.parametrize("variable", ["GITEA_TOKEN", "GITEA_TOKEN_FILE"])
+def test_user_auth_treats_blank_pat_overrides_as_unset(variable, monkeypatch):
+    monkeypatch.setattr(tforge.shutil, "which", lambda *a, **kw: "gt")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: gt_output(
+        data=[{"host": GT_URL, "user": "bot", "active": True, "credential_available": True}],
+    ))
+    api = tauth.UserAuth(env={variable: "   ", "GITEA_CLI_USER": "  "}).make_api("gitea", GT_URL)
+    assert isinstance(api, GtApi) and api.user == "bot"
+
+
+@pytest.mark.parametrize("helper,ssh,want_hint", [("configured", False, False), (None, False, True), ("none", False, True),
+                                                   (False, True, False)])
+def test_doctor_gt_success_reports_helper_without_secret_and_leaves_git_auth_to_git(tmp_path, monkeypatch, capsys, helper, ssh, want_hint):
+    repo = make_repo(tmp_path, remote="git@gitea.test:owner/repo.git" if ssh else f"{GT_URL}/owner/repo.git")
+    monkeypatch.setenv("GITEA_CLI_USER", "bot")
+    monkeypatch.setattr(tforge.shutil, "which", lambda *a, **kw: "gt")
+    original = subprocess.run
+
+    def run(cmd, **kwargs):
+        if cmd[0] != "gt":
+            return original(cmd, **kwargs)
+        assert cmd[cmd.index("--user") + 1] == "bot"
+        if "auth" in cmd:
+            return gt_output(data=[{"host": GT_URL, "user": "bot", "credential_available": True, "credential_store": "keyring",
+                                    "git_credential_helper": helper, "method": "token", "token": AUTH_FIXTURE}])
+        data = {"login": "bot"} if cmd[-1] == "user" else {"permissions": {"push": True, "admin": False}}
+        return gt_output(status=200, data={**data, "token": AUTH_FIXTURE})
+
+    monkeypatch.setattr(subprocess, "run", run)
+    argv = ["doctor", "--forge", "gitea", "--cwd", str(repo), "--url", GT_URL]
+    assert cli.main([*argv, "--json"]) == 0
+    captured = capsys.readouterr()
+    assert AUTH_FIXTURE not in captured.out + captured.err
+    report = json.loads(captured.out)
+    assert (report["auth_status"], report["auth_source"], report["remediation"]) == ("ok", f"gt:bot@{GT_URL}", None)
+    assert report["gt"] == {"user": "bot", "credential_store": "keyring", "git_credential_helper": helper, "method": "token",
+                            "scopes": None, "verified": None}
+    assert ("gt auth setup-git" in str(report["hints"])) is want_hint
+    assert "client" in report["protection"]["state"]
+    assert cli.main(argv) == 0
+    captured = capsys.readouterr()
+    assert AUTH_FIXTURE not in captured.out + captured.err
+    assert "認証経路: gt:bot@" in captured.out and "認証状態: ok" in captured.out
+    assert ("[doctor] ヒント:" in captured.out) is want_hint
+    context = cli.build_context(cli.build_parser().parse_args(argv))
+    git_env, secrets = context.auth.git_env(context.api, context.target)
+    assert git_env["GIT_TERMINAL_PROMPT"] == "0" and not secrets
+    assert "Authorization:" not in git_env.get("GIT_CONFIG_VALUE_0", "")
+
+
+def test_missing_gt_scopes_exhausts_scope_combinations():
+    # スコープ名を権限へ独立に写し、関連スコープと無関係な権限の全組み合わせを照合する。
+    required = {"write:repository": "repo_write", "read:user": "user_read"}
+    grants = {"all": {"repo_write", "user_read"}, "write:all": {"repo_write", "user_read"},
+              "write:repository": {"repo_write"}, "read:repository": {"repo_read"},
+              "read:user": {"user_read"}, "write:user": {"user_read", "user_write"}, "read:issue": {"issue_read"}}
+    for flags in product((False, True), repeat=len(grants)):
+        scopes = [name for name, present in zip(grants, flags, strict=True) if present]
+        permissions = set().union(*(grants[name] for name in scopes))
+        expected = [name for name, permission in required.items() if permission not in permissions]
+        for candidate in (scopes, scopes[::-1], scopes * 2):
+            assert tforge.missing_gt_scopes(candidate) == expected, candidate
+
+
+@pytest.mark.parametrize("scopes,verified,missing", [
+    (["read:repository", "read:user"], True, ["write:repository"]),
+    (["read:repository"], True, ["write:repository", "read:user"]),
+    (["write:repository", "write:user"], True, []),
+    (["write:repository", "read:user"], True, []),
+    (["all"], True, []),
+    (["write:all"], True, []),
+    (None, False, []),
+    ([], True, []),
+])
+def test_doctor_gt_checks_verified_scopes(tmp_path, monkeypatch, capsys, scopes, verified, missing):
+    repo = make_repo(tmp_path)
+    monkeypatch.setattr(tforge.shutil, "which", lambda *a, **kw: "gt")
+    original = subprocess.run
+    auth_calls = []
+
+    def run(cmd, **kwargs):
+        if cmd[0] != "gt":
+            return original(cmd, **kwargs)
+        if "auth" in cmd:
+            auth_calls.append(cmd)
+            row = {"host": GT_URL, "user": "bot", "active": True, "credential_available": True, "token": AUTH_FIXTURE}
+            if "--verify" in cmd:
+                row.update(scopes=scopes, verified=verified)
+            return gt_output(data=[row])
+        data = {"login": "bot"} if cmd[-1] == "user" else {"permissions": {"push": True, "admin": False}}
+        return gt_output(status=200, data=data)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    code = cli.main(["doctor", "--forge", "gitea", "--cwd", str(repo), "--json"])
+    captured = capsys.readouterr()
+    assert AUTH_FIXTURE not in captured.out + captured.err
+    report = json.loads(captured.out)
+    assert (code, report["auth_status"]) == ((1, "scope_insufficient") if missing else (0, "ok"))
+    assert report["gt"]["scopes"] == scopes and report["gt"]["verified"] is verified
+    verify_calls = [cmd for cmd in auth_calls if "--verify" in cmd]
+    assert len(verify_calls) == 1
+    verify = verify_calls[0]
+    assert verify[verify.index("--user") + 1] == "bot"
+    assert {"scopes", "verified"} <= set(verify[verify.index("--json") + 1].split(","))
+    if missing:
+        assert f"不足: {', '.join(missing)}" in " ".join(report["problems"])
+        assert f"gt auth login --host {GT_URL}" in report["remediation"]
+    else:
+        assert not report["problems"] and report["remediation"] is None
+
+
+@pytest.mark.parametrize("source,user_failure,repo_failure,push,want,detail", [
+    ("env", None, None, True, "ok", None), ("file", None, None, None, "ok", None),
+    ("env", 401, None, True, "auth_rejected", "read:user"), ("file", 403, None, True, "auth_rejected", "gt auth login"),
+    ("env", None, 403, True, "repo_forbidden", "コラボレータ"), ("file", None, 404, True, "repo_forbidden", "repo 名"),
+    ("file", None, None, False, "repo_no_push", "書き込み権限"),
+    ("env", "connection", None, True, "connection_error", "ネットワーク"),
+])
+def test_doctor_pat_classifies_errors_and_redacts_both_formats(tmp_path, monkeypatch, capsys, source, user_failure,
+                                                            repo_failure, push, want, detail):
+    repo = make_repo(tmp_path)
+    argv = ["doctor", "--forge", "gitea", "--cwd", str(repo)]
+    if source == "env":
+        monkeypatch.setenv("GITEA_TOKEN", AUTH_FIXTURE)
+        want_source = "env:GITEA_TOKEN"
+    else:
+        file = tmp_path / "pat"
+        file.write_text(AUTH_FIXTURE, encoding="utf-8")
+        file.chmod(0o600)
+        argv += ["--token-file", str(file)]
+        want_source = f"file:{file}"
+    monkeypatch.setattr(tauth, "probe_gt_auth", lambda *a, **kw: pytest.fail("明示 PAT では gt を見ない"))
+
+    def request(self, method, path, body=None):
+        assert self.token == AUTH_FIXTURE
+        if path == "/user":
+            if user_failure == "connection":
+                raise ApiError(f"connection failed: {AUTH_FIXTURE}", kind="connection")
+            if user_failure:
+                return user_failure, {"message": AUTH_FIXTURE}
+            return 200, {"login": f"owner-{AUTH_FIXTURE}"}
+        assert path == ROOT_PATH and user_failure is None
+        if repo_failure:
+            return repo_failure, {"message": AUTH_FIXTURE}
+        return 200, {"default_branch": f"main-{AUTH_FIXTURE}", "permissions": {"admin": False, "push": push}}
+
+    monkeypatch.setattr(Api, "request", request)
+    expected_code = 0 if want == "ok" else 1
+    assert cli.main([*argv, "--json"]) == expected_code
+    captured = capsys.readouterr()
+    assert AUTH_FIXTURE not in captured.out + captured.err and "***" in captured.out
+    report = json.loads(captured.out)
+    assert (report["auth_source"], report["auth_status"]) == (want_source, want)
+    assert "gt" not in report and bool(report["problems"]) is bool(expected_code)
+    if detail:
+        assert detail in report["remediation"]
+    else:
+        assert report["remediation"] is None and "client" in report["protection"]["state"]
+    assert cli.main(argv) == expected_code
+    captured = capsys.readouterr()
+    assert AUTH_FIXTURE not in captured.out + captured.err and "***" in captured.out
+    assert f"認証状態: {want}" in captured.out
+    assert ("復旧案内:" in captured.out) is bool(expected_code)
+
+
+@pytest.mark.parametrize("sandbox,denied,want", [({}, None, "not_configured"), ({"PIB_SANDBOX": "off"}, None, "not_configured"),
+    ({"PIB_SANDBOX": "offline"}, None, "policy_denied"), ({"PI_SANDBOX_ACTIVE": "1"}, None, "policy_denied"),
+    ({"MISE_STATE_DIR": "/tmp/pib-mise-state"}, None, "policy_denied"), ({}, "stat", "policy_denied"),
+    ({}, "read_text", "policy_denied")])
+def test_doctor_distinguishes_missing_token_from_hidden_or_denied_access(
+    tmp_path, isolated_env, monkeypatch, capsys, sandbox, denied, want,
+):
+    repo = make_repo(tmp_path)
+    monkeypatch.setattr(tauth, "probe_gt_auth", lambda *a, **kw: {"credential_available": False, "error": "gt が未導入です"})
+    for key, value in sandbox.items():
+        monkeypatch.setenv(key, value)
+    default = isolated_env / ".config" / "gitea-flow" / "token"
+    if denied:
+        default.parent.mkdir()
+        default.write_text(AUTH_FIXTURE, encoding="utf-8")
+        original = getattr(Path, denied)
+
+        def reject(path, *a, **kw):
+            if path == default:
+                raise PermissionError(AUTH_FIXTURE)
+            return original(path, *a, **kw)
+
+        monkeypatch.setattr(Path, denied, reject)
+    assert cli.main(["doctor", "--forge", "gitea", "--cwd", str(repo), "--json"]) == 1
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.out + captured.err and AUTH_FIXTURE not in captured.out + captured.err
+    report = json.loads(captured.out)
+    assert report["auth_status"] == want and "gt auth login" in report["remediation"]
+    assert ("通常端末" in report["remediation"]) is (want == "policy_denied")
+
+
+@pytest.mark.parametrize("http", [None, 401])
+def test_doctor_gt_auth_rejected_omits_both_cli_error_and_http_body(tmp_path, monkeypatch, capsys, http):
+    repo = make_repo(tmp_path)
+    monkeypatch.setattr(tforge.shutil, "which", lambda *a, **kw: "gt")
+    original = subprocess.run
+
+    def run(cmd, **kwargs):
+        if cmd[0] != "gt":
+            return original(cmd, **kwargs)
+        if "auth" in cmd:
+            return gt_output(data=[{"host": GT_URL, "user": "bot", "credential_available": True,
+                                    "scopes": ["read:repository"], "verified": True}])
+        assert cmd[-1] == "user"
+        return gt_output(status=http, data={"message": AUTH_FIXTURE}, code=4,
+                         error={"kind": "authentication", "code": 4, "message": AUTH_FIXTURE})
+
+    monkeypatch.setattr(subprocess, "run", run)
+    argv = ["doctor", "--forge", "gitea", "--cwd", str(repo)]
+    assert cli.main([*argv, "--json"]) == 1
+    captured = capsys.readouterr()
+    assert AUTH_FIXTURE not in captured.out + captured.err
+    report = json.loads(captured.out)
+    assert report["auth_status"] == "auth_rejected"
+    assert "不足: write:repository, read:user" in " ".join(report["problems"])
+    assert cli.main(argv) == 1
+    captured = capsys.readouterr()
+    assert AUTH_FIXTURE not in captured.out + captured.err and "復旧案内:" in captured.out
 
 
 # --- strict（アダプタの選択。実動作は test_tachy_v2_strict.py）------------------------------------------------------

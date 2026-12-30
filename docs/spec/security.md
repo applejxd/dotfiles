@@ -37,7 +37,8 @@ sops (age) に置き、リポジトリにはそれを引くテンプレートと
 Bitwarden 由来のファイルを展開するのは、ユーザ名が `applejxd` の機械だけ。
 それ以外のユーザでは `.chezmoiignore.tmpl` が外す。
 
-- Git の user 情報と GitHub App の鍵（`~/.config/dotfiles-ai/`）は、Bitwarden を使える個人機で初回のみ展開する。`pib` と権限ポリシーで鍵の直接読み書きを拒否する。Gitea の PAT は人間が `tachy` 用に別途設定し、chezmoi では配備しない。未移行機に残る旧認証先は適用時に削除し、それまでは隠蔽を維持する。
+- Git の user 情報と GitHub App の鍵（`~/.config/dotfiles-ai/`）は、Bitwarden を使える個人機で初回のみ展開する。`pib` と権限ポリシーで鍵の直接読み書きを拒否する。
+- Gitea の平文 PAT は chezmoi で配備しない。未移行機に残る旧認証先は適用時に削除し、それまでは隠蔽を維持する。
 - age 秘密鍵は Ubuntu / WSL / macOS だけ。Windows native では `.config/*` の除外に
   入ったままにしている（Windows で sops を使っていないため）
 
@@ -45,6 +46,15 @@ Windows は `.config/*` を丸ごと除外しているので、`.chezmoiignore.t
 `!.config/git/` で**ディレクトリだけ**を戻している。`!.config/git/**` で中身まで
 戻すと、「一度だけ展開する」除外が打ち消され、`apply` のたびに Bitwarden を引く
 （`!` の取り消しはすべての除外より優先される）。
+
+### Gitea の認証
+
+`tachy` は認証済みの `gt`（gitea-cli）を T3 Code の PR / Issue 監視と共用する。`tachy` の既定経路は `gt api` を呼び、トークン値を取得・保持しない。
+
+- **発行と操作:** 人間が Gitea で操作主体の資格情報を発行し、`gt` にログインする。通常は本人、分離が必要なら専用ボットを `GITEA_CLI_USER` で選択する。Git の HTTP(S) 認証にも同じアカウントを設定する。
+- **最小スコープ:** `tachy` に使う PAT（個人用アクセストークン）は `read:user` と `write:repository`。保護の変更には別途 repo の管理者権限が必要。監視等の他用途は必要なスコープを個別に確認する。
+- **保管:** OS キーリングを標準とする。`~/.config/gitea-cli` と Windows / macOS の対応する設定先は、権限ポリシーでエージェントによる直接読み書きを拒否する。明示 PAT 指定は E2E や個別上書き用で、既存の `gitea-flow/token` は `gt` が使えない場合だけ参照する。
+- **更新・失効:** 人間が `gt auth login --host <URL>` で更新し、Gitea 側で古い PAT を失効させる。漏えい時は先に失効させる。コマンドと診断は [Gitea セットアップ手順](../../home/dot_agents/skills/ai-pr-pipeline/references/gitea-setup.md) を参照する。
 
 ### SSH 公開鍵の authorized_keys への追加
 

@@ -1,7 +1,7 @@
 """認証アダプタ。提出主体（誰の名義で forge を操作し push するか）を差し替える口。標準ライブラリのみ。
 
-- `UserAuth`（`auth_mode = "user"`）: Gitea は PAT（`GITEA_TOKEN` / `--token-file` / `~/.config/gitea-flow/token`）、
-  GitHub は `gh` の認証をそのまま使う（トークンは扱わない）。トークンは標準出力・標準エラー・引数・ログのどこにも出さない。
+- `UserAuth`（`auth_mode = "user"`）: Gitea は既定で `gt`、GitHub は `gh` の認証を流用する。
+  Gitea の明示指定と既存端末のフォールバックに限り PAT を直接使う（標準出力・標準エラー・引数・ログには出さない）。
 - `GitHubAppAuth`（`auth_mode = "github-app"`）: 専用 GitHub App 名義（`strict`）。app.json（app_id・installation_id）と
   app.pem から RS256 JWT を作り、Installation Token を発行して REST・GraphQL と `GIT_ASKPASS` push に使う。
   JWT・Installation Token・秘密鍵は、引数・標準出力・標準エラー・例外・JSON 応答のどこにも出さない（`redact` / `redact_json`）。
@@ -25,7 +25,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -36,8 +37,11 @@ from .forge import (
     ApiLike,
     GhApi,
     GitHubAppApi,
+    GtApi,
     SameOriginRedirect,
     Target,
+    _run_gt,
+    probe_gt_auth,
     redact_json,
 )
 
@@ -84,46 +88,101 @@ class AuthAdapter(Protocol):
         """git push・fetch に渡す環境変数と、伏せ字にする値を返す。"""
 
 
-def load_token(token_file: str | None, env: dict[str, str] | None = None) -> tuple[str, str]:
-    """(token, source) を返す。見つからなければ FlowError。トークン本体は例外文面に含めない。"""
+class TokenError(FlowError):
+    def __init__(self, message: str, *, code: str, source: str | None = None, remediation: str | None = None) -> None:
+        super().__init__(message, code)
+        self.source, self.remediation = source, remediation
+
+
+def _sandbox_auth_hidden(env: Mapping[str, str]) -> bool:
+    return (env.get("PIB_SANDBOX", "").strip().casefold() in {"1", "on", "offline"}
+            or env.get("PI_SANDBOX_ACTIVE") == "1" or env.get("MISE_STATE_DIR") == "/tmp/pib-mise-state")
+
+
+def load_token(token_file: str | None, env: Mapping[str, str] | None = None) -> tuple[str, str]:
+    """(token, source) を返す。`stat` で不存在と権限拒否を区別する（`is_file` は Python 3.14 で両方 False）。"""
     env = os.environ if env is None else env
     if env.get("GITEA_TOKEN", "").strip():
         return env["GITEA_TOKEN"].strip(), "env:GITEA_TOKEN"
-    path_s = token_file or env.get("GITEA_TOKEN_FILE") or DEFAULT_TOKEN_FILE
-    path = Path(path_s).expanduser()
-    if not path.is_file():
-        raise FlowError(
-            f"トークンが見つかりません（GITEA_TOKEN も {path} も無い）。"
-            "発行は `mise run nas:gitea-token`（hosts/nas）か、ローカル検証用 Gitea の owner.token を指定してください"
-        )
-    mode = path.stat().st_mode
-    if os.name != "nt" and mode & (stat.S_IRWXG | stat.S_IRWXO):
-        print(f"[tachy] 警告: {path} の権限が広すぎます（0600 推奨）", file=sys.stderr)
-    token = path.read_text(encoding="utf-8").strip()
+    env_file = env.get("GITEA_TOKEN_FILE") or ""
+    path = Path(token_file or (env_file if env_file.strip() else DEFAULT_TOKEN_FILE)).expanduser()
+    source = f"file:{path}"
+    code = "policy_denied" if _sandbox_auth_hidden(env) else "not_configured"
+    try:
+        mode = path.stat().st_mode
+        if not stat.S_ISREG(mode):
+            raise TokenError(f"通常のトークンファイルではありません: {path}", code=code, source=source)
+        token = path.read_text(encoding="utf-8").strip()
+    except PermissionError:
+        raise TokenError(f"トークンファイルへのアクセスが拒否されました: {path}", code="policy_denied", source=source) from None
+    except (FileNotFoundError, NotADirectoryError):
+        raise TokenError(f"トークンが見つかりません（GITEA_TOKEN も {path} も無い）", code=code, source=source) from None
+    except (OSError, UnicodeError):
+        raise FlowError(f"トークンファイルを読み取れません: {path}") from None
     if not token:
-        raise FlowError(f"トークンファイルが空です: {path}")
-    return token, f"file:{path}"
+        raise TokenError(f"トークンファイルが空です: {path}", code="not_configured", source=source)
+    if os.name != "nt" and mode & (stat.S_IRWXG | stat.S_IRWXO):
+        print(redact(f"[tachy] 警告: {path} の権限が広すぎます（0600 推奨）", [token]), file=sys.stderr)
+    return token, source
 
 
 class UserAuth:
-    """本人名義（Gitea PAT・`gh` の認証）。"""
+    """本人名義（Gitea の `gt` または PAT・GitHub の `gh`）。"""
 
     name = "user"
 
     def __init__(self, *, token_file: str | None = None, env: dict[str, str] | None = None) -> None:
         self.token_file = token_file
         self.env = env
+        self.last_source: str | None = None
+        self.last_gt_info: dict[str, Any] | None = None
 
     def make_api(self, kind: str, base_url: str) -> ApiLike:
+        self.last_source = None
+        self.last_gt_info = None
         if kind == "github":
+            self.last_source = "gh"
             return GhApi()
-        token, _ = load_token(self.token_file, self.env)
+        env = os.environ if self.env is None else self.env
+        explicit = self.token_file or (env.get("GITEA_TOKEN") or "").strip() or (env.get("GITEA_TOKEN_FILE") or "").strip()
+        user = (env.get("GITEA_CLI_USER") or "").strip() or None
+        if not explicit:
+            info = self.last_gt_info = probe_gt_auth(base_url, user=user, env=self.env)
+            if info.get("credential_available") is True and not info.get("error"):
+                self.last_source = f"gt:{info['user']}@{base_url}"
+                selected_user = user or info["user"]
+                if self.env is not None:
+                    return GtApi(base_url, user=selected_user, run=partial(_run_gt, env=self.env))
+                return GtApi(base_url, user=selected_user)
+        try:
+            if user and not explicit:
+                code = "policy_denied" if _sandbox_auth_hidden(env) else "not_configured"
+                raise TokenError("GITEA_CLI_USER で指定された gt アカウントを利用できません", code=code)
+            token, self.last_source = load_token(self.token_file, env)
+        except TokenError as e:
+            login = f"`gt auth login --host {base_url}`"
+            if e.code == "policy_denied":
+                remediation = (
+                    "アクセス制限やサンドボックス隔離で認証が隠れている可能性があります。"
+                    f"ホスト側または通常端末で確認してください。通常端末で未設定なら {login} を実行してください"
+                )
+            elif user and not explicit:
+                remediation = f"{login} を実行してください"
+            else:
+                remediation = (f"{login} を実行してください。HTTP(S) remote は続けて `gt auth setup-git --host {base_url}`、"
+                               "E2E や個別指定は `--token-file` / `GITEA_TOKEN` も利用できます")
+            if user and not explicit:
+                remediation += f"。`gt auth status --host {base_url} --user <ユーザー名>` でログイン先を確認してください"
+            detail = (self.last_gt_info or {}).get("error")
+            message = f"{detail}。{e}" if detail else str(e)
+            source = e.source if explicit or e.code == "policy_denied" else None
+            raise TokenError(f"{message}。{remediation}", code=e.code, source=source, remediation=remediation) from None
         return Api(base_url, token)
 
     def git_env(self, api: Any, target: Target, git: GitRunner = run_git) -> tuple[dict[str, str], list[str]]:
         """Gitea の http(s) remote ならトークンを環境変数経由のヘッダで渡す（引数・URL に出さない）。
 
-        GitHub（`gh` の認証）と ssh の remote は、git 自身の認証（credential helper・ssh 鍵）に任せる。
+        `gt` / `gh` 経由と SSH remote は、Git 自身の認証（credential helper・SSH 鍵）に任せる。
         """
         res = git(["remote", "get-url", "--", target.remote], cwd=target.cwd)
         url = res.stdout.strip() if res.returncode == 0 else ""
@@ -493,7 +552,8 @@ class DeferredAppApi:
 
     def _api(self) -> GitHubAppApi:
         if self._real is None:
-            self._real = self._auth._real_api()  # noqa: SLF001（未信頼のうちは mint_token が FlowError で止める）
+            # 未信頼のうちは mint_token が FlowError で止める。
+            self._real = self._auth._real_api()
         return self._real
 
     @property

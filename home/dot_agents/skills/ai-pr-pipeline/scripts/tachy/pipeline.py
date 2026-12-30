@@ -24,6 +24,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from .auth import TokenError
 from .bundle import BUNDLE_SETTLE_SEC, build_land_text, bundle_ref, is_bundle_ref
 from .codeowners import CODEOWNERS_CANDIDATES, classify_at
 from .common import (
@@ -54,12 +55,16 @@ from .config import (
 from .context import Context
 from .contract import decide_next, evaluate_approve_gate, finalize
 from .forge import (
+    ApiError,
     ForgeClient,
+    GtApi,
     PrGone,
     current_branch,
     ensure_remote_matches_target,
     evaluate_merged_sha,
     head_commit_message,
+    missing_gt_scopes,
+    probe_gt_auth,
     protection_problems,
     push_branch,
     redact_json,
@@ -1287,6 +1292,59 @@ def cmd_cleanup(ctx: Context, args: Any) -> int:
     return code
 
 
+def _doctor_auth_error(ctx: Context, report: dict[str, Any], error: FlowError, *, checking_repo: bool = False) -> None:
+    if isinstance(error, TokenError):
+        report.update(auth_source=error.source, auth_status=error.code, remediation=error.remediation)
+        return
+    if isinstance(error, ApiError):
+        if error.kind == "connection":
+            report.update(auth_status="connection_error", remediation="接続先 URL・ネットワーク・TLS 設定を確認してください")
+        elif checking_repo and error.status in (403, 404):
+            report.update(
+                auth_status="repo_forbidden",
+                remediation="repo 名・コラボレータ設定・対象 repo へのアクセス権限を確認してください",
+            )
+        elif error.kind == "auth" or error.status in (401, 403):
+            if ctx.kind == "gitea":
+                remediation = (
+                    f"`gt auth login --host {ctx.target.base_url}` で再認証するか、"
+                    "明示 PAT の `read:user` / `write:repository` スコープを確認してください"
+                )
+            else:
+                remediation = "GitHub の認証と権限を確認してください"
+            report.update(auth_status="auth_rejected", remediation=remediation)
+
+
+def _doctor_user_repo(ctx: Context, api: Any, report: dict[str, Any], problems: list[str]) -> dict[str, Any] | None:
+    for name, path in (("ユーザー", "/user"), ("repo", f"/repos/{ctx.target.owner}/{ctx.target.repo}")):
+        try:
+            data = api.call("GET", path, expect=(200,))
+            if not isinstance(data, dict):
+                raise FlowError(f"{name}の応答が想定外の形です")
+        except FlowError as e:
+            _doctor_auth_error(ctx, report, e, checking_repo=name == "repo")
+            # gt の認証値を tachy は知らないため、応答本文や CLI の生エラーを診断へ転載しない。
+            detail = f"（HTTP {e.status}）" if isinstance(e, ApiError) and e.status is not None else ""
+            problems.append(f"{name}を確認できません{detail}" if isinstance(api, GtApi) else str(e))
+            return None
+        if name == "ユーザー":
+            report["user"] = data.get("login")
+        else:
+            return data
+    return None
+
+
+def _doctor_gt_hint(ctx: Context, gt_info: dict[str, Any]) -> str | None:
+    helper = gt_info.get("git_credential_helper")
+    if helper and str(helper).strip().casefold() not in ("", "none", "false"):
+        return None
+    target = ctx.target
+    remote = ctx.git(["remote", "get-url", "--", target.remote], cwd=target.cwd)
+    if remote.returncode == 0 and remote.stdout.strip().startswith(("http://", "https://")):
+        return f"HTTP(S) remote の Git 認証を設定してください: `gt auth setup-git --host {target.base_url}`"
+    return None
+
+
 def cmd_doctor(ctx: Context, args: Any) -> int:
     """接続・認証・解決されたティア/設定元・ゲート種別・CI・保護状態を構造化して表示する（書き込まない）。"""
     cfg, target = ctx.config, ctx.target
@@ -1296,6 +1354,9 @@ def cmd_doctor(ctx: Context, args: Any) -> int:
         "source_path": cfg.source_path,
         "gate": cfg.gate,
         "auth_mode": cfg.auth_mode,
+        "auth_source": None,
+        "auth_status": "error",
+        "remediation": None,
         "auto_merge": cfg.auto_merge,
         "ci_policy": cfg.ci_policy,
         "require_peer_review": cfg.require_peer_review,
@@ -1320,13 +1381,31 @@ def cmd_doctor(ctx: Context, args: Any) -> int:
         try:
             api = ctx.auth.make_api(ctx.kind, target.base_url)
         except FlowError as e:
+            _doctor_auth_error(ctx, report, e)
             problems.append(str(e))
     if app_mode:
         report["branch_prefix"] = cfg.branch_prefix
         report["app_profile"] = cfg.app_profile
+        report["auth_source"] = f"github-app:{cfg.app_profile or '（明示パス）'}"
+    elif api is not None:
+        report["auth_source"] = getattr(ctx.auth, "last_source", None) or ("gh" if ctx.kind == "github" else None)
+    scopes = None
+    if isinstance(api, GtApi):
+        gt_info = getattr(ctx.auth, "last_gt_info", None) or {}
+        verification = probe_gt_auth(target.base_url, user=api.user, verify=True, env=getattr(ctx.auth, "env", None))
+        scopes = verification.get("scopes")
+        report["gt"] = {key: gt_info.get(key) for key in ("user", "credential_store", "git_credential_helper", "method")}
+        report["gt"].update(scopes=scopes, verified=verification.get("verified"))
     if api is not None and app_mode:
-        # Installation Token は `/user` を呼べない。トークンを発行できたこと（App 設定の疎通）・repo への到達・CODEOWNERS を確かめる
-        info = api.call("GET", f"/repos/{target.owner}/{target.repo}", expect=(200,))
+        # Installation Token は `/user` を呼べない。App 設定の疎通と repo への到達を確かめる。
+        try:
+            info = ForgeClient(ctx.kind, api, target.owner, target.repo).repo_info()
+        except FlowError as e:
+            _doctor_auth_error(ctx, report, e, checking_repo=True)
+            problems.append(str(e))
+            api = None
+    if api is not None and app_mode:
+        report["auth_status"] = "ok"
         branch = cfg.base_branch or info.get("default_branch") or "main"
         report["app"] = {"profile": cfg.app_profile, "installation_token": "発行できました（値は表示しません）"}
         report["default_branch"] = info.get("default_branch")
@@ -1334,11 +1413,15 @@ def cmd_doctor(ctx: Context, args: Any) -> int:
         if info.get("allow_auto_merge") is False:
             problems.append("repo の設定で Auto-Merge が無効です（Settings → General → Allow auto-merge）")
         found = ""
-        for rel in CODEOWNERS_CANDIDATES:
-            status, _ = api.request("GET", f"/repos/{target.owner}/{target.repo}/contents/{rel}?ref={urllib.parse.quote(branch, safe='')}")
-            if status == 200:
-                found = rel
-                break
+        try:
+            for rel in CODEOWNERS_CANDIDATES:
+                ref = urllib.parse.quote(branch, safe="")
+                status, _ = api.request("GET", f"/repos/{target.owner}/{target.repo}/contents/{rel}?ref={ref}")
+                if status == 200:
+                    found = rel
+                    break
+        except FlowError as e:
+            problems.append(f"CODEOWNERS を確認できません: {e}")
         report["codeowners"] = {"branch": branch, "path": found or None}
         if not found:
             problems.append(f"base '{branch}' に CODEOWNERS がありません（strict ティアは保護パスを判定できません）")
@@ -1351,11 +1434,13 @@ def cmd_doctor(ctx: Context, args: Any) -> int:
             missing = [str(e)]
             report["protection"] = {"branch": branch, "state": "確認できません", "problems": missing}
         problems += [f"対象枝 '{branch}' のサーバ側の保護: {m}" for m in missing]
-    elif api is not None:
-        user = api.call("GET", "/user", expect=(200,))
-        report["user"] = user.get("login")
-        info = api.call("GET", f"/repos/{target.owner}/{target.repo}", expect=(200,))
-        perms = info.get("permissions") or {}
+    elif api is not None and (user_info := _doctor_user_repo(ctx, api, report, problems)) is not None:
+        info = user_info
+        perms = info.get("permissions") if isinstance(info.get("permissions"), dict) else {}
+        report["auth_status"] = "ok"
+        if perms.get("push") is False:
+            problems.append("対象 repo への push 権限がありません")
+            report.update(auth_status="repo_no_push", remediation="対象 repo の書き込み権限を管理者に確認してください")
         report["default_branch"] = info.get("default_branch")
         report["permissions"] = {"admin": perms.get("admin"), "push": perms.get("push")}
         report["has_actions"] = info.get("has_actions")
@@ -1364,48 +1449,70 @@ def cmd_doctor(ctx: Context, args: Any) -> int:
             try:
                 state, _ = read_protection(api, target, branch)
             except FlowError as e:
-                state = f"取得失敗（{e}）"
+                state = "取得失敗" if isinstance(api, GtApi) else f"取得失敗（{e}）"
             report["protection"] = {"branch": branch, "state": state}
         elif ctx.kind == "gitea":
             report["protection"] = {"branch": branch, "state": "未確認（管理者権限なし。pr は CI の完了を待つ client で着地）"}
         else:
             report["protection"] = {"branch": branch, "state": "対象外（GitHub は repo 設定を触らず、client で CI の完了を待つ）"}
+    if scopes and (missing := missing_gt_scopes(scopes)):
+        problems.append(f"gt トークンに必須スコープが不足しています（不足: {', '.join(missing)}）。"
+                        "PR 作成・マージに必要な API が 403 で拒否される可能性があります")
+        if report["auth_status"] == "ok":
+            report.update(
+                auth_status="scope_insufficient",
+                remediation=("`write:repository` と `read:user` スコープ付きトークンで "
+                             f"`gt auth login --host {target.base_url}` を再実行してください"),
+            )
     if ctx.root is not None:
         report["ci_in_worktree"] = not ci_missing(ctx.root)
     report["problems"] = problems
+    if report["auth_status"] == "error":
+        report["remediation"] = "問題欄を参照し、対象 repo・接続先・認証設定を確認してください"
     if ctx.kind == "github":
         report["delete_branch_on_merge"] = info.get("delete_branch_on_merge")
     hints = _delete_branch_hints(ctx, info)
+    if "gt" in report and (hint := _doctor_gt_hint(ctx, report["gt"])):
+        hints.append(hint)
     report["hints"] = hints
+    secrets = list(getattr(ctx.auth, "known_secrets", ()))
+    if not app_mode and (token := getattr(api, "token", "")):
+        secrets.append(token)
+
+    def log(text: str) -> None:
+        ctx.log(redact(text, secrets))
 
     if getattr(args, "json", False):
-        ctx.log(json.dumps(report, ensure_ascii=False, indent=2))
+        ctx.log(json.dumps(redact_json(report, secrets), ensure_ascii=False, indent=2))
     else:
-        ctx.log(f"[doctor] ティア: {cfg.tier} / 設定元: {cfg.describe_source()}")
-        ctx.log(f"[doctor] ゲート: {cfg.gate} / 認証: {cfg.auth_mode} / 自動マージ: {cfg.auto_merge} / ci_policy={cfg.ci_policy}"
-                f" / 同僚レビュー必須: {cfg.require_peer_review} / base: {cfg.base_branch or '（既定の枝）'}")
-        if api is not None and app_mode:
-            ctx.log(f"[doctor] 接続 OK: {target.base_url}（{ctx.kind}）/ GitHub App（プロファイル {cfg.app_profile or '（明示パス）'}）の"
-                    "Installation Token を発行できました")
-            ctx.log(f"[doctor] repo {report['repo']}: default_branch={report['default_branch']} "
-                    f"allow_auto_merge={report['allow_auto_merge']} branch_prefix={cfg.branch_prefix or '（なし）'}")
-            ctx.log(f"[doctor] CODEOWNERS: {report['codeowners']['path'] or 'なし'}（{report['codeowners']['branch']}）")
+        log(f"[doctor] ティア: {cfg.tier} / 設定元: {cfg.describe_source()}")
+        log(f"[doctor] ゲート: {cfg.gate} / 認証: {cfg.auth_mode} / 自動マージ: {cfg.auto_merge} / ci_policy={cfg.ci_policy}"
+            f" / 同僚レビュー必須: {cfg.require_peer_review} / base: {cfg.base_branch or '（既定の枝）'}")
+        log(f"[doctor] 認証経路: {report['auth_source'] or '（未解決）'} / 認証状態: {report['auth_status']}")
+        if report["remediation"]:
+            log(f"[doctor] 復旧案内: {report['remediation']}")
+        if "app" in report:
+            log(f"[doctor] 接続 OK: {target.base_url}（{ctx.kind}）/ GitHub App（プロファイル {cfg.app_profile or '（明示パス）'}）の"
+                "Installation Token を発行できました")
+            log(f"[doctor] repo {report['repo']}: default_branch={report['default_branch']} "
+                f"allow_auto_merge={report['allow_auto_merge']} branch_prefix={cfg.branch_prefix or '（なし）'}")
+            log(f"[doctor] CODEOWNERS: {report['codeowners']['path'] or 'なし'}（{report['codeowners']['branch']}）")
             prot = report["protection"]
-            ctx.log(f"[doctor] 保護: {prot['branch']} = {prot['state']}（Code Owner 承認必須・必須チェック・直 push 不可の実効ルール）")
-            ctx.log("[doctor] 注: App のトークン（metadata: read）では Ruleset の定義（bypass_actors など）を読めないため、"
-                    "実効ルール（GET /rules/branches/{base}）だけを検証しています。バイパス無し・対象枝の完全な照合は "
-                    "`tachy init --tier strict --apply`（管理者権限）が担保します")
-        elif api is not None:
-            ctx.log(f"[doctor] 接続 OK: {target.base_url}（{ctx.kind}）/ ユーザー={report['user']}")
+            log(f"[doctor] 保護: {prot['branch']} = {prot['state']}（Code Owner 承認必須・必須チェック・直 push 不可の実効ルール）")
+            log("[doctor] 注: App のトークン（metadata: read）では Ruleset の定義（bypass_actors など）を読めないため、"
+                "実効ルール（GET /rules/branches/{base}）だけを検証しています。バイパス無し・対象枝の完全な照合は "
+                "`tachy init --tier strict --apply`（管理者権限）が担保します")
+        elif "permissions" in report:
+            log(f"[doctor] 接続 OK: {target.base_url}（{ctx.kind}）/ ユーザー={report['user']}")
             p = report["permissions"]
-            ctx.log(f"[doctor] repo {report['repo']}: default_branch={report['default_branch']} admin={p['admin']} "
-                    f"push={p['push']} actions={report['has_actions']}")
-            ctx.log(f"[doctor] 保護: {report['protection']['branch']} = {report['protection']['state']}")
+            log(f"[doctor] repo {report['repo']}: default_branch={report['default_branch']} admin={p['admin']} "
+                f"push={p['push']} actions={report['has_actions']}")
+            log(f"[doctor] 保護: {report['protection']['branch']} = {report['protection']['state']}")
         if "ci_in_worktree" in report:
             hint = "あり" if report["ci_in_worktree"] else "なし（`init` か `pr --fix` で最小 CI を足せます）"
-            ctx.log(f"[doctor] CI（作業ツリー）: {hint}")
+            log(f"[doctor] CI（作業ツリー）: {hint}")
         for hint in hints:
-            ctx.log(f"[doctor] ヒント: {hint}")
+            log(f"[doctor] ヒント: {hint}")
         for p in problems:
-            ctx.log(f"[doctor] 問題: {p}")
+            log(f"[doctor] 問題: {p}")
     return EXIT_OK if not problems else 1
