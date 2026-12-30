@@ -31,6 +31,7 @@ RETIRED_MODELS = ("github-copilot/gemini-4-argon", "github-copilot/gemini-3.8-fl
 EXPECTED_MODEL_RESERVES = {
     RESERVE: (
         SONNET,
+        "github-copilot/claude-sonnet-5.6",
         "github-copilot/claude-opus-5.5",
         "github-copilot/claude-sonnet-5",
         "github-copilot/claude-opus-4.8",
@@ -269,6 +270,15 @@ def test_settings_keeps_explicit_650k_on_newly_added_tiered_models(settings_scri
     current = {"compaction": {"modelOverrides": {model: {"reserveTokens": 650000}}}}
     ov = run_settings(settings_script, current)["compaction"]["modelOverrides"]
     assert ov[model] == {"reserveTokens": 650000}
+
+
+def test_settings_keeps_explicit_300k_on_a_model_that_never_had_that_default(settings_script):
+    """追加時に旧既定を配っていない Sonnet 5.6 の 300000 は、利用者の値として保つ。"""
+    model = "github-copilot/claude-sonnet-5.6"
+    current = {"compaction": {"modelOverrides": {model: {"reserveTokens": 300000}}}}
+    first = run_script(settings_script, json.dumps(current))
+    assert json.loads(first)["compaction"]["modelOverrides"][model] == {"reserveTokens": 300000}
+    assert run_script(settings_script, first) == first
 
 
 @pytest.mark.parametrize("model", RETIRED_MODELS)

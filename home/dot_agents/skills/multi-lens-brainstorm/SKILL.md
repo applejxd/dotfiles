@@ -23,6 +23,8 @@ description: "複数の異種モデルに構造・体験・引き算の独立し
 なければ `~/.agents/skills/multi-lens-brainstorm/roster.toml` を `read` する（リポジトリ内検証ではスキル相対パス）。
 `id` でトップレベルの `lenses` とバックエンド側の割当を対応づける。`label` / `focus` はトップレベルを既定とし、割当に上書きがある項目だけ置き換える。
 利用者がモデル・プロバイダ・レンズ数を指定したら roster より優先する。超高額モデル（`fable`・`astra` など）は利用者明示時のみ使う。
+例外として、`claude-sonnet-5.6` のレンズ（`structure` 等）が過剰拒否・無回答（空応答）・content filter エラーになった場合は、確認せずに `claude-sonnet-5.6` → `claude-sonnet-5.5` → `gpt-6.2-sol` の順でそのレンズを起動し直し、置換を報告する。
+フォールバック先が他レンズと同系統（例: `structure` と `experience` がともに Sol）になる場合は、異種性が失われる旨を報告に明記するか、そのレンズを省略する。
 既定では選んだバックエンドの割当にないレンズ（例: Bedrock の 2 レンズ構成の `inversion`）は起動せず、省略したレンズを報告する。
 
 #### T3 Code 経路

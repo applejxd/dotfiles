@@ -31,16 +31,19 @@ WORK_PARENT_MODELS = {
 # 手動での /model 選択や、候補が解決できないときの Pi 本体のフォールバックは制限しない。
 HOME_ENABLED_MODELS = ["github-copilot/*"]
 HOME_PARENT_MIGRATION = "dotfilesHomeCopilotParentMigrated"
-HOME_PARENT_MIGRATION_VERSION = 3
+HOME_PARENT_MIGRATION_VERSION = 4
+# 自宅の Pi の github-copilot には Gemini が無いので、単体の Pi (と Neon のフォールバック親) は Sol。
+# Neon は T3 / Antigravity の親 (home/dot_gemini/GEMINI.md.tmpl)
 HOME_PARENT_DEFAULT = {
     "defaultProvider": "github-copilot",
-    "defaultModel": "claude-sonnet-5.5",
-    "defaultThinkingLevel": "xhigh",
+    "defaultModel": "gpt-6.2-sol",
+    "defaultThinkingLevel": "high",
 }
 # 各世代の旧既定 (モデル, 思考の深さ)
 LEGACY_V0_HOME_PARENTS = {("gpt-6.2-sol", "high")}
 LEGACY_V1_HOME_PARENTS = {("gemini-4-neon", "medium")}
 LEGACY_V2_HOME_PARENTS = {("gemini-4-neon", "high")}
+LEGACY_V3_HOME_PARENTS = {("claude-sonnet-5.5", "xhigh")}
 
 # pi のシェル。Linux (Ubuntu / WSL) だけが、コマンド実行の囲い (pib-shell) を指す。空文字なら触らない。
 # pib-shell は、環境変数 PIB_SANDBOX が立っているとき (= pib で起動したとき) だけ囲う。普段の pi は素の bash と同じ
@@ -80,12 +83,15 @@ LEGACY_650K_COMPACTION_MODELS = frozenset(
         "amazon-bedrock/us.openai.gpt-6.2-sol",
     }
 )
+# 追加の時点で旧既定を配ったことが無いモデル。300000 も利用者の値なので、未設定のときだけ補う
+NEVER_DEFAULTED_COMPACTION_MODELS = frozenset({"github-copilot/claude-sonnet-5.6"})
 RETIRED_COMPACTION_MODELS = (
     "github-copilot/gemini-4-argon",
     "github-copilot/gemini-3.8-flash",
 )
 COMPACTION_MODEL_RESERVES = {
     # GitHub Copilot: 1M〜1.05M 窓 (定額枠: 350k〜400k で発動)
+    "github-copilot/claude-sonnet-5.6": COMPACTION_RESERVE_TOKENS,
     "github-copilot/claude-sonnet-5.5": COMPACTION_RESERVE_TOKENS,
     "github-copilot/claude-opus-5.5": COMPACTION_RESERVE_TOKENS,
     "github-copilot/claude-sonnet-5": COMPACTION_RESERVE_TOKENS,
@@ -168,6 +174,8 @@ def add_compaction_overrides(data: dict) -> None:
         legacy_for_model = (
             LEGACY_COMPACTION_RESERVE_TOKENS if model in LEGACY_650K_COMPACTION_MODELS else (300000,)
         )
+        if model in NEVER_DEFAULTED_COMPACTION_MODELS:
+            legacy_for_model = ()
         if is_in_ints(entry.get("reserveTokens"), legacy_for_model):
             entry["reserveTokens"] = reserve
         entry.setdefault("reserveTokens", reserve)
@@ -203,13 +211,13 @@ LEGACY_AGENT_TOOLS = {
 # see docs/spec/agent-config-generation.md#pi-subagents-の設定
 PROVIDER_AGENT_MODELS = {
     "github-copilot": {
-        "scout": "github-copilot/claude-sonnet-5.5:low",
-        "researcher": "github-copilot/claude-sonnet-5.5:medium",
-        "worker": "github-copilot/claude-sonnet-5.5:medium",
+        "scout": "github-copilot/claude-sonnet-5.6:low",
+        "researcher": "github-copilot/claude-sonnet-5.6:medium",
+        "worker": "github-copilot/claude-sonnet-5.6:medium",
         "reviewer": "github-copilot/gpt-6.2-sol:high",
-        "evidence-auditor": "github-copilot/gemini-4-carbon:medium",
-        "oracle": "github-copilot/gemini-4-carbon:high",
-        "planner": "github-copilot/gemini-4-carbon:high",
+        "evidence-auditor": "github-copilot/gpt-6.2-sol:high",
+        "oracle": "github-copilot/gpt-6.2-sol:high",
+        "planner": "github-copilot/gpt-6.2-sol:high",
     },
     "amazon-bedrock": {
         "scout": "amazon-bedrock/us.anthropic.claude-sonnet-5-5:low",
@@ -225,16 +233,22 @@ PROVIDER_AGENT_MODELS = {
 
 # 前の既定値 (プロバイダ, 役) -> モデルの一覧。この値のままなら、利用者が選んだ値ではないので新しい既定へ移す
 LEGACY_AGENT_MODELS = {
-    ("github-copilot", "reviewer"): ("github-copilot/gpt-6.1-sol:high",),
+    ("github-copilot", "scout"): ("github-copilot/claude-sonnet-5.5:low",),
+    ("github-copilot", "researcher"): ("github-copilot/claude-sonnet-5.5:medium",),
+    ("github-copilot", "worker"): ("github-copilot/claude-sonnet-5.5:medium",),
+    ("github-copilot", "reviewer"): ("github-copilot/gpt-6.1-sol:high", "github-copilot/gpt-6.2-sol:high"),
     ("github-copilot", "evidence-auditor"): (
+        "github-copilot/gemini-4-carbon:medium",
         "github-copilot/gpt-6.1-sol:high",
         "github-copilot/gpt-6.2-sol:high",
     ),
     ("github-copilot", "oracle"): (
+        "github-copilot/gemini-4-carbon:high",
         "github-copilot/claude-sonnet-5.5:xhigh",
         "github-copilot/gpt-6.1-sol:high",
         "github-copilot/gpt-6.2-sol:high",
     ),
+    ("github-copilot", "planner"): ("github-copilot/gemini-4-carbon:high",),
     ("amazon-bedrock", "reviewer"): ("amazon-bedrock/us.openai.gpt-6.1-sol:high",),
     ("amazon-bedrock", "evidence-auditor"): ("amazon-bedrock/us.openai.gpt-6.1-sol:high",),
     ("amazon-bedrock", "oracle"): (
@@ -243,42 +257,65 @@ LEGACY_AGENT_MODELS = {
     ),
 }
 
+# 会社・自宅の Copilot とも、スコープが確定した作業 (探索・調査・実装) は Sonnet、
+# 未確定の設計・計画と、実装と別系統で見る監査は Sol。
 COPILOT_REVIEW_MODELS = {
-    "reviewer": "github-copilot/claude-sonnet-5.5:high",
-    "evidence-auditor": "github-copilot/claude-sonnet-5.5:high",
+    "reviewer": "github-copilot/gpt-6.2-sol:high",
+    "evidence-auditor": "github-copilot/gpt-6.2-sol:high",
 }
 WORK_COPILOT_MODELS = COPILOT_REVIEW_MODELS | {
-    "scout": "github-copilot/claude-sonnet-5.5:medium",
-    "researcher": "github-copilot/gemini-4-neon:medium",
-    "worker": "github-copilot/gpt-6.2-sol:high",
-    "oracle": "github-copilot/claude-opus-5.5:medium",
+    "scout": "github-copilot/claude-sonnet-5.6:medium",
+    "researcher": "github-copilot/claude-sonnet-5.6:medium",
+    "worker": "github-copilot/claude-sonnet-5.6:high",
+    "oracle": "github-copilot/gpt-6.2-sol:high",
+    "planner": "github-copilot/gpt-6.2-sol:high",
 }
-# 自宅は「作る = Sonnet、見る = Sol」。差分を書く側と検証する側を別系統にする。
-# 思考の深さは、探す = medium、調べる・作る = high、監査・計画 = xhigh。
+# 自宅の思考の深さは、探す = medium、調べる・作る = high、監査・計画 = xhigh。
 HOME_COPILOT_MODELS = {
-    "scout": "github-copilot/claude-sonnet-5.5:medium",
-    "researcher": "github-copilot/claude-sonnet-5.5:high",
-    "worker": "github-copilot/claude-sonnet-5.5:high",
+    "scout": "github-copilot/claude-sonnet-5.6:medium",
+    "researcher": "github-copilot/claude-sonnet-5.6:high",
+    "worker": "github-copilot/claude-sonnet-5.6:high",
     "reviewer": "github-copilot/gpt-6.2-sol:xhigh",
     "evidence-auditor": "github-copilot/gpt-6.2-sol:xhigh",
     "oracle": "github-copilot/gpt-6.2-sol:xhigh",
     "planner": "github-copilot/gpt-6.2-sol:xhigh",
 }
-# 自宅の子の旧既定は、この版に達していない最初の反映でだけ置き換える (以後は欠けた値の補完だけ)。
-# 次に自宅の子の既定を変えるときは、版を上げて直前の既定を LEGACY_HOME_COPILOT_MODELS に足す。
+# 自宅の子の旧既定は、その既定を配った世代の印を持つ機で一度だけ置き換える (以後は欠けた値の補完だけ)。
+# 次に自宅の子の既定を変えるときは、版を上げて直前の既定を LEGACY_HOME_COPILOT_MODELS の新しい世代に足す。
 HOME_CHILD_MIGRATION = "dotfilesHomeCopilotChildMigrated"
-HOME_CHILD_MIGRATION_VERSION = 1
+HOME_CHILD_MIGRATION_VERSION = 2
+# 会社 Copilot の旧既定。管理中 (managedModels と同じ値) のときだけ移す
 LEGACY_WORK_COPILOT_MODELS = {
-    "worker": ("github-copilot/gpt-6.2-sol:xhigh",),
-}
-LEGACY_HOME_COPILOT_MODELS = {
-    "scout": ("github-copilot/gemini-4-neon:medium", "github-copilot/claude-sonnet-5.5:high"),
-    "researcher": ("github-copilot/gemini-4-neon:xhigh",),
-    "worker": ("github-copilot/gpt-6.2-sol:xhigh",),
+    "scout": ("github-copilot/claude-sonnet-5.5:medium",),
+    "researcher": ("github-copilot/gemini-4-neon:medium",),
+    "worker": ("github-copilot/gpt-6.2-sol:xhigh", "github-copilot/gpt-6.2-sol:high"),
     "reviewer": ("github-copilot/claude-sonnet-5.5:high",),
     "evidence-auditor": ("github-copilot/claude-sonnet-5.5:high",),
-    "delegate": ("github-copilot/gemini-4-neon:high",),
+    "oracle": ("github-copilot/claude-opus-5.5:medium",),
 }
+# researcherManaged (旧形式の管理の印) を書いていた頃の会社 Copilot の researcher の既定
+LEGACY_MANAGED_RESEARCHER = "github-copilot/gemini-4-neon:medium"
+# キーは、その旧既定を配っていた印の世代 (0 = 印の導入前)。印がその世代以下の機だけで置き換える
+LEGACY_HOME_COPILOT_MODELS = {
+    0: {
+        "scout": ("github-copilot/gemini-4-neon:medium", "github-copilot/claude-sonnet-5.5:high"),
+        "researcher": ("github-copilot/gemini-4-neon:xhigh",),
+        "worker": ("github-copilot/gpt-6.2-sol:xhigh",),
+        "reviewer": ("github-copilot/claude-sonnet-5.5:high",),
+        "evidence-auditor": ("github-copilot/claude-sonnet-5.5:high",),
+        "delegate": ("github-copilot/gemini-4-neon:high",),
+    },
+    1: {
+        "scout": ("github-copilot/claude-sonnet-5.5:medium",),
+        "researcher": ("github-copilot/claude-sonnet-5.5:high",),
+        "worker": ("github-copilot/claude-sonnet-5.5:high",),
+    },
+}
+
+
+def changed_by_user(entry: object, managed: dict[str, str], name: str) -> bool:
+    """最後に書いた値の記録 (managedModels) があり、今の値がそれと違う = 利用者が書き換えた。"""
+    return isinstance(entry, dict) and "model" in entry and name in managed and entry["model"] != managed[name]
 
 
 def set_home_parent(data: dict) -> None:
@@ -295,6 +332,8 @@ def set_home_parent(data: dict) -> None:
             legacy = LEGACY_V1_HOME_PARENTS
         elif version == 2:
             legacy = LEGACY_V2_HOME_PARENTS
+        elif version == 3:
+            legacy = LEGACY_V3_HOME_PARENTS
         else:
             legacy = set()
         model = data.get("defaultModel")
@@ -469,7 +508,7 @@ def main() -> int:
     managed = copilot_state.get("managedModels")
     managed = {key: model for key, model in managed.items() if isinstance(model, str)} if isinstance(managed, dict) else {}
     if copilot_state.pop("researcherManaged", None) is True:
-        managed.setdefault("researcher", WORK_COPILOT_MODELS["researcher"])
+        managed.setdefault("researcher", LEGACY_MANAGED_RESEARCHER)
     if not IS_WORK:
         set_home_parent(data)
     if SHELL_PATH and "shellPath" not in data:  # 利用者が別のシェルを書いていれば保つ (pib が、囲いを指していないと知らせる)
@@ -512,11 +551,18 @@ def main() -> int:
         if work_provider is not None and provider != work_provider:
             # 非選択側には既定を生成しない。前の既定だけ除き、利用者の上書きは切り替え直すときのために残す。
             inactive = by_provider.get(provider)
+            edited = {}  # 利用者が書き換えた役の記録。戻したときに同じ判定をするため残す
             if isinstance(inactive, dict):
                 for name, entry in list(inactive.items()):
+                    if provider == "github-copilot" and changed_by_user(entry, managed, name):
+                        edited[name] = managed[name]
+                        continue
                     known = {roles.get(name), *LEGACY_AGENT_MODELS.get((provider, name), ())}
                     # 新しい配分と偶然一致する利用者指定を、無効側の切り替えで消さない。
+                    # Copilot の基底は必ずプロファイル側で上書きするので、旧既定と管理中の値だけを除く。
                     if provider == "github-copilot":
+                        known = set(LEGACY_AGENT_MODELS.get((provider, name), ()))
+                        known.discard(WORK_COPILOT_MODELS.get(name))
                         known.add(managed.get(name))
                     if isinstance(entry, dict) and isinstance(entry.get("model"), str) and entry["model"] in known:
                         del entry["model"]
@@ -525,7 +571,7 @@ def main() -> int:
                 if not inactive:
                     by_provider.pop(provider)
             if provider == "github-copilot":
-                managed.clear()
+                managed = edited
             continue
         layer = by_provider.get(provider)
         if not isinstance(layer, dict):
@@ -533,12 +579,11 @@ def main() -> int:
         profile_models = {}
         home_copilot = provider == "github-copilot" and not IS_WORK
         work_copilot = provider == "github-copilot" and IS_WORK
-        migrate_home = home_copilot and home_child_version < HOME_CHILD_MIGRATION_VERSION
         if provider == "github-copilot":
             profile_models = HOME_COPILOT_MODELS if home_copilot else WORK_COPILOT_MODELS
-        if migrate_home:
+        if home_copilot and home_child_version < 1:
             delegate = layer.get("delegate")
-            if isinstance(delegate, dict) and delegate.get("model") in LEGACY_HOME_COPILOT_MODELS["delegate"]:
+            if isinstance(delegate, dict) and delegate.get("model") in LEGACY_HOME_COPILOT_MODELS[0]["delegate"]:
                 del delegate["model"]
                 if not delegate:
                     del layer["delegate"]
@@ -546,26 +591,26 @@ def main() -> int:
             entry = layer.get(name)
             if not isinstance(entry, dict):
                 entry = {}
-            legacy = LEGACY_AGENT_MODELS.get((provider, name), ())
-            if name in profile_models and name in roles:
-                legacy += (roles[name],)
-            if home_copilot and name in LEGACY_HOME_COPILOT_MODELS:
-                legacy += LEGACY_HOME_COPILOT_MODELS[name]
+            # 利用者が書き換えた役は、値が旧既定と同じでも移さない
+            edited_by_user = work_copilot and changed_by_user(entry, managed, name)
+            legacy = () if edited_by_user else LEGACY_AGENT_MODELS.get((provider, name), ())
             if work_copilot and name in LEGACY_WORK_COPILOT_MODELS:
-                # 会社 Copilot の旧既定。managedModels で管理中なら移行する。
-                # 利用者が手動で xhigh を選んだ設定は管理外なので保つ。
+                # 利用者が手動で同じ値を選んだ設定は管理外なので保つ。
                 if entry.get("model") == managed.get(name):
                     legacy += LEGACY_WORK_COPILOT_MODELS[name]
-            if home_copilot and not migrate_home:
-                legacy = ()  # 移行済み。旧既定と同じ値は、利用者が選び直した値として保つ
-            generated = "model" not in entry or entry["model"] in legacy
-            if work_provider == "github-copilot":
-                if generated:
-                    managed[name] = model
-                elif entry["model"] != managed.get(name):
-                    managed.pop(name, None)
+            if home_copilot:
+                if home_child_version >= 1:
+                    legacy = ()  # 移行済みの世代の旧既定と同じ値は、利用者が選び直した値として保つ
+                for generation, defaults in LEGACY_HOME_COPILOT_MODELS.items():
+                    if home_child_version <= generation:
+                        legacy += defaults.get(name, ())
+            # 今の既定と同じ値は、生成し直さない (利用者が書いた値を管理中にしない)
+            generated = "model" not in entry or (entry["model"] in legacy and entry["model"] != model)
+            # 書き換えられた役の記録は消さない (消すと、次の反映で旧既定として上書きしうる)
             if generated:
                 entry["model"] = model
+                if work_provider == "github-copilot":
+                    managed[name] = model
             layer[name] = entry
         by_provider[provider] = layer
     if IS_WORK:

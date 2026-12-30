@@ -110,17 +110,19 @@ def _check_transition(run, profile, before, where):
 
 
 # 親の自宅移行は時系列のイベント表。完了済み世代の旧値は選び直しとして保つ。
-HOME_CURRENT = ("claude-sonnet-5.5", "xhigh")
+HOME_CURRENT = ("gpt-6.2-sol", "high")
 PARENT_LEGACY = (
     ("gpt-6.2-sol", "high"),
     ("gemini-4-neon", "medium"),
     ("gemini-4-neon", "high"),
+    ("claude-sonnet-5.5", "xhigh"),
 )
 HOME_MIGRATIONS = {
     "missing": {0, 1},
     "null": {0, 1},
     "old-bool": {1},
     "v2": {2},
+    "v3": {3},
 }
 PARENT_MARKERS = {
     "missing": ABSENT,
@@ -132,13 +134,14 @@ PARENT_MARKERS = {
     "v2": 2,
     "v2-float": 2.0,
     "v3": 3,
+    "v4": 4,
     "string": "2",
     "broken": [2],
 }
 
 
 def _assert_parent(run):
-    choices = (ABSENT, *PARENT_LEGACY, HOME_CURRENT, ("custom", "minimal"), (True, "medium"))
+    choices = (ABSENT, *PARENT_LEGACY, ("custom", "minimal"), (True, "medium"))
     for marker, choice, custom_cycle, custom_effort in product(
         PARENT_MARKERS, choices, (False, True), (False, True)
     ):
@@ -166,7 +169,7 @@ def _assert_parent(run):
             expected,
         )
         assert after["defaultProvider"] == COPILOT
-        assert _json(after[HOME_PARENT]) == "3", ("親マーカーは整数", where)
+        assert _json(after[HOME_PARENT]) == "4", ("親マーカーは整数", where)
         assert after["enabledModels"] == before.get("enabledModels", [f"{COPILOT}/*"]), where
         if custom_effort:
             assert after["modelThinkingLevels"] == before["modelThinkingLevels"], where
@@ -204,22 +207,22 @@ def _assert_parent(run):
 # docs/spec/agent-config-generation.md#pi-subagents-の設定 の役割別配分。
 CHILD_DEFAULTS = {
     "home": dict(
-        scout="claude-sonnet-5.5:medium",
-        researcher="claude-sonnet-5.5:high",
-        worker="claude-sonnet-5.5:high",
+        scout="claude-sonnet-5.6:medium",
+        researcher="claude-sonnet-5.6:high",
+        worker="claude-sonnet-5.6:high",
         reviewer="gpt-6.2-sol:xhigh",
         oracle="gpt-6.2-sol:xhigh",
         planner="gpt-6.2-sol:xhigh",
         **{"evidence-auditor": "gpt-6.2-sol:xhigh"},
     ),
     "copilot": dict(
-        scout="claude-sonnet-5.5:medium",
-        researcher="gemini-4-neon:medium",
-        worker="gpt-6.2-sol:high",
-        reviewer="claude-sonnet-5.5:high",
-        oracle="claude-opus-5.5:medium",
-        planner="gemini-4-carbon:high",
-        **{"evidence-auditor": "claude-sonnet-5.5:high"},
+        scout="claude-sonnet-5.6:medium",
+        researcher="claude-sonnet-5.6:medium",
+        worker="claude-sonnet-5.6:high",
+        reviewer="gpt-6.2-sol:high",
+        oracle="gpt-6.2-sol:high",
+        planner="gpt-6.2-sol:high",
+        **{"evidence-auditor": "gpt-6.2-sol:high"},
     ),
     "bedrock": dict(
         scout="us.anthropic.claude-sonnet-5-5:low",
@@ -259,6 +262,23 @@ CHILD_LEGACY = {
 }
 
 
+# 自宅の世代 1 の既定。世代 1 以下の機だけ移す (CHILD_LEGACY["home"] は印の導入前だけ)。
+HOME_V1_LEGACY = {
+    "scout": ("claude-sonnet-5.5:medium",),
+    "researcher": ("claude-sonnet-5.5:high",),
+    "worker": ("claude-sonnet-5.5:high",),
+}
+# 会社 Copilot の直前の既定。管理中の値だけ移す。
+WORK_MANAGED_LEGACY = {
+    "scout": ("claude-sonnet-5.5:medium",),
+    "researcher": ("gemini-4-neon:medium",),
+    "worker": ("gpt-6.2-sol:xhigh", "gpt-6.2-sol:high"),
+    "reviewer": ("claude-sonnet-5.5:high",),
+    "evidence-auditor": ("claude-sonnet-5.5:high",),
+    "oracle": ("claude-opus-5.5:medium",),
+}
+
+
 # 役割ごとにプロファイル上書きを導入する前、Copilot 共通層に入っていた既定。
 COPILOT_BASELINE = {
     "scout": "claude-sonnet-5.5:low",
@@ -269,7 +289,11 @@ COPILOT_BASELINE = {
     "oracle": "gemini-4-carbon:high",
     "planner": "gemini-4-carbon:high",
 }
-CHILD_MARKERS = (ABSENT, True, False, 0, 1, 1.0, "1", {"bad": 1})
+CHILD_MARKERS = (ABSENT, True, False, 0, 1, 2, 1.0, "1", {"bad": 1})
+
+
+def _generation(marker):
+    return marker if type(marker) is int else 0
 
 
 def _assert_children(run):
@@ -280,7 +304,8 @@ def _assert_children(run):
             old = CHILD_LEGACY[profile].get(role, ())
             if provider == COPILOT:
                 old = tuple(dict.fromkeys((*old, COPILOT_BASELINE[role])))
-            tracked_worker = profile == "copilot" and role == "worker"
+            v1 = HOME_V1_LEGACY.get(role, ()) if profile == "home" else ()
+            tracked = WORK_MANAGED_LEGACY.get(role, ()) if profile == "copilot" else ()
             markers = CHILD_MARKERS if profile == "home" else (ABSENT,)
             values = (
                 ABSENT,
@@ -289,13 +314,10 @@ def _assert_children(run):
                 1,
                 ["broken"],
                 "custom:medium",
-                *dict.fromkeys((current, *old)),
+                *dict.fromkeys((current, *old, *v1, *tracked)),
             )
-            if tracked_worker:
-                values = (*values, "gpt-6.2-sol:xhigh")
-            for marker, selected, managed in product(
-                markers, values, (False, True) if tracked_worker else (False,)
-            ):
+            records = (None, "same", "custom:record", *tracked) if profile == "copilot" else (None,)
+            for marker, selected, record in product(markers, values, records):
                 entry = {"future": [False, 0]}
                 model = f"{provider}/{selected}" if isinstance(selected, str) else selected
                 _set_if_present(entry, "model", model)
@@ -307,15 +329,27 @@ def _assert_children(run):
                     },
                 }
                 _set_if_present(before, HOME_CHILD, marker)
-                if managed and isinstance(model, str):
-                    before[WORK_STATE] = {"managedModels": {role: model}}
-                where = (role, marker, selected, managed)
+                recorded = (
+                    model if record == "same" else record and f"{provider}/{record}"
+                )
+                if not isinstance(recorded, str):
+                    recorded = None
+                if recorded:
+                    before[WORK_STATE] = {"managedModels": {role: recorded}}
+                where = (role, marker, selected, record)
                 after = _check_transition(run, profile, before, where)
                 layers = after["subagents"]["agentOverridesByProvider"]
                 got = layers[provider][role]
-                migrate = (selected in old and not (type(marker) is int and marker == 1)) or (
-                    tracked_worker and managed and selected == "gpt-6.2-sol:xhigh"
-                )
+                if profile == "home":
+                    generation = _generation(marker)
+                    migrate = (generation < 1 and selected in old) or (
+                        generation <= 1 and selected in v1
+                    )
+                else:
+                    # 記録と違う値は利用者の変更。記録と同じ値だけが管理中の旧既定。
+                    edited = recorded is not None and selected is not ABSENT and model != recorded
+                    managed = recorded is not None and model == recorded
+                    migrate = not edited and (selected in old or (managed and selected in tracked))
                 expected = f"{provider}/{current}" if selected is ABSENT or migrate else model
                 assert _json(got) == _json({**entry, "model": expected}), (
                     "子の既定",
@@ -325,8 +359,50 @@ def _assert_children(run):
                     expected,
                 )
                 assert layers[inactive]["userRole"] == other["userRole"], (profile, where)
+                if profile == "copilot":
+                    # 書いた役だけ記録を更新し、それ以外の記録は消さない。今の既定と同じ値は管理中にしない。
+                    wrote = selected is ABSENT or (migrate and selected != current)
+                    owned = after[WORK_STATE].get("managedModels", {}).get(role)
+                    assert owned == (f"{provider}/{current}" if wrote else recorded), (
+                        "管理の記録",
+                        where,
+                        owned,
+                    )
                 if profile == "home":
-                    assert _json(after[HOME_CHILD]) == "1", ("子マーカーは整数", where)
+                    assert _json(after[HOME_CHILD]) == "2", ("子マーカーは整数", where)
+
+
+def _assert_inactive_copilot(run):
+    """Bedrock へ切り替えたときの Copilot 層と、戻したときの値。"""
+    for role, current in CHILD_DEFAULTS["copilot"].items():
+        old = tuple(
+            dict.fromkeys((*CHILD_LEGACY["copilot"].get(role, ()), COPILOT_BASELINE[role]))
+        )
+        tracked = WORK_MANAGED_LEGACY.get(role, ())
+        values = tuple(dict.fromkeys(("custom:medium", current, *old, *tracked)))
+        for selected, record in product(values, (None, "same", "custom:record", *tracked)):
+            model = f"{COPILOT}/{selected}"
+            entry = {"model": model, "future": [False, 0]}
+            before = {
+                **CUSTOM,
+                "subagents": {"agentOverridesByProvider": {COPILOT: {role: entry}}},
+            }
+            recorded = model if record == "same" else record and f"{COPILOT}/{record}"
+            if recorded:
+                before[WORK_STATE] = {"managedModels": {role: recorded}}
+            where = ("inactive", role, selected, record)
+            after = _check_transition(run, "bedrock", before, where)
+            edited = recorded is not None and model != recorded
+            removed = recorded == model or (
+                recorded is None and selected in old and selected != current
+            )
+            got = after["subagents"]["agentOverridesByProvider"][COPILOT][role]
+            assert got == ({"future": entry["future"]} if removed else entry), (where, got)
+            owned = after.get(WORK_STATE, {}).get("managedModels", {}).get(role)
+            assert owned == (recorded if edited else None), ("管理の記録", where, owned)
+            back = _check_transition(run, "copilot", after, where)
+            restored = back["subagents"]["agentOverridesByProvider"][COPILOT][role]["model"]
+            assert restored == (f"{COPILOT}/{current}" if removed else model), (where, restored)
 
 
 def _assert_retired_delegate(run):
@@ -344,7 +420,7 @@ def _assert_retired_delegate(run):
         where = ("delegate", marker, choice, metadata)
         after = _check_transition(run, "home", before, where)
         retained = dict(entry)
-        retired = choice == legacy and not (type(marker) is int and marker == 1)
+        retired = choice == legacy and _generation(marker) < 1
         if retired:
             del retained["model"]
         actual = after["subagents"]["agentOverridesByProvider"][COPILOT].get("delegate")
@@ -355,6 +431,7 @@ def test_formal_stock_settings_exhaustive_and_canary(modify):
     def spec(run):
         _assert_parent(run)
         _assert_children(run)
+        _assert_inactive_copilot(run)
         _assert_retired_delegate(run)
         for profile, raw in product(
             PROFILES, ("  {", '{"theme": "壊れた"', "null", "false", " 1 ", '[{"key": 1}]', '"x"')
@@ -371,20 +448,43 @@ def test_formal_stock_settings_exhaustive_and_canary(modify):
             data[HOME_CHILD] = 1
         return modify(profile, _json(data))
 
+    def forget_generation(profile, text):
+        data = json.loads(text)
+        if profile == "home" and type(data.get(HOME_CHILD)) is int and data[HOME_CHILD] == 1:
+            del data[HOME_CHILD]
+        return modify(profile, _json(data))
+
+    def forget_edited_record(profile, text):
+        # 旧実装の再現: 値が記録と違う役の記録を捨てる。壊れた入力はそのまま通す。
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            return modify(profile, text)
+        if profile == "home" or not isinstance(data, dict) or WORK_STATE not in data:
+            return modify(profile, text)
+        layer = data.get("subagents", {}).get("agentOverridesByProvider", {}).get(COPILOT, {})
+        records = data[WORK_STATE].get("managedModels", {})
+        for role in list(records):
+            if "model" in layer.get(role, {}) and layer[role]["model"] != records[role]:
+                del records[role]
+        return modify(profile, _json(data))
+
     report = audit_callable(
         spec,
         modify,
         {
             "管理外キーを落とす": drop_custom,
             "bool True を子マーカー整数 1 と同一視する": confuse_marker,
+            "世代 1 の機を印の導入前として扱う": forget_generation,
+            "記録と違う値の記録を捨てる": forget_edited_record,
         },
         witness_fn=lambda run: json.loads(run("home", "{}"))["defaultModel"] == HOME_CURRENT[0],
     )
     assert report["ok"], report
-    assert len(report["killed_mutants"]) == 2
+    assert len(report["killed_mutants"]) == 4
 
 
-@pytest.mark.parametrize(("key", "next_version"), ((HOME_PARENT, 4), (HOME_CHILD, 2)))
+@pytest.mark.parametrize(("key", "next_version"), ((HOME_PARENT, 5), (HOME_CHILD, 3)))
 def test_formal_stock_settings_does_not_downgrade_future_markers(modify, key, next_version):
     before = {key: next_version}
     old_parent = {
