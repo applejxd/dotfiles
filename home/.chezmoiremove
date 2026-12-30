@@ -229,3 +229,6 @@
 .agents/skills/ai-pr-pipeline/scripts/flow_fix.py
 .agents/skills/ai-pr-pipeline/scripts/flow_tidy.py
 .config/ai-pr
+
+# 2026-12: ホスト側 1 語ゲート ph を khron へ改名（Khronometric gravity の khronon 由来）。
+.local/bin/ph

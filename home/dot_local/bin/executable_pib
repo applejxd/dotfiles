@@ -58,7 +58,7 @@ CONTROL_FILES = (
     ".local/bin/pi-sandbox-runner",
     ".local/bin/pib-shell",
     ".local/bin/pib-handoff",
-    ".local/bin/ph",
+    ".local/bin/khron",
     ".config/pi-sandbox/runner.toml",
     ".config/pi-sandbox/runner.local.toml",
     ".config/pi-sandbox/handoff.toml",

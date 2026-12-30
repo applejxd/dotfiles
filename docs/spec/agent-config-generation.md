@@ -204,7 +204,7 @@ stock の確認画面は package `@gotgenes/pi-permission-system` を使用す�
   - **案内（zero 変更で通る形）**: `uv pip … --python <venv のディレクトリ>`（`bin/python` を付けない。ディレクトリ自体は symlink でなく、実体が作業ツリー内に収まる）。4 規則（`~/.local/share/{uv,mise}` と `/*`）の deny 理由に同じ案内を足した（理由はエージェントへそのまま返る）。`VIRTUAL_ENV=<venv のディレクトリ>` も通るが案内しない: 環境変数の代入は path 候補にならず、uv の環境変数（`VIRTUAL_ENV`・`UV_PYTHON`）と `--system` は path ゲートが見ない（既存の受容した限界。uv 管理の実体に `EXTERNALLY-MANAGED` の印があるかは未確認）。
   - **緩めない理由**: (1) `venv/bin/python*` の綴りへ `path_write` の allow を後ろに足すと、同名 symlink 越しの `cp x venv/bin/python` が uv・mise の実体を書き換えられる（実体で deny が当たる設計の目的を潰す）。(2) `commandEffects` で `uv pip` を読取と宣言すると、`--python <uv 管理の実体>` や `--target`・`--prefix` まで読取扱いになる。`unlessOption` は旗の名前の有無だけで、旗の値では分けられない。`--python` を撤回条件にすれば効果が消え、しなければ `--python <uv 管理領域の実体>` を通す。
   - **未検証**: 実在する symlink を使った実ゲート全体の試験は判定表の範囲外（`alias` は規則の評価だけ）。実機の確認は、上のとおり手元で 1 回行った。
-- **ホスト専用ゲート**: `bash` は `ph` / `pib-handoff`（`~/.local/bin/ph` 等のパス修飾・引数付きを含む）を deny し、実データの場所を含む `~/.config/pi-sandbox/handoff.local.toml` は `path` deny と runner の `hide.files` で守る。利用者がホストで投函した無毒化ビューだけを `.tmp/inbox/` から読む（[仕様](sandbox/pi-sandbox-runner.md#ホスト側-1-語ゲートpib-handoff--ph)）。
+- **ホスト専用ゲート**: `bash` は `khron` / `pib-handoff`（`~/.local/bin/khron` 等のパス修飾・引数付きを含む）を deny し、実データの場所を含む `~/.config/pi-sandbox/handoff.local.toml` は `path` deny と runner の `hide.files` で守る。利用者がホストで投函した無毒化ビューだけを `.tmp/inbox/` から読む（[仕様](sandbox/pi-sandbox-runner.md#ホスト側-1-語ゲートpib-handoff--khron)）。
 - **方針変更の手順**: `pi-permission-policy.json` を編集し、`test/agents/pi_stock/permission_cases.json` に判定例を追加して試験を通したうえで適用する（[権限の方針の試験](#権限の方針の試験)）。`~/.pi/agent/extensions/pi-permission-system/config.json` を直接書き換えても次回 `apply` で戻る。
 
 ### cc-safety-net の規則

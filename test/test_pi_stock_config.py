@@ -554,7 +554,7 @@ def test_stock_agents_md_renders_the_four_handoff_rules(tmp_path, username):
     markers = (
         ("最大 1 コードブロック", "今すぐ貼る"),
         ("外部待ちターン", "コードブロック禁止"),
-        ("<PATH>", "`ph`", ".tmp/inbox/", "番号付き"),
+        ("<PATH>", "`khron`", ".tmp/inbox/", "番号付き"),
         ("リポジトリ直下の `.tmp/inbox/`", "境界外か揮発領域"),
     )
     for index, (line, required) in enumerate(zip(lines, markers, strict=True), 1):

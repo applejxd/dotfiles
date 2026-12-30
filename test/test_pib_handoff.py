@@ -1,4 +1,4 @@
-"""executable_pib-handoff / executable_ph の設定・境界・ホスト操作の試験。"""
+"""executable_pib-handoff / executable_khron の設定・境界・ホスト操作の試験。"""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "home" / "dot_local" / "bin" / "executable_pib-handoff"
-WRAPPER = SCRIPT.with_name("executable_ph")
+WRAPPER = SCRIPT.with_name("executable_khron")
 CONF = ROOT / "home" / "dot_config" / "pi-sandbox"
 loader = importlib.machinery.SourceFileLoader("pib_handoff_under_test", str(SCRIPT))
 spec = importlib.util.spec_from_loader(loader.name, loader)
@@ -1026,8 +1026,8 @@ def test_capture_bounded_stops_on_timeout_limit_and_merges_stderr():
 
 
 @linux_only
-def test_ph_wrapper_ignores_fake_programs_and_bash_env(tmp_path):
-    for source, name in ((SCRIPT, "pib-handoff"), (WRAPPER, "ph")):
+def test_khron_wrapper_ignores_fake_programs_and_bash_env(tmp_path):
+    for source, name in ((SCRIPT, "pib-handoff"), (WRAPPER, "khron")):
         dest = tmp_path / name
         shutil.copyfile(source, dest)
         dest.chmod(0o700)
@@ -1041,7 +1041,7 @@ def test_ph_wrapper_ignores_fake_programs_and_bash_env(tmp_path):
         program.write_text("#!/bin/sh\nexit 9\n", encoding="utf-8")
         program.chmod(0o700)
     env = {"HOME": str(tmp_path), "PATH": str(fake), "BASH_ENV": str(startup), "LANG": "C.UTF-8"}
-    for name in ("ph", "pib-handoff"):
+    for name in ("khron", "pib-handoff"):
         proc = subprocess.run(
             [str(tmp_path / name), "--help"], cwd=fake, env=env, capture_output=True, check=False
         )
@@ -1293,7 +1293,7 @@ def test_pib_handoff_allows_explicit_off_modes_and_blocks_active_or_unknown_sand
         with pytest.raises(SystemExit) as exc:
             ph.main(["--unknown-flag"], env=allowed_env)
         assert exc.value.code == 2
-        capsys.readouterr()
+        assert "usage: khron " in capsys.readouterr().err
     for blocked_val in ("1", "on", "ON", "offline", "OFFLINE", "bogus"):
         assert ph.main(["status"], env={"PIB_SANDBOX": blocked_val}) == 2
         assert "サンドボックス内からは実行できません" in capsys.readouterr().err
