@@ -279,7 +279,7 @@ RULES: tuple[Rule, ...] = (
             "home/dot_config/pi-sandbox/**",
             "home/dot_pi/agent/local-packages/pi-sandbox-toggle/**",
         ),
-        ("test_pi_sandbox_runner", "test_pi_sandbox_toggle", "test_pib_handoff"),
+        ("test_pi_sandbox_runner", "test_pi_sandbox_toggle", "test_pib_handoff", "test_tachy_flow_model_formal"),
     ),
     Rule(
         "t3-usage-status",
@@ -356,6 +356,7 @@ RULES: tuple[Rule, ...] = (
             "test_fast_merge_gate_formal",
             "test_tachy_codeowners_formal",
             "test_tachy_pr_lifecycle_formal",
+            "test_tachy_flow_model_formal",
             "test_tachy_v2*",
             "test_chezmoi_templates",
         ),

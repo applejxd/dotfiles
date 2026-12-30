@@ -99,8 +99,15 @@ Linux 以外へは配らない（`.chezmoiignore.tmpl`）。囲い自体は pi �
 | `ph` / `ph status` | 現在のプロファイル・登録名を表示。実データパスは出さない |
 | `ph view [対象]` | 登録コマンドの無毒化済み stdout をリポジトリ直下の `.tmp/inbox/` に投函 |
 | `ph check [対象]` | 実データで試運転し、行数・幅を制限したログと結果を利用者の端末に表示 |
-| `ph ship [--pr] [--remote <名>] [--base <枝>] [--dry-run]` | `ai/*` は `tachy pr`（常に PR 作成）、通常リポジトリは Git で提出（`--pr` で PR 作成）。chezmoi の通常ブランチからは提出しない |
-| `ph apply [--chezmoi] [--dry-run]` | 主 worktree で片付けを行い、chezmoi では続けて安全更新と状態確認を行う |
+| `ph ship [--pr] [--remote <名>] [--base <枝>] [--dry-run]` | `ai/*` は `tachy pr --json`、通常リポジトリは Git で提出（`--pr` で PR 作成）。chezmoi の通常ブランチからは提出しない |
+| `ph apply [--chezmoi] [--branch <ai/枝>] [--dry-run]` | 主 worktree で片付け、ゲートを通過した場合だけ chezmoi の安全更新と状態確認を行う |
+
+`ph ship` は dotfiles への提出前に chezmoi の `is-work` を確認する。会社プロファイルや判定不能時は提出しない。
+`ai/*` では JSON 契約を検証し、作業ツリー根の `.tmp/inbox/tachy-pr.json` に結果を保存する。
+
+`ph apply` は候補枝があるとき、または対象枝を指定されたときに `tachy cleanup --worktrees --json` を実行する。不正な JSON、cleanup の失敗、または任意の枝の `error` で停止する。
+`ai/*` 内からはその枝、`--branch` 指定時は指定された枝の `done` が必要。対象枝を指定しない主 worktree からは、他の枝の `deferred` だけでは止めない。
+`--dry-run` は片付けの試算だけを実行し、`mise run safe-update` と `pib --status` は予定を表示する。
 
 - **設定**: `handoff.toml` は共有の既定、`handoff.local.toml` は利用者のホスト固有設定（試験・調査時は `PI_HANDOFF_CONFIG` で基準パスを差し替え可）。同名プロファイルはローカルが上書きし、`views` / `checks` は項目名でマージする。実パス（`path`・`data`・`out_dir`）はローカルにだけ書く。作業ツリー（リンクされた worktree なら本体も）との `path` 一致を最優先し、次に主リポジトリ名（単独リポジトリなら作業ツリー名）で照合する（worktree の末尾 slug 名では照合しない）。`view` / `check` は既定・単一の項目を省略でき、`<プロファイル>:<項目>` で同一リポジトリ内の別プロファイル・項目を明示できる（無関係なリポジトリからは実行できない）。
 - **試運転の囲い**: `bwrap --unshare-net` でネットワーク名前空間を分離する。ホスト `/` を丸ごと bind せず、直下のエントリを読み取り専用で重ねる。共有の一時領域・ホームを空で覆い、`runner.toml` と追記の `visible.read` / `visible.write`、作業ツリー（`.tmp/` を含む）と検証済みの Git 管理領域はすべて `--ro-bind`。追加マウントのないルート直下も末尾の `--remount-ro /` で書けなくする。実データは `/data` に `--ro-bind`、`/out` は通常 RAM 上の `tmpfs`。`check` の `out_dir` を指定するなら、runner のマスク領域（ホーム、`/tmp`、`/mnt` など）そのものではなく配下にあり、作業ツリー・可視・秘密・制御・システム領域と交差しない既存ディレクトリに限り、`/out` に書き込み可で重ねる。マスク領域外は通常の囲いからも読み取れるため指定できない。`check` の出力キャプチャは定数メモリの行リングバッファで行い、長大な進捗ログでも途中停止せず完走させる。

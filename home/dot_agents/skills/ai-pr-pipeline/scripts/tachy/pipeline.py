@@ -20,6 +20,7 @@ import os
 import re
 import sys
 import urllib.parse
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,7 @@ from .common import (
     EXIT_RED,
     EXIT_TIMEOUT,
     EXIT_YELLOW,
+    SUCCESS_CONCLUSIONS,
     FlowError,
     GateUnavailable,
     judge_runs,
@@ -50,7 +52,7 @@ from .config import (
     validate_entry,
 )
 from .context import Context
-from .contract import finalize
+from .contract import decide_next, evaluate_approve_gate, finalize
 from .forge import (
     ForgeClient,
     PrGone,
@@ -67,7 +69,7 @@ from .gate import PROTECTED_BRANCHES, GateContext, GateResult, require_branch_pr
 from .onboard import apply_fix, ci_missing
 from .preflight import run_preflight
 from .protect import ensure_gate, read_protection, schedule_automerge
-from .tidy import cleanup
+from .tidy import Event, cleanup
 
 # ---------------------------------------------------------------------------
 # 補助
@@ -771,10 +773,10 @@ def _say(message: str) -> None:
     print(message, file=sys.stderr)
 
 
-def _emit(ctx: Context, result: dict[str, Any], *, exit_code: int = EXIT_OK) -> None:
+def _emit(ctx: Context, result: dict[str, Any], *, exit_code: int = EXIT_OK, command: str = "pr") -> None:
     """結果の JSON（標準出力）。認証アダプタが知るトークン・JWT は、念のため全文字列から伏せ字にしてから出す。"""
     secrets = list(getattr(ctx.auth, "known_secrets", []) or [])
-    payload = finalize(result, command="pr", exit_code=exit_code)
+    payload = finalize(result, command=command, exit_code=exit_code, default_phase=command)
     print(json.dumps(redact_json(payload, secrets), ensure_ascii=False, indent=2))
 
 
@@ -1050,12 +1052,148 @@ def cmd_bundle_land(ctx: Context, args: Any) -> int:
 # status / cleanup / doctor
 # ---------------------------------------------------------------------------
 
+def _ci_outcome(conclusions: list[str]) -> str:
+    if any(c not in SUCCESS_CONCLUSIONS | {"cancelled", "pending"} for c in conclusions):
+        return "failed"
+    if "cancelled" in conclusions:
+        return "cancelled"
+    if "pending" in conclusions:
+        return "pending"
+    return "green" if conclusions else "none"
+
+
+def _strict_required_ci(fc: ForgeClient, base: str, sha: str) -> str:
+    """実効 Ruleset の必須コンテキストを、その SHA のチェックで照合する。未到着の必須チェックは緑にしない。"""
+    required = set()
+    for rule in fc.effective_branch_rules(base):
+        if rule.get("type") != "required_status_checks":
+            continue
+        params = rule.get("parameters")
+        checks = params.get("required_status_checks") if isinstance(params, dict) else None
+        if not isinstance(checks, list) or not checks:
+            raise FlowError("必須チェックの定義を確認できません")
+        for check in checks:
+            name = check.get("context") if isinstance(check, dict) else None
+            app = check.get("integration_id") if isinstance(check, dict) else None
+            if not isinstance(name, str) or not name or (app is not None and type(app) is not int):
+                raise FlowError("必須チェックの名前・発行元を確認できません")
+            required.add((name, app if app and app > 0 else None))
+    if not required:
+        return "none"
+    rows = fc.pages(f"{fc.root}/commits/{sha}/check-runs?filter=latest", key="check_runs", what="必須チェック",
+                    ident=lambda c: c.get("id") if isinstance(c, dict) else None)
+    checks_by_name: dict[str, list[tuple[int | None, str]]] = {}
+    for row in rows:
+        if (not isinstance(row, dict) or row.get("head_sha") != sha or not isinstance(row.get("name"), str)
+                or not isinstance(row.get("status"), str)):
+            raise FlowError("チェックの応答を対象 SHA と照合できません")
+        issuer = row.get("app")
+        app_id = issuer.get("id") if isinstance(issuer, dict) else None
+        result = row.get("conclusion")
+        conclusion = result if isinstance(result, str) else "unknown"
+        checks_by_name.setdefault(row["name"], []).append(
+            (app_id, conclusion if row["status"] == "completed" else "pending"))
+    # 発行元を限定していない場合、同名の commit status も必須になる。
+    # 発行元が必須の context では、発行元を照合できるチェックランだけを採用する。
+    if any(app is None for _, app in required):
+        statuses = fc.pages(f"{fc.root}/commits/{sha}/status", key="statuses", what="コミットステータス")
+        for row in statuses:
+            if not isinstance(row, dict) or not isinstance(row.get("context"), str) or not isinstance(row.get("state"), str):
+                raise FlowError("コミットステータスを確認できません")
+            checks_by_name.setdefault(row["context"], []).append((None, row["state"]))
+    conclusions = []
+    for name, app in required:
+        matches = [result for issuer, result in checks_by_name.get(name, ()) if app is None or app == issuer]
+        conclusions.extend(matches or ["pending"])
+    return _ci_outcome(conclusions)
+
+
+def _strict_review_decision(fc: ForgeClient, number: int, sha: str, base_sha: str) -> str:
+    """単なるレビュー一覧ではなく、GitHub が必須レビューに対して下した判定を読む。"""
+    query = """query($owner: String!, $repo: String!, $number: Int!) {
+      repository(owner: $owner, name: $repo) {
+        pullRequest(number: $number) { state headRefOid baseRefOid reviewDecision }
+      }
+    }"""
+    data = fc.api.call("POST", "/graphql", {
+        "query": query, "variables": {"owner": fc.owner, "repo": fc.repo, "number": number},
+    }, expect=(200,))
+    try:
+        pr = data["data"]["repository"]["pullRequest"]
+        decision = pr["reviewDecision"]
+        if (data.get("errors") or (pr["state"], pr["headRefOid"], pr["baseRefOid"]) != ("OPEN", sha, base_sha)
+                or decision not in (None, "APPROVED", "REVIEW_REQUIRED", "CHANGES_REQUESTED")):
+            raise ValueError
+    except (KeyError, TypeError, ValueError) as exc:
+        raise FlowError("必須レビューの判定を対象 SHA と照合できません") from exc
+    return decision or ""
+
+
+def _status_json(ctx: Context, args: Any, head: str, base: str, pull: dict | None) -> int:
+    assert ctx.fc is not None
+    fc, tier = ctx.fc, ctx.config.tier
+    state, required_ci, decision = "none", "none", ""
+    sha_match = base_up_to_date = awaiting = approved = False
+    expected = args.expect_sha.lower() if args.expect_sha is not None else None
+    expected_sha_source = "explicit" if expected is not None else "local"
+    if expected is not None and not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", expected):
+        raise FlowError("--expect-sha には短縮していない SHA を指定してください")
+    pr_fields = {}
+    if pull is not None:
+        number = int(pull["number"])
+        fresh = fc.verify_pr(number, base, head, purpose="read")
+        state = "merged" if fresh.get("merged") is True else fresh.get("state")
+        if state not in ("open", "merged", "closed"):
+            raise FlowError("PR の開閉状態を確認できません")
+        raw_sha = (fresh.get("head") or {}).get("sha")
+        sha = raw_sha.lower() if isinstance(raw_sha, str) else None
+        if expected is None and state in ("open", "merged"):
+            expected = _local_sha(ctx, head)
+        sha_match = evaluate_merged_sha(expected or "", sha)
+        pr_fields = {"pr_number": number, "pr_url": fresh.get("html_url"), "head_sha": sha,
+                     "auto_merge_enabled": bool(fresh.get("auto_merge"))}
+        if state == "open" and sha_match and sha is not None:
+            base_sha = fetch_trusted(ctx, base)
+            ancestor = ctx.git(["merge-base", "--is-ancestor", base_sha, sha], cwd=ctx.target.cwd)
+            if ancestor.returncode not in (0, 1):
+                raise FlowError("PR の HEAD と最新 base の祖先関係を確認できません")
+            base_up_to_date = ancestor.returncode == 0
+            if base_up_to_date:
+                if tier == "strict":
+                    required_ci = _strict_required_ci(fc, base, sha)
+                    decision = _strict_review_decision(fc, number, sha, base_sha)
+                    awaiting = decision == "REVIEW_REQUIRED"
+                else:
+                    required_ci = _ci_outcome([
+                        (r.conclusion or "unknown") if r.status == "completed" else "pending" for r in fc.runs_for(sha)
+                    ])
+                    if ctx.config.require_peer_review:
+                        decision = fc.review_decision(number)
+                        awaiting = not decision
+                approved = decision == "APPROVED"
+    gate = evaluate_approve_gate(pr_state=state, sha_match=sha_match, base_up_to_date=base_up_to_date,
+                                 required_ci=required_ci, review_decision=decision, awaiting_approval=awaiting,
+                                 expected_sha_source=expected_sha_source)
+    budgets = {key: getattr(args, key) for key in ("reruns_used", "fix_rounds_used", "base_updates_used")}
+    status, reason, actor, action = decide_next({**gate, **budgets, "tier": tier, "approved": approved,
+                                                "auto_merge_enabled": pr_fields.get("auto_merge_enabled", False)})
+    # 変更要求は「承認不要」とは別。CI の観測値は変えず、安全側で停止する。
+    if reason == "READY_TO_MERGE" and decision == "CHANGES_REQUESTED":
+        status, reason, actor, action = "blocked", "REVIEW_CHANGES_REQUESTED", "human", "stop"
+    _emit(ctx, {**pr_fields, **budgets, "platform": ctx.kind, "tier": tier, "branch": head, "base": base,
+                "expected_sha": expected, "approve_gate": gate, "status": status, "reason_code": reason,
+                "next_actor": actor, "next_action": action}, command="status")
+    return EXIT_OK
+
+
 def cmd_status(ctx: Context, args: Any) -> int:
     assert ctx.fc is not None
     fc, cfg, log = ctx.fc, ctx.config, ctx.log
     establish_trust(ctx, args.base)  # 作業ブランチ由来の App 設定は、信頼済みの base 設定と照合してから使う
     head = args.head or current_branch(ctx.target.cwd, ctx.git)
     base = args.base or cfg.base_branch or fc.repo_info().get("default_branch") or "main"
+    if getattr(args, "json", False):
+        return _status_json(ctx, args, head, base, fc.find_pr(head, base, state="all"))
     log(f"[status] tier={cfg.tier} gate={cfg.gate} auto_merge={cfg.auto_merge}（設定元: {cfg.describe_source()}）")
     pull = fc.find_pr(head, base, state="all")
     if pull is None:
@@ -1119,21 +1257,34 @@ def cmd_cleanup(ctx: Context, args: Any) -> int:
     branch_prefix = trusted_prefix or ctx.config.branch_prefix
     protected = frozenset({*PROTECTED_BRANCHES, base, default_branch})
 
-    def update_base() -> str:
+    def update_base() -> Event:
+        def failure(message: str) -> Event:
+            return Event(None, "error", "BASE_PULL_FAILED", None, f"[cleanup] 警告: '{base}' を更新できません: {message}")
+
         try:
             env, secrets = ctx.auth.git_env(ctx.api, ctx.target, ctx.git)
         except FlowError as e:
-            return f"[cleanup] 警告: '{base}' を更新できません: {e}"
+            return failure(str(e))
         out = ctx.git(["pull", "--ff-only", "--no-recurse-submodules", "--", ctx.target.remote, base], cwd=ctx.target.cwd, env=env)
         if out.returncode != 0:
-            return f"[cleanup] 警告: '{base}' を更新できません: " + redact((out.stderr or out.stdout).strip(), secrets)[-300:]
-        return f"[cleanup] '{base}' を更新"
+            return failure(redact((out.stderr or out.stdout).strip(), secrets)[-300:])
+        return Event(None, "done", "OK", None, f"[cleanup] '{base}' を更新")
 
-    for line in cleanup(fc, ctx.git, ctx.target.cwd, base, dry_run=args.dry_run, remove_worktrees=args.worktrees,
-                        switch=not args.no_switch, update_base=update_base, protected=protected,
-                        branch_prefix=branch_prefix):
-        ctx.log(line)
-    return EXIT_OK
+    events = cleanup(fc, ctx.git, ctx.target.cwd, base, dry_run=args.dry_run, remove_worktrees=args.worktrees,
+                     switch=not args.no_switch, update_base=update_base, protected=protected,
+                     branch_prefix=branch_prefix, strict_reads=getattr(args, "json", False))
+    if not getattr(args, "json", False):
+        for event in events:
+            ctx.log(event.line)
+        return EXIT_OK
+    outcomes = {e.outcome for e in events}
+    status = "error" if "error" in outcomes else "deferred" if "deferred" in outcomes else "ok"
+    code = EXIT_ERROR if status == "error" else EXIT_OK
+    reason = {"error": "CLEANUP_ERROR", "deferred": "CLEANUP_DEFERRED", "ok": "OK"}[status]
+    _emit(ctx, {"status": status, "platform": ctx.kind, "reason_code": reason,
+                "next_actor": "none" if status == "ok" else "human", "next_action": "none" if status == "ok" else "stop",
+                "events": [asdict(event) for event in events]}, exit_code=code, command="cleanup")
+    return code
 
 
 def cmd_doctor(ctx: Context, args: Any) -> int:

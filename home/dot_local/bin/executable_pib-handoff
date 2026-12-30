@@ -26,6 +26,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from urllib.parse import unquote, urlsplit
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
@@ -985,15 +986,24 @@ def _validate_push_hooks(git: str, repo: Repo, env: Mapping[str, str]) -> None:
 
 
 # tachy/contract.py の schema v1。別々に配備されるため、取り込み側は未知の値を拒否する。
+_CLEANUP_EVENT_REASONS = {
+    "OK", "DRY_RUN", "PR_NOT_MERGED", "NO_PR", "UNPUSHED_COMMITS", "WORKTREE_IN_USE",
+    "PROTECTED_WORKTREE", "DIRTY_WORKTREE", "KEEP_FILES", "SWITCH_DISABLED", "BASE_MISSING",
+    "WORKTREE_REMOVE_FAILED", "SWITCH_FAILED", "BRANCH_DELETE_FAILED", "BASE_PULL_FAILED",
+}
 _SHIP_FIELDS = {
     "schema_version": {1}, "command": {"pr"}, "phase": {"pr", "preflight"},
     "status": {"ok", "dry-run", "submitted", "awaiting-approval", "auto-merge-scheduled", "merged", "closed",
-               "head-moved", "ci-failed", "timeout", "no-ci", "gate-red", "gate-yellow", "error", "blocked"},
+               "head-moved", "ci-failed", "timeout", "no-ci", "gate-red", "gate-yellow", "error", "blocked", "deferred"},
     "reason_code": {"OK", "APPROVAL_REQUIRED", "AUTO_MERGE_SCHEDULED", "PR_CLOSED", "HEAD_MOVED", "CI_FAILED",
                     "TIMEOUT", "NO_CI", "GATE_RED", "GATE_YELLOW", "ERROR", "WORK_PROFILE_FORBIDDEN", "REMOTE_MISMATCH",
-                    "AUTH_UNAVAILABLE", "BASE_BEHIND", "WORKFLOWS_HUMAN_PUSH", "SANDBOX_OFFLINE"},
-    "next_actor": {"none", "agent", "human"},
-    "next_action": {"none", "run-pr", "review", "approve", "watch", "inspect", "stop", "update-base", "human-push-then-no-push"},
+                    "AUTH_UNAVAILABLE", "BASE_BEHIND", "WORKFLOWS_HUMAN_PUSH", "SANDBOX_OFFLINE", "MERGED_SHA_MATCH",
+                    "PR_SHA_CHANGED", "BASE_UPDATE_LIMIT", "RUNNER_CANCELLED", "RUNNER_RETRY_LIMIT", "CODE_FAILED",
+                    "CODE_FIX_LIMIT", "CI_PENDING", "AWAIT_APPROVAL", "READY_TO_MERGE", "CLEANUP_DEFERRED", "CLEANUP_ERROR",
+                    "HUMAN_APPLY_ONLY", "TARGET_NOT_CLEANED", "REVIEW_CHANGES_REQUESTED"} | _CLEANUP_EVENT_REASONS,
+    "next_actor": {"none", "agent", "human", "ci", "server"},
+    "next_action": {"none", "run-pr", "review", "approve", "watch", "inspect", "stop", "update-base", "human-push-then-no-push",
+                    "cleanup", "submit", "rerun-ci", "fix-and-resubmit", "wait"},
     "platform": {"github", "gitea", "unknown"},
 }
 _SHIP_OPTIONAL = {
@@ -1238,6 +1248,54 @@ def _ship(args, repo: Repo, home: str, env: Mapping[str, str], chezmoi_root: str
     return _exit_code(code)
 
 
+def decide_apply_gate(events: Sequence[Mapping[str, Any]], target_branch: str | None) -> tuple[bool, str]:
+    if any(event["outcome"] == "error" for event in events):
+        return False, "CLEANUP_ERROR"
+    if target_branch is None:
+        return True, "OK"
+    for event in events:
+        if event["branch"] == target_branch:
+            return (True, "OK") if event["outcome"] == "done" else (False, event.get("reason_code") or "TARGET_NOT_CLEANED")
+    return False, "TARGET_NOT_CLEANED"
+
+
+def _validated_cleanup_result(payload: bytes) -> tuple[str, list[dict]]:
+    def unique_keys(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError
+        return obj
+
+    try:
+        data = json.loads(payload.decode("utf-8"), object_pairs_hook=unique_keys)
+        if not isinstance(data, dict) or type(data.get("schema_version")) is not int or data["schema_version"] != 1:
+            raise ValueError
+        status, events = data.get("status"), data.get("events")
+        if data.get("command") != "cleanup" or status not in ("ok", "deferred", "error") or not isinstance(events, list):
+            raise ValueError
+        seen = set()
+        outcomes = set()
+        for event in events:
+            if not isinstance(event, dict) or event.keys() != {"branch", "outcome", "reason_code", "path", "line"}:
+                raise ValueError
+            branch, outcome, reason = event["branch"], event["outcome"], event["reason_code"]
+            if (outcome not in ("done", "deferred", "error") or not isinstance(reason, str)
+                    or reason not in _CLEANUP_EVENT_REASONS or (outcome == "done") != (reason == "OK")
+                    or not isinstance(event["line"], str) or not isinstance(event["path"], (str, type(None)))):
+                raise ValueError
+            if branch is not None:
+                if not isinstance(branch, str) or not branch or not branch.isprintable() or branch in seen:
+                    raise ValueError
+                seen.add(branch)
+            outcomes.add(outcome)
+        expected = "error" if "error" in outcomes else "deferred" if "deferred" in outcomes else "ok"
+        if status != expected and (status != "error" or events):
+            raise ValueError
+        return status, events
+    except (ValueError, RecursionError) as exc:
+        raise HandoffError("tachy cleanup の結果が JSON 契約に適合しません") from exc
+
+
 def _apply(args, repo: Repo, env: Mapping[str, str], chezmoi_root: str) -> int:
     is_chezmoi_repo = repo.main == chezmoi_root
     target = chezmoi_root if args.chezmoi or is_chezmoi_repo else repo.main
@@ -1246,6 +1304,20 @@ def _apply(args, repo: Repo, env: Mapping[str, str], chezmoi_root: str) -> int:
     roots = (repo.work, repo.main, target)
     clean = _host_env(env, roots)
     git = _require_cli("git", clean, roots)
+    _validate_git_config(git, target, clean)
+    target_branch = args.branch
+    if target_branch is not None:
+        if (not target_branch.startswith("ai/")
+                or _git_read(git, target, clean, "check-ref-format", f"refs/heads/{target_branch}").returncode):
+            raise HandoffError("--branch には ai/* のブランチを指定してください")
+    elif repo.main:
+        current = _git_read(git, repo.work, clean, "symbolic-ref", "--quiet", "HEAD")
+        if current.returncode not in (0, 1):
+            raise HandoffError("現在のブランチを確認できません")
+        if current.returncode == 0 and (ref := current.stdout.strip()).startswith("refs/heads/ai/"):
+            if repo.main != target:
+                raise HandoffError("反映先が別リポジトリです。反映先の ai/* を --branch で指定してください")
+            target_branch = ref.removeprefix("refs/heads/")
     refs = _git_read(
         git, target, clean, "for-each-ref", "--count=1", "--format=%(refname)", "refs/heads/ai/"
     )
@@ -1254,11 +1326,10 @@ def _apply(args, repo: Repo, env: Mapping[str, str], chezmoi_root: str) -> int:
     plan = decide_apply_plan(
         use_chezmoi=args.chezmoi,
         is_chezmoi_repo=is_chezmoi_repo,
-        has_ai_branches=bool(refs.stdout.strip()),
+        has_ai_branches=bool(refs.stdout.strip()) or target_branch is not None,
     )
-    _validate_git_config(git, target, clean)
     cmds = {
-        "cleanup": ("tachy", "cleanup", "--worktrees", *(["--dry-run"] if args.dry_run else [])),
+        "cleanup": ("tachy", "cleanup", "--worktrees", "--json", *(["--dry-run"] if args.dry_run else [])),
         "safe-update": ("mise", "run", "safe-update"),
         "status": ("pib", "--status"),
     }
@@ -1266,10 +1337,23 @@ def _apply(args, repo: Repo, env: Mapping[str, str], chezmoi_root: str) -> int:
     for step in plan:
         name, *rest = cmds[step]
         preview = args.dry_run and step != "cleanup"
-        resolved.append((preview, [name if preview else _require_cli(name, clean, roots), *rest]))
-    for preview, argv in resolved:
+        resolved.append((step, preview, [name if preview else _require_cli(name, clean, roots), *rest]))
+    for step, preview, argv in resolved:
         if preview:
             print(f"予定: {shlex.join(argv)}")
+        elif step == "cleanup":
+            try:
+                code, payload = capture_bounded(argv, cwd=target, env=clean, max_bytes=256 * 1024,
+                                                timeout_sec=2400, inherit_stderr=True)
+            except CaptureError as exc:
+                raise HandoffError(f"CLEANUP_ERROR: tachy cleanup の結果を取得できません: {exc}") from exc
+            status, events = _validated_cleanup_result(payload)
+            for event in events:
+                print("".join(c if c.isprintable() else " " for c in event["line"]))
+            allowed, reason = decide_apply_gate(events, target_branch)
+            if code or status == "error" or (not args.dry_run and not allowed):
+                reason = "CLEANUP_ERROR" if code or status == "error" else reason
+                raise HandoffError(f"{reason}: 後続の反映を中止します")
         elif code := _run_cli(argv, target, clean):
             return code
     return 0
@@ -1292,6 +1376,7 @@ def _parser() -> argparse.ArgumentParser:
     ship.add_argument("--dry-run", action="store_true")
     apply = sub.add_parser("apply", help="本体への反映と worktree の片付け")
     apply.add_argument("--chezmoi", action="store_true")
+    apply.add_argument("--branch", help="片付け完了を必須にする ai/* ブランチ")
     apply.add_argument("--dry-run", action="store_true")
     return parser
 

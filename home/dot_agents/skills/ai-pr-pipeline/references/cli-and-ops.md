@@ -11,6 +11,78 @@
 
 `dotfiles` の保護パスでは人間の通常 PR 承認を待つ。App は `.github/workflows/` を送らない。PR は `main` に直接統合する。端末の安全更新は人間が行う。
 
+## 機械判定用 JSON
+
+`--json` は stdout に JSON 1 件を出す。経過やエラーの説明は stderr に出す。
+共通フィールドは `schema_version: 1`、`command`、`phase`、`platform`、`status`、`reason_code`、`next_actor`、`next_action`。
+
+| コマンド | 主な追加フィールド | 終了コードの読み方 |
+| --- | --- | --- |
+| `pr --json` | `preflight`、提出後の `pr_url`・`head_sha` | 提出・検問・待機の結果 |
+| `status --json` | `approve_gate`、対象 PR、照合 SHA、消費回数 | `0` は観測成功。次の手は JSON で読む |
+| `cleanup --json` | `events` | `0` は完了・見送り、`1` は失敗 |
+
+`status --json --expect-sha <SHA>` には `pr --json` の提出・検証済み `head_sha` を渡す。
+`approve_gate.expected_sha_source` は、明示指定なら `explicit`、省略なら `local`。省略時はローカルの対象枝を参照し、提出時の SHA の証明には使わない。
+
+`approve_gate` は併せて `pr_state`・`sha_match`・`base_up_to_date`・`required_ci`・`review_decision`・`awaiting_approval` を返す。
+`ready` は、SHA を明示指定し、PR が open、SHA 一致、最新 base を取り込み済み、必須 CI が緑、承認待ちの全条件を満たすときだけ `true`。
+この結果は観測時点のもので、マージを実行したり予約したりしない。
+
+`strict` は GitHub の実効 Ruleset の必須ステータスチェックと GitHub のレビュー判定を読む。必要なチェックが未到着なら緑にしない。
+他のティアは対象 SHA の workflow run を観測する。
+GitHub API のフィールドは [PullRequest](https://docs.github.com/en/graphql/reference/pulls) と [チェックランの取得](https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference) を参照（2026-12-30 確認）。
+
+### 再試行予算
+
+回数は PR ごとに監視担当が記録して渡す。指定は 0 以上の整数で、既定は 0。`status` 自体は回数を保存・消費せず、再試行もしない。
+
+| 消費済みの引数 | 上限 | 消費のタイミング |
+| --- | --- | --- |
+| `--reruns-used` | `RERUN_MAX = 2` | ランナー障害の再実行 1 回につき 1 |
+| `--fix-rounds-used` | `FIX_MAX = 2` | 修正・再検証・再提出 1 ラウンドにつき 1 |
+| `--base-updates-used` | `BASE_UPDATE_MAX = 2` | base 遅延の検知時に 1 |
+
+`BASE_BEHIND` なら最新 base を取得し、履歴を書き換えない `git merge` だけで追従する。
+追従後は検証し直して再提出する。rebase・強制 push・上限引き上げで進めない。
+
+### 理由コード
+
+| `status --json` の `reason_code` | 判定と次の手 |
+| --- | --- |
+| `MERGED_SHA_MATCH` | SHA が一致してマージ済み。片付ける |
+| `HEAD_MOVED` / `PR_SHA_CHANGED` | マージ済み / open の SHA 不一致。停止 |
+| `PR_CLOSED` / `NO_PR` | クローズで停止 / 未提出なので提出 |
+| `BASE_BEHIND` / `BASE_UPDATE_LIMIT` | base に追従 / 上限で停止 |
+| `RUNNER_CANCELLED` / `RUNNER_RETRY_LIMIT` | 原因を確認して CI 再実行 / 上限で停止 |
+| `CODE_FAILED` / `CODE_FIX_LIMIT` | 原因を確認して修正・再提出 / 上限で停止 |
+| `NO_CI` / `CI_PENDING` | CI 観測なしで停止 / CI 完了を待つ |
+| `AWAIT_APPROVAL` / `REVIEW_CHANGES_REQUESTED` | `approve_gate.ready` が `true` の場合だけ人間に承認を依頼 / 変更要求で停止 |
+| `READY_TO_MERGE` | 緑かつ承認済みか不要。`strict` で Auto-Merge 未予約ならエージェントが予約を確認し、必要なら再提出する。予約済みならサーバの着地を待つ |
+
+`timed_out`・`startup_failure`・`stale` は `cancelled` ではなく `failed`（修正予算に余裕があれば `CODE_FAILED`）として扱う。
+
+`pr` の preflight は `WORK_PROFILE_FORBIDDEN`、`SANDBOX_OFFLINE`、`REMOTE_MISMATCH`、`AUTH_UNAVAILABLE`、`BASE_BEHIND`、`WORKFLOWS_HUMAN_PUSH` を区別する。
+`WORKFLOWS_HUMAN_PUSH` では `next_command` を人間へ渡す。確認済み SHA がリモートと一致する場合だけ `pr --no-push` で再開する。
+提出・待機の理由は `OK`、`APPROVAL_REQUIRED`、`AUTO_MERGE_SCHEDULED`、`PR_CLOSED`、`HEAD_MOVED`、`CI_FAILED`、`NO_CI`、`TIMEOUT`、`GATE_RED`、`GATE_YELLOW`、`ERROR`。
+
+### cleanup のイベント
+
+`cleanup --worktrees --json` は `branch`・`outcome`・`reason_code`・`path`・`line` の配列を `events` に返す。
+`branch` と `path` は該当しなければ `null`。`line` は `--json` なしと同じ文面。
+枝の削除が完了したことは、対象 `branch` の `outcome: "done"` で確認する。
+
+| `outcome` | イベントの `reason_code` |
+| --- | --- |
+| `done` | `OK` |
+| `deferred` | `DRY_RUN`、`PR_NOT_MERGED`、`NO_PR`、`UNPUSHED_COMMITS` |
+| `deferred` | `WORKTREE_IN_USE`、`PROTECTED_WORKTREE`、`DIRTY_WORKTREE`、`KEEP_FILES`、`SWITCH_DISABLED` |
+| `error` | `BASE_MISSING`、`WORKTREE_REMOVE_FAILED`、`SWITCH_FAILED`、`BRANCH_DELETE_FAILED`、`BASE_PULL_FAILED` |
+
+全体の `status` / `reason_code` は、失敗があれば `error` / `CLEANUP_ERROR`、見送りだけなら `deferred` / `CLEANUP_DEFERRED`、それ以外は `ok` / `OK`。
+端末反映の `ph apply` は人間専用。対象枝を指定したとき、その枝のイベントがなければ `TARGET_NOT_CLEANED` で停止する。
+片付けが未完了なら原因を解消してから再実行する。対象枝が片付け済みのときの再実行や、T3 管理 worktree の変更をマージ後に反映するときは、主 worktree から `--branch` なしで実行する。
+
 ## checked の手動マージと CI
 
 `auto_merge = false` または `pr --no-auto-merge` では、自動マージせず PR を残す。`ci_policy` は repo 設定またはローカル repo 設定に書く。
