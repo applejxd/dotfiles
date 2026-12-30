@@ -67,6 +67,7 @@
 
 ## 実装・検証
 
+- 開発フロー安定化: [CLI の JSON 契約](../../home/dot_agents/skills/ai-pr-pipeline/references/cli-and-ops.md#機械判定用-json) と [ホスト専用ゲート](../spec/sandbox/pi-sandbox-runner.md#ホスト側-1-語ゲートpib-handoff--ph) を同期した。`test/test_tachy_flow_model_formal.py` は、決定表・予算境界・人間への委譲条件を有界全探索する。
 - 段 4 の独立監査への修正: `init --apply` の引用・タブなどの実行形を拒否し、Gitea PAT の既定ディレクトリを権限と sandbox で同時に保護した。ホストで実行される設定とエージェント定義の 5 パスを保護核に戻し、`mise.toml` は ADR-0048 の判断どおり対象外にした。
 - 段 4: POSIX / Windows の入口と `ph` を v2 へ切替。廃止スクリプトと旧認証ディレクトリを `.chezmoiremove` に登録し、配備・権限・検証選択を更新した。ローカル Gitea E2E は v2 を使うよう改修したが、Docker / Runner を使う実行は未確認。
 - 段 3 の着地実証: PR #178、`db78f430`。実機 `tachy_cli.py doctor` / `pr` が通り、App 名義で `develop` に着地。
@@ -83,6 +84,8 @@
 
 | 日付 | 更新 | 理由 |
 | --- | --- | --- |
+| 2026-12-30 | `status --json`・`cleanup --json` と `ph apply` の完了ゲートを実装 | 提出結果と現在の承認可否を分離し、対象枝が残ったまま反映しないため |
+| 2026-12-30 | [PR #213](https://github.com/applejxd/dotfiles/pull/213) で副作用前 preflight と `pr --json` を導入 | `ph ship` と監視担当に提出結果と停止理由を渡すため |
 | 2026-12-29 | [共通指示](../../home/.chezmoitemplates/agent-instructions-common.md#t3-code-接続時の運用) は委譲と引き継ぎ、[ai-pr-pipeline](../../home/dot_agents/skills/ai-pr-pipeline/SKILL.md#提出後の監視と着地) は forge 別の監視を担当 | 別 worktree 参照の代理承認・複数の監視担当を避ける |
 | 2026-12-29 | [ai-pr-pipeline](../../home/dot_agents/skills/ai-pr-pipeline/SKILL.md#提出後の監視と着地) に GitHub 以外の PR の待機・引き継ぎを追記 | 別環境・別リポジトリの親が監視登録した Gitea PR は、CI 通過時に T3 で自動起床しなかった |
 | 2026-12-29 | [`git branch -D` の遮断文言](../spec/agent-config-generation.md#cc-safety-net-の規則)に `tachy cleanup` の案内を追加。現行手順の旧コマンドは 0 件 | マージ後の手作業依頼を防ぐため |

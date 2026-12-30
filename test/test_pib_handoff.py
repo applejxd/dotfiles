@@ -657,26 +657,141 @@ def test_main_regular_ship_uses_fixed_arguments_and_preview_is_readonly(
     )
 
 
+def _cleanup_payload(rows, **overrides):
+    events = [dict(branch=branch, outcome=outcome, reason_code=reason, path=None, line="[cleanup] 結果")
+              for branch, outcome, reason in rows]
+    outcomes = {e["outcome"] for e in events}
+    status = "error" if "error" in outcomes else "deferred" if "deferred" in outcomes else "ok"
+    return json.dumps({"schema_version": 1, "command": "cleanup", "status": status, "events": events,
+                       **overrides}).encode()
+
+
+def _mock_apply_git(monkeypatch, current="main", *, refs=True):
+    def read(_git, _cwd, _env, cmd, *_args):
+        output = {"symbolic-ref": f"refs/heads/{current}\n", "for-each-ref": "refs/heads/ai/active\n" if refs else "",
+                  "check-ref-format": ""}
+        return SimpleNamespace(stdout=output[cmd], returncode=0)
+
+    monkeypatch.setattr(ph, "_git_read", read)
+
+
 def test_main_apply_rebases_cwd_to_main_and_uses_dry_run(monkeypatch, capsys, mock_host, tmp_path):
-    monkeypatch.setattr(
-        ph, "_git_read", lambda *_: SimpleNamespace(stdout="refs/heads/ai/active\n", returncode=0)
-    )
+    _mock_apply_git(monkeypatch)
     base = tmp_path.resolve()
     root = str(base / ".local" / "share" / "chezmoi")
     env = {"HOME": str(base)}
-    assert ph.main(["apply", "--chezmoi", "--dry-run"], env) == 0
+
+    def capture(argv, *, cwd, env, inherit_stderr, **_limits):
+        assert inherit_stderr
+        mock_host.append((argv, cwd, env))
+        reason = ("deferred", "DRY_RUN") if "--dry-run" in argv else ("done", "OK")
+        return 0, _cleanup_payload([("ai/active", *reason)])
+
+    monkeypatch.setattr(ph, "capture_bounded", capture)
+    assert ph.main(["apply", "--chezmoi", "--dry-run", "--branch", "ai/active"], env) == 0
     assert [(argv, cwd) for argv, cwd, _ in mock_host] == [
-        (["/trusted/tachy", "cleanup", "--worktrees", "--dry-run"], root)
+        (["/trusted/tachy", "cleanup", "--worktrees", "--json", "--dry-run"], root)
     ]
     assert "mise run safe-update" in capsys.readouterr().out
     mock_host.clear()
-    assert ph.main(["apply", "--chezmoi"], env) == 0
+    assert ph.main(["apply", "--chezmoi", "--branch", "ai/active"], env) == 0
     assert [argv[1:] for argv, _, _ in mock_host] == [
-        ["cleanup", "--worktrees"],
-        ["run", "safe-update"],
-        ["--status"],
+        ["cleanup", "--worktrees", "--json"], ["run", "safe-update"], ["--status"],
     ]
     assert all(cwd == root for _, cwd, _ in mock_host)
+
+
+@pytest.mark.parametrize(("current", "branch_arg", "rows", "code", "reason"), [
+    ("ai/active", [], [("ai/active", "deferred", "PR_NOT_MERGED")], 0, "PR_NOT_MERGED"),
+    ("main", ["--branch", "ai/active"], [("ai/active", "deferred", "KEEP_FILES")], 0, "KEEP_FILES"),
+    ("main", ["--branch", "ai/active"], [], 0, "TARGET_NOT_CLEANED"),
+    ("main", [], [("ai/other", "error", "BRANCH_DELETE_FAILED")], 1, "CLEANUP_ERROR"),
+    ("main", [], [("ai/other", "error", "BRANCH_DELETE_FAILED")], 0, "CLEANUP_ERROR"),
+    ("main", [], [], 1, "CLEANUP_ERROR"),
+    ("main", [], [("ai/other", "deferred", "KEEP_FILES")], 0, None),
+    ("ai/active", [], [("ai/other", "deferred", "KEEP_FILES"), ("ai/active", "done", "OK")], 0, None),
+])
+def test_main_apply_gate(monkeypatch, capsys, mock_host, tmp_path, current, branch_arg, rows, code, reason):
+    base = tmp_path.resolve()
+    root = str(base / ".local" / "share" / "chezmoi")
+    work = str(base / "work")
+    monkeypatch.setattr(ph, "discover_repo", lambda *_: ph.Repo(work, root))
+    _mock_apply_git(monkeypatch, current, refs=bool(rows) or not branch_arg)
+    captures = []
+
+    def capture(argv, *, cwd, **_kwargs):
+        captures.append((argv[1:], cwd))
+        return code, _cleanup_payload(rows)
+
+    monkeypatch.setattr(ph, "capture_bounded", capture)
+    result = ph.main(["apply", *branch_arg], {"HOME": str(base)})
+    assert captures == [(["cleanup", "--worktrees", "--json"], root)]
+    if reason:
+        assert result != 0 and not mock_host
+        assert capsys.readouterr().err == f"pib-handoff: {reason}: 後続の反映を中止します\n"
+    else:
+        assert result == 0 and [argv[1:] for argv, _, _ in mock_host] == [["run", "safe-update"], ["--status"]]
+
+
+@pytest.mark.parametrize(("argv", "git_replies", "message"), [
+    (["--branch", "main"], {}, "--branch には ai/* のブランチを指定してください"),
+    (["--branch", "ai/invalid..ref"], {("check-ref-format", "refs/heads/ai/invalid..ref"): (1, "")},
+     "--branch には ai/* のブランチを指定してください"),
+    ([], {("symbolic-ref", "--quiet", "HEAD"): (128, "")}, "現在のブランチを確認できません"),
+    (["--chezmoi"], {("symbolic-ref", "--quiet", "HEAD"): (0, "refs/heads/ai/active\n")},
+     "反映先が別リポジトリです。反映先の ai/* を --branch で指定してください"),
+])
+def test_main_apply_rejects_unusable_branch_before_cleanup(monkeypatch, capsys, mock_host, tmp_path, argv, git_replies, message):
+    commands = []
+
+    def read(_git, _cwd, _env, *cmd):
+        commands.append(cmd)
+        code, output = git_replies[cmd]
+        return SimpleNamespace(stdout=output, returncode=code)
+
+    def unexpected_cleanup(*_a, **_kw):
+        pytest.fail("無効な対象枝で cleanup を実行した")
+
+    monkeypatch.setattr(ph, "_git_read", read)
+    monkeypatch.setattr(ph, "capture_bounded", unexpected_cleanup)
+    assert ph.main(["apply", *argv], {"HOME": str(tmp_path)}) != 0
+    assert commands == list(git_replies) and not mock_host
+    assert capsys.readouterr().err == f"pib-handoff: {message}\n"
+
+
+def test_main_apply_on_detached_head_does_not_infer_target_branch(monkeypatch, capsys, mock_host, tmp_path):
+    base = tmp_path.resolve()
+    root = str(base / ".local" / "share" / "chezmoi")
+    work = str(base / "detached")
+    monkeypatch.setattr(ph, "discover_repo", lambda *_: ph.Repo(work, root))
+
+    def read(_git, cwd, _env, cmd, *_args):
+        if cmd == "symbolic-ref":
+            assert cwd == work
+            return SimpleNamespace(stdout="", returncode=1)
+        assert cmd == "for-each-ref" and cwd == root
+        return SimpleNamespace(stdout="refs/heads/ai/other\n", returncode=0)
+
+    def capture(argv, *, cwd, **_kw):
+        assert argv[1:] == ["cleanup", "--worktrees", "--json"] and cwd == root
+        return 0, _cleanup_payload([("ai/other", "deferred", "KEEP_FILES")])
+
+    monkeypatch.setattr(ph, "_git_read", read)
+    monkeypatch.setattr(ph, "capture_bounded", capture)
+    assert ph.main(["apply"], {"HOME": str(base)}) == 0
+    assert [(argv[1:], cwd) for argv, cwd, _ in mock_host] == [(["run", "safe-update"], root), (["--status"], root)]
+    assert not capsys.readouterr().err
+
+
+@pytest.mark.parametrize("payload", [b"not json", _cleanup_payload([], schema_version=True),
+    _cleanup_payload([], command="pr"), _cleanup_payload([], events=[{"outcome": "done"}]),
+    _cleanup_payload([("ai/x", "done", "OK"), ("ai/x", "done", "OK")]),
+])
+def test_main_apply_refuses_invalid_cleanup_payload(monkeypatch, capsys, mock_host, tmp_path, payload):
+    _mock_apply_git(monkeypatch)
+    monkeypatch.setattr(ph, "capture_bounded", lambda *_a, **_kw: (0, payload))
+    assert ph.main(["apply", "--chezmoi"], {"HOME": str(tmp_path)}) != 0
+    assert not mock_host and "JSON 契約" in capsys.readouterr().err
 
 
 SHIP_RESULT = {

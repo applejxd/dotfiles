@@ -930,6 +930,68 @@ def test_status_reports_tier_and_pr(tmp_path, capsys):
     assert "#7 ai/x -> main: open / ci=success" in out
 
 
+@pytest.mark.parametrize("flag", ["--reruns-used", "--fix-rounds-used", "--base-updates-used"])
+def test_status_rejects_negative_budget(flag):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["status", "--json", flag, "-1"])
+    assert exc.value.code == 2
+
+
+def test_status_json_checks_pinned_local_or_explicit_sha(tmp_path, capsys):
+    repo = make_repo(tmp_path)
+    tip = head_sha(repo)
+    forge = FakeForge(tip)
+    env = Env(repo, forge, tier="checked", mg=FakeMG(), require_peer_review=True)
+    assert env.run("status", "--json") == 0
+    data = json.loads(capsys.readouterr().out)
+    assert (data["command"], data["schema_version"], data["reason_code"]) == ("status", 1, "NO_PR")
+    assert not data["approve_gate"]["ready"] and "head_sha" not in data
+    forge.request("POST", f"{ROOT_PATH}/pulls", {"head": "ai/x", "base": "main", "title": "t", "body": ""})
+    assert env.run("status", "--json", "--expect-sha", "e" * 40) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["reason_code"] == "PR_SHA_CHANGED" and not data["approve_gate"]["sha_match"]
+    assert data["approve_gate"]["expected_sha_source"] == "explicit" and data["approve_gate"]["ready"] is False
+    for flags, source, ready in (([], "local", False), (["--expect-sha", tip], "explicit", True)):
+        assert env.run("status", "--json", *flags) == 0
+        data = json.loads(capsys.readouterr().out)
+        assert data["reason_code"] == "AWAIT_APPROVAL" and data["expected_sha"] == tip
+        gate = data["approve_gate"]
+        assert gate["sha_match"] and gate["base_up_to_date"] and gate["required_ci"] == "green"
+        assert gate["expected_sha_source"] == source and gate["ready"] is ready
+
+
+def test_cleanup_json_keeps_text_lines_and_classifies_failures(tmp_path, capsys, monkeypatch):
+    repo = make_repo(tmp_path)
+    tip = head_sha(repo)
+    git(repo, "branch", "ai/old")
+    forge = FakeForge(tip)
+    forge.prs_by_head["ai/old"] = pr_dict(state="closed", merged=True, head={"ref": "ai/old", "sha": tip})
+    env = Env(repo, forge)
+    assert env.run("cleanup", "--dry-run") == 0
+    text = capsys.readouterr().out
+    assert env.run("cleanup", "--json", "--dry-run") == 0
+    data = json.loads(capsys.readouterr().out)
+    assert (data["command"], data["status"], data["reason_code"]) == ("cleanup", "deferred", "CLEANUP_DEFERRED")
+    assert "".join(e["line"] + "\n" for e in data["events"]) == text
+    assert [(e["branch"], e["reason_code"]) for e in data["events"]] == [("ai/x", "NO_PR"), ("ai/old", "DRY_RUN")]
+
+    original = env.ctx.git
+
+    def fail_delete(args, **kwargs):
+        if args[:3] == ["branch", "-D", "--"]:
+            return subprocess.CompletedProcess(args, 1, "", "cannot delete")
+        return original(args, **kwargs)
+
+    monkeypatch.setattr(env.ctx, "git", fail_delete)
+    assert env.run("cleanup", "--json") == 1
+    data = json.loads(capsys.readouterr().out)
+    assert (data["status"], data["reason_code"], data["next_action"]) == ("error", "CLEANUP_ERROR", "stop")
+    assert data["events"][-1] == {"branch": "ai/old", "outcome": "error", "reason_code": "BRANCH_DELETE_FAILED", "path": None,
+                                  "line": "[cleanup] 残す: ai/old（削除に失敗: cannot delete）"}
+    assert env.run("cleanup") == 0
+    assert capsys.readouterr().out.endswith(data["events"][-1]["line"] + "\n")
+
+
 def test_cleanup_dry_run_keeps_unmerged_and_lists_merged(tmp_path, capsys):
     repo = make_repo(tmp_path)
     git(repo, "branch", "ai/old", "main")
