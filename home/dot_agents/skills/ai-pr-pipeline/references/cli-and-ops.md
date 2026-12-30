@@ -80,7 +80,7 @@ GitHub API のフィールドは [PullRequest](https://docs.github.com/en/graphq
 | `error` | `BASE_MISSING`、`WORKTREE_REMOVE_FAILED`、`SWITCH_FAILED`、`BRANCH_DELETE_FAILED`、`BASE_PULL_FAILED` |
 
 全体の `status` / `reason_code` は、失敗があれば `error` / `CLEANUP_ERROR`、見送りだけなら `deferred` / `CLEANUP_DEFERRED`、それ以外は `ok` / `OK`。
-端末反映の `ph apply` は人間専用。対象枝を指定したとき、その枝のイベントがなければ `TARGET_NOT_CLEANED` で停止する。
+端末反映の `khron apply` は人間専用。対象枝を指定したとき、その枝のイベントがなければ `TARGET_NOT_CLEANED` で停止する。
 片付けが未完了なら原因を解消してから再実行する。対象枝が片付け済みのときの再実行や、T3 管理 worktree の変更をマージ後に反映するときは、主 worktree から `--branch` なしで実行する。
 
 ## checked の手動マージと CI

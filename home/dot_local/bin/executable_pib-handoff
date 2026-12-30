@@ -333,7 +333,7 @@ def resolve_item(
             if len(items) == 1:
                 return name, next(iter(items))
     raise HandoffError(
-        f"{kind} を特定できません。ph status または {kind} <プロファイル>:<項目> を使ってください"
+        f"{kind} を特定できません。khron status または {kind} <プロファイル>:<項目> を使ってください"
     )
 
 
@@ -1360,7 +1360,7 @@ def _apply(args, repo: Repo, env: Mapping[str, str], chezmoi_root: str) -> int:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="ph", description="ホスト側のハンドオフゲート")
+    parser = argparse.ArgumentParser(prog="khron", description="ホスト側のハンドオフゲート")
     sub = parser.add_subparsers(dest="action", title="サブコマンド")
     sub.add_parser("status", help="この場所のプロファイルを表示")
     sub.add_parser("view", help="無毒化した観測ビューを .tmp/inbox/ に投函").add_argument(
@@ -1395,7 +1395,7 @@ def _status(cwd: str, config: Config, current: str | None, home: str) -> int:
                 else "unset"
             )
             print(f"{label}: {value}")
-    print(f"使い方: ph <サブコマンド> ({COMMANDS})")
+    print(f"使い方: khron <サブコマンド> ({COMMANDS})")
     return 0
 
 

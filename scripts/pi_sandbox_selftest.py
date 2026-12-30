@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 REPO_RUNNER = ROOT / "home" / "dot_local" / "bin" / "executable_pi-sandbox-runner"
 REPO_CONFIG = ROOT / "home" / "dot_config" / "pi-sandbox" / "runner.toml"
 REPO_HANDOFF = REPO_RUNNER.with_name("executable_pib-handoff")
-REPO_PH = REPO_RUNNER.with_name("executable_ph")
+REPO_KHRON = REPO_RUNNER.with_name("executable_khron")
 REPO_TOGGLE_POLICY = (
     ROOT / "home" / "dot_pi" / "agent" / "local-packages" / "pi-sandbox-toggle" / "src" / "policy.ts"
 )
@@ -848,7 +848,7 @@ def _check_handoff(report: Report) -> None:
             folder.mkdir(parents=True)
         git("init", "-q", cwd=work)
         for source, name in (
-            (REPO_HANDOFF, "pib-handoff"), (REPO_PH, "ph"), (REPO_RUNNER, "pi-sandbox-runner"),
+            (REPO_HANDOFF, "pib-handoff"), (REPO_KHRON, "khron"), (REPO_RUNNER, "pi-sandbox-runner"),
         ):
             shutil.copyfile(source, bins / name)
             (bins / name).chmod(0o700)
@@ -879,41 +879,41 @@ def _check_handoff(report: Report) -> None:
 
         blocked = [
             invoke(cli, "--help", **{marker: "1"})
-            for cli in ("ph", "pib-handoff")
+            for cli in ("khron", "pib-handoff")
             for marker in ("PI_SANDBOX_ACTIVE", "PIB_SANDBOX")
         ]
         refused = all(
             p.returncode == 2 and not p.stdout and "ホスト側ターミナル" in p.stderr
             for p in blocked
         )
-        report.line("PASS" if refused else "FAIL", "ph: サンドボックス内はヘルプより先に拒否")
+        report.line("PASS" if refused else "FAIL", "khron: サンドボックス内はヘルプより先に拒否")
         inbox = work / ".tmp" / "inbox"
-        view = invoke("ph", "view")
+        view = invoke("khron", "view")
         ok = view.returncode == 0 and view.stdout.splitlines() == ["OK: wrote .tmp/inbox/audit.json (13 B)"]
         if ok:
             ok = json.loads((inbox / "audit.json").read_text(encoding="utf-8")) == {"files": 1}
         report.line(
-            "PASS" if ok else "FAIL", "ph view: 通信なし・秘密隠蔽・読み取り専用・投函",
+            "PASS" if ok else "FAIL", "khron view: 通信なし・秘密隠蔽・読み取り専用・投函",
             view.stderr.strip(),
         )
         shutil.rmtree(inbox, ignore_errors=True)
         external = base / "redirect"
         external.mkdir()
         inbox.symlink_to(external, target_is_directory=True)
-        rejected = invoke("ph", "view")
+        rejected = invoke("khron", "view")
         report.line(
             "PASS" if rejected.returncode == 2 and not any(external.iterdir()) else "FAIL",
-            "ph view: inbox の symlink を拒否",
+            "khron view: inbox の symlink を拒否",
             rejected.stderr.strip(),
         )
-        check = invoke("ph", "check")
+        check = invoke("khron", "check")
         wanted = [
             "line 1", "line 2", "... (3 lines omitted) ...", "line 6", "line 7",
             "OK: check 'extract' passed",
         ]
         report.line(
             "PASS" if check.returncode == 0 and check.stdout.splitlines() == wanted else "FAIL",
-            "ph check: .tmp/ は EROFS・/out に書ける・表示行数を制限",
+            "khron check: .tmp/ は EROFS・/out に書ける・表示行数を制限",
             (check.stderr or (check.stdout if check.returncode else "")).strip(),
         )
         local = conf / "handoff.local.toml"
@@ -925,7 +925,7 @@ def _check_handoff(report: Report) -> None:
                 before.replace("data =", f"out_dir = {json.dumps(str(directory))}\ndata =", 1),
                 encoding="utf-8",
             )
-            result = invoke("ph", "check")
+            result = invoke("khron", "check")
             output = directory / "extract"
             ok = (
                 result.returncode == 0
@@ -935,7 +935,7 @@ def _check_handoff(report: Report) -> None:
                 else result.returncode == 2 and not output.exists()
             )
             label = "マスク領域の検収先に保存" if directory == private_out else "visible.write への保存を拒否"
-            report.line("PASS" if ok else "FAIL", f"ph check: {label}", result.stderr.strip())
+            report.line("PASS" if ok else "FAIL", f"khron check: {label}", result.stderr.strip())
 
 
 if __name__ == "__main__":
