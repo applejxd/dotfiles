@@ -34,6 +34,11 @@ class Context:
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.monotonic
     log: Callable[[str], None] = field(default=print)
+    result: dict[str, Any] = field(default_factory=dict)
+
+    def connect(self) -> None:
+        self.api = self.auth.make_api(self.kind, self.target.base_url)
+        self.fc = ForgeClient(self.kind, self.api, self.target.owner, self.target.repo)
 
 
 def git_toplevel(cwd: str | None, git: GitRunner = run_git) -> Path | None:
@@ -57,6 +62,7 @@ def build_context(
     config = load_config(root, target.slugs, env=env)
     auth = make_auth(config, token_file=args.token_file, env=env, repository=target.repo)
     gate = make_gate(config, git)
-    api = auth.make_api(kind, target.base_url) if connect else None
-    fc = ForgeClient(kind, api, target.owner, target.repo) if api is not None else None
-    return Context(kind, target, api, fc, config, auth, gate, root, git)
+    ctx = Context(kind, target, None, None, config, auth, gate, root, git)
+    if connect:
+        ctx.connect()
+    return ctx

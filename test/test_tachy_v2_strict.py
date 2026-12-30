@@ -1194,14 +1194,16 @@ def out_json(capsys) -> dict[str, Any]:
 
 
 def test_pr_dry_run_prints_a_structured_summary_and_writes_nothing(tmp_path, capsys):
-    repo = make_repo(tmp_path, files={"feature.txt": "x\n", ".github/workflows/ci.yml": "name: ci\n"})
+    repo = make_repo(tmp_path, files={"feature.txt": "x\n", "scripts/ci_policy.py": "x = 1\n"})
     env = StrictEnv(repo, FakeGitHub())
     assert env.run("pr", "--dry-run") == 0
     cap = capsys.readouterr()
     data = json.loads(cap.out)  # 標準出力は JSON だけ（経過は標準エラー）
+    assert data.pop("preflight")["ok"] is True
     assert data == {"dry_run": True, "tier": "strict", "auth_mode": "github-app", "platform": "github", "repo": "owner/repo",
                     "branch": "ai/x", "base": "develop", "title": "feat: x", "changed_count": 2,
-                    "protected_paths": [".github/workflows/ci.yml"]}
+                    "protected_paths": ["scripts/ci_policy.py"], "schema_version": 1, "command": "pr", "phase": "pr",
+                    "status": "dry-run", "reason_code": "OK", "next_actor": "agent", "next_action": "run-pr"}
     assert "[gate]" in cap.err and "dry-run" in cap.err
     assert env.pushes == [] and env.forge.writes() == []
 
@@ -1235,15 +1237,43 @@ def test_pr_reuses_an_existing_open_pr(tmp_path, capsys):
     assert data["created"] is False and data["auto_merge_enabled"] is True
 
 
-def test_pr_with_protected_paths_does_not_wait_forever_and_flags_human_approval(tmp_path, capsys):
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_pr_workflow_change_requires_human_push_and_resumes_at_exact_sha(tmp_path, capsys, dry_run):
     repo = make_repo(tmp_path, files={".github/workflows/ci.yml": "name: ci\n"})
+    env = StrictEnv(repo, FakeGitHub())
+    flags = ["--dry-run"] if dry_run else []
+    for push_flags, remote_sha in (([], head_sha(repo)), (["--no-push"], None), (["--no-push"], "b" * 40)):
+        env.remote_sha = remote_sha
+        assert env.run("pr", "--json", *flags, *push_flags) == 1
+        data = out_json(capsys)
+        assert data["status"] == "blocked" and data["reason_code"] == "WORKFLOWS_HUMAN_PUSH"
+        assert data["next_actor"] == "human" and data["next_action"] == "human-push-then-no-push"
+        assert f"git push origin {head_sha(repo)}:refs/heads/ai/x && tachy pr --no-push" in data["next_command"]
+        assert not env.pushes and not env.forge.writes()
+    env.remote_sha = head_sha(repo)
+    assert env.run("pr", "--json", "--no-push", *flags) == 0
+    assert out_json(capsys)["status"] == ("dry-run" if dry_run else "awaiting-approval")
+    assert env.pushes == [] and bool(env.forge.pr) == (not dry_run)
+
+
+def test_pr_workflow_preflight_blocks_a_mixed_case_path_before_push(tmp_path, capsys):
+    repo = make_repo(tmp_path, files={".GitHub/Workflows/ci.yml": "name: ci\n"})
+    env = StrictEnv(repo, FakeGitHub())
+    assert env.run("pr", "--json") == 1
+    data = out_json(capsys)
+    assert (data["status"], data["reason_code"]) == ("blocked", "WORKFLOWS_HUMAN_PUSH")
+    assert not env.pushes and not env.forge.writes()
+
+
+def test_pr_with_protected_paths_does_not_wait_forever_and_flags_human_approval(tmp_path, capsys):
+    repo = make_repo(tmp_path, files={"scripts/ci_policy.py": "x = 1\n"})
     forge = FakeGitHub()
     env = StrictEnv(repo, forge)
     assert env.run("pr", "--wait", "600") == 0
     cap = capsys.readouterr()
     data = json.loads(cap.out)
     assert data["needs_human_approval"] is True and data["status"] == "awaiting-approval" and data["auto_merge_enabled"] is True
-    assert data["protected_paths"] == [".github/workflows/ci.yml"] and "Approve 待ち" in cap.err
+    assert data["protected_paths"] == ["scripts/ci_policy.py"] and "Approve 待ち" in cap.err
     assert env.clock.t == 0  # 待機（sleep）していない
 
 

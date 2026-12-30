@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -25,9 +26,11 @@ from .auth import DEFAULT_TOKEN_FILE
 from .common import EXIT_ERROR, FlowError, redact, require_branch, require_remote
 from .config import TIERS
 from .context import build_context
+from .contract import error_payload
+from .forge import redact_json
 from .gate import load_merge_gate
 from .onboard import cmd_init
-from .pipeline import cmd_bundle_land, cmd_cleanup, cmd_doctor, cmd_pr, cmd_status
+from .pipeline import _emit, _say, cmd_bundle_land, cmd_cleanup, cmd_doctor, cmd_pr, cmd_status
 
 VERBS = ("init", "pr", "bundle", "check", "doctor", "status", "cleanup")
 CHECK_COMMANDS = ("stamp-verify", "record-review", "pre-open", "pre-merge")
@@ -97,6 +100,7 @@ def build_parser() -> argparse.ArgumentParser:
     pp.add_argument("--open-on-yellow", action="store_true",
                     help="checked: pre-open が 🟡 でも PR 作成まで進む（同僚レビュー必須だけなら指定不要）")
     pp.add_argument("--dry-run", action="store_true", help="push・PR 作成・マージをせず、解決した設定と検問だけを示す")
+    pp.add_argument("--json", action="store_true", help="結果を JSON で標準出力に、経過を標準エラーに出す")
     pp.add_argument("--grace", type=float, default=30.0, help="client: run が 1 件も現れなければ CI なしとみなすまでの秒（既定 30）")
     pp.add_argument("--wait", type=float, default=0, metavar="SEC",
                     help="マージ・失敗が確定するまで最大 SEC 秒待つ（client は待たないと着地できないため、未指定なら 1800 秒）")
@@ -165,6 +169,8 @@ def main(
     args = build_parser().parse_args(list(argv) if argv is not None else None)
     factory = context_factory or build_context
     ctx: Any = None
+    original_log = None
+    json_pr = args.command == "pr" and args.json
     try:
         if args.command == "check":
             return cmd_check(args)
@@ -174,17 +180,31 @@ def main(
         if args.command == "doctor":
             ctx = factory(args, connect=False)
             return cmd_doctor(ctx, args)
-        ctx = factory(args)
+        # `pr` / `bundle land` は環境・remote の事前検査後に認証を初期化する。
+        ctx = build_context(args, connect=False) if args.command in ("pr", "bundle") and context_factory is None else factory(args)
+        if args.command in ("pr", "bundle"):
+            ctx.result.clear()
+        if json_pr:
+            original_log, ctx.log = ctx.log, _say
         if args.command == "bundle":
             return cmd_bundle_land(ctx, args)
         handler = {"pr": cmd_pr, "status": cmd_status, "cleanup": cmd_cleanup}[args.command]
-        return handler(ctx, args)
+        code = handler(ctx, args)
+        if json_pr:
+            _emit(ctx, ctx.result, exit_code=code)
+        return code
     except FlowError as e:
         # 認証アダプタが知るトークン・JWT は、エラー文面に混ざっていても伏せ字にする（念のための最後の防壁）
         secrets = list(getattr(getattr(ctx, "auth", None), "known_secrets", []) or [])
         print(f"[tachy] エラー: {redact(str(e), secrets)}", file=sys.stderr)
+        if json_pr:
+            extra = {"platform": getattr(ctx, "kind", "unknown"), **getattr(ctx, "result", {})}
+            payload = error_payload(e, command="pr", phase="pr", extra=extra)
+            print(json.dumps(redact_json(payload, secrets), ensure_ascii=False, indent=2))
         return EXIT_ERROR
     finally:
+        if original_log is not None:
+            ctx.log = original_log
         close = getattr(getattr(ctx, "auth", None), "close", None)
         if callable(close):
             close()  # 一時の GIT_ASKPASS（スクリプトとトークンのファイル）を確実に消す
