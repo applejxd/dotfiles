@@ -639,9 +639,7 @@ def test_main_regular_ship_uses_fixed_arguments_and_preview_is_readonly(
     monkeypatch, capsys, mock_host, tmp_path
 ):
     expected_work = str(tmp_path.resolve() / "repo" / "work")
-    monkeypatch.setattr(
-        ph, "_git_read", lambda *_: SimpleNamespace(stdout="feature\n", returncode=0)
-    )
+    monkeypatch.setattr(ph, "_git_read", lambda *a: _ship_git(*a, branch="feature", remote_name="upstream"))
     argv = ["ship", "--remote", "upstream", "--pr", "--base", "release"]
     assert ph.main([*argv, "--dry-run"], {}) == 0
     assert not mock_host and "push -u upstream HEAD" in capsys.readouterr().out
@@ -681,16 +679,22 @@ def test_main_apply_rebases_cwd_to_main_and_uses_dry_run(monkeypatch, capsys, mo
     assert all(cwd == root for _, cwd, _ in mock_host)
 
 
+SHIP_RESULT = {
+    "schema_version": 1, "command": "pr", "phase": "pr", "status": "submitted", "reason_code": "OK",
+    "next_actor": "human", "next_action": "review", "platform": "github",
+}
+
+
+def _ship_git(*argv, remote="https://github.com/example/repo.git", branch="ai/demo", remote_name="origin"):
+    stdout = {
+        "HEAD": branch, "--format=%s": "feat: test", "--format=%b": "summary", remote_name: remote,
+    }[argv[-1]]
+    return SimpleNamespace(stdout=stdout, returncode=0)
+
+
 def test_main_tachy_ship_keeps_bw_session_out_of_output_and_pr_env(
     monkeypatch, capsys, mock_host, tmp_path
 ):
-    def git(*argv):
-        return SimpleNamespace(
-            stdout={"HEAD": "ai/demo", "--format=%s": "feat: test", "--format=%b": "summary"}[
-                argv[-1]
-            ],
-            returncode=0,
-        )
 
     def run(argv, **kwargs):
         if argv[1] == "doctor":
@@ -701,19 +705,159 @@ def test_main_tachy_ship_keeps_bw_session_out_of_output_and_pr_env(
         assert kwargs["stdout"] == kwargs["stderr"] == subprocess.DEVNULL
         return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(ph, "_git_read", git)
+    child_calls = []
+    data = {**SHIP_RESULT, "title": "a\x1b\nb"}
+
+    def capture(argv, **kwargs):
+        child_calls.append((argv, kwargs))
+        return 0, json.dumps(data).encode()
+
+    work = tmp_path.resolve() / "repo" / "work"
+    work.mkdir(parents=True)
+    writes = []
+    safe_write = ph.safe_write_inbox
+
+    def write(*args):
+        writes.append(args)
+        if sys.platform == "linux":
+            safe_write(*args)
+
+    monkeypatch.setattr(ph, "_git_read", _ship_git)
     monkeypatch.setattr(ph.subprocess, "run", run)
+    monkeypatch.setattr(ph, "capture_bounded", capture)
+    monkeypatch.setattr(ph, "safe_write_inbox", write)
     assert ph.main(
         ["ship", "--remote", "origin", "--base", "develop"],
         {"HOME": str(tmp_path), "BW_SESSION": "not-a-real-session"},
     ) == 0
-    command, _, child_env = mock_host[0]
-    assert "BW_SESSION" not in child_env
+    assert mock_host == []
+    (command, options), = child_calls
+    assert "BW_SESSION" not in options["env"] and options["inherit_stderr"] is True
+    assert options["cwd"] == str(work)
     assert command == [
-        "/trusted/tachy", "pr", "--title=feat: test", "--body=summary", "--remote", "origin", "--base", "develop",
+        "/trusted/tachy", "pr", "--json", "--title=feat: test", "--body=summary", "--remote", "origin", "--base", "develop",
     ]
+    (out_work, out_name, normalized), = writes
+    assert (out_work, out_name) == (str(work), "tachy-pr.json")
+    assert json.loads(normalized) == {**data, "title": "a  b"}
+    if sys.platform == "linux":
+        assert (work / ".tmp" / "inbox" / out_name).read_bytes() == normalized
     out = capsys.readouterr()
+    assert "submitted / OK / 次: review" in out.out
     assert "not-a-real-session" not in out.out + out.err
+
+
+@pytest.mark.parametrize("state", [b"true\n", b"unknown\n", None])
+def test_ship_dotfiles_refuses_work_profile_or_missing_verdict(monkeypatch, capsys, mock_host, tmp_path, state):
+    monkeypatch.setattr(ph, "_git_read", lambda *a: _ship_git(*a, remote="git@github.com:AppleJXD/dotfiles.git"))
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return SimpleNamespace(stdout=state or b"", returncode=0 if state is not None else 1)
+
+    monkeypatch.setattr(ph.subprocess, "run", run)
+    assert ph.main(["ship", "--dry-run"], {"HOME": str(tmp_path)}) == 2
+    assert calls == [["/trusted/chezmoi", "execute-template", '{{ includeTemplate "is-work" . }}']]
+    assert "is-work" in capsys.readouterr().err
+
+
+def test_ship_dotfiles_refuses_work_profile_on_git_mode(monkeypatch, capsys, mock_host, tmp_path):
+    def git_read(*argv):
+        remote = "git@github.com:AppleJXD/dotfiles.git" if "--push" in argv else "git@github.com:example/repo.git"
+        return _ship_git(*argv, remote=remote, branch="feature")
+
+    def run(argv, **_):
+        assert argv == ["/trusted/chezmoi", "execute-template", '{{ includeTemplate "is-work" . }}']
+        return SimpleNamespace(stdout=b"true\n", returncode=0)
+
+    monkeypatch.setattr(ph, "_git_read", git_read)
+    monkeypatch.setattr(ph.subprocess, "run", run)
+    assert ph.main(["ship", "--pr"], {"HOME": str(tmp_path)}) == 2
+    assert mock_host == []
+    assert "is-work" in capsys.readouterr().err
+
+
+def test_ship_dotfiles_writes_blocked_preflight_and_propagates_child_exit(monkeypatch, capsys, mock_host, tmp_path):
+    monkeypatch.setattr(ph, "_git_read", lambda *a: _ship_git(*a, remote="https://github.com/%61pplejxd/dotfiles.git"))
+    visited = []
+
+    def run(argv, **_):
+        visited.append(argv[1])
+        return SimpleNamespace(stdout=b"false\n", returncode=0)
+
+    monkeypatch.setattr(ph.subprocess, "run", run)
+    reason = "WORKFLOWS_HUMAN_PUSH"
+    action = "human-push-then-no-push"
+    check = {"name": "workflows_human_push", "status": "fail", "reason_code": reason, "message": "human push"}
+    data = {**SHIP_RESULT, "status": "blocked", "phase": "preflight", "reason_code": reason, "next_action": action,
+            "preflight": {"ok": False, "checks": [check], "blocked_reason_code": reason,
+                          "next_actor": "human", "next_action": action, "next_command": "tachy pr --no-push"}}
+    monkeypatch.setattr(ph, "capture_bounded", lambda *_, **__: (1, json.dumps(data).encode()))
+    writes = []
+    monkeypatch.setattr(ph, "safe_write_inbox", lambda *a: writes.append(a))
+    assert ph.main(["ship", "--dry-run"], {"HOME": str(tmp_path)}) == 1
+    assert visited == ["execute-template", "doctor"]
+    (_, name, inbox), = writes
+    assert name == "tachy-pr.json" and json.loads(inbox) == data
+    assert f"blocked / {reason} / 次: {action}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("payload", [
+    b"not-json", b'{"schema_version":NaN}', b'{"schema_version":Infinity}',
+    json.dumps({**SHIP_RESULT, "schema_version": True}).encode(),
+    json.dumps({**SHIP_RESULT, "schema_version": 2}).encode(),
+    json.dumps({**SHIP_RESULT, "unexpected": 1}).encode(),
+    json.dumps({**SHIP_RESULT, "status": "bogus"}).encode(),
+    json.dumps({**SHIP_RESULT, "head_sha": "bad"}).encode(),
+    json.dumps({**SHIP_RESULT, "pr_url": "http://github.com/example/repo/pull/1"}).encode(),
+    json.dumps({**SHIP_RESULT, "pr_number": True}).encode(),
+    json.dumps(SHIP_RESULT).encode().replace(b'{', b'{"schema_version":1,', 1),
+])
+@pytest.mark.parametrize("child_code", [0, 17])
+def test_ship_rejects_invalid_json_without_writing(monkeypatch, capsys, mock_host, tmp_path, payload, child_code):
+    monkeypatch.setattr(ph, "_git_read", _ship_git)
+    monkeypatch.setattr(ph.subprocess, "run", lambda *_, **__: SimpleNamespace(returncode=0))
+    monkeypatch.setattr(ph, "capture_bounded", lambda *_, **__: (child_code, payload))
+    monkeypatch.setattr(ph, "safe_write_inbox", lambda *_: pytest.fail("不正な結果を書き込んだ"))
+    assert ph.main(["ship"], {"HOME": str(tmp_path)}) == (child_code or 2)
+    cap = capsys.readouterr()
+    assert not cap.out and "JSON 契約" in cap.err
+    assert f"tachy が PR を作成済みの可能性があります（exit={child_code}）" in cap.err
+
+
+@pytest.mark.parametrize("child_code", [0, 17])
+@pytest.mark.parametrize("error, cause", [
+    (OSError(13, "Permission denied", "private-path"), "Permission denied"),
+    (ph.HandoffError("inbox は通常ファイルに限ります"), "通常ファイル"),
+])
+def test_ship_reports_inbox_write_failure(monkeypatch, capsys, mock_host, tmp_path, child_code, error, cause):
+    def write(*_):
+        raise error
+
+    monkeypatch.setattr(ph, "_git_read", _ship_git)
+    monkeypatch.setattr(ph.subprocess, "run", lambda *_, **__: SimpleNamespace(returncode=0))
+    monkeypatch.setattr(ph, "capture_bounded", lambda *_, **__: (child_code, json.dumps(SHIP_RESULT).encode()))
+    monkeypatch.setattr(ph, "safe_write_inbox", write)
+    assert ph.main(["ship"], {"HOME": str(tmp_path)}) == (child_code or 2)
+    cap = capsys.readouterr()
+    assert not cap.out and cause in cap.err and ".tmp/inbox/tachy-pr.json" in cap.err
+    assert "private-path" not in cap.err
+    assert f"tachy が PR を作成済みの可能性があります（exit={child_code}）" in cap.err
+
+
+def test_ship_reports_capture_failure_without_claiming_exit_is_known(monkeypatch, capsys, mock_host, tmp_path):
+    def capture(*_, **__):
+        raise ph.CaptureError("タイムアウトしました")
+
+    monkeypatch.setattr(ph, "_git_read", _ship_git)
+    monkeypatch.setattr(ph.subprocess, "run", lambda *_, **__: SimpleNamespace(returncode=0))
+    monkeypatch.setattr(ph, "capture_bounded", capture)
+    monkeypatch.setattr(ph, "safe_write_inbox", lambda *_: pytest.fail("取得できていない結果を書き込んだ"))
+    assert ph.main(["ship"], {"HOME": str(tmp_path)}) == 2
+    cap = capsys.readouterr()
+    assert not cap.out and "タイムアウトしました" in cap.err
+    assert "tachy が PR を作成済みの可能性があります（exit=不明）" in cap.err
 
 
 @linux_only

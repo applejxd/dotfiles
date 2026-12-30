@@ -19,6 +19,7 @@ sys.path.insert(0, str(SKILLS / "formal-verify" / "scripts"))
 from tachy import pipeline, tidy  # noqa: E402
 from tachy.common import FlowError  # noqa: E402
 from tachy.forge import ForgeClient, evaluate_merged_sha, evaluate_pr_target  # noqa: E402
+from tachy.preflight import run_preflight  # noqa: E402
 from verify_gate import audit_callable  # noqa: E402
 
 BASE, HEAD, REPO = "main", "ai/x", "owner/repo"
@@ -161,7 +162,7 @@ def _observe_sha(expected, merged, actual):
     api = SimpleNamespace(request=request, call=call)
     fc = ForgeClient("gitea", api, "owner", "repo")
     ctx = SimpleNamespace(fc=fc, api=api, target=SimpleNamespace(owner="owner", repo="repo"),
-                          log=lambda _: None, clock=lambda: 0, sleep=lambda _: None)
+                          log=lambda _: None, clock=lambda: 0, sleep=lambda _: None, result={})
     observed = []
     for action in (
         lambda: pipeline.wait_for_merge(ctx, 1, base=BASE, head=HEAD, timeout=0, expect_sha=expected),
@@ -218,3 +219,54 @@ def test_formal_merged_sha_exhaustive_and_canary_audit(monkeypatch):
     }, witness_fn=witness)
     assert report["ok"], report
     assert len(report["killed_mutants"]) == 3, report
+
+
+def test_formal_preflight_stop_priority_and_workflow_resume():
+    def observe(case):
+        forbidden, sandbox, mismatch, auth_missing, behind, workflow, no_push, matches = case
+        env = {"PIB_SANDBOX": sandbox, "TACHY_FORBID_REPOS": " other/r, OWNER/REPO " if forbidden else "other/r"}
+        reads = []
+
+        def probe(name, result):
+            reads.append(name)
+            return result
+
+        def check_remote():
+            if probe("remote", mismatch):
+                raise FlowError("remote mismatch")
+
+        flight = run_preflight(slug=REPO, env=env, check_remote=check_remote, auth_trusted=not auth_missing,
+                               is_ancestor=lambda: probe("base", not behind), workflows_changed=lambda: probe("workflow", workflow),
+                               remote_at_head=(lambda: probe("tip", matches)) if no_push else None, head=HEAD, checked_sha=SHA1)
+        return flight.ok, flight.blocked_reason_code, bool(flight.next_command), tuple(reads)
+
+    def spec(impl):
+        # 書き込み許可と後続読み取りの打ち切りを独立した表で検査する。
+        bools = (False, True)
+        for case in product(bools, ("off", " ON ", " Offline "), *([bools] * 6)):
+            forbidden, sandbox, mismatch, auth_missing, behind, workflow, no_push, matches = case
+            rows = (
+                (forbidden, "WORK_PROFILE_FORBIDDEN", ()),
+                (sandbox == " Offline ", "SANDBOX_OFFLINE", ()),
+                (mismatch, "REMOTE_MISMATCH", ("remote",)),
+                (auth_missing, "AUTH_UNAVAILABLE", ("remote",)),
+                (behind, "BASE_BEHIND", ("remote", "base")),
+                (workflow and (no_push, matches) != (True, True), "WORKFLOWS_HUMAN_PUSH", None),
+            )
+            reason, reads = next(((reason, reads) for reject, reason, reads in rows if reject), ("OK", None))
+            if reads is None:
+                reads = ("remote", "base", "workflow", *(["tip"] if workflow and no_push else []))
+            assert impl(case) == (reason == "OK", reason, reason == "WORKFLOWS_HUMAN_PUSH", reads), case
+
+    good = (False, "off", False, False, False, True, True, True)
+
+    def replace_case(case, i, value):
+        return (*case[:i], value, *case[i + 1:])
+
+    report = audit_callable(spec, observe, {
+        "禁止 repo を無視": lambda c: observe(replace_case(c, 0, False)),
+        "base 遅延を許可": lambda c: observe(replace_case(c, 4, False)),
+        "no-push なら SHA を見ない": lambda c: observe(replace_case(c, 7, True)),
+        "同じ SHA なら no-push が不要": lambda c: observe(replace_case(c, 6, c[6] or c[7])),
+    }, witness_fn=lambda impl: impl(good)[0] and impl(replace_case(good, 7, False))[1] == "WORKFLOWS_HUMAN_PUSH")
+    assert report["ok"] and len(report["killed_mutants"]) == 4, report

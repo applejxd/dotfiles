@@ -27,7 +27,11 @@ EXIT_YELLOW, EXIT_RED = 10, 20
 
 
 class FlowError(Exception):
-    """利用者に見せてよいメッセージだけを持つエラー。"""
+    """利用者に見せてよいメッセージと機械判定用コードを持つエラー。"""
+
+    def __init__(self, message: str, code: str = "ERROR") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class GateUnavailable(FlowError):

@@ -25,7 +25,7 @@ from tachy import auth as tauth  # noqa: E402
 from tachy import cli, onboard, pipeline  # noqa: E402
 from tachy import config as tc  # noqa: E402
 from tachy import gate as tgate  # noqa: E402
-from tachy.common import FlowError, run_git  # noqa: E402
+from tachy.common import EXIT_CI_FAILED, FlowError, run_git  # noqa: E402
 from tachy.context import Context  # noqa: E402
 from tachy.forge import Api, ForgeClient, Target  # noqa: E402
 
@@ -340,8 +340,8 @@ def test_removed_and_abbreviated_verbs_are_rejected(old, capsys):
     assert "invalid choice" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("argv", [["pr", "--dry"], ["pr", "--no-auto"], ["init", "--emit"], ["cleanup", "--work"], ["doctor", "--js"],
-                                  ["--rep", "o/r", "status"], ["pr", "--no-automerge"]])
+@pytest.mark.parametrize("argv", [["pr", "--dry"], ["pr", "--no-auto"], ["init", "--emit"], ["cleanup", "--work"],
+                                  ["doctor", "--js"], ["pr", "--js"], ["--rep", "o/r", "status"], ["pr", "--no-automerge"]])
 def test_option_abbreviation_is_rejected(argv, capsys):
     with pytest.raises(SystemExit) as e:
         cli.main(argv)
@@ -367,6 +367,67 @@ def test_common_options_are_accepted_before_and_after_the_verb():
 
 
 # --- fast: pr ---------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("tier", ["fast", "checked"])
+def test_pr_json_is_one_document_and_keeps_progress_on_stderr(tmp_path, capsys, tier):
+    repo = make_repo(tmp_path)
+    forge = FakeForge(head_sha(repo))
+    env = Env(repo, forge, tier=tier, mg=FakeMG())
+    assert env.run("pr", "--json", "--mode", "client") == 0
+    cap = capsys.readouterr()
+    result = json.loads(cap.out)
+    assert result["schema_version"] == 1 and result["command"] == "pr" and result["platform"] == "gitea"
+    assert result["status"] == "merged" and result["head_sha"] == head_sha(repo) and result["preflight"]["ok"] is True
+    assert "マージ完了" in cap.err
+
+
+def test_pr_json_forbid_repos_stops_before_any_remote_access(tmp_path, monkeypatch, capsys):
+    repo = make_repo(tmp_path)
+    env = Env(repo, FakeForge(head_sha(repo)))
+    monkeypatch.setenv("TACHY_FORBID_REPOS", " other/repo , OwNeR/RePo ")
+    assert env.run("pr", "--json", "--fix") == 1
+    result = json.loads(capsys.readouterr().out)
+    assert (result["status"], result["reason_code"], result["next_actor"], result["next_action"]) == (
+        "blocked", "WORK_PROFILE_FORBIDDEN", "human", "stop")
+    assert not env.forge.calls and not env.pushes
+    # 実際の Context 生成では Gitea トークン未設定でも禁止理由を先に返す。
+    assert cli.main(["pr", "--cwd", str(repo), "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["reason_code"] == "WORK_PROFILE_FORBIDDEN"
+
+
+def test_pr_json_base_behind_stops_before_fix_and_server_writes(tmp_path, capsys):
+    repo = make_repo(tmp_path, ci=False)
+    original_sha = head_sha(repo)
+    git(repo, "switch", "-q", "main")
+    git(repo, "commit", "--allow-empty", "-qm", "advance base")
+    git(repo, "switch", "-q", "ai/x")
+    env = Env(repo, FakeForge(original_sha))
+    assert env.run("pr", "--json", "--mode", "client", "--fix") == 1
+    result = json.loads(capsys.readouterr().out)
+    assert (result["status"], result["reason_code"], result["next_action"]) == ("blocked", "BASE_BEHIND", "update-base")
+    assert head_sha(repo) == original_sha and not env.pushes
+    assert not any(method != "GET" for method, _, _ in env.forge.calls)
+
+
+def test_pr_json_flow_error_redacts_secrets_and_is_opt_in(tmp_path, capsys):
+    repo = make_repo(tmp_path)
+    env = Env(repo, FakeForge(head_sha(repo)))
+    secret = "example-sensitive-string"
+    env.ctx.auth.known_secrets = [secret]
+
+    def fail(*_):
+        raise FlowError(f"test auth: {secret}", code="AUTH_UNAVAILABLE")
+
+    env.ctx.fc.repo_info = fail
+    assert env.run("pr", "--json") == 1
+    cap = capsys.readouterr()
+    result = json.loads(cap.out)
+    assert result["status"] == "error" and result["reason_code"] == "AUTH_UNAVAILABLE"
+    assert "test auth" in result["message"] and secret not in cap.out + cap.err
+    assert env.run("pr") == 1
+    cap = capsys.readouterr()
+    assert not cap.out and "test auth" in cap.err and secret not in cap.err
+
 
 def test_fast_pr_client_lands_with_pinned_head(tmp_path, capsys):
     repo = make_repo(tmp_path)
@@ -505,6 +566,23 @@ def test_fast_pr_server_wait_checks_merged_gitea_pull_ref_sha(tmp_path, monkeypa
         assert "push した先端" in out.err
 
 
+def test_pr_json_server_wait_records_closed_without_merge(tmp_path, monkeypatch, capsys):
+    repo = make_repo(tmp_path)
+    protection = {"enable_status_check": True, "status_check_contexts": ["CI / ci (pull_request)"]}
+    forge = FakeForge(head_sha(repo), protection=protection)
+    env = Env(repo, forge)
+
+    def close_pr(seconds):
+        assert forge.pr is not None and forge.pr["state"] == "open"
+        forge.pr.update(state="closed", merged=False)
+        env.clock.sleep(seconds)
+
+    monkeypatch.setattr(env.ctx, "sleep", close_pr)
+    assert env.run("pr", "--json", "--mode", "server", "--wait", "10") == EXIT_CI_FAILED
+    result = json.loads(capsys.readouterr().out)
+    assert (result["status"], result["reason_code"], result["merged"]) == ("closed", "PR_CLOSED", False)
+
+
 def test_fast_pr_github_forces_client_and_rejects_server_mode(tmp_path):
     repo = make_repo(tmp_path)
     env = Env(repo, FakeForge(head_sha(repo)))
@@ -540,6 +618,27 @@ def test_bundle_land_aggregates_closes_and_lands_to_default_branch(tmp_path, cap
     assert forge.pr and forge.pr["head"]["ref"] == "bundle/x" and forge.pr["base"]["ref"] == "main"
     assert "Closes #4" in forge.pr["body"]
     assert len(forge.merges()) == 1 and env.pushes == []
+
+
+@pytest.mark.parametrize("key, value, reason", [
+    ("TACHY_FORBID_REPOS", " other/repo , OwNeR/RePo ", "PR 提出は禁止"),
+    ("PIB_SANDBOX", "offline", "オフラインの sandbox"),
+])
+def test_bundle_land_preflight_rejects_before_updating_existing_pr(tmp_path, capsys, monkeypatch, key, value, reason):
+    repo = make_repo(tmp_path, branch=None)
+    forge = FakeForge("b" * 40)
+    forge.pr = pr_dict(state="open", head={"ref": "bundle/x", "sha": forge.sha})
+    forge.listing[("closed", "bundle/x")] = [
+        {"number": 3, "title": "feat: a", "body": "Closes #4", "merged": True, "base": {"ref": "bundle/x"}},
+    ]
+    env = Env(repo, forge)
+    monkeypatch.setenv(key, value)
+    assert env.run("bundle", "land", "x") == 1
+    assert not forge.calls and not env.pushes
+    assert reason in capsys.readouterr().err
+    # 実際の Context 生成でも認証より先に拒否理由を返す。
+    assert cli.main(["--cwd", str(repo), "bundle", "land", "x"]) == 1
+    assert reason in capsys.readouterr().err
 
 
 def test_bundle_land_without_merged_children_fails(tmp_path, capsys):
