@@ -252,3 +252,22 @@ npm レジストリ最新版の公開時刻・`package.json`・`dist/` の実行
 - **スコープ合成規則の確認**: `44.0.0`（`#1108`）・`46.1.0` の `src/policy/scope-composition.ts`（`composeScopes` / `redefine`）および `src/policy/permission-manager.ts` を確認。`global` の `permission.mcp` 規則列の末尾に `project` の `t3-code:ci_rerun: "allow"` だけが追加される。
 - **実エンジン検証**: `.tmp/eval/pi-permission-system-46.1.0/package` の `PermissionManager`・`normalizeInput`・`evaluateAnyValue` を `jiti` 経由で直接実行し、グローバル `pi-permission-policy.json` と `.pi/extensions/pi-permission-system/config.json` の合成を 96 ケース（T3 MCP 91 本＋未知 T3 ツール 1 本＋未知 MCP サーバ＋`websearch`＋組み込み資源ツール）で検証した。結果: `Policy issues: []`、プロジェクト適用時の `t3-code:ci_rerun` のみ `allow`（`origin: "project"`）、グローバル単体では `ask`、他の `t3-code:*`（`pull_request_merge`・`pull_request_create`・`pull_request_review` 等 38 本）および未知 MCP はすべてグローバルの `"*": "ask"` のまま維持（不一致 0 件）。
 - **未確認（実機反映後）**: 実機 `~/.pi/agent/npm` への反映後の起動・表示確認（`mise run safe-update` 後に実施）。
+
+## Sol 専用指示の拡張評価（2026-12-31）
+
+`/model` で選んだ Sol にだけ振る舞いの指示を足す。ツールや思考レベルを束ねる `/profile` は今回作らない。
+
+| 候補 | 判断 | 理由 |
+| --- | --- | --- |
+| Pi 本体の `--append-system-prompt` | 手動の代替 | 起動時固定で `/model` に追従しない |
+| [`@gigamori/pi-model-prompts`](https://pi.dev/packages/@gigamori/pi-model-prompts) | 採用 | プロバイダとモデルの完全一致が可能 |
+| [`prompt-per-model`](https://www.npmjs.com/package/prompt-per-model) | 見送り | 信頼済みプロジェクト側の読取も行う |
+| [`pi-prompt-profiles`](https://pi.dev/packages/pi-prompt-profiles) | 保留 | 名前での手動切替は今は不要 |
+
+- **動作と権限**: npm tarball `0.1.2` の実行時ファイル 2 本を確認した。CLI ではエージェントディレクトリ直下の `model-prompts` を読むだけで、命令の実行・独自の通信・ファイル書込・追加ツール登録はない。既存の許可は増やさず、自動で読む指示の保存先に書込禁止を適用する。
+- **保守と利用実績**: MIT、2026-12-26 公開、調査時のカタログの月間ダウンロードは 580。実行時依存は 0、Pi の peer は `^1.5.0`。配布は版固定し、上流が同等機能を標準で備えた場合や名前付きプロファイルへ移行する場合に外す。
+- **文面の根拠**: 過去会話を比較し、曖昧なら先に事実を確かめる、外部待ちと独立な作業は進める、結果の回収と残りの境界まで伝える、の 3 点を採用した。モデル別の運用ログはタスク条件が揃わないため、モデル優劣や指示の効果の測定には使っていない。
+- **送信の確認**: Pi 1.12.0 と公開 tarball を隔離し、ダミー鍵で RPC のモデル切替と模擬 API への送信を確認した。9 回の入力すべてで共通指示を保持した。対象 Sol だけに 1 回入り、Neon・同じ ID の別プロバイダ・ファイル改名後の Sol では 0 回だった。
+- **制約**: `before_agent_start` からプロンプト全文を返す。Sol の応答中に新たに有効になったツールの指示は次の入力まで反映されないことがある。他モデルへ会話は引き継がれる。
+- **子への適用条件**: `pi-subagents@0.91.0` の `child-launch.js` と `child-session.js` は、子の構成によって共有拡張の読み込みを切り替える。共有拡張を読み込む子は対象になり得る。子が送るプロンプトまでは検証していない。
+- **未測定**: 他の stock 拡張と同時に有効にしたときの送信内容、および実モデルの振る舞い。後者は可逆な依頼での不要な確認、必須承認と担当範囲の保持、根拠のない補足、検証までの完遂を指示の有無で比べる。
