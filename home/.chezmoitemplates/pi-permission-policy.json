@@ -765,7 +765,11 @@
       "git -C * flow publish *": { "action": "deny", "reason": "feature 枝のリモートへの公開（publish）は push と同じ扱い。push は利用者が行う（引数に語として publish を含む git flow も止まる。枝名やメッセージの語を変える）" },
       "git -C * flow * publish *": { "action": "deny", "reason": "feature 枝のリモートへの公開（publish）は push と同じ扱い。push は利用者が行う（引数に語として publish を含む git flow も止まる。枝名やメッセージの語を変える）" },
       "git-flow publish *": { "action": "deny", "reason": "feature 枝のリモートへの公開（publish）は push と同じ扱い。push は利用者が行う（引数に語として publish を含む git flow も止まる。枝名やメッセージの語を変える）" },
-      "git-flow * publish *": { "action": "deny", "reason": "feature 枝のリモートへの公開（publish）は push と同じ扱い。push は利用者が行う（引数に語として publish を含む git flow も止まる。枝名やメッセージの語を変える）" }
+      "git-flow * publish *": { "action": "deny", "reason": "feature 枝のリモートへの公開（publish）は push と同じ扱い。push は利用者が行う（引数に語として publish を含む git flow も止まる。枝名やメッセージの語を変える）" },
+      "* ==\n*": { "action": "deny", "reason": "引用なしの == / =~ で行を終えると、権限判定が次の行を引数として飲み込み、deny 対象が素通りする (tree-sitter-bash #381)。区切りは echo --- か echo '==' にする (複数行の文字列内で誤爆したら、行末の == を避けるか、ファイル経由で渡す)" },
+      "* =~\n*": { "action": "deny", "reason": "引用なしの == / =~ で行を終えると、権限判定が次の行を引数として飲み込み、deny 対象が素通りする (tree-sitter-bash #381)。区切りは echo --- か echo '==' にする (複数行の文字列内で誤爆したら、行末の == を避けるか、ファイル経由で渡す)" },
+      "* == \n*": { "action": "deny", "reason": "引用なしの == / =~ で行を終えると、権限判定が次の行を引数として飲み込み、deny 対象が素通りする (tree-sitter-bash #381)。区切りは echo --- か echo '==' にする (複数行の文字列内で誤爆したら、行末の == を避けるか、ファイル経由で渡す)" },
+      "* =~ \n*": { "action": "deny", "reason": "引用なしの == / =~ で行を終えると、権限判定が次の行を引数として飲み込み、deny 対象が素通りする (tree-sitter-bash #381)。区切りは echo --- か echo '==' にする (複数行の文字列内で誤爆したら、行末の == を避けるか、ファイル経由で渡す)" }
     },
     "mcp": {
       "*": "ask",
