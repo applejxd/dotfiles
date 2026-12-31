@@ -17,6 +17,7 @@
 | --- | --- | --- |
 | [pwsh 7.6.x の更新通知クラッシュ](#pwsh-76x-の更新通知クラッシュ) | `300_windows/run_after_351_pwsh_update_check_off.ps1` | 修正版の pwsh が出て、通知が出ても落ちないと確認できたとき |
 | [pi-permission-system の cd 先の誤判定](#pi-permission-system-の-cd-先の誤判定) | `agent-instructions-stock.md` の「確認（ask）」の 1 行（`cd` は絶対パスで書く） | `@gotgenes/pi-permission-system` の修正版が出て、再実験で `cd ~/…` の誤判定が消えたと確認できたとき |
+| [tree-sitter-bash の == による改行の飲み込み](#tree-sitter-bash-の--による改行の飲み込み) | `pi-permission-policy.json` の `==` / `=~` の `deny` 4 件と判定表の例 | `tree-sitter-bash` #381 が直った版が拡張に入り、再実験で次の行が独立して判定されるとき |
 
 ## pwsh 7.6.x の更新通知クラッシュ
 
@@ -117,3 +118,18 @@ for (const c of [`cd ${H}/.pi/agent && cat auth.json`, "cd ~/.pi/agent && cat au
   - `test/test_pi_stock_config.py` の `test_stock_agents_md_asks_for_absolute_cd_until_upstream_fix`
   - `agent-config-generation.md` の「確認で待たせない方針」④の括弧書き
   - この小節と一覧の行
+
+## tree-sitter-bash の == による改行の飲み込み
+
+`tree-sitter-bash` は、コマンドの引数の `==` / `=~` で行が終わると、改行を越えて後ろを引数の正規表現として読みます。
+`@gotgenes/pi-permission-system` はこの構文木でコマンドを分解するため、次の行の `deny` が効かなくなります。
+
+- 出典（2026-12-31 取得。#381 は 2026-12-12 起票）:
+  [tree-sitter-bash #381](https://github.com/tree-sitter/tree-sitter-bash/issues/381)（open）、
+  修正案の [PR #380](https://github.com/tree-sitter/tree-sitter-bash/pull/380)（マージされずに close）
+- 実測（`46.1.0`・`tree-sitter-bash` 0.25.1。判定エンジンに渡しただけで実行していない）: `echo ==` + 改行の後の
+  `git push`・`sudo`・`chezmoi apply`・`git commit --no-verify` が `allow`。`echo ---`・`echo '=='` なら `deny` のまま
+- 対処と限界は [permission-system の設定](agent-config-generation.md#permission-system-の設定)の「`==` / `=~` で行を終える形の `deny`」。
+  エージェント指示の「区切りの出力」の行は、上流が直った後も書き方の約束として残してよい
+- **撤去**: 修正版の `tree-sitter-bash` を含む拡張の版へ上げ、判定表の `echo ==` + 改行の例を、ガードの 4 件を外しても
+  `deny`（次の行の規則）になると確認する。その後、ガードの 4 件・誤爆を記録した例・この小節と一覧の行・仕様の該当の項を消す
