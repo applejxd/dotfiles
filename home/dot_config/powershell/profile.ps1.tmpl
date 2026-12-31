@@ -112,6 +112,10 @@ if ($env:SSH_CONNECTION) {
   }
 }
 
+# 起動した T3 Code などが、ここで組んだ PATH を読む。対話・非対話を問わず、`ssh.exe` を Git for Windows 同梱にする
+. "$PSScriptRoot/git-ssh-path.ps1"
+Add-GitSshPathEntry
+
 Remove-DuplicateEnvPathEntry
 
 # see https://github.com/junegunn/fzf/wiki/Windows
