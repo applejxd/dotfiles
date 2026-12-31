@@ -461,6 +461,8 @@ pi の配色テーマ `iceberg`（暗色）を配る。目的は配色の読み�
 
 - **正本**: [sol-behavior.md](../../home/dot_pi/agent/model-prompts/sol-behavior.md)。モデルに対する追加指示の本文を Markdown に分離する。将来、名前付きプロファイルに移す場合も本文を使い回せる。
 - **配備**: `pi-stock-packages` の `@gigamori/pi-model-prompts@0.1.2` を使う。プロジェクト側のファイルは読まない。追加指示の置き場は `path_write` で保護する。
+- **確認**: 送信内容に指示が入るかは、[観測の案件の手順](../change/0070-sol-profile-evaluation.md#群に数える条件)で確かめる。Sol 本人への質問では確かめられない。
+- **評価**: 効果の観測は [CHG-0070](../change/0070-sol-profile-evaluation.md) で行う。残すかはその中間判定で決める。
 - **切り替え**: `/model` で対象外にすると、次の入力から追加指示が外れる。会話は残る。返答がすでに実行中ならその応答は切り替わらない。
 - **Sol のまま戻す**: 利用者の端末で配備先 `~/.pi/agent/model-prompts/sol-behavior.md` を `.md` 以外の拡張子に改名する。次の入力から無効になり、次回の chezmoi 反映で元に戻る。恒久撤去では正本と package 宣言を外し、利用者が配備先に残るファイルも削除する。
 - **制約**: 拡張は Sol にプロンプト全文を組み直して渡す。キャッシュや途中のツール宣言の差分更新に影響し得る。[/profile 構想とは別の拡張評価](../research/agents/pi-stock-packages-evaluation-2026-11.md#sol-専用指示の拡張評価2026-12-31)を参照。
