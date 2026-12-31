@@ -787,7 +787,21 @@
   {"cmd": "gt --user bob label create x", "perm": "deny", "csn": "allowed", "note": "前置き --user 付きでも label は deny"},
   {"cmd": "gt --cwd . label create x", "perm": "deny", "csn": "allowed", "note": "前置き --cwd 付きでも label は deny"},
   {"cmd": "gt --user bob --host example.invalid label delete x", "perm": "deny", "csn": "allowed"},
-  {"cmd": "gt -R o/r issue list --label bug", "perm": "allow", "csn": "allowed", "note": "前置き -R と読取 --label の組み合わせでも誤爆しない"}
+  {"cmd": "gt -R o/r issue list --label bug", "perm": "allow", "csn": "allowed", "note": "前置き -R と読取 --label の組み合わせでも誤爆しない"},
+  {"cmd": "echo ==\ngit push origin main", "perm": "deny", "csn": "blocked", "note": "TEMP-REMOVE (docs/spec/temporary-workarounds.md): 引用なし == の直後の改行で次の行が引数に飲み込まれる (tree-sitter-bash #381)。ガードが無いと allow"},
+  {"cmd": "echo ==\nsudo ls", "perm": "deny", "csn": "allowed", "note": "cc-safety-net は止めないので、ここのガードだけが止める"},
+  {"cmd": "echo ==\nchezmoi apply", "perm": "deny", "csn": "allowed", "note": "人間専用の反映が素通りしない"},
+  {"cmd": "echo =~\nsudo ls", "perm": "deny", "csn": "allowed", "note": "=~ も同じ"},
+  {"cmd": "echo == \nsudo ls", "perm": "deny", "csn": "allowed", "note": "行末の空白 1 つでも飲み込む"},
+  {"cmd": "echo =~ \nsudo ls", "perm": "deny", "csn": "allowed"},
+  {"cmd": "echo '=='\necho done", "perm": "allow", "csn": "allowed", "note": "引用した == は区切りに使える"},
+  {"cmd": "echo ---\necho done", "perm": "allow", "csn": "allowed"},
+  {"cmd": "echo '=='\nsudo ls", "perm": "deny", "csn": "allowed", "note": "案内する区切りなら、次の行は独立して判定される"},
+  {"cmd": "echo ---\nsudo ls", "perm": "deny", "csn": "allowed"},
+  {"cmd": "echo == x\necho done", "perm": "allow", "csn": "allowed", "note": "同じ行に語が続けば飲み込まないので通す"},
+  {"cmd": "test \"$a\" == b\necho done", "perm": "allow", "csn": "allowed"},
+  {"cmd": "if [ \"$a\" == b ]; then\n  echo ok\nfi", "perm": "allow", "csn": "allowed", "note": "複合文全体の綴りに誤爆しない"},
+  {"cmd": "echo \"== title ==\nbody\"", "perm": "deny", "csn": "allowed", "note": "受容した誤爆: 文字列内でも ` ==` で行を終えると止まる (glob は引用を見分けられない)"}
  ],
  "surface": [
   ["external_directory_read", "/tmp/a/b.txt", "allow"],
