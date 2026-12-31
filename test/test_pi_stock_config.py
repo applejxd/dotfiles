@@ -420,6 +420,25 @@ def test_stock_packages_include_background_btw_token_rate_and_workspace_history(
         assert any(p.startswith(prefix) for p in pkgs), prefix
 
 
+@pytest.mark.parametrize("os_name", ["linux", "windows", "darwin"])
+@pytest.mark.parametrize(("username", "personal"), [("applejxd", True), ("tester", False)])
+def test_model_prompt_and_extension_are_deployed_together_on_personal_machines(tmp_path, os_name, username, personal):
+    context = {"os_name": os_name, "username": username}
+    packages = render('{{ includeTemplate "pi-stock-packages" . }}', tmp_path, **context).splitlines()
+    ignored = lines(render_file(".chezmoiignore.tmpl", tmp_path, **context))
+    assert packages.count("npm:@gigamori/pi-model-prompts@0.1.2") == int(personal)
+    assert (".pi/agent/model-prompts/" in ignored) == (not personal)
+    assert (".pi/agent/model-prompts/**" in ignored) == (not personal)
+
+
+def test_sol_instructions_require_exact_copilot_sol_model():
+    packet = HOME_SRC / "dot_pi" / "agent" / "model-prompts" / "sol-behavior.md"
+    heading, frontmatter, body = packet.read_text(encoding="utf-8").split("---\n", 2)
+    assert heading == ""
+    assert sorted(frontmatter.splitlines()) == ["model: gpt-6.2-sol", "provider: github-copilot"]
+    assert body.strip()
+
+
 def test_stock_packages_exclude_plan_mode_and_goal():
     packages = (HOME_SRC / ".chezmoitemplates" / "pi-stock-packages").read_text(encoding="utf-8")
     for name in ("@narumitw/pi-plan-mode", "@narumitw/pi-goal"):

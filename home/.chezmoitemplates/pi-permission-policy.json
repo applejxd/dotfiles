@@ -195,6 +195,8 @@
       "~/.pi/agent/agents/*": { "action": "deny", "reason": "pi の設定・拡張・agent 定義・package・本体・ツール（bin・git）・プロンプトは書き換えない。囲いの外で、次のコマンド・次の起動から実行・読み込みされる（囲いの起動も、権限の設定も含む）。変えるのは利用者（chezmoi）" },
       "~/.pi/agent/prompts": { "action": "deny", "reason": "pi の設定・拡張・agent 定義・package・本体・ツール（bin・git）・プロンプトは書き換えない。囲いの外で、次のコマンド・次の起動から実行・読み込みされる（囲いの起動も、権限の設定も含む）。変えるのは利用者（chezmoi）" },
       "~/.pi/agent/prompts/*": { "action": "deny", "reason": "pi の設定・拡張・agent 定義・package・本体・ツール（bin・git）・プロンプトは書き換えない。囲いの外で、次のコマンド・次の起動から実行・読み込みされる（囲いの起動も、権限の設定も含む）。変えるのは利用者（chezmoi）" },
+      "~/.pi/agent/model-prompts": { "action": "deny", "reason": "モデル別のシステム指示の置き場。次の入力から自動で読み込むため、変更は利用者（chezmoi）が行う" },
+      "~/.pi/agent/model-prompts/*": { "action": "deny", "reason": "モデル別のシステム指示は次の入力から自動で読み込むため、変更は利用者（chezmoi）が行う" },
       "~/.pi/agent/skills": { "action": "deny", "reason": "pi の設定・拡張・agent 定義・package・本体・ツール（bin・git）・プロンプトは書き換えない。囲いの外で、次のコマンド・次の起動から実行・読み込みされる（囲いの起動も、権限の設定も含む）。変えるのは利用者（chezmoi）" },
       "~/.pi/agent/skills/*": { "action": "deny", "reason": "pi の設定・拡張・agent 定義・package・本体・ツール（bin・git）・プロンプトは書き換えない。囲いの外で、次のコマンド・次の起動から実行・読み込みされる（囲いの起動も、権限の設定も含む）。変えるのは利用者（chezmoi）" },
       "~/.pi/agent/themes": { "action": "deny", "reason": "pi の設定・拡張・agent 定義・package・本体・ツール（bin・git）・プロンプトは書き換えない。囲いの外で、次のコマンド・次の起動から実行・読み込みされる（囲いの起動も、権限の設定も含む）。変えるのは利用者（chezmoi）" },

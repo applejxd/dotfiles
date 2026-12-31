@@ -125,6 +125,7 @@ pi の設定は、1 か所にまとまっていない。これは pi の標準�
 | `~/.pi/agent/extensions/subagent/config.json`・`agents/` | pi-subagents の設定と agent 定義（下の「pi-subagents の設定」） |
 | `~/.pi/agent/compaction.json` | `modify_` で配る（下の「圧縮の設定」） |
 | `~/.pi/agent/prompts/`（`/fleet`・`/stepback`・`/plan`） | 全 OS に配る静的なファイル（[下](#プロンプトテンプレート)） |
+| `~/.pi/agent/model-prompts/sol-behavior.md` | 個人の機だけに配る [Sol 専用システム指示](#sol-専用システム指示) |
 | `~/.pi/agent/keybindings.json`・`themes/` | 静的なファイル（ファイルごとこのリポジトリの持ち物。手で足したキーは次の apply で消える） |
 | `~/.cc-safety-net/` | cc-safety-net の規則（下の「cc-safety-net の規則」） |
 | `~/.config/agents/env_check.py` | 環境変数診断。Windows にも配り、`py -3` で実行する。ファイル単体の外部読み取りのみ `allow`、書き込みは `ask` のまま。 |
@@ -450,6 +451,19 @@ pi の配色テーマ `iceberg`（暗色）を配る。目的は配色の読み�
 - **試験**: `test/test_pi_stock_config.py`（上の手順の要点の語が残っている、文面に撤去した自作ハーネスの語が無い）、
   `test/test_pi_commands_doc.py`（[早見](pi-commands.md)と実物の一致）。
 - **既存の機への反映**: `chezmoi apply`（`~/.pi/agent/prompts` だけに絞ってよい）。全体の `apply` は他のスクリプトも動かすので、絞る。
+
+### Sol 専用システム指示
+
+個人の機では、`/model` で `github-copilot/gpt-6.2-sol` を選ぶと次の入力から専用の指示を足す。
+共通の `AGENTS.md`・モデルの既定・思考レベル・ツールは変えない。
+拡張を読み込む Pi セッションに適用する。別プロバイダの Sol や他モデルは対象外である。
+子セッションが共有の拡張を読み込む構成なら、同じ Sol を使う子も対象になる。子の役割やツール制限は変更しない。
+
+- **正本**: [sol-behavior.md](../../home/dot_pi/agent/model-prompts/sol-behavior.md)。モデルに対する追加指示の本文を Markdown に分離する。将来、名前付きプロファイルに移す場合も本文を使い回せる。
+- **配備**: `pi-stock-packages` の `@gigamori/pi-model-prompts@0.1.2` を使う。プロジェクト側のファイルは読まない。追加指示の置き場は `path_write` で保護する。
+- **切り替え**: `/model` で対象外にすると、次の入力から追加指示が外れる。会話は残る。返答がすでに実行中ならその応答は切り替わらない。
+- **Sol のまま戻す**: 利用者の端末で配備先 `~/.pi/agent/model-prompts/sol-behavior.md` を `.md` 以外の拡張子に改名する。次の入力から無効になり、次回の chezmoi 反映で元に戻る。恒久撤去では正本と package 宣言を外し、利用者が配備先に残るファイルも削除する。
+- **制約**: 拡張は Sol にプロンプト全文を組み直して渡す。キャッシュや途中のツール宣言の差分更新に影響し得る。[/profile 構想とは別の拡張評価](../research/agents/pi-stock-packages-evaluation-2026-11.md#sol-専用指示の拡張評価2026-12-31)を参照。
 
 ### 会社の Pi のモデルプロファイルを切り替える
 
