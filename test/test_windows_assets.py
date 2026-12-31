@@ -185,6 +185,161 @@ def test_windows_shell_helpers_handle_selection_safely():
     assert "$uid = [int]" in wsl
 
 
+def test_ssh_exe_on_path_is_git_for_windows_openssh(tmp_path: Path):
+    """Windows 標準の ssh (9.5) は耐量子の鍵交換を持たないので、PATH の ssh.exe を Git 同梱にする。
+
+    PowerShell 以外のアプリ (T3 Code など) はプロファイルを非対話で読んで PATH を組むので、alias では届かない。
+    """
+    powershell_dir = ROOT / "home/dot_config/powershell"
+    path_script = powershell_dir / "git-ssh-path.ps1"
+    shim_script = ROOT / "home/.chezmoiscripts/300_windows/run_after_346_git_ssh_shim.ps1"
+    for script in (path_script, shim_script):
+        assert script.read_bytes().startswith(b"\xef\xbb\xbf"), script.name
+
+    profile = (powershell_dir / "profile.ps1.tmpl").read_text(encoding="utf-8-sig")
+    call = "\nAdd-GitSshPathEntry\n"
+    assert profile.count(call) == 1
+    # 非対話でも足し、重複を畳む前に足す。会社 PC でも使うので、機の種類で分岐しない
+    assert profile.index(call) < profile.index("\nRemove-DuplicateEnvPathEntry\n") < profile.index("[Console]::IsInputRedirected")
+    assert "is-work" not in profile[: profile.index(call)]
+
+    path_code = path_script.read_text(encoding="utf-8-sig")
+    shim_code = shim_script.read_text(encoding="utf-8-sig")
+    # `Git\usr\bin` を PATH に足すと、find.exe / sort.exe などが隠れる
+    assert '$env:Path = "$directory;$env:Path"' in path_code
+    assert "'.local', 'share', 'git-ssh-shim'" in path_code
+    # 自作のバイナリを作らず、scoop の標準の shim を使う。鍵の管理系は Windows 標準のまま
+    assert "'supporting', 'shims', 'kiennq', 'shim.exe'" in shim_code and "Add-Type" not in shim_code
+    assert "foreach ($name in 'scp', 'sftp', 'ssh')" in shim_code
+
+    candidates = [shutil.which("pwsh")]
+    if sys.platform == "win32":
+        candidates.append(shutil.which("powershell"))
+    # 置きだけあって起動できない pwsh (版を選んでいない shim など) は、無いものとして扱う
+    shells = [
+        exe for exe in candidates
+        if exe and subprocess.run(
+            [exe, "-NoProfile", "-Command", "exit 0"], capture_output=True, timeout=120
+        ).returncode == 0
+    ]
+    if sys.platform == "win32":
+        assert shells, "PowerShell が見つかりません"
+
+    windows = sys.platform == "win32"
+    for index, exe in enumerate(shells):
+        root = tmp_path / str(index)
+        template = root / "scoop/apps/scoop/current/supporting/shims/kiennq/shim.exe"
+        template.parent.mkdir(parents=True)
+        template.write_bytes(b"shim-v1")
+        installer = root / "installer.ps1"
+        installer.write_bytes(shim_script.read_bytes())
+
+        env = dict(os.environ, USERPROFILE=str(root / "home"), SCOOP=str(root / "scoop"))
+        env.pop("DOTFILES_GIT_SSH", None)
+        if windows:
+            # 実物の Git (マシン全体かユーザー単位。CI の windows ランナーにもある) で、KEX の確認まで通す
+            git_bins = [
+                Path(os.environ["PROGRAMFILES"]) / "Git/usr/bin",
+                Path(os.environ["LOCALAPPDATA"]) / "Programs/Git/usr/bin",
+            ]
+        else:
+            env.update(ProgramFiles=str(root / "pf"), LOCALAPPDATA=str(root / "local"))
+            git_bins = [root / "local/Programs/Git/usr/bin"]
+            _fake_git_openssh(root / "pf/Git/usr/bin", "curve25519-sha256")
+            _fake_git_openssh(git_bins[0], "mlkem768x25519-sha256")
+
+        def run(script: Path, exe: str = exe, env: dict[str, str] = env) -> list[str]:
+            result = subprocess.run(
+                [exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=120,
+            )
+            assert result.returncode == 0, result.stdout + result.stderr
+            return result.stdout.splitlines()
+
+        directory = root / "home/.local/share/git-ssh-shim"
+        # マシン全体の Git が古くても、ユーザー単位の Git が耐量子対応ならそちらを選ぶ
+        run(installer)
+        names = ["scp.exe", "scp.shim", "sftp.exe", "sftp.shim", "ssh.exe", "ssh.shim"]
+        assert sorted(entry.name for entry in directory.iterdir()) == names
+
+        def config(name: str, directory: Path = directory) -> bytes:
+            return (directory / f"{name}.shim").read_bytes()
+
+        git_bin = Path(config("ssh").decode().split('"')[1]).parent
+        assert git_bin in git_bins, git_bin
+        for name in ("ssh", "scp", "sftp"):
+            assert (directory / f"{name}.exe").read_bytes() == b"shim-v1"
+            # shim は先頭のバイトからキー名を読むので、BOM を付けない
+            assert config(name) == f'path = "{git_bin / f"{name}.exe"}"\r\n'.encode()
+        # 既にある中継の実行ファイルは書き換えない (使用中でありうる)。中継先だけを直す
+        template.write_bytes(b"shim-v2")
+        expected = config("ssh")
+        (directory / "ssh.shim").write_text('path = "old"\n', encoding="utf-8")
+        run(installer)
+        assert (directory / "ssh.exe").read_bytes() == b"shim-v1" and config("ssh") == expected
+
+        probe = root / "probe.ps1"
+        probe.write_text(
+            f". '{path_script}'\n"
+            "$env:Path = 'one;two'\n"
+            "Add-GitSshPathEntry\n"
+            '"added=$env:Path"\n'
+            # 親から引き継いだ分も外れる
+            "$env:DOTFILES_GIT_SSH = '0'; Add-GitSshPathEntry\n"
+            '"optout=$env:Path"\n'
+            "$env:DOTFILES_GIT_SSH = $null; Add-GitSshPathEntry\n"
+            f"[System.IO.File]::WriteAllText('{directory / 'ssh.shim'}', 'path = \"missing\"')\n"
+            "Add-GitSshPathEntry\n"
+            '"nogit=$env:Path"\n',
+            encoding="utf-8-sig",
+        )
+        lines = run(probe)
+        assert f"added={directory};one;two" in lines, lines
+        assert "optout=one;two" in lines and "nogit=one;two" in lines, lines
+
+        # 配置に失敗しても `chezmoi apply` を止めず、中継先の無い実行ファイルを残さない
+        broken = root / "broken"
+        blocked = broken / ".local/share/git-ssh-shim/scp.shim.new"
+        blocked.mkdir(parents=True)
+        run(installer, env=dict(env, USERPROFILE=str(broken)))
+        assert [entry.name for entry in blocked.parent.iterdir()] == ["scp.shim.new"]
+        # 置き場そのものを作れなくても同じ
+        (root / "file").write_bytes(b"")
+        run(installer, env=dict(env, USERPROFILE=str(root / "file")))
+
+        if not windows:
+            # 耐量子対応の Git が無ければ何も作らない
+            old = root / "old"
+            run(installer, env=dict(env, USERPROFILE=str(old), LOCALAPPDATA=str(root / "none")))
+            assert not old.exists()
+            # 既定外の場所の Git は、PATH の <root>/cmd/git.exe から見つける。cmd の下でない git.exe は先にあっても使わない
+            custom, decoy = root / "custom", root / "decoy"
+            for git_root, directory_name in ((custom, "cmd"), (decoy, "shims")):
+                _fake_git_openssh(git_root / "usr/bin", "mlkem768x25519-sha256")
+                (git_root / directory_name).mkdir()
+                (git_root / directory_name / "git.exe").write_text("#!/bin/sh\n", encoding="utf-8")
+                (git_root / directory_name / "git.exe").chmod(0o755)
+            path = os.pathsep.join([str(decoy / "shims"), str(custom / "cmd"), env["PATH"]])
+            run(installer, env=dict(env, USERPROFILE=str(old), LOCALAPPDATA=str(root / "none"), PATH=path))
+            found = (old / ".local/share/git-ssh-shim/ssh.shim").read_text(encoding="utf-8")
+            assert str(custom / "usr/bin/ssh.exe") in found, found
+            # 起動済みのシェルは中継を PATH に持つので、対応する Git が無くなっても作成済みの中継は壊さない
+            run(installer)
+            kept = config("ssh")
+            _fake_git_openssh(git_bin, "curve25519-sha256")
+            run(installer)
+            assert (directory / "ssh.exe").exists() and config("ssh") == kept
+
+
+def _fake_git_openssh(git_bin: Path, kex: str) -> None:
+    """`ssh -Q kex` に答える偽の Git 同梱 OpenSSH (Windows 以外の pwsh が実行する)。"""
+    git_bin.mkdir(parents=True, exist_ok=True)
+    for name in ("ssh", "scp", "sftp", "ssh-add", "find"):
+        tool = git_bin / f"{name}.exe"
+        tool.write_text(f"#!/bin/sh\necho {kex}\n", encoding="utf-8")
+        tool.chmod(0o755)
+
+
 PROFILE_LOADER_INCLUDE = '{{ includeTemplate "powershell/profile-loader.ps1" . | trim }}'
 
 
