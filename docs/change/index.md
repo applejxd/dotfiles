@@ -16,7 +16,7 @@
 | [0068](0068-fast-pr-landing-command.md) | 全 repo 共通の高速 PR（着地コマンド 1 本）を実装・検証する | In progress | 段 1〜6 は実装済み（段 6 と push 先のガードは未適用）。GitHub 実機と T3 の push のガード通過の実機確認、ADR-0047 の Accepted と未決 Q3〜Q7 が未承認 | push・PR 提出と `chezmoi apply`、機ごとの `config.local` へ許可リストを追記して実機確認 | 2026-12-20 |
 | [0069](0069-tachy-v2.md) | PR パイプラインを 3 ティア設定の `tachy v2` へ統一 | In progress | 段 3 は PR #178（`db78f430`）で実証完了。段 4 は PR #179 で統合。ADR-0049 の変更で旧 CI 入口を撤去 | main への移行・展開後に実機確認 | 2026-12-23 |
 | [0070](0070-sol-profile-evaluation.md) | Sol 専用システム指示の早期デプロイを観測して判定する | In progress | 指示なしの Sol 群はプロバイダ差が交絡する（暫定） | 実機反映後に 3 群へ割り当て、10 タスクか 2 週間で中間判定 | 2026-12-31 |
-| [0071](0071-ssh-pqc-migration.md) | SSH の耐量子化を段階的に導入する | In progress | 安定版の OS に OpenSSH 10.7 が無く耐量子署名は未達。Windows 標準は耐量子 KEX 非対応 | 接続経路 1 本の試験（G1）を実行し、G2〜G4 を判断する | 2026-12-31 |
+| [0071](0071-ssh-pqc-migration.md) | SSH の耐量子化を段階的に導入する | In progress | 安定版の OS に OpenSSH 10.7 が無く耐量子署名は未達。Windows 標準は耐量子 KEX 非対応 | 最初の 1 経路の仕上げ（鍵項目の移行、G2、G4）を利用者が実行し、ほかの経路へ広げる | 2026-12-31 |
 
 ## 保留
 
