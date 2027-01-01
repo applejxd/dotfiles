@@ -18,6 +18,7 @@
 | [pwsh 7.6.x の更新通知クラッシュ](#pwsh-76x-の更新通知クラッシュ) | `300_windows/run_after_351_pwsh_update_check_off.ps1` | 修正版の pwsh が出て、通知が出ても落ちないと確認できたとき |
 | [pi-permission-system の cd 先の誤判定](#pi-permission-system-の-cd-先の誤判定) | `agent-instructions-stock.md` の「確認（ask）」の 1 行（`cd` は絶対パスで書く） | `@gotgenes/pi-permission-system` の修正版が出て、再実験で `cd ~/…` の誤判定が消えたと確認できたとき |
 | [tree-sitter-bash の == による改行の飲み込み](#tree-sitter-bash-の--による改行の飲み込み) | `pi-permission-policy.json` の `==` / `=~` の `deny` 4 件と判定表の例 | `tree-sitter-bash` #381 が直った版が拡張に入り、再実験で次の行が独立して判定されるとき |
+| [T3 Code の idle 中の完了通知の欠落](#t3-code-の-idle-中の完了通知の欠落) | `agent-instructions-stock.md` の「委譲の作法」の例外 1 項目（同じターンで `subagent_wait`） | 上流の修正を含む T3 Code で、ターンを閉じた子スレッドが完了通知で再開すると実機で確認できたとき |
 
 ## pwsh 7.6.x の更新通知クラッシュ
 
@@ -117,6 +118,29 @@ for (const c of [`cd ${H}/.pi/agent && cat auth.json`, "cd ~/.pi/agent && cat au
     （確認が出るだけで誤りではない）ので、行ごと消すか `$VAR` の注意だけに縮めるかは、そのとき利用者に確認する
   - `test/test_pi_stock_config.py` の `test_stock_agents_md_asks_for_absolute_cd_until_upstream_fix`
   - `agent-config-generation.md` の「確認で待たせない方針」④の括弧書き
+  - この小節と一覧の行
+
+## T3 Code の idle 中の完了通知の欠落
+
+T3 Code 配下の Pi の子スレッドで、`reviewer` などの Pi ネイティブの子を起動してターンを閉じると、
+完了通知が届かず、子の結果を受け取れないことがあります。
+
+- 出典（2027-01-01 取得）: [t3code PR #52911](https://github.com/pingdotgg/t3code/pull/52911)（2026-12-10 マージ）。
+  委譲された Pi の子がターンを閉じると、完了通知の前に T3 が Pi のプロセスを終了する不具合を直したもの。
+  直した後も、通知が 5 秒の猶予に間に合わなければ旧挙動が残ると、PR 本文に書かれている
+- 利用中の T3 Code（`0.1.18` 系）にこの修正が入っているかは**未確認**。手元の欠落が同じ原因かも未確認
+- 対処: T3 Code のツールがあるセッションでは、ターンを閉じず同じターン内で `subagent_wait` を呼ぶ。
+  [`forceTopLevelAsync`](agent-config-generation.md#pi-subagents-の設定) は外さない（前景の子には権限確認機構が載らない）
+- 実測（2027-01-01、T3 配下の子スレッド、`pi-subagents@0.91.0`、`reviewer` 1 件）:
+  子の質問で待機が一度戻り、返信の直後の待機も「attention required」ですぐ戻った。呼び直すと完了まで待て、
+  同じターン内に完了通知で最終報告を受け取れた。`subagent_wait` の戻り値は要約と結果ファイルの場所だけで、
+  `subagent_status` の `view: "transcript"` では最終報告の本文も読めた。ターンを閉じた場合の欠落は、この回では再現していない
+- 限界: 指示であり強制ではない。待つ間、親は別の作業へ移れない。`bg_run` など、子以外の背景の通知は対象外（未確認）
+- **撤去**: 上の修正を含む版の T3 Code で、子スレッドに `reviewer` を起動させてターンを閉じ、
+  完了通知で再開して結果を受け取ることを確認する（完了が速い子と遅い子の両方）。その後、次を消す。
+  - `home/.chezmoitemplates/agent-instructions-stock.md` の `TEMP-REMOVE` の例外の項目
+  - `test/test_pi_stock_config.py` の `test_stock_agents_md_waits_in_turn_under_t3_until_upstream_fix`
+  - `agent-config-generation.md` の「常設の委譲の指示」の例外の記述
   - この小節と一覧の行
 
 ## tree-sitter-bash の == による改行の飲み込み
