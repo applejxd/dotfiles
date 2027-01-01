@@ -11,4 +11,4 @@ allowed-tools: Read, Write, Edit, Grep, Glob, Bash(uv run pre-commit run --files
 3. **`SKILL.md` の作成・改稿、発火条件の改善**: [スキルの設計と作成](references/skill-authoring.md)を読む。創作・探索を含む設計や、スキルが発想を縛る原因の点検には[方向と自由度の設計](references/creative-design.md)も使う。
 4. **実測監査**: [Ablation・ルーティング監査](references/ablation-audit.md)の汚染防止 4 原則に従う。クリーンな `delegate` で正例・負例を比較し、`AGENTS.md` は節単位、`SKILL.md` は発火と本文を別々に判定する。
 
-既定は差分・監査結果の提案まで。利用者の明示依頼なしに対象ファイルへ書き込まない。会話の文脈・利用者確認・監査の比較が必要なので `context: fork` は付けない。
+既定は差分・監査結果の提案まで。利用者の明示依頼なしに対象ファイルへ書き込まない（共通指示「合意したルールの記録」が適用される反映は、その条件の範囲で依頼に含む）。会話の文脈・利用者確認・監査の比較が必要なので `context: fork` は付けない。

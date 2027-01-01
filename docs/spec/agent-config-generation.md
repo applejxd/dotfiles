@@ -50,6 +50,7 @@ test/
 
 | 判断すること | 正本 |
 | --- | --- |
+| 会話で合意した永続ルールの反映先 | [共通指示: 合意したルールの記録](../../home/.chezmoitemplates/agent-instructions-common.md#合意したルールの記録) |
 | 監査資料の渡し方・代理承認しない境界 | [共通指示: 独立監査と権限境界](../../home/.chezmoitemplates/agent-instructions-common.md#独立監査と権限境界) |
 | 作業先・多ターン通知・スレッドの終了 | [共通指示: T3 Code 接続時の運用](../../home/.chezmoitemplates/agent-instructions-common.md#t3-code-接続時の運用) |
 | GitHub / Gitea の PR 監視と着地 | [ai-pr-pipeline](../../home/dot_agents/skills/ai-pr-pipeline/SKILL.md#提出後の監視と着地) |
