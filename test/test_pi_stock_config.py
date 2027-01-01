@@ -420,23 +420,54 @@ def test_stock_packages_include_background_btw_token_rate_and_workspace_history(
         assert any(p.startswith(prefix) for p in pkgs), prefix
 
 
-@pytest.mark.parametrize("os_name", ["linux", "windows", "darwin"])
-@pytest.mark.parametrize(("username", "personal"), [("applejxd", True), ("tester", False)])
-def test_model_prompt_and_extension_are_deployed_together_on_personal_machines(tmp_path, os_name, username, personal):
-    context = {"os_name": os_name, "username": username}
-    packages = render('{{ includeTemplate "pi-stock-packages" . }}', tmp_path, **context).splitlines()
-    ignored = lines(render_file(".chezmoiignore.tmpl", tmp_path, **context))
-    assert packages.count("npm:@gigamori/pi-model-prompts@0.1.2") == int(personal)
-    assert (".pi/agent/model-prompts/" in ignored) == (not personal)
-    assert (".pi/agent/model-prompts/**" in ignored) == (not personal)
+# --- Sol 専用システム指示の廃止 (CHG-0070) ---
+# 配布先の一致と frontmatter の条件の検査は、配るものが無くなったので次の 2 本に置き換えた。
 
 
-def test_sol_instructions_require_exact_copilot_sol_model():
-    packet = HOME_SRC / "dot_pi" / "agent" / "model-prompts" / "sol-behavior.md"
-    heading, frontmatter, body = packet.read_text(encoding="utf-8").split("---\n", 2)
-    assert heading == ""
-    assert sorted(frontmatter.splitlines()) == ["model: gpt-6.2-sol", "provider: github-copilot"]
-    assert body.strip()
+@pytest.mark.parametrize("os_name", ["linux", "windows"])  # linux は WSL を含む
+def test_retired_sol_profile_extension_is_dropped_from_existing_settings(tmp_path, os_name):
+    """配備済みの settings.json に残る旧 package は、個人の機の反映で外れる。"""
+    old = "npm:@gigamori/pi-model-prompts@0.1.2"
+    script = stock_settings_script(tmp_path, os_name, username="applejxd")
+    out = json.loads(run_script(script, json.dumps({"packages": [old]})))
+    assert not any("pi-model-prompts" in str(entry) for entry in out["packages"])
+
+
+def test_retired_sol_profile_removal_deletes_only_that_file(tmp_path):
+    """実物の撤去の定義を隔離先へ適用する。消えるのは配備済みの 1 ファイルだけ。"""
+    # 除外に残ると撤去されない。OS やプロファイルの条件を問わず、除外の定義に置き場を書かないことで確かめる。
+    # 実物の除外は .chezmoi.homeDir (隔離先ではなく実 HOME) を見るので、適用の入力には入れない。
+    assert "model-prompts" not in (HOME_SRC / ".chezmoiignore.tmpl").read_text(encoding="utf-8")
+    source, dest = tmp_path / "source", tmp_path / "dest"
+    source.mkdir()
+    shutil.copyfile(HOME_SRC / ".chezmoiremove", source / ".chezmoiremove")
+    prompts = dest / ".pi" / "agent" / "model-prompts"
+    retired = prompts / "sol-behavior.md"
+    kept = [prompts / name for name in ("mine.md", "sol-behavior.md.off", "nested/sol-behavior.md")]
+    for path in (retired, *kept):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(path.name, encoding="utf-8")
+    config = tmp_path / "chezmoi.toml"
+    config.touch()
+    subprocess.run(
+        [
+            chezmoi_bin(),
+            "--source", str(source),
+            "--destination", str(dest),
+            "--config", str(config),
+            "--persistent-state", str(tmp_path / "state.boltdb"),
+            "--cache", str(tmp_path / "cache"),
+            "--no-tty",
+            "apply",
+            "--force",
+        ],
+        check=True,
+        capture_output=True,
+        timeout=60,
+    )
+    assert not retired.exists()
+    for path in kept:
+        assert path.read_text(encoding="utf-8") == path.name, path
 
 
 def test_stock_packages_exclude_plan_mode_and_goal():

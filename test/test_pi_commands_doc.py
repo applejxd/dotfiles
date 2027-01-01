@@ -29,8 +29,6 @@ AGENT_DIR = Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi" / 
 NODE_MODULES = AGENT_DIR / "npm" / "node_modules"
 # 利用者が使うコマンドではない (host の統合用)。早見には載せない
 INTERNAL_COMMANDS = {"pi-subagents-bridge", "subagents-inspect-rpc"}
-# 個人の機だけに配るコマンド無しの拡張。未導入でも他の package の早見を照合する。
-OPTIONAL_COMMAND_FREE_PACKAGES = {"@gigamori/pi-model-prompts"}
 
 
 def doc_sections() -> dict[str, set[str]]:
@@ -122,7 +120,7 @@ def test_the_commands_of_the_extensions_bundled_in_pi_match_the_doc():
 
 def test_the_package_commands_in_the_doc_match_the_installed_packages():
     names = stock_package_names()
-    missing = [n for n in names if n not in OPTIONAL_COMMAND_FREE_PACKAGES and not (NODE_MODULES / n).is_dir()]
+    missing = [n for n in names if not (NODE_MODULES / n).is_dir()]
     if missing:
         pytest.skip(f"stock の package が揃っていない (未導入: {', '.join(missing)})")
     actual: set[str] = set()

@@ -21,8 +21,5 @@ npm:@narumitw/pi-btw@0.65.0
 npm:pi-show-token-rate@0.3.0
 npm:pi-workspace-history@0.5.3
 npm:@thgilciffart/pi-compaction@0.3.1
-{{ if ne (includeTemplate "is-work" .) "true" -}}
-npm:@gigamori/pi-model-prompts@0.1.2
-{{ end -}}
 ./local-packages/pi-copilot-image-guard
 ./local-packages/pi-worktree-trust

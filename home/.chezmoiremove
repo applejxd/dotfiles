@@ -232,3 +232,7 @@
 
 # 2026-12: ホスト側 1 語ゲート ph を khron へ改名（Khronometric gravity の khronon 由来）。
 .local/bin/ph
+
+# 2027-01: Sol 専用システム指示を廃止した (CHG-0070)。配備済みのこの 1 ファイルだけを消す。
+# 同じディレクトリに利用者が置いたファイルは残すので、ディレクトリは書かない。
+.pi/agent/model-prompts/sol-behavior.md
