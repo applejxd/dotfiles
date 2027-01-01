@@ -26,7 +26,13 @@ from typing import Any
 
 from .auth import TokenError
 from .bundle import BUNDLE_SETTLE_SEC, build_land_text, bundle_ref, is_bundle_ref
-from .codeowners import CODEOWNERS_CANDIDATES, classify_at
+from .codeowners import (
+    CODEOWNERS_CANDIDATES,
+    changed_paths,
+    classify_at,
+    owned_paths,
+    read_codeowners,
+)
 from .common import (
     EXIT_CI_FAILED,
     EXIT_ERROR,
@@ -53,7 +59,13 @@ from .config import (
     validate_entry,
 )
 from .context import Context
-from .contract import decide_next, evaluate_approve_gate, finalize
+from .contract import (
+    code_owner_approval_state,
+    decide_next,
+    evaluate_approve_gate,
+    evaluate_strict_review,
+    finalize,
+)
 from .forge import (
     ApiError,
     ForgeClient,
@@ -1067,10 +1079,10 @@ def _ci_outcome(conclusions: list[str]) -> str:
     return "green" if conclusions else "none"
 
 
-def _strict_required_ci(fc: ForgeClient, base: str, sha: str) -> str:
+def _strict_required_ci(fc: ForgeClient, rules: list[dict[str, Any]], sha: str) -> str:
     """実効 Ruleset の必須コンテキストを、その SHA のチェックで照合する。未到着の必須チェックは緑にしない。"""
     required = set()
-    for rule in fc.effective_branch_rules(base):
+    for rule in rules:
         if rule.get("type") != "required_status_checks":
             continue
         params = rule.get("parameters")
@@ -1113,11 +1125,20 @@ def _strict_required_ci(fc: ForgeClient, base: str, sha: str) -> str:
     return _ci_outcome(conclusions)
 
 
-def _strict_review_decision(fc: ForgeClient, number: int, sha: str, base_sha: str) -> str:
-    """単なるレビュー一覧ではなく、GitHub が必須レビューに対して下した判定を読む。"""
+def _strict_review(fc: ForgeClient, number: int, base: str, sha: str, base_sha: str) -> tuple[str, str, bool, Any]:
+    """GitHub の判定を 1 回の問い合わせで読む: (reviewDecision, mergeStateStatus, Draft か, 最新レビューの一覧)。
+
+    latestOpinionatedReviews は書込権限のある人ごとの最新レビューで、取り下げられた承認は DISMISSED になる。
+    """
     query = """query($owner: String!, $repo: String!, $number: Int!) {
       repository(owner: $owner, name: $repo) {
-        pullRequest(number: $number) { state headRefOid baseRefOid reviewDecision }
+        pullRequest(number: $number) {
+          state headRefOid baseRefName baseRefOid reviewDecision isDraft mergeStateStatus
+          latestOpinionatedReviews(first: 100, writersOnly: true) {
+            pageInfo { hasNextPage }
+            nodes { state author { login } commit { oid } }
+          }
+        }
       }
     }"""
     data = fc.api.call("POST", "/graphql", {
@@ -1126,12 +1147,66 @@ def _strict_review_decision(fc: ForgeClient, number: int, sha: str, base_sha: st
     try:
         pr = data["data"]["repository"]["pullRequest"]
         decision = pr["reviewDecision"]
-        if (data.get("errors") or (pr["state"], pr["headRefOid"], pr["baseRefOid"]) != ("OPEN", sha, base_sha)
-                or decision not in (None, "APPROVED", "REVIEW_REQUIRED", "CHANGES_REQUESTED")):
+        merge_state, is_draft, reviews = pr["mergeStateStatus"], pr["isDraft"], pr["latestOpinionatedReviews"]
+        observed = (pr["state"], pr["headRefOid"], pr["baseRefName"], pr["baseRefOid"])
+        if (data.get("errors") or observed != ("OPEN", sha, base, base_sha)  # 宛先が変わればルールも変わる
+                or decision not in (None, "APPROVED", "REVIEW_REQUIRED", "CHANGES_REQUESTED")
+                or not isinstance(merge_state, str) or type(is_draft) is not bool):
             raise ValueError
     except (KeyError, TypeError, ValueError) as exc:
         raise FlowError("必須レビューの判定を対象 SHA と照合できません") from exc
-    return decision or ""
+    return decision or "", merge_state, is_draft, reviews
+
+
+def _strict_code_owner_evidence(
+    ctx: Context, rules: list[dict[str, Any]], reviews: Any, base_sha: str, sha: str,
+) -> tuple[str, str]:
+    """reviewDecision が空のときの根拠: (変更要求があれば CHANGES_REQUESTED, Code Owner の承認の状態)。"""
+    try:
+        if reviews["pageInfo"]["hasNextPage"] is not False or not isinstance(reviews["nodes"], list):
+            raise ValueError
+        nodes = []
+        for review in reviews["nodes"]:
+            state, author, commit = review["state"], review["author"], review["commit"]
+            # 削除済みアカウントの author と、失われたコミットの commit は null になる（中の項目は null にならない）。
+            login = None if author is None else author["login"]
+            oid = None if commit is None else commit["oid"]
+            if (state not in ("APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED", "PENDING")
+                    or (author is not None and not isinstance(login, str))
+                    or (commit is not None and not isinstance(oid, str))):
+                raise ValueError
+            nodes.append((state, login, oid))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise FlowError("最新レビューの一覧を確認できません") from exc
+    if any(state == "CHANGES_REQUESTED" for state, _, _ in nodes):
+        return "CHANGES_REQUESTED", "missing"
+    required = False
+    for rule in rules:
+        if rule.get("type") != "pull_request":
+            continue
+        params = rule.get("parameters")
+        value = params.get("require_code_owner_review") if isinstance(params, dict) else None
+        if type(value) is not bool:
+            raise FlowError("Code Owner の承認を求めるルールを確認できません")
+        required = required or value
+    if not required:
+        return "", "satisfied"
+    _, text = read_codeowners(ctx.git, ctx.target.cwd, base_sha)
+    owners = owned_paths(text, changed_paths(ctx.git, ctx.target.cwd, base_sha, sha))
+    # 持ち主と突き合わせられない（author が null の）承認は数えない。
+    approved = [(login, oid) for state, login, oid in nodes if state == "APPROVED" and login is not None]
+    return "", code_owner_approval_state(
+        owners, [login for login, _ in approved], [login for login, oid in approved if oid == sha])
+
+
+def _require_valid_codeowners(fc: ForgeClient, base_sha: str) -> None:
+    """承認を依頼する前に、GitHub 自身が CODEOWNERS の構文・持ち主の誤りを報告していないことを確かめる。
+
+    GitHub は不存在の持ち主などを無視するので、誤りがあれば手元の照合は根拠にならない。
+    """
+    status, data = fc.api.request("GET", f"{fc.root}/codeowners/errors?ref={base_sha}")
+    if status != 200 or not isinstance(data, dict) or data.get("errors") != []:
+        raise FlowError("base の CODEOWNERS に誤りが無いことを確認できません（codeowners/errors）。承認は依頼しません")
 
 
 def _status_json(ctx: Context, args: Any, head: str, base: str, pull: dict | None) -> int:
@@ -1165,9 +1240,18 @@ def _status_json(ctx: Context, args: Any, head: str, base: str, pull: dict | Non
             base_up_to_date = ancestor.returncode == 0
             if base_up_to_date:
                 if tier == "strict":
-                    required_ci = _strict_required_ci(fc, base, sha)
-                    decision = _strict_review_decision(fc, number, sha, base_sha)
+                    rules = fc.effective_branch_rules(base)  # CI と承認の判定に同じ応答を使う
+                    required_ci = _strict_required_ci(fc, rules, sha)
+                    decision, merge_state, is_draft, reviews = _strict_review(fc, number, base, sha, base_sha)
                     awaiting = decision == "REVIEW_REQUIRED"
+                    if required_ci == "green":  # CI が緑でなければ承認もマージも案内しないので、確定を求めない
+                        owner_approval = "satisfied"
+                        if decision == "":
+                            decision, owner_approval = _strict_code_owner_evidence(ctx, rules, reviews, base_sha, sha)
+                        awaiting = evaluate_strict_review(review_decision=decision, merge_state=merge_state,
+                                                          is_draft=is_draft, owner_approval=owner_approval)
+                        if awaiting and decision == "":
+                            _require_valid_codeowners(fc, base_sha)
                 else:
                     required_ci = _ci_outcome([
                         (r.conclusion or "unknown") if r.status == "completed" else "pending" for r in fc.runs_for(sha)

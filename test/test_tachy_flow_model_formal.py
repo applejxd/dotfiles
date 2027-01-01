@@ -56,6 +56,144 @@ def test_approve_gate_exhaustive():
     }, witness)
 
 
+def test_strict_review_exhaustive():
+    decisions = ("", "REVIEW_REQUIRED", "APPROVED", "CHANGES_REQUESTED")
+    merge_states = ("BEHIND", "BLOCKED", "CLEAN", "DIRTY", "DRAFT", "HAS_HOOKS", "UNKNOWN", "UNSTABLE", "FUTURE_STATE")
+    owner_states = ("satisfied", "unconfirmed", "missing")
+    keys = ("review_decision", "merge_state", "is_draft", "owner_approval")
+    observations = list(product(decisions, merge_states, BOOL, owner_states))
+    assert len(observations) == 216
+    # 仕様表: 案内を出せる組だけを列挙する。表に無い組はすべて未確定（例外）。True = 承認待ち、False = 依頼しない。
+    table = {("", "BLOCKED", False, "missing"): True}
+    for owner in owner_states:
+        table["REVIEW_REQUIRED", "BLOCKED", False, owner] = True
+        for state in ("BEHIND", "BLOCKED", "CLEAN", "DIRTY", "HAS_HOOKS", "UNKNOWN", "UNSTABLE", "FUTURE_STATE"):
+            table["CHANGES_REQUESTED", state, False, owner] = False
+        for state in ("CLEAN", "HAS_HOOKS", "UNSTABLE"):
+            table["APPROVED", state, False, owner] = False
+    for state in ("CLEAN", "HAS_HOOKS", "UNSTABLE"):
+        table["", state, False, "satisfied"] = False
+
+    def observe(impl, row):
+        try:
+            return impl(**dict(zip(keys, row, strict=True)))
+        except contract.FlowError:
+            return None
+
+    def spec(impl):
+        for row in observations:
+            assert observe(impl, row) is table.get(row), row
+
+    def witness(impl):
+        return {observe(impl, row) for row in observations} == {True, False, None}
+
+    def with_changes(**changes):
+        return lambda **kwargs: contract.evaluate_strict_review(**(kwargs | changes))
+
+    def replacing(key, old, new):
+        return lambda **kwargs: contract.evaluate_strict_review(**(kwargs | {key: new if kwargs[key] == old else kwargs[key]}))
+
+    def unverified_as(value):
+        def mutate(**kwargs):
+            try:
+                return contract.evaluate_strict_review(**kwargs)
+            except contract.FlowError:
+                return value
+        return mutate
+
+    _audit(spec, contract.evaluate_strict_review, {
+        "Draft を無視": with_changes(is_draft=False),
+        "未承認の保護パスを無視": replacing("owner_approval", "missing", "satisfied"),
+        "照合できない承認でマージ可": replacing("owner_approval", "unconfirmed", "satisfied"),
+        "照合できない承認を再依頼": replacing("owner_approval", "unconfirmed", "missing"),
+        "BLOCKED を見ない": with_changes(merge_state="BLOCKED"),
+        "承認判定なしを承認済みとみなす": replacing("review_decision", "", "APPROVED"),
+        "未確定をマージ可にする": unverified_as(False),
+        "未確定を承認依頼にする": unverified_as(True),
+    }, witness)
+
+
+def test_code_owner_approval_state_exhaustive():
+    owner_sets = ((), ("@a",), ("@a", "@b"), ("@org/team",), ("@a", "@org/team"), ("x@example.com",))
+    # 有効な承認は全レビュー、現 HEAD の承認はその部分集合。c は持ち主でない（team の所属は分からない）。
+    # "org/team" という名の承認者は実在しないが、team の指定と文字列で一致させないことを確かめる。
+    logins = ("A", "b", "c", "org/team")
+    subsets = [tuple(x for x, used in zip(logins, row, strict=True) if used) for row in product(BOOL, repeat=4)]
+    cases = [(paths, live, head) for length in range(3) for paths in product(owner_sets, repeat=length)
+             for live in subsets for head in subsets if set(head) <= set(live)]
+    assert len(cases) == (1 + 6 + 36) * 81
+    # 仕様表: 現 HEAD で本人と照合できる承認者と、不足が確定する有効な承認者の組。
+    confirmed_by = {("@a",): {"A"}, ("@a", "@b"): {"A", "b"}, ("@org/team",): set(), ("@a", "@org/team"): {"A"},
+                    ("x@example.com",): set()}
+    not_a = tuple(live for live in subsets if "A" not in live)
+    missing_when = {("@a",): not_a, ("@a", "@b"): tuple(live for live in not_a if "b" not in live), ("@org/team",): ((),),
+                    ("@a", "@org/team"): ((),), ("x@example.com",): ((),)}
+
+    def observe(impl, paths, live, head):
+        return impl({str(i): owners for i, owners in enumerate(paths)}, live, head)
+
+    def spec(impl):
+        for paths, live, head in cases:
+            owned = [owners for owners in paths if owners]
+            if all(confirmed_by[owners] & set(head) for owners in owned):
+                expected = "satisfied"
+            elif any(live in missing_when[owners] for owners in owned):
+                expected = "missing"
+            else:
+                expected = "unconfirmed"
+            assert observe(impl, paths, live, head) == expected, (paths, live, head)
+
+    def witness(impl):
+        return {observe(impl, *case) for case in cases} == {"satisfied", "unconfirmed", "missing"}
+
+    real = contract.code_owner_approval_state
+    _audit(spec, real, {
+        "承認のコミットを見ない": lambda owners, live, head: real(owners, live, live),
+        "旧 HEAD の承認を数えない": lambda owners, live, head: real(owners, head, head),
+        "不足と確定できなければ承認済み": lambda owners, live, head: (
+            "satisfied" if real(owners, live, head) == "unconfirmed"
+            and not contract.code_owner_approval_missing(owners, head) else real(owners, live, head)),
+    }, witness)
+
+
+def test_code_owner_approval_missing_exhaustive():
+    owner_sets = ((), ("@a",), ("@b",), ("@a", "@b"), ("@org/team",), ("@a", "@org/team"), ("x@example.com",))
+    approver_sets = ((), ("a",), ("A",), ("b",), ("c",), ("a", "b"))
+    cases = [(paths, approvers) for length in range(3) for paths in product(owner_sets, repeat=length)
+             for approvers in approver_sets]
+    assert len(cases) == (1 + 7 + 49) * 6
+
+    def path_missing(owners, approvers):
+        # 仕様表: 持ち主の組ごとに「未承認と確定できる」承認者の組を直接並べる。
+        table = {
+            (): (),
+            ("@a",): ((), ("b",), ("c",)),
+            ("@b",): ((), ("a",), ("A",), ("c",)),
+            ("@a", "@b"): ((), ("c",)),
+            ("@org/team",): ((),),
+            ("@a", "@org/team"): ((),),
+            ("x@example.com",): ((),),
+        }
+        return approvers in table[owners]
+
+    def spec(impl):
+        for paths, approvers in cases:
+            expected = any(path_missing(owners, approvers) for owners in paths)
+            assert impl({str(i): owners for i, owners in enumerate(paths)}, approvers) is expected, (paths, approvers)
+
+    def witness(impl):
+        return {impl({"p": owners}, approvers) for owners in owner_sets for approvers in approver_sets} == {False, True}
+
+    real = contract.code_owner_approval_missing
+    _audit(spec, real, {
+        "誰か 1 人の承認で足りる": lambda owners, approvers: not approvers and real(owners, approvers),
+        "最初のパスだけ見る": lambda owners, approvers: real(dict(list(owners.items())[:1]), approvers),
+        "team の承認を常に未承認にする": lambda owners, approvers: real(
+            {k: tuple(o.replace("/", "-") for o in v) for k, v in owners.items()}, approvers),
+        "保護パスなしも未承認にする": lambda owners, approvers: not owners or real(owners, approvers),
+    }, witness)
+
+
 def test_ci_outcome_exhaustive():
     # 検査対象の SUCCESS_CONCLUSIONS を参照せず、結論を重大度へ写す仕様表。
     rank = ("none", "green", "pending", "cancelled", "failed")

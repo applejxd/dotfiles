@@ -1,6 +1,8 @@
 """tachy の共通 JSON 契約と観測から次の手を決めるモデル B。"""
 from __future__ import annotations
 
+from collections.abc import Collection, Mapping
+
 from .common import (
     EXIT_CI_FAILED,
     EXIT_NO_CI,
@@ -76,6 +78,57 @@ NEXT_ACTORS = (frozenset(actor for _, actor, _ in OUTCOMES.values()) | {actor fo
                | {actor for _, actor, _ in _STATUS_ROWS.values()} | {"server"})
 NEXT_ACTIONS = (frozenset(action for _, _, action in OUTCOMES.values()) | {action for _, action in PREFLIGHT_REASONS.values()}
                 | {action for _, _, action in _STATUS_ROWS.values()})
+
+
+def _owner_logins(owners: Collection[str]) -> set[str]:
+    """承認者と突き合わせられる持ち主（個人）のログイン。team（`@org/team`）とメールは含めない。"""
+    return {o[1:].casefold() for o in owners if o.startswith("@") and "/" not in o}
+
+
+def code_owner_approval_missing(owners_by_path: Mapping[str, tuple[str, ...]], approvers: Collection[str]) -> bool:
+    """持ち主のいる変更パスに、承認が足りないと確定できるものがあるか。"""
+    approved = {login.casefold() for login in approvers}
+    for owners in owners_by_path.values():
+        if not owners:
+            continue
+        users = _owner_logins(owners)
+        if approved & users:
+            continue
+        # team・メールの持ち主は承認者と突き合わせられない。誰の承認も無いときだけ未承認と確定する。
+        if not approved or all(o.startswith("@") and "/" not in o for o in owners):
+            return True
+    return False
+
+
+def code_owner_approval_state(
+    owners_by_path: Mapping[str, tuple[str, ...]], approvers: Collection[str], head_approvers: Collection[str],
+) -> str:
+    """satisfied: 持ち主本人の現 HEAD への承認を全パスで照合できた / missing: 承認の不足が確定 / unconfirmed: どちらでもない。"""
+    head = {login.casefold() for login in head_approvers}
+    if all(not owners or head & _owner_logins(owners) for owners in owners_by_path.values()):
+        return "satisfied"
+    return "missing" if code_owner_approval_missing(owners_by_path, approvers) else "unconfirmed"
+
+
+def evaluate_strict_review(*, review_decision: str, merge_state: str, is_draft: bool, owner_approval: str) -> bool:
+    """strict の CI 緑の PR が承認待ちか。確定できなければ FlowError（承認もマージ可も案内しない）。
+
+    承認数 0 + Code Owner 必須の ruleset は、承認待ちでも reviewDecision が空のままになる。承認待ちは GitHub の BLOCKED、
+    承認不要は GitHub のマージ可能な状態と、それぞれ承認側の根拠がそろう場合だけ。変更要求は呼び出し側が停止させる。
+    """
+    if is_draft or merge_state == "DRAFT":
+        raise FlowError("PR が Draft のため、承認もマージ可も案内できません")
+    if review_decision == "CHANGES_REQUESTED":
+        return False
+    if merge_state == "BLOCKED" and (
+            review_decision == "REVIEW_REQUIRED" or (review_decision == "" and owner_approval == "missing")):
+        return True
+    if merge_state in {"CLEAN", "HAS_HOOKS", "UNSTABLE"} and (
+            review_decision == "APPROVED" or (review_decision == "" and owner_approval == "satisfied")):
+        return False
+    raise FlowError(
+        "承認の要否を確定できません（検証未確定）。承認は依頼せず、少し待って status を再実行してください: "
+        f"mergeStateStatus={merge_state} reviewDecision={review_decision or 'なし'} Code Owner の承認={owner_approval}")
 
 
 def evaluate_approve_gate(
