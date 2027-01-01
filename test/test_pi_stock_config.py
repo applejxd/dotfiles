@@ -433,18 +433,17 @@ def test_retired_sol_profile_extension_is_dropped_from_existing_settings(tmp_pat
     assert not any("pi-model-prompts" in str(entry) for entry in out["packages"])
 
 
-def test_retired_sol_profile_removal_deletes_only_that_file(tmp_path):
-    """実物の撤去の定義を隔離先へ適用する。消えるのは配備済みの 1 ファイルだけ。"""
-    # 除外に残ると撤去されない。OS やプロファイルの条件を問わず、除外の定義に置き場を書かないことで確かめる。
-    # 実物の除外は .chezmoi.homeDir (隔離先ではなく実 HOME) を見るので、適用の入力には入れない。
-    assert "model-prompts" not in (HOME_SRC / ".chezmoiignore.tmpl").read_text(encoding="utf-8")
+@pytest.mark.parametrize("same_name", ["file", "directory"])
+def test_retired_sol_profile_is_never_deleted_by_apply(tmp_path, same_name):
+    """配るのも消すのもやめた。撤去の定義はパスしか見ないので、同じ名前の利用者の物まで消してしまう。"""
+    assert not (HOME_SRC / "dot_pi" / "agent" / "model-prompts").exists()
     source, dest = tmp_path / "source", tmp_path / "dest"
     source.mkdir()
     shutil.copyfile(HOME_SRC / ".chezmoiremove", source / ".chezmoiremove")
     prompts = dest / ".pi" / "agent" / "model-prompts"
-    retired = prompts / "sol-behavior.md"
-    kept = [prompts / name for name in ("mine.md", "sol-behavior.md.off", "nested/sol-behavior.md")]
-    for path in (retired, *kept):
+    target = prompts / "sol-behavior.md"
+    kept = [prompts / "other-model.md", target if same_name == "file" else target / "mine.md"]
+    for path in kept:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(path.name, encoding="utf-8")
     config = tmp_path / "chezmoi.toml"
@@ -465,7 +464,6 @@ def test_retired_sol_profile_removal_deletes_only_that_file(tmp_path):
         capture_output=True,
         timeout=60,
     )
-    assert not retired.exists()
     for path in kept:
         assert path.read_text(encoding="utf-8") == path.name, path
 
