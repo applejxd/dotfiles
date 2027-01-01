@@ -238,35 +238,48 @@ def test_formal_preflight_stop_priority_and_workflow_resume():
         flight = run_preflight(slug=REPO, env=env, check_remote=check_remote, auth_trusted=not auth_missing,
                                is_ancestor=lambda: probe("base", not behind), workflows_changed=lambda: probe("workflow", workflow),
                                remote_at_head=(lambda: probe("tip", matches)) if no_push else None, head=HEAD, checked_sha=SHA1)
-        return flight.ok, flight.blocked_reason_code, bool(flight.next_command), tuple(reads)
+        return flight.ok, flight.blocked_reason_code, flight.next_command, tuple(reads)
 
-    def spec(impl):
-        # 書き込み許可と後続読み取りの打ち切りを独立した表で検査する。
-        bools = (False, True)
-        for case in product(bools, ("off", " ON ", " Offline "), *([bools] * 6)):
-            forbidden, sandbox, mismatch, auth_missing, behind, workflow, no_push, matches = case
-            rows = (
-                (forbidden, "WORK_PROFILE_FORBIDDEN", ()),
-                (sandbox == " Offline ", "SANDBOX_OFFLINE", ()),
-                (mismatch, "REMOTE_MISMATCH", ("remote",)),
-                (auth_missing, "AUTH_UNAVAILABLE", ("remote",)),
-                (behind, "BASE_BEHIND", ("remote", "base")),
-                (workflow and (no_push, matches) != (True, True), "WORKFLOWS_HUMAN_PUSH", None),
-            )
-            reason, reads = next(((reason, reads) for reject, reason, reads in rows if reject), ("OK", None))
-            if reads is None:
-                reads = ("remote", "base", "workflow", *(["tip"] if workflow and no_push else []))
-            assert impl(case) == (reason == "OK", reason, reason == "WORKFLOWS_HUMAN_PUSH", reads), case
+    bools = (False, True)
+    cases = tuple(product(bools, ("off", " ON ", " Offline "), *([bools] * 6)))
+    assert len(cases) == 384
+    # 停止時に人間へ渡すのは、確認済み SHA の push と --no-push での再開だけ。
+    resume = f"git push origin {SHA1}:refs/heads/{HEAD} && tachy pr --no-push"
 
-    good = (False, "off", False, False, False, True, True, True)
+    def expected(case):
+        # 書き込み許可と後続読み取りの打ち切りを独立した表で定める。
+        forbidden, sandbox, mismatch, auth_missing, behind, workflow, no_push, matches = case
+        rows = (
+            (forbidden, "WORK_PROFILE_FORBIDDEN", ()),
+            (sandbox == " Offline ", "SANDBOX_OFFLINE", ()),
+            (mismatch, "REMOTE_MISMATCH", ("remote",)),
+            (auth_missing, "AUTH_UNAVAILABLE", ("remote",)),
+            (behind, "BASE_BEHIND", ("remote", "base")),
+            (workflow and (no_push, matches) != (True, True), "WORKFLOWS_HUMAN_PUSH", None),
+        )
+        reason, reads = next(((reason, reads) for reject, reason, reads in rows if reject), ("OK", None))
+        if reads is None:
+            reads = ("remote", "base", "workflow", *(["tip"] if workflow and no_push else []))
+        return reason == "OK", reason, resume if reason == "WORKFLOWS_HUMAN_PUSH" else None, reads
+
+    reached = set()
+    for case in cases:
+        actual = observe(case)
+        assert actual == expected(case), (case, actual, expected(case))
+        reached.add(actual[1])
+    assert reached == {"OK", "WORK_PROFILE_FORBIDDEN", "SANDBOX_OFFLINE", "REMOTE_MISMATCH",
+                       "AUTH_UNAVAILABLE", "BASE_BEHIND", "WORKFLOWS_HUMAN_PUSH"}
 
     def replace_case(case, i, value):
         return (*case[:i], value, *case[i + 1:])
 
-    report = audit_callable(spec, observe, {
+    mutants = {
         "禁止 repo を無視": lambda c: observe(replace_case(c, 0, False)),
         "base 遅延を許可": lambda c: observe(replace_case(c, 4, False)),
         "no-push なら SHA を見ない": lambda c: observe(replace_case(c, 7, True)),
         "同じ SHA なら no-push が不要": lambda c: observe(replace_case(c, 6, c[6] or c[7])),
-    }, witness_fn=lambda impl: impl(good)[0] and impl(replace_case(good, 7, False))[1] == "WORKFLOWS_HUMAN_PUSH")
-    assert report["ok"] and len(report["killed_mutants"]) == 4, report
+    }
+    assert len(mutants) == 4
+    # 壊した版は観測値が表と食い違うことを確かめる。例外は検出と数えず、そのまま失敗させる。
+    for name, mutant in mutants.items():
+        assert any(mutant(case) != expected(case) for case in cases), f"壊した版が検査を通過した: {name}"
