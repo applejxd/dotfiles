@@ -759,6 +759,26 @@ def test_stock_agents_md_asks_for_absolute_cd_until_upstream_fix(tmp_path):
     assert "## pi-permission-system の cd 先の誤判定" in doc
 
 
+def test_stock_agents_md_waits_in_turn_under_t3_until_upstream_fix(tmp_path):
+    """TEMP-REMOVE: T3 Code 配下は idle 中の完了通知が失われうるので、同じターンで子を待つ。
+
+    理由・撤去の条件は docs/spec/temporary-workarounds.md#t3-code-の-idle-中の完了通知の欠落
+    """
+    text = render_file("dot_pi/agent/AGENTS.md.tmpl", tmp_path)
+    line = next(row for row in text.splitlines() if "**例外（T3 Code のツールがあるセッション）**" in row)
+    for marker in (
+        "同じターン内で `subagent_wait` を呼ぶ",
+        "全件そろえて進むなら `all: true`、完了順に処理するなら省く",
+        '`subagent_status({ id, view: "transcript" })`',
+        "子の質問には `subagent_reply`",
+        "`forceTopLevelAsync` は外さない",
+        "TEMP-REMOVE",
+    ):
+        assert marker in line, marker
+    doc = (ROOT / "docs" / "spec" / "temporary-workarounds.md").read_text(encoding="utf-8")
+    assert "## T3 Code の idle 中の完了通知の欠落" in doc
+
+
 @pytest.mark.parametrize("os_name", ["linux", "windows"])
 def test_stock_agents_md_includes_anti_anchoring_and_sunk_cost_guidance_at_home_and_work(tmp_path, os_name):
     """家・会社とも、出発点への固着（アンカリング・サンクコスト）防止と確定仕様・不可逆制約の保護を共通節に含む。"""

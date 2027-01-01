@@ -548,6 +548,7 @@ pi の配色テーマ `iceberg`（暗色）を配る。目的は配色の読み�
   - 親は編集前に直接実装・単独委譲・並列委譲を決める。範囲と合格条件が固まり、引き継ぎと再検証に見合うなら、1 件でも `worker` に渡す。設計が固まった時点でも再判定する。
   - 書き手は worktree ごとに 1 人。並列にするのは、共有のインターフェースと検査の期待値が固まり、互いの結果を待たずに進められる作業だけとする。
   - 子は `async: true` で起動し、明示されない限り再委譲しない。親が検査を再実行する。挙動・設計・互換性・権限・安全に影響する変更は、差分の大きさを問わず、新しいコンテキストの読み取り専用 `reviewer` が監査する。実装者の自己評価は渡さない。
+  - 例外: T3 Code のツールがあるセッションでは、子を起動してもターンを閉じず、同じターン内で `subagent_wait` を呼ぶ（[一時対処](temporary-workarounds.md#t3-code-の-idle-中の完了通知の欠落)）。`forceTopLevelAsync` は外さない。
   - Pi ではシェルを持たないユーザー定義の `reviewer` を `subagent` で起動する。T3 の `delegate_task` は `role: "review"` でもシェルを除去せず、`runtimeMode: "approval-required"` はツールを制限せず人間の承認を要求する。この指定を読み取り専用の代わりに使わない。
   - 起動条件は指示であり、hook による強制ではない。`authorityPolicy` は危険操作の確認用である。採用理由と観測方法は [ADR-0043](../adr/0043-delegate-bounded-implementation-to-a-single-worker.md) を参照する。
 - **複雑な不具合の膠着時の診断**（`agent-instructions-stock.md`。家・会社共通）: 膠着の判断は親モデルが行う。Watchdog による検知や閾値の強制ではない。`options.agentScope: "user"` で同名のプロジェクト定義を選ばない。読み取り専用の Pi の子かの確認は `subagent_agents({ agent: "oracle", agentScope: "user" })` の `Tools:` と `Runner:` の行で行う（0.91.0 で廃止された `capabilities` 一覧は使わない）。確認できる場合に、新規コンテキストで 1 回だけ呼ぶ。親の会話を自動では引き継がせず、次の切り分け方を求める。超高額モデル（`fable`・`astra` 等）の自動切り替え防止も同じく全機共通の `agent-instructions-stock.md` に置く。

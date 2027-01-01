@@ -21,6 +21,7 @@
 委譲の作法:
 
 - `async: true` で起動して応答を終え、完了通知で再開する。再委譲は明示された場合だけ。報告の先頭近くに「何を・どの子に・なぜ」を 1 行で書く。
+- **例外（T3 Code のツールがあるセッション）**: T3 配下では idle 中の完了通知が失われることがある。`subagent`・`subagent_workflow`・`subagent_resume` で子を起動したら、ターンを閉じず同じターン内で `subagent_wait` を呼ぶ（`nonBlocking` は使わない。全件そろえて進むなら `all: true`、完了順に処理するなら省く）。戻り値に最終報告の本文は載らないので、完了通知で読めていなければ `subagent_status({ id, view: "transcript" })` で読む。途中で戻ったら理由に対応し（子の質問には `subagent_reply`。利用者の発言や中止が優先）、続ける run を待ち直す。この例外は prompt やスキルの「応答を終える」「待たない」より優先する。`forceTopLevelAsync` は外さない（前景の子には権限確認が載らない）。T3 の `delegate_task` は対象外。<!-- TEMP-REMOVE: 上流の不具合の一時対処。理由・撤去の条件は docs/spec/temporary-workarounds.md#t3-code-の-idle-中の完了通知の欠落 -->
 - 契約に目的・範囲・禁止事項・読む資料・停止条件・検査コマンドを書く（独立監査以外では、長ければ子の作業ツリー内のファイルで渡す）。自己申告を信じない。親は同じ検査を再実行し、確認の有無は審査ログで確かめる。
 - 承認が要る操作（`chezmoi apply`・外部書き込み。`push` は deny）と秘密は子に任せない。
 
