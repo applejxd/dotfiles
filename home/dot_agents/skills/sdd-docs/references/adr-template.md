@@ -14,7 +14,7 @@
   ★部分改定の案内。後の ADR（または決定を変えない追記）で一部が改められたら、
   ここに置く。本文は書き換えない。全体を覆したときはステータスを
   Superseded by ADR-NNNN にし、この案内は使わない。
-  規約は docs/adr/index.md「部分改定の書き方」。
+  規約は references/docs-rules.md（対象の docs/adr/index.md に定めがあれば従う）。
 
 > **部分改定（YYYY-MM-DD）**: <改めた範囲> を [ADR-NNNN](NNNN-title.md) で改めた。
 > それ以外の決定は有効。以下の本文は決定当時のまま残している。
