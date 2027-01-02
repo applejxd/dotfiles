@@ -74,6 +74,9 @@ fi
 
 # zinit 本体の clone は chezmoi apply が行う (home/.chezmoiexternal.toml.tmpl)
 if [[ -f $HOME/.zinit/bin/zinit.zsh ]]; then
+    # TEMP-REMOVE: see docs/spec/temporary-workarounds.md#mise-の補完登録による-compinit-の二重実行
+    typeset -gA ZINIT
+    ZINIT[ZCOMPDUMP_PATH]=${ZDOTDIR:-$HOME}/.zcompdump-zinit
     # shellcheck source=/dev/null
     source "$HOME/.zinit/bin/zinit.zsh"
     autoload -Uz _zinit

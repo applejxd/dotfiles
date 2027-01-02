@@ -174,6 +174,24 @@ def test_zshenv_does_not_source_global_zshrc(home):
     assert "/etc/zsh/zshrc" in (home / ".zshrc").read_text(encoding="utf-8")
 
 
+def test_zshrc_gives_zinit_a_compdump_apart_from_mise(home):
+    """TEMP-REMOVE: docs/spec/temporary-workarounds.md の compinit の二重実行の一時対処。"""
+    # .zshrc は zinit の前にシステムの rc とホストの道具 (fzf など) を読むので、どちらも遮断する
+    rc = home / ".zshrc"
+    text = rc.read_text(encoding="utf-8")
+    rc.write_text(text.replace("/etc/zsh/zshrc", str(home / "no-system-zshrc")), encoding="utf-8")
+    (home / ".config" / "shell" / "shellrc.sh").unlink()
+    (home / "empty-path").mkdir()
+    zinit = home / ".zinit" / "bin" / "zinit.zsh"
+    zinit.parent.mkdir(parents=True)
+    # zinit を読む時点の値を出して、以降 (プラグイン) は読まない
+    zinit.write_text('print -r -- "dump=${ZINIT[ZCOMPDUMP_PATH]-}"\nexit 0\n', encoding="utf-8")
+    argv = [_zsh(), "-f", "-i", "-c", "source ~/.zshrc"]  # -f: .zshenv (shims など) を読まない
+    done = run(argv, home, PATH=str(home / "empty-path"))
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == f"dump={home}/.zcompdump-zinit\n", done.stderr
+
+
 # ---- 非対話 login bash ----
 
 
