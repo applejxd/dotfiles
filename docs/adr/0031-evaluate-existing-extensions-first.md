@@ -75,6 +75,15 @@
 | T3 用ラッパー `pi-t3` / `pi-t3.cmd`（`home/dot_local/bin/executable_pi-t3`・`pi-t3.cmd`、旧 ADR-0042） | WSL サーバに `shellenv.sh` の任意変数が届かず、Windows では旧 `mise\shims` 経由の多段起動・未 trust 即死を避け単体 `pi.exe` へ直結するため | bash スクリプト＋CRLF バッチ各 1 ファイル・単体試験 | Linux は T3 上流（#16703 相当）が login shell 環境を取り込んだとき、Windows は全機の単体 `pi.exe` 移行完了時 | 2026-11-22（2026-12-08 Windows 追加） |
 | 運用 CLI 群（`tachy`・`merge_gate.py`・`isolated_smoke.py`・`chezmoi_safe_update.py`、[ADR-0044](0044-github-app-auto-merge-and-3os-ci.md)・[ADR-0045](0045-stage3-smoke-promotion-and-safe-update.md)・[ADR-0046](0046-github-flow-t3-mcp-and-three-color-merge-gate.md)） | `gh` に App/Bot 認証＋保護検査入口や決定論的 3 色検問が無く、chezmoi に隔離スモーク＋自動切り戻しが無い（`tachy` は `merge_gate.py` へ段階縮退予定） | Python 標準ライブラリのみ＋単体・状態遷移・形式検証試験 | `gh` / T3 Code / pi / chezmoi 本体が同等機能を標準提供したとき | 2026-11-27〜29（2026-12-18 `merge_gate.py` 追記） |
 
+### 期限付き PoC: `pib-bridge`（サンドボックス Step 0、2027-01-02）
+
+Pi の 7 ツール（`read`・`write`・`edit`・`grep`・`find`・`ls`・`bash`）と `!` を、`pib --t3-strict` の隔離内だけで実行できるかを確かめる試作（`local-packages/pib-bridge`）。通常の pi・`pi-t3`・`PIB_SANDBOX` の既定は変えず、`pib` 本体と T3 Code は変更しない。恒久の例外ではないので上の一覧と件数（9 件）には数えない。恒久化するときは 10 件目として数え、下の全体再評価を行う。
+
+- **探索記録**: pi 本体に組み込みの隔離は無い。既存の `pib`（`shellPath`）は `bash`・`bg_run`・`!` だけを包み、`pi-sandbox-toggle` はホストで動くファイルツールをパス判定で止める。pi 公式の Gondolin 拡張例はツールを micro-VM へ回せるが、QEMU と追加の依存が要り、`--t3-strict` の境界（linked worktree の検証・共有 `.git` の遮蔽）は使えない。pi 全体をコンテナへ入れる方式は、認証の受け渡しを含む大きな切り替えになる。作らない案（現状の権限判定のまま）では、この問いに答えが出ない。
+- **維持費**: 拡張約 500 行（TypeScript）とヘルパー約 280 行、PoC・試験 約 1,400 行。追従は pi の拡張 API（`registerTool`・`user_bash`・`getSettings`・組み込みツールの置き換え）と出力の上限、`pib --t3-strict` の ready 行。pytest ZIP の版と SHA-256 は固定で、更新は手動。
+- **撤去条件**: 隔離の判定が次の段階（T3 のサーバ管理の実行器など）へ置き換わったとき、PoC が不採用になったとき、pi 本体が全ツールを含む隔離を標準で持ったとき。遅くとも 2027-03 の全体再評価で、恒久化か撤去かを決める。撤去は `local-packages/pib-bridge`・`scripts/pib_poc`・`test/test_pib_bridge.py` と、`verify.py`・`.chezmoiignore.tmpl` の記述を消す。
+- **承認**: 利用者が Step 0 PoC の作成を承認した（2027-01-02）。恒久化は未承認。
+
 ### T3 用ラッパー `pi-t3`（旧 ADR-0042）の要点
 
 - 方式: `#!/bin/bash -p` で `~/.config/shell/shellenv.sh`（`wslenv.sh`・`userenv.sh` 含む）を stderr へ逃がして読み込み、`PIB_SANDBOX` を正規化（既存スレッドや定期ジョブの `gh`/`git push`/`systemctl --user` 等を止めないよう未指定時は既定 `off` の opt-in 運用とし、明示 `1`/`on`/`offline` 時のみプロジェクト `.pi` 設定の安全検証を実施）したうえで、マネージド実体 `node` または `exec pi "$@"` で起動する（`set -e` なし、空/相対 `HOME` は読まない）。
