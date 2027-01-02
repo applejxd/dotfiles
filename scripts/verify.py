@@ -151,7 +151,7 @@ RULES: tuple[Rule, ...] = (
     Rule(
         "session-ops",
         ("home/dot_agents/skills/session-ops/**",),
-        ("test_friction_scan", "test_session_recall"),
+        ("test_friction_scan*", "test_session_recall"),
     ),
     Rule(
         "pi の設定 (stock)",

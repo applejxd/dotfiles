@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import re
 import sys
 from collections import Counter
@@ -73,10 +74,58 @@ SUBAGENT_WORKFLOW_CHILD_RE = re.compile(
 AUTOMATED_USER_PREFIXES = (
     "<pi_subagents_notice ",
     "[T3 Code: the agent in T3 thread ",
+    "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]",
     "Background job finished:",
     "Background jobs from the same turn are still running",
     "Pull request #",
     "Update on pull request #",
+)
+# T3 Code の定期タスクの起動文と委譲タスクの通知。人が一部を引用したり書き換えたりした訂正を落とさないよう、
+# 定型の見出し (質問待ちの通知は 1 行の定型文の全体) まで一致することを求める。
+# 自由な文を通すのは件名だけで、機械が作る ID は空白や日本語を含まない文字に限る
+_T3_ID = r"[A-Za-z0-9%:._~/-]+"
+_T3_SCHEDULED = (
+    r'\[T3 Code: scheduled task "' + _T3_ID + r'" sent this prompt, not the user typing in this chat\.\]'
+)
+_T3_QUOTED_NOTICE = (
+    r'Delegated task "[^\n]*?" \[[a-z_]+\] (?:in child thread thread:' + _T3_ID + r" )?"
+    r"\(…[A-Za-z0-9._~-]{1,16}\):"
+)
+_T3_NODE_HEADER = (
+    r"\([^\n]*?\) (?:in child thread thread:" + _T3_ID + r" )?\[[a-z_]+\](?::|\n|$)"
+)
+_T3_JSON_PAIR = r'"[A-Za-z]+":"' + _T3_ID + '"'
+_T3_BLOCKED = (
+    r"is blocked on a question(?:"
+    r"\. Use t3_pending_request with \{" + _T3_JSON_PAIR + "(?:," + _T3_JSON_PAIR + r")*\} for both actions\. "
+    r"Read it with action read\. If still pending, answer with action respond when the answer follows from "
+    r"the task or the user's instructions\. Otherwise ask the user first\."
+    r"| and cannot continue until it is answered\. Read it with t3_pending_request action read, "
+    r"threadId " + _T3_ID + ", and requestId " + _T3_ID + r"\. Answer it with action respond when the answer "
+    r"follows from the task or the user's instructions; otherwise ask the user, then answer it\. "
+    r"If it is no longer pending, it was answered or dismissed\.)"
+)
+T3_NOTICE_RE = re.compile(
+    _T3_SCHEDULED
+    + "|" + _T3_QUOTED_NOTICE
+    + "|Delegated task node:delegated-task:" + _T3_ID + " (?:" + _T3_NODE_HEADER + "|" + _T3_BLOCKED + ")"
+)
+# pi-subagents が子セッションへ渡す依頼文。子の最初の発話が起動依頼。後続の発話は人の訂正を残すため、
+# pi-subagents が自動で送る定型 (再開の見出し・fork の前置き・中断からの復帰) と一致するときだけ除く
+SUBAGENT_TASK_PREFIX = "Task: "
+SUBAGENT_FOLLOWUP_PREFIXES = (
+    "Task: You are a delegated subagent running from a fork of the parent session. "
+    "Treat the inherited conversation as reference-only context, not a live thread to continue. "
+    "Do not continue or answer prior messages as if they are waiting for a reply. "
+    "Your sole job is to execute the task below and return a focused result for that task using your tools."
+    "\n\nTask:\n",
+    "Task: The prior run ended from a provider/transport abort after useful progress. "
+    "Continue from the current files and transcript. Do not restart. "
+    "Fix any validation failure or write the required report. Finish with final output.",
+)
+SUBAGENT_REVIVE_RE = re.compile(
+    r"Task: You are reviving a previous subagent conversation\.\n\n"
+    r"Original run: [A-Za-z0-9._-]+\nOriginal agent: "
 )
 
 
@@ -184,9 +233,14 @@ def error_head(text: str) -> str:
     return first[:100]
 
 
-def is_automated_user_text(text: str) -> bool:
+def is_automated_user_text(text: str, *, is_child: bool = False, first: bool = False) -> bool:
+    """`first` は、そのセッションの最初の user 発話か。"""
     stripped = text.lstrip()
-    return stripped.startswith(AUTOMATED_USER_PREFIXES)
+    if stripped.startswith(AUTOMATED_USER_PREFIXES) or T3_NOTICE_RE.match(stripped):
+        return True
+    if not (is_child and stripped.startswith(SUBAGENT_TASK_PREFIX)):
+        return False
+    return first or stripped.startswith(SUBAGENT_FOLLOWUP_PREFIXES) or bool(SUBAGENT_REVIVE_RE.match(stripped))
 
 
 CAT_APPROVED, CAT_DENIED, CAT_TIMEOUT = "承認", "拒否", "時間切れ"
@@ -389,7 +443,8 @@ def is_child_session_path(path: Path, root: Path | None = None) -> bool:
         return True
     if root is not None:
         try:
-            rel = path.relative_to(root)
+            # `..` や相対指定で親子を取り違えないよう、同じ基準の絶対パスにそろえる
+            rel = Path(os.path.abspath(path)).relative_to(os.path.abspath(root))
             return len(rel.parts) > 2
         except ValueError:
             pass
@@ -605,6 +660,7 @@ def scan_models_session(
     current_provider = ""
     current_thinking = ""
     last_physical_model = ""
+    seen_user = False  # 期間外の発話も数える (--since で後続の「Task:」を起動依頼と取り違えないため)
     pending_initial_users = 0
     pending_initial_cues: list[tuple[str, str]] = []
     call_to_model: dict[str, str] = {}
@@ -789,9 +845,10 @@ def scan_models_session(
 
         elif role == "user":
             raw_text = text_of(message.get("content"))
+            first, seen_user = not seen_user, True
             if in_window and "<pi_subagents_notice" in raw_text:
                 apply_notice_outcomes(raw_text, source="user_wrapper")
-            if is_automated_user_text(raw_text):
+            if is_automated_user_text(raw_text, is_child=is_child, first=first):
                 continue
             if not in_window:
                 continue
@@ -1250,6 +1307,7 @@ def scan_session(
     excerpts: list[dict] = []
     last_tools: list[str] = []
     streak: Counter = Counter()
+    seen_user = False  # 期間外の発話も数える
     lines = _read_jsonl_lines(path)
     if not lines:
         return {}
@@ -1260,14 +1318,18 @@ def scan_session(
             continue
         if not isinstance(event, dict) or event.get("type") != "message":
             continue
-        message = event.get("message") or {}
+        message = event.get("message")
+        if not isinstance(message, dict):
+            continue
         stamp = str(event.get("timestamp") or "")
+        role = message.get("role")
+        first = role == "user" and not seen_user
+        seen_user = seen_user or first
         if since and stamp and stamp[:10] < since:
             continue
-        role = message.get("role")
         if role == "user":
             text = text_of(message.get("content"))
-            if is_automated_user_text(text):
+            if is_automated_user_text(text, is_child=is_child, first=first):
                 continue
             metrics["user_turns"] += 1
             if CUES.search(text) and len(excerpts) < MAX_EXCERPTS:
