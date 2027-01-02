@@ -385,7 +385,7 @@ chezmoi apply --exclude=scripts
 ## ブランチモデル（GitHub Flow）
 
 統合先と端末更新元は `main` 1 本。`origin/main` から `ai/<slug>` の専用 worktree を作り、PR で統合する（[ADR-0049](../adr/0049-dotfiles-github-flow-single-main.md)）。
-全体の流れとインタラクティブ仕様図は [全体パイプライン仕様](automation-pipeline.md)（[仕様図 HTML](automation-pipeline.html)）を参照。
+全体の流れは [全体パイプライン仕様](automation-pipeline.md) を参照。
 なお会社プロファイル（`is-work` が `true`）の環境からは、勤務先情報の混入を防ぐため `applejxd/dotfiles` への Issue・PR 作成や push は行わない（個人環境からのみ提出する）。
 
 ### `main` への統合（専用 GitHub App + 3 OS `ci-gate`）
