@@ -267,8 +267,17 @@ def test_review_loop_description_states_the_real_stop_condition():
     assert not (skill_dir / "references").exists()
     assert "bundle.py pack" in body and "bundle.py verify-seal" in body
     # 反例のモグラ叩き時に構造条件と除外境界で formal-verify へ切り替えられ、立ち止まりとの優先順も明確である
-    for marker in ("formal-verify", "真偽", "仕様未確定", "立ち止まりサイン"):
-        assert marker in body, marker
+    # 立ち止まり節の文言で通らないよう、Step D の節に絞る
+    step_d = body.split("\n### Step D", 1)[1].split("\n## ", 1)[0]
+    for marker in (
+        "formal-verify",
+        "真偽",
+        "仕様未確定",
+        "立ち止まりサイン（2 ラウンド連続）より先に 1 回だけ",
+        "を宣言して探索",
+        "本番コードに接続",
+    ):
+        assert marker in step_d, marker
 
 
 def test_python_migration_routes_dependency_and_toolkit_migrations():
