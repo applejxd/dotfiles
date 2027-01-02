@@ -1,14 +1,14 @@
 # CHG-0069: PR パイプラインを 3 ティア設定の tachy v2 へ統一し v1 を全廃する
 
 - **状態**: In progress
-- **更新日**: 2026-12-29
+- **更新日**: 2027-01-02
 - **基準**: [ADR-0048](../adr/0048-tachy-v2-tiered-pipeline.md)（Accepted）、`develop` の `0c0ae27e`
 
 ## 要約
 
-- 結論: Phase 3 は [PR #178](https://github.com/applejxd/dotfiles/pull/178)（`db78f430`）で完了。実機で `tachy_cli.py doctor` と `pr` が通り、App 名義で `develop` に着地した。
-- いまの判断: Phase 4 の一括切替は PR #179 で `develop` に統合した。`tachy` v2 の 3 ティアへ統一し、分散スクリプト・旧 Gitea Bot 設定を撤去。その後、[ADR-0049](../adr/0049-dotfiles-github-flow-single-main.md) の差分で `CODEOWNERS` と CI ポリシーを 38 パターンに同期した。
-- 次の一手: 旧 PR 提出スクリプトと対応テストの撤去は ADR-0049 の `ci.yml` 更新と一体で実装済み。残作業は `main` への移行と、展開後の実機確認。
+- 結論: 段 0〜4 の実装と統合は終わり、`tachy` v2 の 3 ティアへ統一した（段 3 は [PR #178](https://github.com/applejxd/dotfiles/pull/178)、段 4 は PR #179）。旧 PR 入口は [ADR-0049](../adr/0049-dotfiles-github-flow-single-main.md) の差分で撤去し、`develop` ブランチはリモートに無い。
+- いまの判断: 評価基準の必須項目のうち Gitea E2E（Docker / Runner を使う実行）が未確認。ほかに展開後の実機確認と、終了した [CHG-0068](closed/0068-fast-pr-landing-command.md) から移管した会社の機の確認が残る。`main` の実効 Ruleset は本案件では未確認。
+- 次の一手: Gitea E2E を実行する。利用者が会社 PC で、許可された会社側の検証リポジトリを対象に `tachy check` / `tachy pr` と push 先ガードを確認する。`gt auth login` 後の `tachy doctor` を新規 Windows 機と既存移行機で確認する（いずれも未実施）。
 
 ## 目的と非目的
 
@@ -43,8 +43,9 @@
 | `checked` ティアでの `bundle land`: 3 色検問はローカルの HEAD を対象にし、`bundle/<id>` はサーバ上の枝のため集約検問を実装していない（現状は fail-closed で拒否。子 PR は各自 pre-open / pre-merge を通過する） | 集約検問が要る運用が出たとき、bundle をローカルへ fetch して検問する案を検討する。それまでは `checked` ティアでの `bundle land` は未対応として、通常の `tachy pr` を使う |
 | `fast` の server 予約方式（Gitea の `--mode server`・既定）の契約境界: 予約後は CLI が切れてもサーバが自動マージする（ADR-0047 の段 1 の設計）ため、待機中の base ポリシー変更は止められない。予約の直前に最新の base を fetch して設定の単調非弱体化を再確認し、その時点の設定をサーバへ委ねる | 待機中の変更まで止めたい運用では `--mode client` かサーバ側の保護変更を使う。client 方式へ一本化するかは段 4 の完了時に再検討する |
 | `strict` の制約: `bundle land`・`pr --fix` は未対応（`.github/workflows/**` は人手）、App 名義の push のため `https` の remote が必須（ssh は拒否）、`init --apply` は必須チェック名（`--check`）を必須とする（無いと Auto-Merge が CI を待たず即マージされるため）、`--wait` は保護パスに該当する PR では「Approve 待ち」を明示して正常終了する（Code Owner の Approve を無限に待たない） | 運用で必要になったとき個別に検討する |
-| 会社 PC（Windows）での `tachy check` / `tachy pr`（`checked` ティア、`auto_merge = false`）実機確認 | 段 4 と ADR-0049 の反映後に会社 PC で確認する |
-| `CHG-0068` の未完項目（会社機確認・`retro-slam` 第 3 波記録等）の移管またはクローズ時期 | 段 4 完了時に残項目を整理して `CHG-0068` を `closed/` へ移す |
+| 会社 PC（Windows）での `tachy check` / `tachy pr`（`checked` ティア、`auto_merge = false`）の実機確認。CHG-0068 から移管: `chezmoi init` の `pushguard_allow`、`pre-push` の push 先ガード、T3 経由の PR 作成 | 会社 PC への反映後に、利用者が許可された会社側の検証リポジトリで確認する（会社の機からこの `dotfiles` へは提出しない） |
+| 評価基準の必須項目のうち Gitea E2E（v2 向けに改修済み）が未実行 | Docker / Runner を使える環境で実行する |
+| CHG-0068 の「別途確認」項目（第 3 波の記録など） | 該当の契機が来たとき。一覧は [CHG-0068 の残件の仕分け](closed/0068-fast-pr-landing-command.md#残件の仕分け) |
 
 ## 次の調査・実験
 
@@ -70,7 +71,7 @@
 
 - Gitea 認証（2026-12-30）: [gitea-cli v2.0.0](https://gitea.com/gitea/cli/releases/tag/v2.0.0) とローカルのテスト用 HTTP サーバーで確認した。`gt api -i` は HTTP ヘッダを標準エラー、本文を標準出力に出し、クエリと `--input -` の JSON を転送する。実 Gitea・OS キーリング・Windows native は未確認。
 
-- 開発フロー安定化: [CLI の JSON 契約](../../home/dot_agents/skills/ai-pr-pipeline/references/cli-and-ops.md#機械判定用-json) と [ホスト専用ゲート](../spec/sandbox/pi-sandbox-runner.md#ホスト側-1-語ゲートpib-handoff--ph) を同期した。`test/test_tachy_flow_model_formal.py` は、決定表・予算境界・人間への委譲条件を有界全探索する。
+- 開発フロー安定化: [CLI の JSON 契約](../../home/dot_agents/skills/ai-pr-pipeline/references/cli-and-ops.md#機械判定用-json) と [ホスト専用ゲート](../spec/sandbox/pi-sandbox-runner.md#ホスト側-1-語ゲートpib-handoff--khron) を同期した。`test/test_tachy_flow_model_formal.py` は、決定表・予算境界・人間への委譲条件を有界全探索する。
 - 段 4 の独立監査への修正: `init --apply` の引用・タブなどの実行形を拒否し、Gitea PAT の既定ディレクトリを権限と sandbox で同時に保護した。ホストで実行される設定とエージェント定義の 5 パスを保護核に戻し、`mise.toml` は ADR-0048 の判断どおり対象外にした。
 - 段 4: POSIX / Windows の入口と `ph` を v2 へ切替。廃止スクリプトと旧認証ディレクトリを `.chezmoiremove` に登録し、配備・権限・検証選択を更新した。ローカル Gitea E2E は v2 を使うよう改修したが、Docker / Runner を使う実行は未確認。
 - 段 3 の着地実証: PR #178、`db78f430`。実機 `tachy_cli.py doctor` / `pr` が通り、App 名義で `develop` に着地。
@@ -87,10 +88,11 @@
 
 | 日付 | 更新 | 理由 |
 | --- | --- | --- |
+| 2027-01-02 | 段 0〜4 の実装・統合の完了に合わせて要約を更新し、CHG-0068 を終了して残件を仕分けた | 段 4 の完了後に残す条件だったため |
 | 2026-12-30 | `status --json`・`cleanup --json` と `ph apply` の完了ゲートを実装 | 提出結果と現在の承認可否を分離し、対象枝が残ったまま反映しないため |
 | 2026-12-30 | [PR #213](https://github.com/applejxd/dotfiles/pull/213) で副作用前 preflight と `pr --json` を導入 | `ph ship` と監視担当に提出結果と停止理由を渡すため |
-| 2026-12-29 | [共通指示](../../home/.chezmoitemplates/agent-instructions-common.md#t3-code-接続時の運用) は委譲と引き継ぎ、[ai-pr-pipeline](../../home/dot_agents/skills/ai-pr-pipeline/SKILL.md#提出後の監視と着地) は forge 別の監視を担当 | 別 worktree 参照の代理承認・複数の監視担当を避ける |
 | 2026-12-30 | `tachy` の Gitea 認証を認証済み `gt` 優先に変更し、`doctor` に認証経路と失敗分類を追加 | T3 の監視と認証を共用し、平文 PAT の二重管理を避ける |
+| 2026-12-29 | [共通指示](../../home/.chezmoitemplates/agent-instructions-common.md#t3-code-接続時の運用) は委譲と引き継ぎ、[ai-pr-pipeline](../../home/dot_agents/skills/ai-pr-pipeline/SKILL.md#提出後の監視と着地) は forge 別の監視を担当 | 別 worktree 参照の代理承認・複数の監視担当を避ける |
 | 2026-12-29 | [ai-pr-pipeline](../../home/dot_agents/skills/ai-pr-pipeline/SKILL.md#提出後の監視と着地) に GitHub 以外の PR の待機・引き継ぎを追記 | 別環境・別リポジトリの親が監視登録した Gitea PR は、CI 通過時に T3 で自動起床しなかった |
 | 2026-12-29 | [`git branch -D` の遮断文言](../spec/agent-config-generation.md#cc-safety-net-の規則)に `tachy cleanup` の案内を追加。現行手順の旧コマンドは 0 件 | マージ後の手作業依頼を防ぐため |
 | 2026-12-26 | [ai-pr-pipeline](../../home/dot_agents/skills/ai-pr-pipeline/SKILL.md#提出後の監視と着地) に提出後の監視と承認条件を集約 | strict の正常終了を CI 成功と取り違えないため |

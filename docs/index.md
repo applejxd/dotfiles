@@ -37,7 +37,7 @@ Windows / Ubuntu / WSL / macOS の dotfiles と pi 設定（権限・MCP・ス�
 | 目的 | 文書 |
 | --- | --- |
 | 開発環境を準備して検証する（`verify` / `verify:all`） | [開発ガイド](spec/development.md) |
-| `tachy` による `ai/*` PR 統合・`main` 昇格・安全更新を知る | [全体パイプライン仕様](spec/automation-pipeline.md)（[仕様図 HTML](spec/automation-pipeline.html)） |
+| `tachy` による `ai/*` PR 統合と端末の安全更新を知る | [全体パイプライン仕様](spec/automation-pipeline.md)（[仕様図 HTML](spec/automation-pipeline.html)） |
 | 3 OS CI・Docker cold start・PowerShell テストを知る | [テストと検証の仕組み](spec/testing.md) |
 | chezmoi 本体の落とし穴を調べる | [dotfiles-ops の chezmoi 参照資料](../.agents/skills/dotfiles-ops/references/chezmoi.md) |
 

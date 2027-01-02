@@ -15,7 +15,7 @@
 > **部分改定（2026-11-15 / 2026-12-12）**:
 >
 > - 2026-11-15: 起動時のみの強さ切替は [ADR-0040](0040-pi-sandbox-session-toggle.md) の `/sandbox` でセッション中にも切り替えられるよう改めた。
-> - 2026-12-12: エージェントからの昇格機構を作らない原則を保ったまま、利用者がホスト側端末で叩く専用 1 語ゲート `pib-handoff` / `ph`（無毒化ビューの `.tmp/inbox/` 投函・逆転 RO `bwrap` 試運転・提出/反映）を追加した（[仕様](../spec/sandbox/pi-sandbox-runner.md#ホスト側-1-語ゲートpib-handoff--ph)）。
+> - 2026-12-12: エージェントからの昇格機構を作らない原則を保ったまま、利用者がホスト側端末で叩く専用 1 語ゲート `pib-handoff` / `ph`（無毒化ビューの `.tmp/inbox/` 投函・逆転 RO `bwrap` 試運転・提出/反映）を追加した（[仕様](../spec/sandbox/pi-sandbox-runner.md#ホスト側-1-語ゲートpib-handoff--khron)）。
 
 ## コンテキスト
 

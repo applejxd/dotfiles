@@ -7,6 +7,7 @@
 ├── config/                    # アプリケーションへマージする共有設定
 ├── docs/
 │   ├── adr/                   # アーキテクチャ決定記録
+│   ├── change/                # 探索・変更案件（終了分は closed/）
 │   ├── research/              # 調査・比較・検証記録（対象ごとにサブディレクトリ）
 │   ├── spec/                  # 現在有効な仕様と運用手順
 │   └── index.md               # ドキュメント入口
@@ -24,7 +25,7 @@
 chezmoiの管理対象は `home/` 配下です。リポジトリ直下の `config/`、
 `scripts/`、`test/`、`docs/` は導入・生成処理・開発・説明資料に使用します。
 
-## Git 設定の管理 {#gitconfig-の管理}
+## gitconfig の管理
 
 - chezmoi が管理するのは `~/.config/git/config`（`home/dot_config/git/config.tmpl`）。`~/.gitconfig` は管理しない。
 - git は両方を読み、同じキーでは `~/.gitconfig` が勝つ。CLI の `git config --global` は `~/.gitconfig` が既にあればそこへ書く。
@@ -107,6 +108,14 @@ OSごとの差分は `.chezmoiignore.tmpl`、テンプレート条件、OS別ス
 | mise・pi・Herdr の導入と更新 | [CLI の導入と管理](cli-management.md) |
 | シェルの起動契約・マシン固有の設定・zsh・PowerShell プロファイル | [シェル](shell.md) |
 | C++ の単一ファイル実行・VS Code・code-exam | [開発環境](dev-environment.md) |
+
+### GPU の電力上限
+
+`heimdall-ufbs-010` の RTX 3070 だけの設定。仕様は [Windows の管理者権限](windows-admin.md#gpu-の電力上限gpupowerlimit)。
+
+### Windows の node uv fzf jq
+
+`node` / `uv` / `fzf` / `jq` は Windows でも mise が管理する。仕様は [CLI の導入と管理](cli-management.md#windows-の-node--uv--fzf--jq)。
 
 ## 個人用カスタム指示
 

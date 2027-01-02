@@ -4,7 +4,7 @@
 Windows PowerShell 5.1 は BOM の無いスクリプトを CP932 として読み、日本語コメント末の
 バイトが改行を飲み込んで次行のコードを黙って消すため、コミット時点で弾く。
 `home/.chezmoitemplates/` 配下は `includeTemplate` で他ファイルの途中に埋め込まれるため対象外。
-see docs/spec/shell.md#powershell-の規則
+see docs/spec/shell.md#powershellプロファイル
 """
 
 from __future__ import annotations
