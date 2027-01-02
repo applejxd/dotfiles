@@ -5,6 +5,8 @@
 - **決定者**: applejxd
 - **結論**: 配布される実行経路の保護核を広げ、利用者が明示指示した場合に限りエージェントに本体 `main` の `mise run safe-update` を許可する。
 
+> **補足（2026-12-30）**: [PR #216](https://github.com/applejxd/dotfiles/pull/216) で Codex の設定・指示・実行規則の配布を終了し（CLI の導入は続ける）、`home/dot_codex/modify_private_config.toml.py.tmpl` を削除すると同時に保護核から外した。現行の保護核は 73 パターン（以下の 74 は決定当時の値）で、保護の方針は変えていない。現行値の正本は `.github/CODEOWNERS`。
+
 ## コンテキスト
 
 - [ADR-0049](0049-dotfiles-github-flow-single-main.md) では、端末への適用を人間専用とした。

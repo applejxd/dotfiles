@@ -119,4 +119,4 @@ NAS の件数は 2026-12-20 に `contents` API を再集計した値で、前回
 
 - Gitea API（[Lists all runs for a repository](https://docs.gitea.com/api/operations/get-workflow-runs/)）: `GET /repos/{owner}/{repo}/actions/runs`。実測では `head_sha`・`event` で絞れた。
 - GitHub REST「Workflow runs」（<https://docs.github.com/en/rest/actions/workflow-runs>、2026-12-20 取得）: 「This endpoint will return up to 1,000 results for each search when using the following parameters: actor, branch, check_suite_id, created, event, head_sha, status.」
-- 関連: [ADR-0047](../../adr/0047-fast-pr-conformance-contract-and-single-skill-ssot.md)、[CHG-0068](../../change/0068-fast-pr-landing-command.md)
+- 関連: [ADR-0047](../../adr/0047-fast-pr-conformance-contract-and-single-skill-ssot.md)、[CHG-0068](../../change/closed/0068-fast-pr-landing-command.md)

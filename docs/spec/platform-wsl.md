@@ -18,7 +18,7 @@ WSL（Windows Subsystem for Linux）に関する仕様: `.wslconfig` の常駐�
   - 戻し方: `Unregister-ScheduledTask -TaskName DotfilesWslAutostart -Confirm:$false`（ただし次回の `chezmoi apply` で再登録される）
 - これにより、リモート SSH や T3 Code のための WSL 常駐が `sandbox-keepalive` タスクへ間接依存する状態は解消された。個別のディストロだけを止めたいときは `wsl --terminate <ディストロ名>` を使う
 
-## WSL（`/etc/wsl.conf`）
+## WSL
 
 `/etc/wsl.conf` は `100_linux/run_once_after_120_wsl.sh.tmpl` が丸ごと書き出します
 （内容を変えると次の `apply` で再実行され、sudo を求めます）。既存の内容が違うときは

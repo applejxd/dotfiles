@@ -8,7 +8,7 @@
 > **部分改定（2026-12-22）**: コマンド名（Q7）と 3 経路振り分けを「単一 CLI `tachy`（v2）＋ 3 ティア設定」へ [ADR-0048](0048-tachy-v2-tiered-pipeline.md) で改めた。
 > 段 0/1 の着地契約・push 先ガード・T3 Issue 消化・bundle の決定は `fast` ティアの基盤として有効。以下の本文は決定当時のまま残している。
 
-着地コマンドは、当面 `gitea_flow.py pr`（Gitea と GitHub に対応）のままとする。名前に Gitea が残る点は将来改名する（時期・名称は未定。Q7）。実装の範囲と進捗は案件 [CHG-0068](../change/0068-fast-pr-landing-command.md) が持つ。
+着地コマンドは、当面 `gitea_flow.py pr`（Gitea と GitHub に対応）のままとする。名前に Gitea が残る点は将来改名する（時期・名称は未定。Q7）。実装の範囲と進捗は案件 [CHG-0068](../change/closed/0068-fast-pr-landing-command.md) が持つ。
 
 [ADR-0046](0046-github-flow-t3-mcp-and-three-color-merge-gate.md) の標準経路は変えず、「Gitea は Phase 3 で確定」と「書込 MCP の `ask` を最終担保として維持」の 2 点を改める。最終担保の置き場が変わるため、部分改定ではなく新規 ADR とする。Accepted にしたら、0046 の冒頭へ部分改定の案内を足す。
 
@@ -133,7 +133,7 @@
 
 ## 決定の確認方法
 
-実装の進捗は [CHG-0068](../change/0068-fast-pr-landing-command.md) が持つ。ここには、決定が成り立つ条件だけを置く。
+実装の進捗は [CHG-0068](../change/closed/0068-fast-pr-landing-command.md) が持つ。ここには、決定が成り立つ条件だけを置く。
 
 - [x] 使い捨て Gitea 28.4.0 で E2E 31 項目が通る: 直 push 拒否、CI 未報告・失敗でマージ不可、予約が初回の `pr` で成立して成功ステータスだけで自動 squash、`force_merge` 拒否、保護なしの repo や自動設定した必須チェック名が満たせなくなった repo で `pr` が保護を張り直す、明示した名前は書き換えない（2026-12-20）
 - [x] 保護なしの対照で、直 push と CI なしマージが通る（2026-12-20、`--control`）

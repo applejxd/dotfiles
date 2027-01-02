@@ -5,6 +5,9 @@
 - **決定者**: applejxd
 - **結論**: `develop` への統合はローカル `git flow feature finish` をやめ、専用 GitHub App が汎用 CLI `tachy` から `ai/*` PR を立て、3 OS CI の `ci-gate` と `.github/CODEOWNERS` 0 承認ゲート通過後に Squash Auto-Merge する。
 
+> **部分改定（2026-12-23）**: 統合先と片付けの更新対象を `develop` から `main` へ（`develop` は廃止）改めた（[ADR-0049](0049-dotfiles-github-flow-single-main.md)）。保護パスの範囲は ADR-0049 と [ADR-0050](0050-allow-agent-safe-update-with-hardened-boundary.md) でも改めた。現行の片付けの手順は [全体パイプライン仕様](../spec/automation-pipeline.md#全体構成5-段階)。
+> それ以外の決定は有効。以下の本文は決定当時のまま残している。
+>
 > **部分改定（2026-12-22）**: `tachy` の実装（`ai_pr_cli.py` → `tachy v2`）と `.github/CODEOWNERS` の保護パス範囲（最小核へ縮小）を [ADR-0048](0048-tachy-v2-tiered-pipeline.md) で改めた。
 > 専用 GitHub App による権限分離と 3 OS `ci-gate` の決定は有効。以下の本文は決定当時のまま残している。
 

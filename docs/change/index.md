@@ -13,8 +13,7 @@
 | --- | --- | --- | --- | --- | --- |
 | [0021](0021-windows-admin-consolidation.md) | Windows の管理者権限作業を 1 回の UAC に集約する | In progress | クリーンな Windows 11 実機での UAC 承認通し検証（段 6）が未実施 | クリーン実機で `chezmoi apply` を通し UAC 回数と初回導入を実測 | 2026-10-18 |
 | [0022](0022-windows11-settings-review.md) | Windows 11 の設定見直しと体験改善 | In progress | 9 段中 7 段完了。scoop の `gow` と通常 WSL ディストロ配置が保留 | PowerShell 履歴の再集計と WSL 配置方針の決定 | 2026-10-17 |
-| [0068](0068-fast-pr-landing-command.md) | 全 repo 共通の高速 PR（着地コマンド 1 本）を実装・検証する | In progress | 段 1〜6 は実装済み（段 6 と push 先のガードは未適用）。GitHub 実機と T3 の push のガード通過の実機確認、ADR-0047 の Accepted と未決 Q3〜Q7 が未承認 | push・PR 提出と `chezmoi apply`、機ごとの `config.local` へ許可リストを追記して実機確認 | 2026-12-20 |
-| [0069](0069-tachy-v2.md) | PR パイプラインを 3 ティア設定の `tachy v2` へ統一 | In progress | 段 3 は PR #178（`db78f430`）で実証完了。段 4 は PR #179 で統合。ADR-0049 の変更で旧 CI 入口を撤去 | main への移行・展開後に実機確認 | 2026-12-23 |
+| [0069](0069-tachy-v2.md) | PR パイプラインを 3 ティア設定の `tachy v2` へ統一 | In progress | 必須の Gitea E2E と、会社 PC・Gitea 認証の実機確認が未実施 | Gitea E2E の実行、会社 PC（会社側の検証 repo）で `tachy` と push 先ガード、`gt` 認証の `doctor` を確認 | 2027-01-02 |
 | [0071](0071-ssh-pqc-migration.md) | SSH の耐量子化を段階的に導入する | In progress | 安定版の OS に OpenSSH 10.7 が無く耐量子署名は未達。Windows 標準は耐量子 KEX 非対応 | 2 台目の接続側 (Windows を含む) を確かめ、段ごとに承認を得てサーバ側を絞る | 2026-12-31 |
 
 ## 保留
@@ -28,6 +27,7 @@
 
 | # | 目的 | 結果 | 終了日 | 現行仕様 / ADR |
 | --- | --- | --- | --- | --- |
+| [0068](closed/0068-fast-pr-landing-command.md) | 全 repo 共通の高速 PR（着地コマンド 1 本）を実装・検証する | 実装完了し `tachy v2` に置換（未確認項目は移管・別途確認に仕分け） | 2027-01-02 | [ai-pr-pipeline](../../home/dot_agents/skills/ai-pr-pipeline/SKILL.md)・[ADR-0047](../adr/0047-fast-pr-conformance-contract-and-single-skill-ssot.md)・[ADR-0048](../adr/0048-tachy-v2-tiered-pipeline.md) |
 | [0070](closed/0070-sol-profile-evaluation.md) | Sol 専用システム指示の早期デプロイを観測して判定する | 廃止（観測の開始前に利用者の判断で取り下げ） | 2027-01-01 | [モデル別の追加指示](../spec/agent-config-generation.md#モデル別の追加指示) |
 | [0067](closed/0067-github-app-auto-merge-and-3os-ci.md) | 3 OS CI・GitHub App Auto-Merge・隔離スモーク昇格・端末安全更新の自動化 | 採用・全段実測完了 | 2026-11-29 | [全体パイプライン仕様](../spec/automation-pipeline.md)・[ADR-0044](../adr/0044-github-app-auto-merge-and-3os-ci.md)・[ADR-0045](../adr/0045-stage3-smoke-promotion-and-safe-update.md) |
 | [0066](closed/0066-pi-sandbox-boundary.md) | pi のツール単位 sandbox の境界決定と実装 | 採用・配備済み（`/sandbox` 切替へ発展） | 2026-11-29 | [pi-sandbox-runner](../spec/sandbox/pi-sandbox-runner.md)・[ADR-0036](../adr/0036-pi-sandbox-shell-wrap-and-tool-policy.md)・[ADR-0040](../adr/0040-pi-sandbox-session-toggle.md) |

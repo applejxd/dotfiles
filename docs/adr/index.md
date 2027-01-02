@@ -19,8 +19,8 @@
 | [0038](0038-allow-chezmoi-init-dependency.md) | `chezmoi init` 前提の設計を許容 | `hooks` など設定ファイル固有の機能は `init` 前提でよい。更新手順に `init` を含め、省いても壊さない |
 | [0040](0040-pi-sandbox-session-toggle.md) | `/sandbox` で囲いをセッション途中で切替 | 切替は利用者の `/sandbox` のみ（ツール未登録）。組み込みファイルツール境界ガードと `authorizerChain: ["pi-sandbox"]` の範囲限定連動を担い、全体 `auto-approve` は常時化しない（2026-12-12 改定） |
 | [0043](0043-delegate-bounded-implementation-to-a-single-worker.md) | 常設指示で子起動を授権し、条件適合なら 1 件から委譲 | 上限は現実的な安全弁（同時 6・深さ 2 等）に絞り安全は外側権限（`external_directory: deny`）で担保する。高影響変更はコミット前に独立 `reviewer` 監査 |
-| [0044](0044-github-app-auto-merge-and-3os-ci.md) | `develop` 統合を GitHub App + 3 OS CI + CODEOWNERS Auto-Merge へ | `tachy` から `ai/*` PR を立て、通常変更は `ci-gate` 通過後に 0 承認 Squash Auto-Merge、保護パスは通常 PR Approve |
-| [0045](0045-stage3-smoke-promotion-and-safe-update.md) | 3 OS 隔離スモーク昇格と端末安全更新 CLI | `main` 昇格は手動＋3 OS 隔離スモーク＋承認。端末は `mise run safe-update` でプレフライト・自動ファイル切り戻し |
+| [0044](0044-github-app-auto-merge-and-3os-ci.md) | PR は専用 GitHub App + 3 OS CI + CODEOWNERS で Auto-Merge する | `tachy` から `ai/*` PR を立て、通常変更は `ci-gate` 通過後に 0 承認 Squash Auto-Merge、保護パスは通常の PR Approve（統合先は 0049 で `main`、保護パスの範囲は 0048〜0050 で改定） |
+| [0045](0045-stage3-smoke-promotion-and-safe-update.md) | 端末更新は隔離プレフライトと自動ファイル切り戻しで守る | `mise run safe-update` のプレフライトと、失敗時の管理ファイル自動切り戻し（`run_*` の外部副作用は戻らない）。昇格は 0049 で廃止し、3 OS 隔離スモークは PR の CI に移した。更新入口は 0050 で改定 |
 | [0046](0046-github-flow-t3-mcp-and-three-color-merge-gate.md) | GitHub Flow＋T3 Code MCP＋決定論 3 色検問と `tachy` 段階縮退 | 決定論 3 色検問（`merge_gate.py`）のコア仕様を定める（Gitea 方針・`ask` は 0047、縮退方針は 0048 で改定） |
 | [0047](0047-fast-pr-conformance-contract-and-single-skill-ssot.md) | 高速 PR は「着地コマンド 1 本」を全 repo の既定にし、サーバ側保護は自動の追加強化とする | 全 repo の段 0/1 着地契約・push 先ガード・T3 Issue 消化・bundle を定める（CLI 名と 3 経路統合は 0048 で改定） |
 | [0048](0048-tachy-v2-tiered-pipeline.md) | PR パイプラインを 3 ティア設定の `tachy v2` に統一し、v1 と分散スクリプトを全廃する | 全 repo を単一 CLI `tachy`（`fast` / `checked` / `strict`）と `.github/tachy.toml` 2 層設定へ統一し、v1 を一括全廃。`dotfiles` の保護核は 0049 で改定 |
@@ -40,7 +40,7 @@
 | [0039](0039-merge-to-develop.md) | `develop` への統合は merge、rebase は feature の追従だけ（旧方針） | Superseded by ADR-0044 | 2026-11-14 | 外部参照保持のため残置 |
 | [0040](0040-pi-sandbox-session-toggle.md) | pi の囲いと YOLO をセッション途中で `/sandbox` で切り替える | Accepted | 2026-11-15 | 0036 の部分改定（2026-12-12 ファイル境界＋範囲限定連動を追加） |
 | [0043](0043-delegate-bounded-implementation-to-a-single-worker.md) | サブエージェントは常設指示で授権し、条件を満たす実装は 1 件でも委譲する | Accepted | 2026-11-26 | 旧 0033 を統合（2026-12-01 実行上限を安全弁へ改定） |
-| [0044](0044-github-app-auto-merge-and-3os-ci.md) | `develop` 統合を GitHub App + 3 OS CI + CODEOWNERS 0 承認 Auto-Merge へ移行する | Accepted | 2026-11-27 | 0039 を置換、CODEOWNERS・`tachy` へ同期 |
+| [0044](0044-github-app-auto-merge-and-3os-ci.md) | `develop` 統合を GitHub App + 3 OS CI + CODEOWNERS 0 承認 Auto-Merge へ移行する | Accepted | 2026-11-27 | 0039 を置換、CODEOWNERS・`tachy` へ同期。統合先は 0049 が改定 |
 | [0045](0045-stage3-smoke-promotion-and-safe-update.md) | 3 OS 隔離スモーク＋人承認で `main` へ昇格し、端末更新は自動ファイル切り戻し CLI で守る | Accepted | 2026-11-28 | 端末の安全更新は有効。0049 が昇格を廃止 |
 | [0046](0046-github-flow-t3-mcp-and-three-color-merge-gate.md) | GitHub Flow（単一 `main`）＋ T3 Code 標準 MCP ＋ 決定論的 3 色検問へ移行し、`tachy` を段階縮退する | Accepted | 2026-12-18 | 第 1 弾着地、`tachy` 後方互換維持、0047 が 2 点を部分改定 |
 | [0047](0047-fast-pr-conformance-contract-and-single-skill-ssot.md) | 高速 PR は「着地コマンド 1 本」を全 repo の既定にし、サーバ側保護は自動の追加強化とする | Accepted | 2026-12-20 | 0046 の Gitea 方針・`ask` 維持を改める。0048 が CLI 統一と改名（Q7）を改定 |
