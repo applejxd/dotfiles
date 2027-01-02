@@ -2,6 +2,13 @@
 
 pi の `read` / `write` / `edit` / `grep` / `find` / `ls` / `bash` と `!` を、起動時に 1 件へ固定した linked worktree の `pib --t3-strict` 内だけで実行する。**PoC 専用**で、通常の pi・`pi-t3`・`PIB_SANDBOX` の既定は変えない（`pi-stock-packages` に載せないので、通常の pi は読み込まない）。
 
+使う起動は 2 つで、セッションの扱いだけが違う。
+
+| 起動 | セッション | 誰が起動条件を固定するか |
+| --- | --- | --- |
+| Step 0（下の「起動」） | 保存しない（`--no-session`） | 起動する人 |
+| T3 専用の使い捨て隔離ワーカー（[`pi-sandboxed`](../../../../../docs/spec/sandbox/pi-sandbox-runner.md#t3-専用の使い捨て隔離ワーカーpi-sandboxed)） | 予約した 1 本だけに保存（`PIB_BRIDGE_SESSION_FILE`） | 起動ラッパー |
+
 ## 前提（脅威モデル）
 
 Step 0 の PoC は**強制の仕組みではない**。守るのは、隔離内で動くモデルとコマンドからのホストだけで、次は信頼する。
@@ -14,6 +21,8 @@ pi は認証・設定・変換キャッシュ・`cwd/.pi` を拡張より前に�
 Step 1（T3 のサーバの起動器）では、これを前提にせず起動器が固定する（[pi-sandbox-runner の有効化の条件](../../../../../docs/spec/sandbox/pi-sandbox-runner.md)）。
 
 ## 起動
+
+Step 0 の手順。T3 から使うときは `pi-sandboxed` が起動条件を組み立てるので、手で指定しない。
 
 **RPC モード（`--mode rpc`）だけで使う。** TUI は、拡張の再読込に失敗すると標準の描画（`edit` の差分の下見）がホストのファイルを読むため。RPC 以外の起動では、拡張は全操作を拒否して終了を求める。
 
@@ -33,7 +42,8 @@ pi --mode rpc --no-extensions --no-builtin-tools --no-approve --no-mcp --exclude
 ```
 
 - ホストの pi が実行・読み書きする場所（`pib`・この拡張・pi の cwd・設定ディレクトリ）は、すべて対象の作業ツリーの外にして、リンクを含まないパスで指定する。中にあると、隔離内から中身やリンクを書き換えて、ホストで実行・変更させられる。拡張は違反を拒否するが、pi は拡張を読み込む前に `cwd/.pi` を改名するので、cwd は起動する側で守る。
-- セッションは保存しない（`--no-session`）。保存先の途中のリンクを隔離内から向け替えられると、ホストの書き込み先が変わるため。保存する起動では、拡張は全操作を拒否して終了を求める。
+- セッションは保存しない（`--no-session`）。保存先の途中のリンクを隔離内から向け替えられると、ホストの書き込み先が変わるため。`PIB_BRIDGE_SESSION_FILE` の無い起動で保存すると、拡張は全操作を拒否して終了を求める。
+- `PIB_BRIDGE_SESSION_FILE`（`pi-sandboxed` が指定する）があるときは、専用プロファイル（`PI_CODING_AGENT_DIR`）の隣の `sessions/` に予約した 1 本への保存だけを許し、`new_session`・`switch_session`・`fork`・`clone` を取り消す。保存先が違う・置き換えられた・cwd がツリー内、のいずれかで、全操作を拒否して終了を求める。拡張の「ツリー内」は正規のパスで判定する。作業ツリーの場所は `pi-sandboxed` が T3 管理下の `~/.t3/worktrees/` 配下に限るので、この指定を手で付けて起動しない（手動の worktree は既存の `pib` を使う）。
 - この設定ディレクトリには通常の pi の認証が無いので、モデルの認証はそこで別に用意する。
 - `PIB_BRIDGE_PYTEST_ZIP`（任意）: `scripts/pib_poc/build_pytest_zip.py` で作った ZIP を `/fixtures/1` として渡す。
 - 設定が無い・不正なら、7 ツールと `!` はすべて失敗する（標準のツールやシェルへ戻さない）。
@@ -57,5 +67,5 @@ pi --mode rpc --no-extensions --no-builtin-tools --no-approve --no-mcp --exclude
 - 終了や子孫の消滅を確認できない実行があると、その pi のプロセスでは以後の実行を拒否する（pi を起動し直す）。
 - pi が `session_shutdown` を出さずに強制終了した場合、実行中の隔離内コマンドは終わるまで残り得る（未対策）。
 
-試験: `uv run --with pytest --no-project pytest test/test_pib_bridge.py -q`。実機の測定: `uv run --no-project python scripts/pib_poc/poc.py --pi <dist/cli.js>`。
+試験: `uv run --with pytest --no-project pytest test/test_pib_bridge.py -q`。実機の測定: `uv run --no-project python scripts/pib_poc/poc.py --pi <dist/cli.js>`（起動ラッパーは `--launcher`）。
 理由・維持費・撤去条件は [ADR-0031](../../../../../docs/adr/0031-evaluate-existing-extensions-first.md)。

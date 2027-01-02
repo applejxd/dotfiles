@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import importlib.machinery
+import importlib.util
 import json
 import shutil
 import subprocess
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = ROOT / "home" / "dot_pi" / "agent" / "local-packages" / "pib-bridge"
 PIB = ROOT / "home" / "dot_local" / "bin" / "executable_pib"
+LAUNCHER = ROOT / "home" / "dot_local" / "bin" / "executable_pi-sandboxed"
 HARNESS = Path(__file__).with_name("harness.mjs")
 TUI_STUB = "export class Text { constructor(text) { this.text = text; } }\n"
 
@@ -36,6 +40,30 @@ def copy_package(dest: Path) -> Path:
     (stub / "package.json").write_text('{"type": "module", "main": "index.js"}', encoding="utf-8")
     (stub / "index.js").write_text(TUI_STUB, encoding="utf-8")
     return package
+
+
+# 起動ラッパーを、試験用の配備先で呼ぶ。本番の入口には、配備先を差し替える引数も環境変数も無い。
+# 使い方: python3 -I -S -c LAUNCHER_ENTRY <このディレクトリ> <Config の JSON> <ラッパーの引数>...
+LAUNCHER_ENTRY = """\
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import bridge
+module = bridge.load_launcher()
+sys.exit(module.main(sys.argv[3:], config=module.Config(**json.loads(sys.argv[2]))))
+"""
+
+
+def launcher_argv(python: str, config: dict) -> list[str]:
+    return [python, "-I", "-S", "-B", "-c", LAUNCHER_ENTRY, str(Path(__file__).resolve().parent), json.dumps(config)]
+
+
+def load_launcher(path: Path = LAUNCHER, name: str = "pi_sandboxed"):
+    """拡張子の無い起動ラッパーを module として読み込む (試験と PoC が共用)。"""
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    sys.modules[name] = module  # dataclass は、定義した module を sys.modules から引く
+    loader.exec_module(module)
+    return module
 
 
 def git(repo: Path, *args: str) -> str:

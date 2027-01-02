@@ -1,10 +1,10 @@
 // サンドボックス Step 0 PoC: Pi の 7 ツールと `!` を、1 件に固定した作業ツリーの `pib --t3-strict` 内だけで実行する。
-// 通常の Pi は読まない。PoC 専用の起動で `--extension` に絶対パスを指定して読み込む (起動条件は scripts/pib_poc/poc.py)。
+// 通常の Pi は読まない。PoC 専用の起動か `pi-sandboxed` が、`--extension` に絶対パスを指定して読み込む。
 // see docs/adr/0031-evaluate-existing-extensions-first.md の「例外として残す自作の一覧」
-import { realpathSync } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
+import { lstatSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { IsolatedRunner, IsolationError, type Launcher } from "./isolation.ts";
 
@@ -78,6 +78,113 @@ export function loadLauncher(env: NodeJS.ProcessEnv): Launcher {
 	return { python: "/usr/bin/python3", pib: pib!, worktree: worktree!, fixtures, startupMs: 20_000, settleMs: 5_000 };
 }
 
+// 正規のパスでの包含。作業ツリーの場所は、起動器 (pi-sandboxed) が T3 の置き場に限る
+const within = (root: string, path: string) => path === root || path.startsWith(`${root}/`);
+
+/** 自分が所有し、権限が指定どおり。 */
+const isOwned = (info: { uid: number; mode: number }, mode: number) =>
+	info.uid === process.getuid?.() && (info.mode & 0o7777) === mode;
+
+/** 拡張の再読込を越えて残すもの: 最初に予約を確かめた実体と、最初の違反。 */
+export type Latch = { violation?: string; reserved?: string };
+
+/**
+ * `PIB_BRIDGE_SESSION_FILE` (起動器が予約した 1 本) を検査し、実行のたびに同じ実体かを確かめる関数を返す。
+ * 保存先は、専用プロファイル (PI_CODING_AGENT_DIR) の隣の `sessions/` に限る。不正なら例外 (解除する指定は無い)。
+ */
+export function reservedSession(env: NodeJS.ProcessEnv, worktree: string, latch: Latch = {}): () => boolean {
+	const { PIB_BRIDGE_SESSION_FILE: file = "", PI_CODING_AGENT_DIR: agentDir = "" } = env;
+	const refuse = (why: string) => new IsolationError(`PIB_BRIDGE_SESSION_FILE が不正 (${why}): ${file}`);
+	if (!isAbsolute(file) || !basename(file).endsWith(".jsonl")) throw refuse("絶対パスの .jsonl でない");
+	if (!isAbsolute(agentDir)) throw refuse("PI_CODING_AGENT_DIR が無い");
+	const directory = join(dirname(resolve(agentDir)), "sessions");
+	if (dirname(file) !== directory) throw refuse("専用の保存先の直下でない");
+	if (realpathSync(file) !== file) throw refuse("リンクを含む");
+	if (within(realpathSync(worktree), file)) throw refuse("作業ツリーの中");
+	const parent = lstatSync(directory);
+	if (!parent.isDirectory() || !isOwned(parent, 0o700)) throw refuse("保存先が自分だけのディレクトリでない");
+	const reserved = lstatSync(file);
+	if (!reserved.isFile() || reserved.nlink !== 1 || !isOwned(reserved, 0o600)) {
+		throw refuse("ハードリンクの無い自分だけの通常ファイルでない");
+	}
+	const identity = `${reserved.dev}:${reserved.ino}:${file}`;
+	latch.reserved ??= identity;
+	if (latch.reserved !== identity) throw refuse("最初に予約したファイルと違う");
+	return () => {
+		try {
+			const now = lstatSync(file);
+			const same = now.dev === reserved.dev && now.ino === reserved.ino;
+			return same && now.isFile() && now.nlink === 1 && realpathSync(file) === file;
+		} catch {
+			return false;
+		}
+	};
+}
+
+export type SessionFacts = {
+	mode: string | undefined;
+	sessionFile: string | undefined;
+	cwdOutside: boolean;
+	fileIntact: boolean;
+	shellRefusing: boolean;
+};
+
+/**
+ * セッションの許可の判定と状態。
+ * - `expected` が無い (Step 0): 保存しない RPC の起動だけを許す。
+ * - `expected` がある (予約した 1 ファイル): その保存先の RPC の起動だけを許し、一度でも条件が崩れたら戻らない。
+ *   セッションの切り替え・分岐も許さない。
+ */
+export class SessionGate {
+	readonly expected: string | undefined;
+	#latch: Latch;
+	#started = false;
+
+	/** latch には、拡張の再読込を越えて違反を残す入れ物を渡す。 */
+	constructor(expected: string | undefined, latch: Latch = {}) {
+		this.expected = expected;
+		this.#latch = latch;
+	}
+
+	get persistent(): boolean {
+		return this.expected !== undefined;
+	}
+
+	/** セッションの開始を記録して、条件を満たさなければ理由を返す。 */
+	start(facts: SessionFacts): string | undefined {
+		this.#started = true;
+		return this.check(facts);
+	}
+
+	/** 実行の直前の判定。条件を満たさなければ理由を返す。 */
+	check(facts: SessionFacts): string | undefined {
+		if (this.#latch.violation) return this.#latch.violation;
+		const reason = this.#judge(facts);
+		// 開始前の呼び出しは拒否するだけで、開始後の判定には持ち越さない
+		if (this.persistent && this.#started) this.#latch.violation = reason;
+		return reason;
+	}
+
+	#judge(facts: SessionFacts): string | undefined {
+		// shellRefusing は分割代入しない (前の条件で拒否するときは、設定を読まない)
+		const { mode, sessionFile, cwdOutside, fileIntact } = facts;
+		if (!this.#started || mode !== "rpc") return "この PoC は RPC の起動 (--mode rpc) だけで使う";
+		if (!this.persistent) {
+			if (sessionFile !== undefined) return "セッションを保存しない起動 (--no-session) だけで使う";
+		} else {
+			if (sessionFile !== this.expected) return "予約したセッションファイル以外では実行しない";
+			if (!cwdOutside) return "セッションの cwd が作業ツリーの中なので実行しない";
+			if (!fileIntact) return "予約したセッションファイルが置き換えられた";
+		}
+		if (!facts.shellRefusing) return `PoC 専用の pi の設定で shellPath を ${REFUSING_SHELLS[0]} にして起動する`;
+		return undefined;
+	}
+}
+
+// 予約した 1 本の起動の状態は、プロセスで共有する (拡張の再読込で解除も取り直しもしない)
+const LATCH = Symbol.for("pib-bridge.session-violation");
+const processLatch = (): Latch => ((globalThis as { [LATCH]?: Latch })[LATCH] ??= {});
+
 /** 出力の末尾だけを保ち、pi の上限を下回る文字列にする。 */
 export function tailBuffer() {
 	let tail = Buffer.alloc(0);
@@ -108,40 +215,86 @@ export default function pibBridge(pi: ExtensionAPI): void {
 	let runner: IsolatedRunner | undefined;
 	let broken = "";
 	let pytest = "";
+	// 指定が空でも保存する起動として扱う (不正な指定は、すべて拒否になる)
+	const latch = processLatch();
+	const gate = new SessionGate(process.env.PIB_BRIDGE_SESSION_FILE, latch);
+	let worktree = "";
+	let sessionIntact = () => false;
 	try {
 		const launcher = loadLauncher(process.env);
-		runner = new IsolatedRunner(launcher);
+		if (gate.persistent) {
+			sessionIntact = reservedSession(process.env, launcher.worktree, latch);
+			worktree = realpathSync(launcher.worktree);
+		}
+		// 予約した 1 本の起動は、待ち行列から取り出して起動する直前にも判定する
+		runner = new IsolatedRunner(launcher, gate.persistent ? () => verify() : undefined);
 		if (launcher.fixtures.length > 1) {
 			pytest = "。pytest は `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 /usr/bin/python3 -I -S -B /fixtures/1 -p no:cacheprovider --capture=sys -q tests`";
 		}
 	} catch (error) {
 		broken = (error as Error).message;
+		if (gate.persistent) latch.violation ??= broken;
 	}
 	// TUI は、拡張の再読込に失敗すると標準の描画がホストのファイルを読む。確認した RPC の起動だけで動かす
-	let mode: string | undefined;
-	let persisted = false;
-	const refusal = (): string | undefined => {
-		if (mode !== "rpc") return "この PoC は RPC の起動 (--mode rpc) だけで使う";
-		if (persisted) return "セッションを保存しない起動 (--no-session) だけで使う";
-		return undefined;
+	let context: ExtensionContext | undefined;
+	// 保存しない起動は、開始の時点の値で判定する。保存する起動は、実行のたびに読み直す
+	let started: { mode: string | undefined; sessionFile: string | undefined } | undefined;
+	let reported = false;
+	const refusingShell = () => REFUSING_SHELLS.includes(pi.getSettings().shellPath ?? "");
+	const cwdOutside = () => {
+		try {
+			const cwd = context!.sessionManager.getCwd();
+			return realpathSync(cwd) === cwd && !within(worktree, cwd);
+		} catch {
+			return false;
+		}
+	};
+	// shellPath の設定は、判定がそこまで進んだときにだけ読む
+	const facts = (shell = refusingShell): SessionFacts => ({
+		mode: started?.mode,
+		sessionFile: gate.persistent ? context?.sessionManager.getSessionFile() : started?.sessionFile,
+		cwdOutside: !gate.persistent || cwdOutside(),
+		fileIntact: !gate.persistent || sessionIntact(),
+		get shellRefusing() {
+			return shell();
+		},
+	});
+	// 理由を通知として出してから、pi に終了を求める (予約した 1 本の起動では 1 回だけ)
+	const stop = (reason: string) => {
+		if ((gate.persistent && reported) || !context) return;
+		reported = true;
+		context.ui.notify(`pib-bridge: ${reason}`, "error");
+		context.shutdown();
 	};
 	pi.on("session_start", (_event, ctx) => {
-		mode = ctx.mode;
-		// 保存先は、途中のリンクを隔離内から向け替えられると host への書き込み先が変わるので、保存そのものを使わない
-		persisted = ctx.sessionManager.getSessionFile() !== undefined;
-		const reason = refusal();
-		if (!reason) return;
-		// 理由を通知として出してから、pi に終了を求める
-		ctx.ui.notify(`pib-bridge: ${reason}`, "error");
-		ctx.shutdown();
+		context = ctx;
+		// 保存先は、途中のリンクを隔離内から向け替えられると host への書き込み先が変わるので、予約した 1 本だけを使う
+		started = { mode: ctx.mode, sessionFile: ctx.sessionManager.getSessionFile() };
+		if (gate.persistent) {
+			const reason = runner ? gate.start(facts()) : broken;
+			if (reason) stop(reason);
+			return;
+		}
+		// 保存しない起動の開始時は、shellPath を見ない (実行のたびに確かめる)
+		const reason = gate.start(facts(() => true));
+		if (reason) stop(reason);
 	});
+	// 予約した 1 本の起動では、別のセッションへの切り替えと分岐を許さない
+	if (gate.persistent) {
+		pi.on("session_before_switch", () => ({ cancel: true }));
+		pi.on("session_before_fork", () => ({ cancel: true }));
+	}
+	// 実行の直前の判定
+	const verify = () => {
+		const reason = gate.check(facts());
+		if (!reason) return;
+		if (gate.persistent) stop(reason);
+		throw new IsolationError(reason);
+	};
 	const isolated = (): IsolatedRunner => {
 		if (!runner) throw new IsolationError(broken);
-		const reason = refusal();
-		if (reason) throw new IsolationError(reason);
-		if (!REFUSING_SHELLS.includes(pi.getSettings().shellPath ?? "")) {
-			throw new IsolationError(`PoC 専用の pi の設定で shellPath を ${REFUSING_SHELLS[0]} にして起動する`);
-		}
+		// 保存しない起動は、呼び出しの時点で判定する (待ち行列や中断の判定より先)
+		if (!gate.persistent) verify();
 		return runner;
 	};
 	const refused = (error: unknown) =>

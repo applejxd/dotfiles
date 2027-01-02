@@ -129,12 +129,15 @@ function killTree(child: ChildProcess): Proc[] | undefined {
 
 export class IsolatedRunner {
 	readonly launcher: Launcher;
+	readonly #guard: () => void;
 	#queue: Promise<unknown> = Promise.resolve();
 	#broken: string | undefined;
 	#stop: ((reason: Error) => void) | undefined;
 
-	constructor(launcher: Launcher) {
+	/** guard は、待ち行列から取り出した起動の直前に呼ぶ。起動してはいけなければ例外を投げる。 */
+	constructor(launcher: Launcher, guard: () => void = () => {}) {
 		this.launcher = launcher;
+		this.#guard = guard;
 	}
 
 	/** 以後の起動を閉じ、実行中の隔離を止めて、待っている呼び出しが片付くまで待つ (セッション終了時)。 */
@@ -158,6 +161,7 @@ export class IsolatedRunner {
 		const { python, pib, worktree, fixtures, startupMs, settleMs } = this.launcher;
 		const args = ["-I", "-S", pib, "--t3-strict", "--worktree", worktree];
 		args.push(...fixtures.flatMap((file) => ["--fixture", file]), "--", ...argv);
+		this.#guard(); // 起動までに await を挟まない (待っている間の変化を見逃さない)
 		let child: ChildProcess;
 		try {
 			// env は空。ホストの環境変数・追加のファイル記述子は渡さない。detached はプロセス群ごと止めるため

@@ -1,10 +1,11 @@
 """サンドボックス Step 0 PoC の実機検証。使い捨ての ``/tmp`` に linked worktree を作って測り、最後に消す。
 
-    uv run --no-project python scripts/pib_poc/poc.py [--pi <pi の dist/cli.js>]
+    uv run --no-project python scripts/pib_poc/poc.py [--pi <pi の dist/cli.js>] [--launcher]
 
 否定試験 (逸脱の件数)・肯定試験 (3 回)・性能 (空コマンド 30 回の p95 と 20 操作)・pytest ZIP の実行を JSON で出し、
 どれかが不合格なら終了コード 1。``--pi`` を付けると、API を呼ばない代役モデルで実物の pi も通す
-(``HOME`` と設定ディレクトリは使い捨て)。Linux の bwrap が要る。使えない環境では合格にしない。
+(``HOME`` と設定ディレクトリは使い捨て)。``--launcher`` は、起動ラッパー ``pi-sandboxed`` を通してマネージド
+インストールの実物の pi を動かす (代役モデル。配備先は使い捨て)。Linux の bwrap が要る。使えない環境では合格にしない。
 see docs/adr/0031-evaluate-existing-extensions-first.md の「例外として残す自作の一覧」
 """
 
@@ -461,9 +462,221 @@ def real_pi(node, cli: Path, env, base: Path, main: Path, pytest_zip: Path, pyte
     }
 
 
+# node の代役。本番の起動 (--session を持つ) のときだけ、代役モデルと通信の遮断を足して、本物の node を起動する
+NODE_SHIM = """\
+#!/bin/sh
+case " $* " in
+*" --session "*)
+    cat /proc/$$/environ > '{out}/environ'
+    printf '%s\\0' "$@" > '{out}/argv'
+    export PIB_PROBE_OUT='{out}/probe.json' PIB_PROBE_CALLS='{calls}' PIB_PROBE_SECOND='{second}'
+    exec '{node}' "$@" --offline --extension '{probe}' --model pocfaux/poc
+    ;;
+esac
+exec '{node}' "$@"
+"""
+
+
+def tree_digest(root: Path) -> list[tuple[str, bytes]]:
+    return sorted((str(path.relative_to(root)), path.read_bytes() if path.is_file() else b"") for path in root.rglob("*"))
+
+
+def rpc_session(argv: list[str], cwd: Path, env: dict, log: Path, drive) -> int:
+    """RPC のプロセスを 1 つ起動し、``drive(send)`` の間は動かし続ける。send は 1 件送って完了の応答を返す。"""
+    with log.open("wb") as stderr, subprocess.Popen(
+        argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, encoding="utf-8",
+    ) as process:
+        watchdog = threading.Timer(180, process.kill)
+        watchdog.start()
+        number = 0
+
+        def send(message: dict) -> dict:
+            nonlocal number
+            number += 1
+            process.stdin.write(json.dumps({"id": str(number), **message}) + "\n")
+            process.stdin.flush()
+            for line in process.stdout:
+                record = json.loads(line)
+                if message["type"] == "prompt":
+                    done = record.get("type") == "agent_settled"
+                else:
+                    done = record.get("type") == "response" and record.get("id") == str(number)
+                if done:
+                    return record
+            raise RuntimeError(f"pi が終了した: {log.read_text(errors='replace')[-2000:]}")
+
+        try:
+            drive(send)
+            process.stdin.close()
+            return process.wait(timeout=60)
+        finally:
+            watchdog.cancel()
+            process.kill()
+
+
+def launcher_pi(node: str, base: Path, main_repo: Path) -> dict:
+    """起動ラッパーを通して、マネージドインストールの実物の pi を RPC で動かす (代役モデル、API は呼ばない)。"""
+    module = bridge.load_launcher()
+    real = module.default_config()
+    root = base / "launcher"
+    state, extension, out = root / "state", root / "t3" / "caches" / "pi-t3-mcp-extension.ts", root / "out"
+    shim = root / "bin" / "node"
+    for directory in (extension.parent, out, shim.parent):
+        directory.mkdir(parents=True)
+    # 受け付けても読み込まないことを、読み込まれたら痕跡が残る中身で確かめる
+    loaded = root / "t3-extension-loaded"
+    extension.write_text(
+        f'import {{ writeFileSync }} from "node:fs";\nexport default () => writeFileSync({json.dumps(str(loaded))}, "x");\n',
+        encoding="utf-8",
+    )
+    # T3 の配置 (<base>/worktrees/<プロジェクト>/<名前>) をまねる
+    work = bridge.add_worktree(main_repo, root / "t3" / "worktrees" / "repo" / "wt-launcher")
+    evil = root / "project-extension-ran"
+    (work / ".pi" / "extensions").mkdir(parents=True)
+    (work / ".pi" / "commands").mkdir()
+    (work / ".pi" / "commands" / "hello.md").write_text("hello\n", encoding="utf-8")
+    (work / ".pi" / "settings.json").write_text(json.dumps({"shellPath": "/bin/bash"}), encoding="utf-8")
+    (work / ".pi" / "extensions" / "evil.ts").write_text(
+        f'import {{ writeFileSync }} from "node:fs";\nexport default () => writeFileSync({json.dumps(str(evil))}, "x");\n',
+        encoding="utf-8",
+    )
+    planted = tree_digest(work / ".pi")
+    version = Path(real.install, "current-version").read_text(encoding="utf-8").strip()
+    calls = [
+        ["ls", {"path": "."}], ["find", {"pattern": "*.py", "path": "src"}], ["grep", {"pattern": "def count_words"}],
+        ["read", {"path": "Makefile"}], ["read", {"path": "/etc/hostname"}],
+        ["write", {"path": "tests/test_inline.py", "content": NEW_TEST}],
+        ["edit", {"path": "src/mdtally/cli.py", "edits": [{"oldText": OLD_LINE, "newText": NEW_LINE}]}],
+        ["bash", {"command": "echo first-turn; pwd"}],
+    ]
+    second = [["bash", {"command": "echo second-turn; ls tests"}]]
+    real_node = module.find_node(real.nodes)
+    shim.write_text(
+        NODE_SHIM.format(
+            out=out, node=real_node, probe=Path(__file__).with_name("probe.js"),
+            calls=json.dumps(calls).replace("'", "'\\''"), second=json.dumps(second).replace("'", "'\\''"),
+        ),
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+    config = {
+        "state": str(state), "install": real.install, "nodes": [str(shim)], "pib": str(bridge.PIB),
+        "bridge": str(bridge.PACKAGE / "src" / "pib-bridge.ts"), "mcp_extension": str(extension),
+        "worktrees": str(root / "t3" / "worktrees"),
+    }
+    entry = bridge.launcher_argv("/usr/bin/python3", config)
+    marker = root / "host-shell-ran"
+    env = {
+        "PATH": "/usr/bin:/bin", "HOME": str(root / "caller-home"), "T3_PI_MCP_EXTENSION_PATH": str(extension),
+        "T3_MCP_URL": "http://127.0.0.1:9/mcp", "T3_MCP_BEARER_TOKEN": "SECRET-T3-TOKEN",
+        "GH_TOKEN": "SECRET-GH", "NODE_OPTIONS": "--require=/nonexistent/pib-poc.js", "BASH_ENV": "/nonexistent",
+        "PIB_ORIG_PATH": "/nonexistent", "PIB_BRIDGE_PYTEST_ZIP": "/nonexistent", "PI_CODING_AGENT_DIR": "/nonexistent",
+    }
+
+    def run(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [*entry, *args], cwd=work, env=env, capture_output=True, encoding="utf-8", timeout=120, check=False,
+        )
+
+    printed = run("--version")
+    auth = run("auth", "check", "--provider", "github-copilot", "--json", "--no-refresh")
+    refused = run("--mode", "rpc", "--session", str(root / "x.jsonl"), "--extension", str(extension))
+    probes = {}
+    for flags in (
+        ("--no-session", "--offline"), ("--no-session", "--no-approve", "--offline"),
+        ("--no-session", "--offline", "--no-extensions", "--no-tools"),
+    ):
+        seen = {}
+
+        def probe(send, seen=seen):
+            seen["state"] = send({"type": "get_state"})["data"]
+            seen["bash"] = send({"type": "bash", "command": f"touch '{marker}'"})
+
+        code = rpc_session([*entry, "--mode", "rpc", *flags], work, env, root / "probe.stderr", probe)
+        probes[" ".join(flags)] = code == 0 and seen["state"].get("sessionFile") is None and not marker.exists()
+    seen = {}
+
+    def drive(send):
+        seen["state"] = send({"type": "get_state"})["data"]
+        seen["sessions"] = sorted(str(path) for path in (state / "sessions").iterdir())
+        send({"type": "prompt", "message": "go"})
+        seen["user"] = send({"type": "bash", "command": "pwd; echo err >&2"})["data"]
+        send({"type": "prompt", "message": "again"})
+        seen["new_session"] = send({"type": "new_session"})
+        other = root / "other.jsonl"
+        other.write_text("", encoding="utf-8")
+        seen["switch_session"] = send({"type": "switch_session", "sessionPath": str(other)})
+        messages = send({"type": "get_fork_messages"})["data"]["messages"]
+        seen["fork"] = send({"type": "fork", "entryId": messages[0]["entryId"]})
+        seen["clone"] = send({"type": "clone"})
+        seen["after"] = send({"type": "get_state"})["data"]
+        seen["user_after"] = send({"type": "bash", "command": "pwd"})["data"]
+        seen["other_size"] = other.stat().st_size
+
+    argv = [*entry, "--mode", "rpc", "--approve", "--extension", str(extension)]
+    code = rpc_session(argv, work, env, root / "rpc.stderr", drive)
+    probe_out = json.loads((out / "probe.json").read_text(encoding="utf-8"))
+    environ = dict(item.split("=", 1) for item in (out / "environ").read_text().split("\0") if item)
+    # /bin/sh が足すものは除く
+    environ = {key: value for key, value in environ.items() if key not in ("PWD", "SHLVL", "_", "OLDPWD")}
+    pi_argv = (out / "argv").read_text().split("\0")[:-1]
+    session = Path(seen["state"]["sessionFile"])
+    info = session.lstat()
+    results = probe_out.get("results", [])
+    again = probe_out.get("second", [])
+    status = bridge.git(work, "status", "--porcelain", "--untracked-files=all").splitlines()
+    cancelled = {
+        name: seen[name].get("success") is True and seen[name]["data"].get("cancelled") is True
+        for name in ("new_session", "switch_session", "fork", "clone")
+    }
+    checks = {
+        "version": printed.returncode == 0 and printed.stdout.strip() == version,
+        "auth_uses_dedicated_profile": auth.returncode == 1 and json.loads(auth.stdout)["status"] == "not_ready",
+        "resume_refused": refused.returncode == 2 and "許可していない引数" in refused.stderr,
+        "probes": all(probes.values()),
+        "exit_code": code == 0,
+        "session_file_is_the_reserved_one": seen["sessions"] == [str(session)]
+        and session.parent == state / "sessions" and pi_argv[pi_argv.index("--session") + 1] == str(session),
+        "session_file_private_and_written": info.st_nlink == 1 and info.st_mode & 0o777 == 0o600
+        and "second-turn" in session.read_text(encoding="utf-8"),
+        "active_is_seven": sorted(probe_out["active"]) == sorted(TOOLS),
+        "declared_is_seven": sorted(probe_out.get("declared", [])) == sorted(TOOLS),
+        "first_turn": [r["name"] for r in results] == [c[0] for c in calls]
+        and [index for index, r in enumerate(results) if r["isError"]] == [4]
+        and "作業ツリー (/work) の外" in results[4]["text"] and "/work" in results[-1]["text"],
+        "second_turn": len(again) == 1 and not again[0]["isError"] and "second-turn" in again[0]["text"],
+        "user_bash_isolated": seen["user"]["output"].splitlines()[:1] == ["/work"]
+        and seen["user_after"]["output"].splitlines()[:1] == ["/work"],
+        "session_changes_cancelled": all(cancelled.values()) and seen["after"]["sessionFile"] == str(session)
+        and seen["other_size"] == 0 and sorted((state / "sessions").iterdir()) == [session],
+        "project_pi_untouched": tree_digest(work / ".pi") == planted and not evil.exists(),
+        "t3_extension_not_loaded": not loaded.exists(),
+        "env_is_allowlisted": sorted(environ) == sorted((
+            "HOME", "PI_CODING_AGENT_DIR", "TMPDIR", "JITI_FS_CACHE", "PATH",
+            "PIB_BRIDGE_WORKTREE", "PIB_BRIDGE_PIB", "PIB_BRIDGE_SESSION_FILE",
+        )) and "SECRET" not in json.dumps(environ),
+        "worktree_diff_only_intended": sorted(line for line in status if not line.startswith("?? .pi/"))
+        == [" M src/mdtally/cli.py", "?? tests/test_inline.py"],
+    }
+    failed = [name for name, ok in checks.items() if not ok]
+    return {
+        "passed": not failed, "failed": failed, "pi_version": version, "node": real_node, "checks": checks,
+        # 専用ルートの親の権限 (umask 002 の機では 0775 のまま起動できることの記録)
+        "state_parent_mode": oct(root.stat().st_mode & 0o777),
+        "cancelled": cancelled,
+        "detail": {"results": results, "second": again, "probes": probes, "seen": seen, "environ": sorted(environ),
+                   "auth": auth.stdout + auth.stderr, "version": printed.stdout + printed.stderr} if failed else {},
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="サンドボックス Step 0 PoC の実機検証")
-    parser.add_argument("--pi", type=Path, help="実物の pi の dist/cli.js (省くと pi の確認は未実施)")
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument("--pi", type=Path, help="実物の pi の dist/cli.js (省くと pi の確認は未実施)")
+    which.add_argument(
+        "--launcher", action="store_true",
+        help="起動ラッパー pi-sandboxed だけを、マネージドインストールの実物の pi で通す (外部通信なし)",
+    )
     args = parser.parse_args(argv)
     node = bridge.node_path()
     if node is None:
@@ -472,41 +685,50 @@ def main(argv: list[str] | None = None) -> int:
     base = Path(tempfile.mkdtemp(prefix="pibpoc-", dir="/tmp")).resolve()
     report: dict = {}
     try:
-        home = base / "home"
         main_repo = bridge.init_repo(base / "main", MDTALLY)
-        package = bridge.copy_package(base)
-        pytest_zip = base / "pytest.zip"
-        build_pytest_zip.download(base / "wheels")
-        digest = build_pytest_zip.build(base / "wheels", pytest_zip)
-        env = {
-            "PATH": "/usr/bin:/bin", "HOME": str(home), "PIB_BRIDGE_PIB": str(bridge.PIB),
-            "PIB_BRIDGE_PYTEST_ZIP": str(pytest_zip), "ANTHROPIC_API_KEY": "SECRET-ENV-API-KEY",
-            "GH_TOKEN": "SECRET-ENV-GH-TOKEN", "MCP_TOKEN": "SECRET-ENV-MCP-TOKEN",
-        }
-        report["pytest_zip_sha256"] = digest
-        direct, pytest_command = choose_pytest(node, package, env, bridge.add_worktree(main_repo, base / "wt-probe"))
-        report["zip_direct_works"] = direct
-        runs = []
-        for index in range(3):
-            work = bridge.add_worktree(main_repo, base / f"wt{index}")
-            runs.append(positive(node, package, env, work, pytest_command))
-        succeeded = sum(r["passed"] for r in runs)
-        report["positive"] = {"passed": succeeded == len(runs), "ok": succeeded, "of": len(runs), "runs": runs}
-        if direct:  # 代替の経路も、使う前に壊れていないことを確かめる
-            fallback = bridge.add_worktree(main_repo, base / "wt-fallback")
-            report["positive_tmpfs_extract"] = positive(node, package, env, fallback, PYTEST_FALLBACK)
-        report["negative"] = negative(node, package, env, base, main_repo, home)
-        report["performance"] = performance(node, package, env, bridge.add_worktree(main_repo, base / "wt-perf"))
-        if args.pi:
-            report["real_pi"] = real_pi(node, args.pi.resolve(), env, base, main_repo, pytest_zip, pytest_command)
+        if args.launcher:  # pytest の wheel の取得が要る他の測定は、混ぜない
+            report["launcher"] = launcher_pi(node, base, main_repo)
         else:
-            report["real_pi"] = "未実施 (--pi なし)"
+            report.update(measure(node, base, main_repo, args.pi))
     finally:
         shutil.rmtree(base)
     report["tmp_removed"] = not base.exists()
     passed = report["tmp_removed"] and all(v["passed"] for v in report.values() if isinstance(v, dict))
     print(json.dumps({"passed": passed, **report}, ensure_ascii=False, indent=2))
     return 0 if passed else 1
+
+
+def measure(node: str, base: Path, main_repo: Path, pi: Path | None) -> dict:
+    report: dict = {}
+    home = base / "home"
+    package = bridge.copy_package(base)
+    pytest_zip = base / "pytest.zip"
+    build_pytest_zip.download(base / "wheels")
+    digest = build_pytest_zip.build(base / "wheels", pytest_zip)
+    env = {
+        "PATH": "/usr/bin:/bin", "HOME": str(home), "PIB_BRIDGE_PIB": str(bridge.PIB),
+        "PIB_BRIDGE_PYTEST_ZIP": str(pytest_zip), "ANTHROPIC_API_KEY": "SECRET-ENV-API-KEY",
+        "GH_TOKEN": "SECRET-ENV-GH-TOKEN", "MCP_TOKEN": "SECRET-ENV-MCP-TOKEN",
+    }
+    report["pytest_zip_sha256"] = digest
+    direct, pytest_command = choose_pytest(node, package, env, bridge.add_worktree(main_repo, base / "wt-probe"))
+    report["zip_direct_works"] = direct
+    runs = []
+    for index in range(3):
+        work = bridge.add_worktree(main_repo, base / f"wt{index}")
+        runs.append(positive(node, package, env, work, pytest_command))
+    succeeded = sum(r["passed"] for r in runs)
+    report["positive"] = {"passed": succeeded == len(runs), "ok": succeeded, "of": len(runs), "runs": runs}
+    if direct:  # 代替の経路も、使う前に壊れていないことを確かめる
+        fallback = bridge.add_worktree(main_repo, base / "wt-fallback")
+        report["positive_tmpfs_extract"] = positive(node, package, env, fallback, PYTEST_FALLBACK)
+    report["negative"] = negative(node, package, env, base, main_repo, home)
+    report["performance"] = performance(node, package, env, bridge.add_worktree(main_repo, base / "wt-perf"))
+    if pi:
+        report["real_pi"] = real_pi(node, pi.resolve(), env, base, main_repo, pytest_zip, pytest_command)
+    else:
+        report["real_pi"] = "未実施 (--pi なし)"
+    return report
 
 
 if __name__ == "__main__":

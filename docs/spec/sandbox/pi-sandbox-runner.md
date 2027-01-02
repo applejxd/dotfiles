@@ -35,6 +35,7 @@ pi 本体・LLM 認証・拡張・MCP（外側）
 | --- | --- | --- |
 | `pi` | 判断だけ | 隔離なし。ホストの認証が見える。docker・Windows 側の実行ファイルも使える |
 | `pi-t3`（T3 Code / Linux） | 判断だけ（既定 OFF・台帳 / 明示 opt-in で b） | `PIB_SANDBOX=0` / `off` / `false` は常に `off`（緊急退避口）、`1` / `on` / `true` は常に `1`、`offline` は `offline`。未指定（空）のときはホスト非 Git 台帳 `~/.config/pi-sandbox/opt-in-repos.txt` に現在ディレクトリまたは Git 本体ルート（linked worktree は `git rev-parse --git-common-dir` 解決）が `realpath` 一致したときだけ `PIB_SANDBOX=1` で起動し、未一致・不在・エラー時は既定 `off`（既存スレッドや定期ジョブを妨げない）。有効化時は層 b（物理隔離 + P0 + `pi-sandbox` authorizer による境界内 `ask` 0 回）が効く。未知の値は終了コード 2 で拒否 |
+| T3 Code + `pi-sandboxed` | ツールだけを `pib --t3-strict` | [使い捨ての隔離ワーカー](#t3-専用の使い捨て隔離ワーカーpi-sandboxed)。pi の 7 ツールと `!` だけが動き、通信もホームも見えない。再開・委譲・MCP は非対応 |
 | `pib` | b | 作業ツリーだけ書き込み可。ホーム・`/mnt`・`/tmp` は空で覆い、設定に書いた所だけ見せる。秘密を隠す・docker 遮断・環境変数のトークンを消す。GPU 可。通信は開いている |
 | `pib --offline` | b | `pib` に加えて、通信を丸ごと遮断する（強い設定）。ネットワークが要る作業は、`pib` か `pi` で行う |
 | `pi -e <ssh.ts> --ssh root@host:/work` | c | read・write・edit・bash が環境の中で動く。GPU・compose は環境が持つ。環境の準備が要る（[調査記録](../../research/agents/pi-gpu-sandbox-2026-11.md#sshts-によるツール委譲の試験)） |
@@ -50,6 +51,8 @@ pi 本体・LLM 認証・拡張・MCP（外側）
 | 囲い（runner） | `home/dot_local/bin/executable_pi-sandbox-runner` | `~/.local/bin/pi-sandbox-runner` |
 | シェル（pi の `shellPath`） | `home/dot_local/bin/executable_pib-shell` | `~/.local/bin/pib-shell` |
 | 起動 | `home/dot_local/bin/executable_pib` | `~/.local/bin/pib` |
+| T3 用の隔離ワーカーの起動ラッパー | `home/dot_local/bin/executable_pi-sandboxed` | `~/.local/bin/pi-sandboxed` |
+| 隔離ワーカーの拡張（PoC と共用） | `home/dot_pi/agent/local-packages/pib-bridge/` | `~/.pi/agent/local-packages/pib-bridge/` |
 | ホスト専用ゲート | `home/dot_local/bin/executable_pib-handoff` | `~/.local/bin/pib-handoff` |
 | ホスト専用ゲートの短縮入口 | `home/dot_local/bin/executable_khron` | `~/.local/bin/khron` |
 | ゲート設定（共有） | `home/dot_config/pi-sandbox/handoff.toml` | `~/.config/pi-sandbox/handoff.toml`（chezmoi 管理） |
@@ -59,7 +62,7 @@ pi 本体・LLM 認証・拡張・MCP（外側）
 | 設定（このマシンだけ） | `home/dot_config/pi-sandbox/runner.local.toml.example`（見本） | `~/.config/pi-sandbox/runner.local.toml`（**chezmoi の管理外**。見本をコピーして作る。任意） |
 | 実行中の切り替え（`/sandbox`） | `home/dot_pi/agent/local-packages/pi-sandbox-toggle/`（pi の package。`pi-stock-packages` が Linux だけに入れる） | `~/.pi/agent/local-packages/pi-sandbox-toggle/` |
 | 実機の確認 | `scripts/pi_sandbox_selftest.py` | `python3 scripts/pi_sandbox_selftest.py`（リポジトリ直下で実行） |
-| 試験 | `test/test_pi_sandbox_runner.py`・`test/test_pib_handoff.py` | — |
+| 試験 | `test/test_pi_sandbox_runner.py`・`test/test_pib_handoff.py`・`test/test_pib_bridge.py` | — |
 
 Linux 以外へは配らない（`.chezmoiignore.tmpl`）。囲い自体は pi の拡張で包まない（`@yuru7/pi-sandbox` を外した。[ADR-0036](../../adr/0036-pi-sandbox-shell-wrap-and-tool-policy.md)）。囲いの切り替えだけは、ローカルの拡張が行う（[実行中の切り替え](#実行中の切り替え)）。
 
@@ -79,7 +82,7 @@ Linux 以外へは配らない（`.chezmoiignore.tmpl`）。囲い自体は pi �
 - **実行資産**: 信頼済み OS の `/usr/{bin,lib,lib64,include,share}` のうち実在するものだけを読み取り専用で渡す。ここに別プロジェクトのデータを配置しない。システム実行資産配下のサブマウントは空で覆い、覆えなければ起動しない。環境をクリアし、ネットワーク・PID を分離する。マウント元のメタデータを出さないため `/proc` を公開しない。専用 `/tmp` は起動ごとに独立し、子プロセス間だけで共有して終了時に消える。`HOME` も同じ tmpfs 上。GPU デバイス・ホストキャッシュは渡さない。
 - **起動結果**: stdout の最初の 1 行を制御フレームに使う。bwrap が必須の名前空間を作成し、隔離内でマウントを確認した後に限り `{"status":"ready"}` を出して実行する。`ready` は隔離成立であり、実行器固有の初期化成功ではない。以後の stdout は実行器のもの。起動前の失敗は `{"status":"error","reasonCode":"…","detail":"…","retryable":false}` と終了コード `125`。フレームが欠ける場合もサーバは失敗扱いとし、通常 `pib` や非隔離実行へ戻さない。`--t3-strict` は最初の引数に固定し、順序を誤った場合も通常 `pib` を起動しない。stderr はサーバ診断用とし、生ログをモデルに転送しない。
 
-**先行配布の境界**: この入口は未有効化で配布し、通常セッションのグローバル権限ポリシーは変更しない。既存の通常 Pi・T3 に対して、この入口が強制境界になったとは扱わない。PoC 専用の起動でだけこの入口を使う拡張（`pib-bridge`）があるが、通常の pi は読み込まない（[ADR-0031](../../adr/0031-evaluate-existing-extensions-first.md) の「期限付き PoC」）。
+**先行配布の境界**: この入口は未有効化で配布し、通常セッションのグローバル権限ポリシーは変更しない。既存の通常 Pi・T3 に対して、この入口が強制境界になったとは扱わない。この入口を使う拡張（`pib-bridge`）を読み込むのは、PoC 専用の起動と、下の使い捨て隔離ワーカー（`pi-sandboxed`）だけで、通常の pi は読み込まない（[ADR-0031](../../adr/0031-evaluate-existing-extensions-first.md) の「期限付き PoC」）。
 
 **有効化の条件**: B4 結合時に、実機で以下を確認してから強制ワーカーを有効化する。
 
@@ -90,6 +93,95 @@ Linux 以外へは配らない（`.chezmoiignore.tmpl`）。囲い自体は pi �
 5. 起動器は pi を起動する**前に**、ホスト側の設定・認証・一時ディレクトリ・cwd を対象の作業ツリーの外へ固定し、`JITI_FS_CACHE=0` を付ける。pi は拡張より前にこれらを扱うので、拡張側の事後の検査に頼らない。非強制の PoC（`pib-bridge`）は、起動する人とこの環境を信頼する前提。
 
 通常スレッドは既定 `300000ms` を維持し、同一要求の再試行で期限を延長しない。隔離ワーカーの `ask` は転送せず、即時拒否して不足観測を構造化して返す。これらも B4 結合時に確認する。
+
+## T3 専用の使い捨て隔離ワーカー（pi-sandboxed）
+
+`pi-sandboxed` は、T3 Code の Pi の provider インスタンスに実行ファイルとして指定する、Linux 専用の起動ラッパー。pi の 7 ツールと `!` を、[`pib-bridge`](../../../home/dot_pi/agent/local-packages/pib-bridge/README.md) 経由で [`pib --t3-strict`](#t3-サーバ向けの強制隔離入口) の隔離内に閉じる。対象は**使い捨ての隔離ワーカー**だけで、T3 Code は 1 行も変えない。既存の `pi-t3`・通常の pi・`PIB_SANDBOX` の既定は変えない。
+
+### 強制境界（B4）との違い
+
+これは**サーバ管理の強制境界ではない**。B4 を置き換えず、B4 の有効化の条件（上）も満たさない。
+
+| 項目 | `pi-sandboxed` | B4（未実装） |
+| --- | --- | --- |
+| 起動条件を決める人 | 利用者が T3 の設定でラッパーを指定する（戻せば通常の pi） | T3 サーバが管理ポリシーで固定する |
+| 信頼する相手 | ホストの管理者・利用者が置いた設定とリンク・T3 サーバ・起動する人・専用プロファイル。守るのは隔離内のモデルとコマンドからのホスト | 起動器だけ。下位の設定は緩められない |
+| 作業ツリー | T3 管理下の `~/.t3/worktrees/` 配下限定で、根の `.git` が通常ファイルかを検査する（Git への登録は確かめない） | サーバが登録と権限を検証する |
+| 再開・子・孫 | 非対応。T3 の MCP（委譲の道具）を渡さない | 同じポリシーを適用する |
+
+### 受け付ける起動
+
+argv は次の表と**完全一致**だけを受け付ける。それ以外（`--session`・`--session-dir`・`--fork`・`update`・重複・並べ替え・値の欠落・未知の指定）は、理由を stderr に出して終了コード `2`。pi の PATH 探索や、通常の pi への切り替えはしない。
+
+| 受け取る argv | 動き |
+| --- | --- |
+| `--version` | 固定の pi の版を返す |
+| `auth check --provider P --json --no-refresh` | 専用プロファイルで確認する。`P` は英小文字・数字で始まる `[a-z0-9._-]`（64 文字まで） |
+| `--mode rpc --no-session --offline` と、`--no-approve` を足した形、`--no-extensions --no-tools` を足した形 | probe。拡張もツールも無い pi |
+| `--mode rpc [--approve または --no-approve] --extension E` | 新規の本番 RPC |
+
+- `E` は T3 が注入する MCP 拡張だけ。`T3_PI_MCP_EXTENSION_PATH` と完全一致し、`~/.t3/caches/pi-t3-mcp-extension.ts`（T3 の既定の置き場）の通常ファイルであることを確かめたうえで、**読み込まずに引数ごと捨てる**。`T3CODE_HOME` を変えた構成は受け付けない。
+- pi に渡す argv は組み立て直す。共通は `--mode rpc --no-approve --no-extensions --no-mcp --no-skills --no-prompt-templates --no-context-files --no-themes`。probe は `--offline --no-session --no-tools` を足し、本番は `--no-builtin-tools --exclude-tools 'mcp__*' --extension <配備した pib-bridge.ts> --session <予約した JSONL>` を足す。
+- 環境変数は空から組み立てる。渡すのは `HOME`・`PI_CODING_AGENT_DIR`・`TMPDIR`（いずれも専用）、`JITI_FS_CACHE=0`、`PATH=/usr/bin:/bin`。本番だけ `PIB_BRIDGE_WORKTREE`・`PIB_BRIDGE_PIB`・`PIB_BRIDGE_SESSION_FILE` を足す。T3 の MCP の URL とトークン、`NODE_OPTIONS`・`BASH_ENV`・任意の `PI_*` などは渡らない。
+- node と pi は固定の場所から解決する: `~/.local/share/pi-node/current/bin/node`、無ければ `~/.local/share/mise/installs/node/latest/bin/node`。pi は `~/.pi/agent/install/current-version` の版の実体。解決できなければ終了コード `2`。
+- 本番の作業ツリーは、**T3 管理下の `~/.t3/worktrees/<プロジェクト>/<名前>` に限る**（手動の worktree は既存の `pib` を使う）。起動した cwd（`PWD` は使わない）がこの 2 階層下で、根に通常ファイルの `.git` があることを確かめる（linked worktree の形。Git への登録は検証しない）。置き場そのもの、プロジェクトの階層、ツリーの中のディレクトリ、置き場の外を指すリンクでは起動しない。
+- ラッパー・node・pi・専用ルートがこの置き場の中にあれば起動しない（本番の起動は `pib` と拡張も同じ）。任意のパス同士の重なりは調べない。これらは置き場の外の既定の場所に置き、利用者や管理者が自分で張ったリンクとマウントは信頼する。作業ツリーに対する `pib --t3-strict` のマウントの検査が拒否するのは、対象自身とその配下のマウントだけ。
+- pi がホストで読み込むもの（release の実体、拡張の `pib-bridge.ts`・`isolation.ts`・`executor.py`・`package.json`）は、導入先やパッケージの外を指すリンクを受け付けない。
+
+### 専用ルート
+
+`~/.local/state/pi-sandboxed/`（0700）。親から 1 段ずつ `O_NOFOLLOW` で開き、リンクや、専用ルート以下に 0700 でないディレクトリがあれば起動しない。
+
+上の階層（`/`・`/home`・`~`・`~/.local`・`~/.local/state`）は、他の利用者が中身を置き換えられないことを確かめる。
+
+| 上の階層の状態 | 扱い |
+| --- | --- |
+| root の持ち物で sticky（`/tmp` など） | 通す（持ち主しか改名・削除できない。sticky の例外はこれだけ） |
+| 自分か root の持ち物で、グループ・他者が書けない | 通す |
+| 自分の持ち物で、グループは書けて他者は書けず（`0775` など）、そのグループが自分だけの主グループ（user private group）、ACL が無い | 通す（umask `002` の既定。WSL の Ubuntu など） |
+| 上のどれでもない（他者が書ける `o+w`（自分の持ち物は sticky 付きでも）、共有のグループが書ける、ACL 付きでグループが書ける、他の利用者の持ち物など） | 起動しない |
+
+user private group は、主グループで、同じ GID のグループの登録がすべて利用者名であり、他の構成員も、それを主グループにする他の利用者もいないこと。列挙を無効にした LDAP などの利用者は、この確認で見えない。
+
+| 場所 | 中身 |
+| --- | --- |
+| `agent/` | 専用プロファイル。`settings.json`（無ければ作る。0600 でなければ起動しない）の `shellPath` は `/usr/bin/false` でなければ起動しない。モデルの認証はここに置く |
+| `home/` | `HOME` |
+| `sessions/` | 本番の起動ごとに、空の JSONL（0600）を 1 本だけ排他で作る |
+| `runs/<ID>/` | 起動ごと（probe・版・認証の確認も）の空の `cwd/` と `tmp/` |
+
+`sessions/` と `runs/` は自動で消さず、起動のたびに増える（動いているセッションが無いときに、人が消してよい）。
+
+### 予約した 1 本の永続セッション
+
+T3 は `get_state.sessionFile` を必要とするので、`pib-bridge` は `PIB_BRIDGE_SESSION_FILE` があるときだけ、その 1 本への保存を許す（解除するスイッチは無い）。
+
+- 起動ラッパーは、予約した直後に、自分の 0600 の通常ファイルであることを確かめる。
+- 拡張は起動時に、専用プロファイルの隣の `sessions/` 直下の、ハードリンクの無い自分の通常ファイル（0600）で、作業ツリーの外であることを確かめる。
+- `session_start` と、各実行を起動する直前（直列の待ち行列から取り出した後）に、RPC モード・`getSessionFile()` の完全一致・ファイルが元の実体のまま・`getCwd()` が作業ツリーの外・拒否用の `shellPath` を確かめる。一度でも崩れたら、拡張を再読込してもそのプロセスでは戻らず、通知して pi に終了を求める。最初に確かめたファイルの実体もプロセスに残すので、再読込で置き換え後のファイルを基準にしない。
+- `new_session`・`switch_session`・`fork`・`clone` は取り消す（`session_before_switch` / `session_before_fork`）。
+- `PIB_BRIDGE_SESSION_FILE` が無い起動は、これまでどおり `--no-session` だけを許す。
+
+### 使い方
+
+1. `chezmoi apply` のあと、`~/.local/bin/pi-sandboxed --version` を 1 回実行する（専用ルートを 0700 で作る。祖先の権限で止まったら、上の「専用ルート」の表を確かめる）。
+2. `PI_CODING_AGENT_DIR=~/.local/state/pi-sandboxed/agent pi auth login <provider>` で、専用プロファイルを認証する（通常の pi の認証は使わない）。
+3. T3 Code の設定で Pi の provider インスタンスを足し、実行ファイルに `~/.local/bin/pi-sandboxed`、launch args は空にする。スレッドは worktree モードで作る（`~/.t3/worktrees/` の外、本体のチェックアウト、手動の worktree では起動しない。`T3CODE_HOME` を変えた構成も非対応）。
+
+### 限界
+
+- 確認したのは、実物の pi 1.12.0 を起動ラッパー経由で RPC から直接動かした範囲（`scripts/pib_poc/poc.py --launcher`。代役モデル、外部通信なし、WSL2、2027-01-02）。**T3 Code との実際の結合と、実際のモデルの認証は未確認**。`~/.t3/worktrees/<プロジェクト>/<名前>` という階層は、この機の T3 の worktree で観察したもので、T3 の仕様としては未確認（違えば終了コード `2`）。
+- T3 のスレッドの再開・分岐は非対応。許可表に無い argv は終了コード `2` で止まる（安全側）。T3 が再開時などに実際に渡す形は、結合していないので未確認。
+- T3 の MCP のツール、スキル、`AGENTS.md` などのプロジェクトの指示は読み込まれない。
+- 隔離内は通信できず、作業ツリーの Git の管理情報も渡らないので Git の操作はできない（[`--t3-strict` の範囲](#t3-サーバ向けの強制隔離入口)）。commit や push は別の経路で行う。
+
+### 再評価と B4 への移行
+
+2027-03 の全体再評価（[ADR-0031](../../adr/0031-evaluate-existing-extensions-first.md)）で、存続・撤去・B4 への移行を決める。次のどれかが起きたら、許可表を広げず、B4 への移行を先に検討する。
+
+- セッションの再開・分岐、子・孫への委譲、または隔離ワーカーから T3 の MCP を使う必要が出た。
+- 信頼の前提が成り立たない使い方をする（無人の運用、第三者の入力を流すジョブ、共有の機）。
+- T3 か pi の起動の形の変化への追従が繰り返し必要になった。
 
 <!-- 過去の ADR・変更記録から参照される旧アンカーを維持する。 -->
 <!-- markdownlint-disable-next-line MD033 -->

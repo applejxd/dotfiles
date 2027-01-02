@@ -8,15 +8,26 @@ export default function probe(pi) {
 	const save = () => writeFileSync(process.env.PIB_PROBE_OUT, JSON.stringify(seen));
 	const faux = fauxProvider({ provider: "pocfaux", models: [{ id: "poc" }] });
 	const calls = JSON.parse(process.env.PIB_PROBE_CALLS);
+	// 2 ターン目 (同じプロセスへの次の prompt) で呼ぶツール。指定が無ければ 1 ターンだけ
+	const second = JSON.parse(process.env.PIB_PROBE_SECOND ?? "[]");
+	const call = ([name, args]) => fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
+	const results = (context) =>
+		context.messages
+			.filter((message) => message.role === "toolResult")
+			.map((m) => ({ name: m.toolName, isError: m.isError, text: m.content.map((c) => c.text ?? "").join("") }));
 	faux.setResponses([
-		...calls.map(([name, args], index) => (context) => {
+		...calls.map((entry, index) => (context) => {
 			if (index === 0) seen.declared = getCurrentTools(context.messages).map((tool) => tool.name);
-			return fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
+			return call(entry);
 		}),
 		(context) => {
-			seen.results = context.messages
-				.filter((message) => message.role === "toolResult")
-				.map((m) => ({ name: m.toolName, isError: m.isError, text: m.content.map((c) => c.text ?? "").join("") }));
+			seen.results = results(context);
+			save();
+			return fauxAssistantMessage("done");
+		},
+		...second.map((entry) => () => call(entry)),
+		(context) => {
+			seen.second = results(context).slice(calls.length);
 			save();
 			return fauxAssistantMessage("done");
 		},
