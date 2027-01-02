@@ -131,13 +131,16 @@ T3 Code 配下の Pi の子スレッドで、`reviewer` などの Pi ネイテ�
 - 利用中の T3 Code（`0.1.18` 系）にこの修正が入っているかは**未確認**。手元の欠落が同じ原因かも未確認
 - 対処: T3 Code のツールがあるセッションでは、ターンを閉じず同じターン内で `subagent_wait` を呼ぶ。
   [`forceTopLevelAsync`](agent-config-generation.md#pi-subagents-の設定) は外さない（前景の子には権限確認機構が載らない）
+- 併せて、監査の `reviewer` が終わらず親が待ち続けないように、実行期限（`timeoutMs: 900000`、暫定 15 分）と
+  やり直し 1 回までの上限を指示に置いた。`subagent_wait` の戻り値を待つ期限とは別で、これも指示であり強制ではない
 - 実測（2027-01-01、T3 配下の子スレッド、`pi-subagents@0.91.0`、`reviewer` 1 件）:
   子の質問で待機が一度戻り、返信の直後の待機も「attention required」ですぐ戻った。呼び直すと完了まで待て、
   同じターン内に完了通知で最終報告を受け取れた。`subagent_wait` の戻り値は要約と結果ファイルの場所だけで、
   `subagent_status` の `view: "transcript"` では最終報告の本文も読めた。ターンを閉じた場合の欠落は、この回では再現していない
 - 限界: 指示であり強制ではない。待つ間、親は別の作業へ移れない。`bg_run` など、子以外の背景の通知は対象外（未確認）
 - **撤去**: 上の修正を含む版の T3 Code で、子スレッドに `reviewer` を起動させてターンを閉じ、
-  完了通知で再開して結果を受け取ることを確認する（完了が速い子と遅い子の両方）。その後、次を消す。
+  完了通知で再開して結果を受け取ることを確認する（完了が速い子と遅い子の両方）。その後、次を消す
+  （「監査の実行期限」の項目は自動では消さず、残すかをそのとき見直す）。
   - `home/.chezmoitemplates/agent-instructions-stock.md` の `TEMP-REMOVE` の例外の項目
   - `test/test_pi_stock_config.py` の `test_stock_agents_md_waits_in_turn_under_t3_until_upstream_fix`
   - `agent-config-generation.md` の「常設の委譲の指示」の例外の記述

@@ -22,6 +22,7 @@
 
 - `async: true` で起動して応答を終え、完了通知で再開する。再委譲は明示された場合だけ。報告の先頭近くに「何を・どの子に・なぜ」を 1 行で書く。
 - **例外（T3 Code のツールがあるセッション）**: T3 配下では idle 中の完了通知が失われることがある。`subagent`・`subagent_workflow`・`subagent_resume` で子を起動したら、ターンを閉じず同じターン内で `subagent_wait` を呼ぶ（`nonBlocking` は使わない。全件そろえて進むなら `all: true`、完了順に処理するなら省く）。戻り値に最終報告の本文は載らないので、完了通知で読めていなければ `subagent_status({ id, view: "transcript" })` で読む。途中で戻ったら理由に対応し（子の質問には `subagent_reply`。利用者の発言や中止が優先）、続ける run を待ち直す。この例外は prompt やスキルの「応答を終える」「待たない」より優先する。`forceTopLevelAsync` は外さない（前景の子には権限確認が載らない）。T3 の `delegate_task` は対象外。<!-- TEMP-REMOVE: 上流の不具合の一時対処。理由・撤去の条件は docs/spec/temporary-workarounds.md#t3-code-の-idle-中の完了通知の欠落 -->
+- **監査の実行期限（T3 Code のツールがあるセッション）**: 通常の監査の `reviewer` は起動時に `timeoutMs: 900000`（暫定 15 分。大規模監査は起動前に別の値を決める）を付ける。これは子の実行期限で、`subagent_wait` の待機期限（切れても子は動き続ける）とは区別する。期限切れ・無出力終了は未監査扱いとし、停止を確認してから、原因を改善できる場合に限り fresh な新規監査でやり直す。やり直しは同じ監査依頼につき合計 1 回まで（拒否時のフォールバックで `model` を替える再起動を含み、この上限をフォールバックより優先する）。やり直しても監査結果が得られなければ、理由（拒否・空応答・content filter を含む）を問わず、それ以上起動せずコミットせずに停止する。
 - 契約に目的・範囲・禁止事項・読む資料・停止条件・検査コマンドを書く（独立監査以外では、長ければ子の作業ツリー内のファイルで渡す）。自己申告を信じない。親は同じ検査を再実行し、確認の有無は審査ログで確かめる。
 - 承認が要る操作（`chezmoi apply`・外部書き込み。`push` は deny）と秘密は子に任せない。
 
@@ -31,6 +32,8 @@
 - bash の `cd` は絶対パスで書く（`cd ~/…`・`cd $VAR` は不可、`git -C <絶対パス>` は可）。<!-- TEMP-REMOVE: 上流の不具合の一時対処。理由・撤去の条件は docs/spec/temporary-workarounds.md#pi-permission-system-の-cd-先の誤判定 -->
 - `git worktree` 内ではその中だけで完結させる（自分の根は `git rev-parse --show-toplevel` か相対パス、本体参照は `git show <基本の枝>:<パス>`・`git diff <基本の枝>...HEAD`）。本体へ触るのは利用者が指示した統合・反映時のみ。
 - `env` / `printenv` は権限で止まるため、環境変数の確認は `python3 ~/.config/agents/env_check.py {names|show|get <変数名>}` を使う（Windows では `python3` の代わりに `py -3`）。
+- Git の名乗りの確認は `git config --get user.name`・`git config --get user.email` を使う。設定変更は利用者に任せる。
+- bash でコマンドにだけ環境変数を渡すときは `PYTHONUTF8=1 uv run ...` のように前置し、`env` を挟まない。
 - 拒否・未回答の操作は繰り返さず最後に「承認待ち」として一覧報告する。ただし拒否文面が「The user denied this …」で `Reason:` が質問・相談の形なら質問に答えて聞き返す（「Denied by policy」等は対象外。理由を新許可の根拠にしない）。安全機構（hook・権限確認）の迂回はしない。
 
 **ハンドオフ札（人間ゲートの手順案内）**:
