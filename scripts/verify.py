@@ -284,6 +284,7 @@ RULES: tuple[Rule, ...] = (
     Rule(
         "pib-bridge (サンドボックス PoC)",
         (
+            "home/dot_local/bin/executable_pi-sandboxed",
             "home/dot_pi/agent/local-packages/pib-bridge/**",
             "scripts/pib_poc/**",
         ),

@@ -3,6 +3,9 @@
 - ready 行の照合: 分割位置 × 終了コード × 終了理由の全探索と、実装を壊すと落ちること (変異)。
 - 起動の固定・直列化・中断時の子孫の消滅・設定なしの fail-closed: 代役の pib で、実際の拡張を node で動かす。
 - 隔離内のファイル操作ヘルパー: 純粋な部分を直接呼ぶ。
+- 起動ラッパー pi-sandboxed: argv の許可表と provider 名の有界全探索と変異、配備先を差し替えた起動での
+  argv・環境変数・予約ファイル・拒否 (exit 2)。実物の pi での確認は scripts/pib_poc/poc.py --launcher。
+- 予約した 1 ファイルの永続セッション: 判定と状態遷移の有界全探索と変異、拡張の配線。
 - 実隔離: bwrap の名前空間を作れる機だけで、否定試験と肯定試験を通す。作れない環境 (CI) では skip せず、
   すべての入口が隔離エラーで止まることを確かめる (実隔離は未検査になる。実機の確認は scripts/pib_poc/poc.py)。
 
@@ -12,14 +15,18 @@ see docs/adr/0031-evaluate-existing-extensions-first.md の「例外として残
 from __future__ import annotations
 
 import importlib.util
+import itertools
 import json
 import os
 import shutil
+import stat
+import struct
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -247,6 +254,11 @@ if command == "late125":  # 125 で終わった後も、出力は少しの間開
 if command == "stuck125":  # 125 の後、終了確認の期限を過ぎても出力が閉じない
     subprocess.Popen(["/bin/sleep", "9"], start_new_session=True)
     sys.exit(125)
+if command.startswith("replace "):  # 実行中に、指定のファイルを別の実体へ置き換える
+    path = command.split(" ", 1)[1]
+    os.rename(path, path + ".old")
+    open(path, "w").close()
+    os.chmod(path, 0o600)
 if command == "hold":  # プロセス群の外へ出た子が、出力を握り続ける
     subprocess.Popen(["/bin/sleep", "9"], start_new_session=True)
     sys.exit(0)
@@ -468,6 +480,829 @@ def test_without_configuration_everything_fails_closed(node, package, tmp_path):
         assert all("隔離エラー" in r["text"] for r in out["results"])
         assert out["results"][1]["exitCode"] == 125
     assert not marker.exists()
+
+
+# --- 起動ラッパー pi-sandboxed: argv の許可表 --------------------------------
+
+TRUSTED = "/h/.t3/caches/pi-t3-mcp-extension.ts"
+OTHER = "/w/pi-t3-mcp-extension.ts"
+ARGV_TOKENS = (
+    "--version", "auth", "check", "--provider", "github-copilot", "--json", "--no-refresh", "--mode", "rpc",
+    "--no-session", "--offline", "--no-approve", "--approve", "--no-extensions", "--no-tools", "--extension", "-e",
+    TRUSTED, OTHER, "--session", "--session-dir", "--fork", "update", "--no-session=1",
+)
+# 期待は仕様 (許可する並びの列挙) から書く。実装の定数は使わない
+ALLOWED = {
+    ("--version",): "version",
+    ("auth", "check", "--provider", "github-copilot", "--json", "--no-refresh"): "auth",  # provider は下の規則
+    ("--mode", "rpc", "--no-session", "--offline"): "probe",
+    ("--mode", "rpc", "--no-session", "--no-approve", "--offline"): "probe",
+    ("--mode", "rpc", "--no-session", "--offline", "--no-extensions", "--no-tools"): "probe",
+    ("--mode", "rpc", "--extension", TRUSTED): "rpc",
+    ("--mode", "rpc", "--approve", "--extension", TRUSTED): "rpc",
+    ("--mode", "rpc", "--no-approve", "--extension", TRUSTED): "rpc",
+}
+
+
+def _one_edit(args: tuple[str, ...]):
+    """1 か所の挿入・削除・置換・隣の入れ替え。重複・並べ替え・値の欠落・未知の指定を含む。"""
+    for i in range(len(args) + 1):
+        for token in ARGV_TOKENS:
+            yield (*args[:i], token, *args[i:])
+    for i in range(len(args)):
+        yield args[:i] + args[i + 1 :]
+        for token in ARGV_TOKENS:
+            yield (*args[:i], token, *args[i + 1 :])
+    for i in range(len(args) - 1):
+        yield (*args[:i], args[i + 1], args[i], *args[i + 2 :])
+
+
+def argv_space():
+    """長さ 3 以下の全列挙と、許可した並びから 2 か所以内を変えた列。"""
+    for length in range(4):
+        yield from itertools.product(ARGV_TOKENS, repeat=length)
+    seen = set(ALLOWED)
+    for seed in ALLOWED:
+        for first in _one_edit(seed):
+            if first in seen:
+                continue
+            seen.add(first)
+            yield first
+            yield from _one_edit(first)
+
+
+AUTH_HEAD = ("auth", "check", "--provider")
+AUTH_TAIL = ("--json", "--no-refresh")
+
+
+def _safe_provider(name: str) -> bool:
+    alphabet = set("abcdefghijklmnopqrstuvwxyz0123456789._-")
+    return 0 < len(name) <= 64 and set(name) <= alphabet and name[0] not in "._-"
+
+
+def argv_violation(module) -> tuple | None:
+    """許可表と食い違う最初の入力。無ければ None。"""
+    for args in argv_space():
+        for announced in (TRUSTED, OTHER, None) if TRUSTED in args or OTHER in args else (TRUSTED,):
+            want = ALLOWED.get(args)
+            # auth は、provider が安全な名前なら何でもよい (語彙の "auth" や "rpc" も名前として安全)
+            if len(args) == 6 and args[:3] == AUTH_HEAD and args[4:] == AUTH_TAIL:
+                want = "auth" if _safe_provider(args[3]) else None
+            if want == "rpc" and announced != TRUSTED:
+                want = None
+            try:
+                got = module.classify(list(args), announced, TRUSTED)[0]
+            except module.Refused:
+                got = None
+            if got != want:
+                return args, announced, got, want
+    return None
+
+
+def provider_violation(module) -> str | None:
+    alphabet = ("a", "z", "0", ".", "_", "-", "A", "/", " ", "\n", "\0", "é", "=", ";")
+    names = ["".join(chars) for length in range(4) for chars in itertools.product(alphabet, repeat=length)]
+    names += ["a" * 64, "a" * 65, "github-copilot", "openai-codex", "--offline"]
+    for name in names:
+        safe = _safe_provider(name)
+        try:
+            kind = module.classify(["auth", "check", "--provider", name, "--json", "--no-refresh"], None, TRUSTED)[0]
+        except module.Refused:
+            kind = None
+        if (kind == "auth") != safe:
+            return name
+    return None
+
+
+def test_launcher_argv_table_exhaustive():
+    module = bridge.load_launcher()
+    assert argv_violation(module) is None
+    assert provider_violation(module) is None
+
+
+ARGV_MUTANTS = {
+    "probe を先頭一致にする": ("if args in PROBES:", "if any(args[: len(p)] == p for p in PROBES):"),
+    "version を部分一致にする": ('if args == ("--version",):', 'if "--version" in args:'),
+    "auth の末尾を順不同にする": ('args[4:] == ("--json", "--no-refresh")', 'sorted(args[4:]) == ["--json", "--no-refresh"]'),
+    "auth の余分な引数を許す": ('args[4:] == ("--json", "--no-refresh")', 'args[4:6] == ("--json", "--no-refresh")'),
+    "provider を先頭一致にする": ("PROVIDER.fullmatch(args[3])", "PROVIDER.match(args[3])"),
+    "provider にパス文字を許す": ('r"[a-z0-9][a-z0-9._-]{0,63}"', 'r"[a-z0-9][a-z0-9._/-]{0,63}"'),
+    "provider に先頭の - を許す": ('r"[a-z0-9][a-z0-9._-]{0,63}"', 'r"[a-z0-9._-]{1,64}"'),
+    "拡張のパスを照合しない": ("if args[-1] != trusted or announced != trusted:", "if False:"),
+    "T3 の知らせを照合しない": ("if args[-1] != trusted or announced != trusted:", "if args[-1] != trusted:"),
+    "RPC の前置きを照合しない": ("args[:-2] in RPC_HEADS and ", "args[:2] == ('--mode', 'rpc') and "),
+}
+
+
+@pytest.mark.parametrize("name", ARGV_MUTANTS)
+def test_launcher_argv_check_detects_mutations(tmp_path, name):
+    old, new = ARGV_MUTANTS[name]
+    text = bridge.LAUNCHER.read_text(encoding="utf-8")
+    assert text.count(old) == 1, "変異の対象が実装に無い"
+    mutant = tmp_path / "mutant"
+    mutant.write_text(text.replace(old, new), encoding="utf-8")
+    module = bridge.load_launcher(mutant, "pi_sandboxed_mutant")
+    assert argv_violation(module) or provider_violation(module), name
+
+
+# --- 起動ラッパー pi-sandboxed: 起動の組み立て (配備先を差し替える) --------------
+
+# node の代役。受け取った argv・環境・cwd を書き出す
+FAKE_NODE = """\
+#!/bin/sh
+printf '%s\\n' "$@" > '{out}/argv'
+/usr/bin/env > '{out}/env'
+/bin/pwd -P > '{out}/cwd'
+"""
+
+
+class Deployment:
+    """使い捨ての配備先と作業ツリー。"""
+
+    def __init__(self, base: Path) -> None:
+        self.base = base.resolve()
+        self.module = bridge.load_launcher()
+        self.state = self.base / "state"
+        self.install = self.base / "install"
+        self.release = self.install / "releases" / "9.9.9"
+        self.cli = self.release / "node_modules" / "pkg" / "cli.js"
+        self.cli.parent.mkdir(parents=True)
+        self.cli.write_text("// pi\n", encoding="utf-8")
+        (self.release / "node_modules" / ".bin").mkdir()
+        (self.release / "node_modules" / ".bin" / "pi").symlink_to("../pkg/cli.js")
+        (self.install / "current-version").write_text("9.9.9\n", encoding="utf-8")
+        self.out = self.base / "out"
+        self.out.mkdir()
+        self.node = self.base / "bin" / "node"
+        self.node.parent.mkdir()
+        self.node.write_text(FAKE_NODE.format(out=self.out), encoding="utf-8")
+        self.node.chmod(0o755)
+        self.extension = self.base / "t3" / "caches" / "pi-t3-mcp-extension.ts"
+        self.extension.parent.mkdir(parents=True)
+        self.extension.write_text("// t3\n", encoding="utf-8")
+        self.worktrees = self.base / "worktrees"
+        self.work = self.worktrees / "repo" / "job"
+        self.work.mkdir(parents=True)
+        (self.work / ".git").write_text("gitdir: /nonexistent\n", encoding="utf-8")
+        self.config = {
+            "state": str(self.state), "install": str(self.install), "nodes": [str(self.node)],
+            "pib": str(bridge.PIB), "bridge": str(bridge.PACKAGE / "src" / "pib-bridge.ts"),
+            "mcp_extension": str(self.extension), "worktrees": str(self.worktrees),
+        }
+        self.environ = {
+            "T3_PI_MCP_EXTENSION_PATH": str(self.extension), "T3_MCP_URL": "http://x", "T3_MCP_BEARER_TOKEN": "SECRET",
+            "NODE_OPTIONS": "--require=x", "NODE_PATH": "/x", "BASH_ENV": "/x", "PIB_ORIG_PATH": "/x",
+            "PIB_BRIDGE_PYTEST_ZIP": "/x", "PI_CODING_AGENT_DIR": "/x", "PI_OFFLINE": "0", "GH_TOKEN": "SECRET",
+            "HOME": "/x", "PATH": "/x:.", "TMPDIR": "/x", "PWD": "/x",
+        }
+
+    @property
+    def rpc(self) -> list[str]:
+        return ["--mode", "rpc", "--extension", str(self.extension)]
+
+    def plan(self, argv: list[str]):
+        return self.module.plan(argv, self.environ, self.module.Config(**self.config))
+
+    def run(self, argv: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [*bridge.launcher_argv(sys.executable, self.config), *argv], cwd=cwd or self.work,
+            env={"PATH": "/usr/bin:/bin", **{k: v for k, v in self.environ.items() if k.startswith("T3_")}},
+            capture_output=True, encoding="utf-8", timeout=60, check=False,
+        )
+
+
+@pytest.fixture
+def deployment(tmp_path) -> Deployment:
+    return Deployment(tmp_path)
+
+
+PI_COMMON = [
+    "--mode", "rpc", "--no-approve", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates",
+    "--no-context-files", "--no-themes",
+]
+BASE_ENV = {"HOME", "PI_CODING_AGENT_DIR", "TMPDIR", "JITI_FS_CACHE", "PATH"}
+
+
+def _mode(path: Path) -> int:
+    return path.stat().st_mode & 0o777
+
+
+def test_launcher_builds_the_rpc_launch_from_scratch(deployment, monkeypatch):
+    work = deployment.work
+    (work / ".pi").mkdir()
+    (work / ".pi" / "settings.json").write_text('{"shellPath": "/bin/bash"}', encoding="utf-8")
+    monkeypatch.chdir(work)
+    launch = deployment.plan(["--mode", "rpc", "--approve", "--extension", str(deployment.extension)])
+    state = deployment.state
+    session = Path(launch.env["PIB_BRIDGE_SESSION_FILE"])
+    assert list(launch.argv) == [
+        str(deployment.node), str(deployment.cli), *PI_COMMON, "--no-builtin-tools", "--exclude-tools", "mcp__*",
+        "--extension", str(bridge.PACKAGE / "src" / "pib-bridge.ts"), "--session", str(session),
+    ]
+    assert set(launch.env) == BASE_ENV | {"PIB_BRIDGE_WORKTREE", "PIB_BRIDGE_PIB", "PIB_BRIDGE_SESSION_FILE"}
+    assert launch.env["HOME"] == str(state / "home") and launch.env["PI_CODING_AGENT_DIR"] == str(state / "agent")
+    assert launch.env["PATH"] == "/usr/bin:/bin" and launch.env["JITI_FS_CACHE"] == "0"
+    assert launch.env["PIB_BRIDGE_WORKTREE"] == str(work) and launch.env["PIB_BRIDGE_PIB"] == str(bridge.PIB)
+    assert "SECRET" not in json.dumps(launch.env)
+    assert session.parent == state / "sessions" and session.read_bytes() == b""
+    assert session.stat().st_nlink == 1 and _mode(session) == 0o600
+    cwd, tmp = Path(launch.cwd), Path(launch.env["TMPDIR"])
+    for directory in (cwd, tmp):
+        assert state in directory.parents and not list(directory.iterdir()) and _mode(directory) == 0o700
+    for directory in (state, state / "agent", state / "home", state / "sessions"):
+        assert _mode(directory) == 0o700, directory
+    assert json.loads((state / "agent" / "settings.json").read_text()) == {"shellPath": "/usr/bin/false"}
+    again = deployment.plan(deployment.rpc)
+    assert again.env["PIB_BRIDGE_SESSION_FILE"] != str(session) and again.cwd != launch.cwd
+    assert again.env["TMPDIR"] != launch.env["TMPDIR"]
+    assert (work / ".pi" / "settings.json").read_text(encoding="utf-8") == '{"shellPath": "/bin/bash"}'
+    assert sorted(p.name for p in work.rglob("*")) == [".git", ".pi", "settings.json"]
+    with pytest.raises(FileExistsError):  # 予約は排他で、既存の会話を使い回さない
+        deployment.module.reserve_session(str(session.parent), str(state), session.name)
+
+
+@pytest.mark.parametrize("argv", [
+    ["--version"],
+    ["auth", "check", "--provider", "github-copilot", "--json", "--no-refresh"],
+    ["--mode", "rpc", "--no-session", "--offline"],
+    ["--mode", "rpc", "--no-session", "--no-approve", "--offline"],
+    ["--mode", "rpc", "--no-session", "--offline", "--no-extensions", "--no-tools"],
+], ids=["version", "auth", "probe", "probe-no-approve", "probe-no-tools"])
+def test_launcher_short_lived_launches_reserve_nothing(deployment, argv):
+    launch = deployment.plan(argv)
+    probe = argv[0] == "--mode"
+    want = [*PI_COMMON, "--offline", "--no-session", "--no-tools"] if probe else argv
+    assert list(launch.argv) == [str(deployment.node), str(deployment.cli), *want]
+    assert set(launch.env) == BASE_ENV and "SECRET" not in json.dumps(launch.env)
+    again = deployment.plan(argv)
+    runs = deployment.state / "runs"
+    for one in (launch, again):  # 短命な起動も、起動ごとの空で非共有の cwd/tmp
+        for directory in (Path(one.cwd), Path(one.env["TMPDIR"])):
+            assert runs in directory.parents and not list(directory.iterdir()) and _mode(directory) == 0o700
+    assert again.cwd != launch.cwd and again.env["TMPDIR"] != launch.env["TMPDIR"]
+    assert not (deployment.state / "sessions").exists()
+
+
+ME, OTHER_UID = 1000, 1001  # 判定の中の os.getuid() は、試験の間だけ ME にする (Windows にも収集できるように)
+# (所有者, モード, 自分だけの主グループか, ACL があるか, 他の利用者が置き換えられるか)。仕様から書く
+ANCESTORS = [
+    (ME, 0o700, False, True, False), (ME, 0o755, False, False, False), (0, 0o755, False, False, False),
+    (ME, 0o775, True, False, False),  # umask 002 の既定
+    (ME, 0o775, False, False, True), (ME, 0o775, True, True, True), (0, 0o775, True, False, True),
+    (ME, 0o777, True, False, True), (ME, 0o757, True, False, True), (0, 0o1777, False, False, False),
+    (OTHER_UID, 0o755, True, False, True), (OTHER_UID, 0o1777, True, False, True),
+    # sticky の例外は root だけ。利用者のものは、sticky が無いときと同じに扱う
+    (ME, 0o1777, True, False, True), (ME, 0o1775, False, False, True), (ME, 0o1775, True, False, False),
+]
+
+
+def ancestor_violation(module, monkeypatch) -> tuple | None:
+    monkeypatch.setattr(module.os, "getuid", lambda: ME, raising=False)
+    for owner, mode, private, acl, want in ANCESTORS:
+        module.private_group, module.has_acl = lambda _gid, p=private: p, lambda _fd, a=acl: a
+        info = os.stat_result((stat.S_IFDIR | mode, 0, 0, 0, owner, 12345, 0, 0, 0, 0))
+        if module.replaceable(info, -1) != want:
+            return owner, oct(mode), private, acl, want
+    return None
+
+
+def test_launcher_accepts_a_group_writable_parent_only_for_a_private_group(monkeypatch):
+    assert ancestor_violation(bridge.load_launcher(), monkeypatch) is None
+
+
+ANCESTOR_MUTANTS = {
+    "どのグループの書き込みも認める": ("private_group(info.st_gid) and", "True and"),
+    "ACL を見ない": ("and not has_acl(fd))", ")"),
+    "持ち主を問わない": ("info.st_uid == os.getuid() and private_group", "private_group"),
+    "その他の書き込みを認める": ("if info.st_mode & stat.S_IWOTH:", "if False:"),
+    "利用者の sticky も認める": ("stat.S_ISVTX and info.st_uid == 0:", "stat.S_ISVTX:"),
+    "他の利用者の持ち物を認める": ("if info.st_uid not in (0, os.getuid()):", "if False:"),
+}
+
+
+@pytest.mark.parametrize("name", ANCESTOR_MUTANTS)
+def test_launcher_ancestor_check_detects_mutations(tmp_path, monkeypatch, name):
+    old, new = ANCESTOR_MUTANTS[name]
+    text = bridge.LAUNCHER.read_text(encoding="utf-8")
+    assert text.count(old) == 1, "変異の対象が実装に無い"
+    (tmp_path / "mutant").write_text(text.replace(old, new), encoding="utf-8")
+    assert ancestor_violation(bridge.load_launcher(tmp_path / "mutant", "pi_sandboxed_mutant"), monkeypatch), name
+
+
+@pytest.mark.parametrize(("case", "private"), [
+    ("only me", True), ("another member", False), ("another user's primary group", False),
+    ("not my primary group", False), ("shared group name", False), ("second record with members", False),
+    ("second record with another name", False), ("unrelated record with members", True),
+])
+def test_launcher_private_group_means_nobody_else_can_use_it(monkeypatch, case, private):
+    module = bridge.load_launcher()
+    me = SimpleNamespace(pw_name="me", pw_uid=os.getuid(), pw_gid=100 if case == "not my primary group" else 1000)
+    others = [SimpleNamespace(pw_name="you", pw_uid=os.getuid() + 1, pw_gid=1000)]
+    group = SimpleNamespace(
+        gr_name="users" if case == "shared group name" else "me", gr_gid=1000,
+        gr_mem=["me", "you"] if case == "another member" else [],
+    )
+    extra = {  # 引き当てには出ず、列挙にだけ出る登録。主グループが別の利用者は、ここでしか分からない
+        "second record with members": SimpleNamespace(gr_name="me", gr_gid=1000, gr_mem=["you"]),
+        "second record with another name": SimpleNamespace(gr_name="shared", gr_gid=1000, gr_mem=[]),
+        "unrelated record with members": SimpleNamespace(gr_name="shared", gr_gid=2000, gr_mem=["you"]),
+    }.get(case)
+    monkeypatch.setattr(module.pwd, "getpwuid", lambda _uid: me)
+    monkeypatch.setattr(module.pwd, "getpwall", lambda: [me, *(others if case.startswith("another user") else [])])
+    monkeypatch.setattr(module.grp, "getgrgid", lambda _gid: group)
+    monkeypatch.setattr(module.grp, "getgrall", lambda: [group, *([extra] if extra else [])])
+    assert module.private_group(1000) is private
+
+
+@pytest.mark.parametrize("private", [True, False])
+def test_launcher_starts_below_a_0775_parent_only_for_a_private_group(deployment, monkeypatch, private):
+    parent = deployment.base / "shared"
+    parent.mkdir()
+    parent.chmod(0o775)
+    deployment.config["state"] = str(parent / "state")
+    monkeypatch.setattr(deployment.module, "private_group", lambda _gid: private)
+    if not private:
+        with pytest.raises(deployment.module.Refused, match="置き換えられる"):
+            deployment.plan(["--version"])
+        return
+    deployment.plan(["--version"])
+    assert _mode(parent / "state") == 0o700
+
+
+def test_launcher_refuses_a_parent_with_an_acl(deployment, monkeypatch):
+    if not LINUX:
+        assert not deployment.module.has_acl(-1)
+        return
+    parent = deployment.base / "acl"
+    parent.mkdir()
+    # 名前付きの利用者 (65534) に書き込みを与える ACL。権限ビットは 0775 に見える
+    entries = ((1, 7, 0xFFFFFFFF), (2, 7, 65534), (4, 7, 0xFFFFFFFF), (0x10, 7, 0xFFFFFFFF), (0x20, 5, 0xFFFFFFFF))
+    acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in entries)
+    os.setxattr(parent, "system.posix_acl_access", acl)
+    assert _mode(parent) == 0o775
+    monkeypatch.setattr(deployment.module, "private_group", lambda _gid: True)
+    deployment.config["state"] = str(parent / "state")
+    with pytest.raises(deployment.module.Refused, match="置き換えられる"):
+        deployment.plan(["--version"])
+
+
+def test_launcher_refuses_a_reservation_that_is_not_0600(deployment):
+    sessions = deployment.state / "sessions"
+    for directory in (deployment.state, sessions):
+        directory.mkdir()
+        directory.chmod(0o700)
+    previous = os.umask(0o200)  # 作ったファイルが 0400 になる
+    try:
+        with pytest.raises(deployment.module.Refused, match="0600"):
+            deployment.module.reserve_session(str(sessions), str(deployment.state), "a.jsonl")
+    finally:
+        os.umask(previous)
+
+
+def test_launcher_refuses_to_run_from_inside_the_worktrees(deployment):
+    deployment.config["worktrees"] = str(ROOT)  # このラッパー自身が、置き場の中にある形
+    with pytest.raises(deployment.module.Refused, match="置き場の中"):
+        deployment.plan(["--version"])
+
+
+def test_launcher_execs_the_managed_node_and_ignores_the_caller_environment(deployment):
+    result = deployment.run(deployment.rpc)
+    assert result.returncode == 0, result.stderr
+    argv = (deployment.out / "argv").read_text().splitlines()
+    assert argv[0] == str(deployment.cli) and argv[-2] == "--session"
+    env = dict(line.split("=", 1) for line in (deployment.out / "env").read_text().splitlines())
+    passed = set(env) - {"PWD", "SHLVL", "_", "OLDPWD"}  # /bin/sh が足すもの
+    assert passed == BASE_ENV | {"PIB_BRIDGE_WORKTREE", "PIB_BRIDGE_PIB", "PIB_BRIDGE_SESSION_FILE"}
+    assert env["PIB_BRIDGE_WORKTREE"] == str(deployment.work)
+    assert (deployment.out / "cwd").read_text().startswith(str(deployment.state / "runs"))
+
+
+def _rewrite(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _break(case: str, d: Deployment) -> tuple[list[str], Path | None]:
+    """配備先か入力を 1 つだけ壊し、(argv, cwd) を返す。"""
+    argv, cwd = d.rpc, None
+    agent = d.state / "agent"
+    extension = str(d.extension)
+    if case in ("session", "session-dir", "fork"):
+        argv = [*argv, f"--{case}", str(d.base / "x")]
+    elif case == "update":
+        argv = ["update"]
+    elif case == "duplicate":
+        argv = [*argv, "--extension", extension]
+    elif case == "reorder":
+        argv = ["--extension", extension, "--mode", "rpc"]
+    elif case == "other extension":
+        argv = ["--mode", "rpc", "--extension", str(bridge.PACKAGE / "src" / "pib-bridge.ts")]
+    elif case == "unannounced extension":
+        del d.environ["T3_PI_MCP_EXTENSION_PATH"]
+    elif case == "missing extension":
+        d.extension.unlink()
+    elif case == "linked extension":
+        target = d.base / "elsewhere.ts"
+        d.extension.rename(target)
+        d.extension.symlink_to(target)
+    elif case == "bad provider":
+        argv = ["auth", "check", "--provider", "../x", "--json", "--no-refresh"]
+    elif case == "no git":
+        (d.work / ".git").unlink()
+    elif case == "git directory":
+        (d.work / ".git").unlink()
+        (d.work / ".git").mkdir()
+    elif case == "linked git":
+        (d.work / ".git").rename(d.base / "pointer")
+        (d.work / ".git").symlink_to(d.base / "pointer")
+    elif case == "hardlinked git":
+        os.link(d.work / ".git", d.base / "pointer")
+    elif case == "state inside worktree":
+        d.config["state"] = str(d.work / "state")
+    elif case == "worktree inside state":
+        cwd = d.state / "work"
+        _rewrite(cwd / ".git", "gitdir: x\n")
+        for directory in (d.state, cwd):
+            directory.chmod(0o700)
+    elif case in ("outside worktrees", "worktrees root", "project directory", "nested directory"):
+        cwd = {
+            "outside worktrees": d.base / "elsewhere" / "repo" / "job", "worktrees root": d.worktrees,
+            "project directory": d.work.parent, "nested directory": d.work / "nested",
+        }[case]
+        _rewrite(cwd / ".git", "gitdir: x\n")
+    elif case == "link out of worktrees":  # getcwd はリンクを解くので、置き場の外になる
+        _rewrite(d.base / "real" / ".git", "gitdir: x\n")
+        cwd = d.worktrees / "repo" / "link"
+        cwd.symlink_to(d.base / "real")
+    elif case == "node inside worktrees":
+        shutil.copy2(d.node, d.work / "node")
+        d.config["nodes"] = [str(d.work / "node")]
+    elif case == "pi inside worktrees":
+        d.config["install"] = str(d.install.rename(d.worktrees / "repo" / "install"))
+    elif case == "pib inside worktrees":
+        shutil.copy2(bridge.PIB, d.work / "pib")
+        d.config["pib"] = str(d.work / "pib")
+    elif case == "bridge inside worktrees":
+        shutil.copytree(bridge.PACKAGE, d.work / "package", ignore=shutil.ignore_patterns("__pycache__"))
+        d.config["bridge"] = str(d.work / "package" / "src" / "pib-bridge.ts")
+    elif case == "linked state":
+        (d.base / "real-state").mkdir(mode=0o700)
+        d.state.symlink_to(d.base / "real-state")
+    elif case == "open state":
+        d.state.mkdir()
+        d.state.chmod(0o755)
+    elif case in ("open sessions", "linked sessions"):
+        d.state.mkdir(mode=0o700)
+        if case == "open sessions":
+            (d.state / "sessions").mkdir()
+            (d.state / "sessions").chmod(0o755)
+        else:
+            (d.base / "sessions").mkdir(mode=0o700)
+            (d.state / "sessions").symlink_to(d.base / "sessions")
+    elif case.endswith("settings"):
+        d.state.mkdir(mode=0o700)
+        agent.mkdir(mode=0o700)
+        settings = agent / "settings.json"
+        good = '{"shellPath": "/usr/bin/false"}'
+        if case == "shell settings":
+            settings.write_text('{"shellPath": "/bin/bash"}', encoding="utf-8")
+        elif case == "broken settings":
+            settings.write_text("{", encoding="utf-8")
+        elif case == "list settings":
+            settings.write_text("[]", encoding="utf-8")
+        elif case in ("readable settings", "unwritable settings"):
+            settings.write_text(good, encoding="utf-8")
+            settings.chmod(0o644 if case == "readable settings" else 0o400)
+        else:
+            (d.base / "settings.json").write_text(good, encoding="utf-8")
+            if case == "linked settings":
+                settings.symlink_to(d.base / "settings.json")
+            else:
+                os.link(d.base / "settings.json", settings)
+    elif case == "bad version":
+        (d.install / "current-version").write_text("../9.9.9\n", encoding="utf-8")
+    elif case == "release linked into worktree":
+        d.release.rename(d.work / "release")
+        d.release.symlink_to(d.work / "release")
+    elif case.startswith("linked package "):
+        package = d.base / "package"
+        shutil.copytree(bridge.PACKAGE, package, ignore=shutil.ignore_patterns("__pycache__"))
+        file = package / case.removeprefix("linked package ")
+        file.rename(d.work / file.name)
+        file.symlink_to(d.work / file.name)
+        d.config["bridge"] = str(package / "src" / "pib-bridge.ts")
+    elif case == "replaceable parent":
+        (d.base / "open").mkdir()
+        (d.base / "open").chmod(0o777)
+        d.config["state"] = str(d.base / "open" / "state")
+    elif case == "sticky state":
+        d.state.mkdir()
+        d.state.chmod(0o1700)
+    elif case == "cli outside release":
+        (d.release / "node_modules" / ".bin" / "pi").unlink()
+        (d.release / "node_modules" / ".bin" / "pi").symlink_to(d.extension)
+    elif case == "no node":
+        d.config["nodes"] = [str(d.base / "none")]
+    else:
+        assert case in ("no pib", "no bridge"), case
+        d.config["pib" if case == "no pib" else "bridge"] = str(d.base / "none")
+    return argv, cwd
+
+
+@pytest.mark.parametrize("case", [
+    "session", "session-dir", "fork", "update", "duplicate", "reorder", "other extension", "unannounced extension",
+    "missing extension", "linked extension", "bad provider", "no git", "git directory", "linked git",
+    "hardlinked git", "state inside worktree", "worktree inside state", "outside worktrees", "worktrees root",
+    "project directory", "nested directory", "link out of worktrees", "node inside worktrees", "pi inside worktrees",
+    "pib inside worktrees", "bridge inside worktrees", "linked state", "open state", "sticky state", "open sessions",
+    "linked sessions", "shell settings", "broken settings", "list settings", "linked settings", "hardlinked settings",
+    "readable settings", "unwritable settings", "bad version", "cli outside release", "release linked into worktree",
+    "linked package src/pib-bridge.ts", "linked package src/isolation.ts", "linked package executor.py",
+    "linked package src", "replaceable parent", "no node", "no pib", "no bridge",
+])
+def test_launcher_refuses_with_exit_2_and_starts_nothing(deployment, case):
+    argv, cwd = _break(case, deployment)
+    result = deployment.run(argv, cwd)
+    assert result.returncode == 2 and result.stderr.startswith("pi-sandboxed: "), (result.returncode, result.stderr)
+    assert "Traceback" not in result.stderr
+    assert not list(deployment.out.iterdir()), "pi を起動した"
+    assert not list(deployment.base.rglob("*.jsonl")), "拒否したのにセッションを予約した"
+
+
+def test_launcher_default_paths_ignore_the_environment(monkeypatch):
+    module = bridge.load_launcher()
+    before = module.default_config()
+    for name in ("HOME", "PI_CODING_AGENT_DIR", "XDG_STATE_HOME", "XDG_DATA_HOME", "T3CODE_HOME"):
+        monkeypatch.setenv(name, "/nonexistent")
+    assert module.default_config() == before
+    assert before.mcp_extension.endswith("/.t3/caches/pi-t3-mcp-extension.ts")
+    assert before.state.endswith("/.local/state/pi-sandboxed")
+    assert before.worktrees.endswith("/.t3/worktrees")
+    for path in (before.state, before.install, *before.nodes, before.pib, before.bridge, before.mcp_extension):
+        assert not module.within(before.worktrees, path), path
+
+
+# --- 予約した 1 ファイルの永続セッション: 判定と状態遷移の全探索 ------------------
+
+GATE_CHECK = """\
+import { SessionGate } from "./src/pib-bridge.ts";
+const expected = "/s/a.jsonl";
+const facts = [];
+for (const mode of ["rpc", "tui", undefined]) for (const sessionFile of [expected, "/s/b.jsonl", undefined])
+  for (const cwdOutside of [true, false]) for (const fileIntact of [true, false]) for (const shellRefusing of [true, false])
+    facts.push({ mode, sessionFile, cwdOutside, fileIntact, shellRefusing });
+const ops = facts.flatMap((f) => [["start", f], ["check", f]]);
+let checked = 0, allowed = 0;
+let failure;
+for (const reserved of [undefined, expected]) {
+  const persistent = reserved !== undefined;
+  if (new SessionGate(reserved).persistent !== persistent) failure ??= { persistent: reserved };
+  // 期待は仕様から書く: 開始後の RPC で拒否用のシェルのときだけ許す。保存しない起動はセッションファイルが無いこと、
+  // 予約した起動は、その 1 本・ツリー外の cwd・ファイルが元のままで、かつ過去に一度も崩れていないこと
+  const good = (f) => f.mode === "rpc" && f.shellRefusing &&
+    (persistent ? f.sessionFile === reserved && f.cwdOutside && f.fileIntact : f.sessionFile === undefined);
+  const walk = (history) => {
+    const gate = new SessionGate(reserved);
+    let started = false, poisoned = false;
+    for (const [op, f] of history) {
+      started ||= op === "start";
+      const want = started && !poisoned && good(f);
+      const got = gate[op](f) === undefined;
+      checked++;
+      if (want) allowed++;
+      if (got !== want) { failure ??= { reserved, history, want, got }; return; }
+      if (persistent && started && !want) poisoned = true;
+    }
+  };
+  for (const a of ops) {
+    for (const b of ops) {
+      for (const c of ops) {
+        walk([a, b, c]);
+        if (failure) break;
+      }
+      if (failure) break;
+    }
+    if (failure) break;
+  }
+}
+console.log(JSON.stringify({ checked, allowed, ops: ops.length, failure }));
+"""
+
+
+def test_session_gate_exhaustive(node, package):
+    result = run_module(node, package, GATE_CHECK, None)
+    assert "failure" not in result, result
+    assert result["ops"] == 144 and result["checked"] == 2 * 144**3 * 3
+    assert result["allowed"] > 0, "許される状態に到達していない"
+
+
+GATE_MUTANTS = {
+    "不一致を覚えない": ("if (this.persistent && this.#started) this.#latch.violation = reason;", ""),
+    "覚えた不一致を見ない": ("if (this.#latch.violation) return this.#latch.violation;", ""),
+    "開始前の拒否も覚える": ("if (this.persistent && this.#started) this.#latch", "if (this.persistent) this.#latch"),
+    "開始を待たない": ('if (!this.#started || mode !== "rpc")', 'if (mode !== "rpc")'),
+    "mode を見ない": ('if (!this.#started || mode !== "rpc")', "if (!this.#started)"),
+    "保存する起動を素通しする": ("if (sessionFile !== undefined) return", "if (false) return"),
+    "予約と別の保存先を許す": ("if (sessionFile !== this.expected) return", "if (false) return"),
+    "ツリー内の cwd を許す": ("if (!cwdOutside) return", "if (false) return"),
+    "置き換えたファイルを許す": ("if (!fileIntact) return", "if (false) return"),
+    "shellPath を見ない": ("if (!facts.shellRefusing) return", "if (false) return"),
+}
+
+
+@pytest.mark.parametrize("name", GATE_MUTANTS)
+def test_session_gate_check_detects_mutations(node, package, name):
+    old, new = GATE_MUTANTS[name]
+    source = package / "src" / "pib-bridge.ts"
+    text = source.read_text(encoding="utf-8")
+    assert text.count(old) == 1, "変異の対象が実装に無い"
+    source.write_text(text.replace(old, new), encoding="utf-8")
+    assert "failure" in run_module(node, package, GATE_CHECK, None), name
+
+
+# --- 予約した 1 ファイルの永続セッション: 拡張の配線 ------------------------------
+
+SWITCH_EVENTS = [{"event": "session_before_switch"}, {"event": "session_before_fork"}]
+CANCELLED = {"ok": True, "handled": {"cancel": True}}
+TRUE_BASH = {"tool": "bash", "args": {"command": "true"}}
+
+
+def persisted_env(tmp_path: Path) -> dict[str, str]:
+    base = tmp_path.resolve()
+    env = fake_env(base)
+    (base / "state" / "agent").mkdir(parents=True)
+    (base / "state" / "sessions").mkdir(mode=0o700)
+    (base / "state" / "sessions").chmod(0o700)
+    session = base / "state" / "sessions" / "a.jsonl"
+    session.touch(mode=0o600)
+    session.chmod(0o600)
+    return {
+        **env, "PI_CODING_AGENT_DIR": str(base / "state" / "agent"), "PIB_BRIDGE_SESSION_FILE": str(session),
+        "PIB_HARNESS_SESSION_FILE": str(session),
+    }
+
+
+def test_the_reserved_session_runs_and_cannot_be_switched_or_forked(node, package, tmp_path):
+    env = persisted_env(tmp_path)
+    steps = [TRUE_BASH, {"user": "true"}, *SWITCH_EVENTS, TRUE_BASH]
+    out = bridge.run_steps(node, package, env, steps)
+    first, user, switch, fork, second = out["results"]
+    assert first["ok"] and user["ok"] and second["ok"], out
+    assert switch == CANCELLED and fork == CANCELLED
+    assert out["notices"] == [] and out["shutdowns"] == 0
+    assert sorted(out["tools"]) == sorted(poc.TOOLS)
+    assert out["blocked"] == {"bg_run": True, "codemode": True, "read": False}
+
+
+def test_a_change_while_a_call_waits_in_the_queue_stops_that_call(node, package, tmp_path):
+    env = persisted_env(tmp_path)
+    replace = {"tool": "bash", "args": {"command": f"replace {env['PIB_BRIDGE_SESSION_FILE']}"}}
+    out = bridge.run_steps(node, package, env, [{"parallel": [replace, TRUE_BASH]}])
+    first, waiting = out["results"][0]
+    assert first["ok"] and not waiting["ok"] and "置き換えられた" in waiting["text"], out
+    assert (tmp_path / "events").read_text().split() == ["start", "end"], "待っていた呼び出しを起動した"
+    assert out["shutdowns"] == 1
+
+
+@pytest.mark.parametrize("when", ["at a call", "at load"])
+def test_a_violation_survives_an_extension_reload(node, package, tmp_path, when):
+    env = persisted_env(tmp_path)
+    session = env["PIB_BRIDGE_SESSION_FILE"]
+    away, back = {"fs": [["rename", session, session + ".away"]]}, {"fs": [["rename", session + ".away", session]]}
+    broken = [away, TRUE_BASH] if when == "at a call" else [away, {"reload": True}]
+    out = bridge.run_steps(node, package, env, [*broken, back, {"reload": True}, TRUE_BASH, {"user": "true"}])
+    assert [r["ok"] for r in out["results"]] == [False] * len(out["results"]), out
+    assert not (tmp_path / "events").exists(), "再読込で解除された"
+
+
+def test_without_a_reservation_settings_are_read_only_when_a_call_gets_that_far(node, package, tmp_path):
+    env = fake_env(tmp_path)
+    assert bridge.run_steps(node, package, env, [])["settingsReads"] == 0
+    assert bridge.run_steps(node, package, {**env, "PIB_HARNESS_MODE": "tui"}, [TRUE_BASH])["settingsReads"] == 0
+    assert bridge.run_steps(node, package, env, [TRUE_BASH])["settingsReads"] == 1
+
+
+def test_a_reload_does_not_adopt_a_replaced_reservation(node, package, tmp_path):
+    # 違反を一度も検出しないうちに再読込しても、最初に確かめた実体が基準のまま
+    env = persisted_env(tmp_path)
+    session = env["PIB_BRIDGE_SESSION_FILE"]
+    replace = {"fs": [["rename", session, session + ".away"], ["write", session, "", {"mode": 0o600}]]}
+    out = bridge.run_steps(node, package, env, [TRUE_BASH, replace, {"reload": True}, TRUE_BASH])
+    first, second = out["results"]
+    assert first["ok"] and not second["ok"] and "最初に予約したファイル" in second["text"], out
+    assert (tmp_path / "events").read_text().split() == ["start", "end"]
+
+
+def test_without_a_reservation_the_refusal_comes_before_cancellation(node, package, tmp_path):
+    env = {**fake_env(tmp_path), "PIB_HARNESS_SHELL_PATH": "/bin/bash"}
+    result = bridge.run_steps(node, package, env, [{**TRUE_BASH, "aborted": True}])["results"][0]
+    assert not result["ok"] and "shellPath" in result["text"], result
+
+
+def test_without_a_reservation_switching_is_left_to_pi(node, package, tmp_path):
+    out = bridge.run_steps(node, package, fake_env(tmp_path), SWITCH_EVENTS)
+    assert [r["handled"] for r in out["results"]] == [None, None]
+
+
+def _assert_refused_and_stopped(tmp_path: Path, out: dict, results: list[dict]) -> None:
+    assert [r["ok"] for r in results] == [False] * len(results), results
+    assert all("隔離エラー" in r["text"] for r in results), results
+    assert [n["type"] for n in out["notices"]] == ["error"] and out["shutdowns"] == 1, out
+    assert not (tmp_path / "events").exists(), "ホストで起動した"
+
+
+@pytest.mark.parametrize("case", [
+    "relative", "empty", "missing", "symlink", "hardlink", "directory", "inside worktree", "other directory",
+    "not jsonl", "readable by others", "executable", "sticky sessions directory", "open sessions directory",
+    "no agent directory",
+])
+def test_an_unsafe_reservation_runs_nothing(node, package, tmp_path, case):
+    tmp_path = tmp_path.resolve()
+    env = persisted_env(tmp_path)
+    session = Path(env["PIB_BRIDGE_SESSION_FILE"])
+    if case in ("relative", "empty"):
+        env["PIB_BRIDGE_SESSION_FILE"] = "a.jsonl" if case == "relative" else ""
+    elif case == "missing":
+        session.unlink()
+    elif case == "executable":
+        session.chmod(0o700)
+    elif case == "sticky sessions directory":
+        session.parent.chmod(0o1700)
+    elif case == "symlink":
+        session.rename(tmp_path / "real.jsonl")
+        session.symlink_to(tmp_path / "real.jsonl")
+    elif case == "hardlink":
+        os.link(session, tmp_path / "other.jsonl")
+    elif case == "directory":
+        session.unlink()
+        session.mkdir(mode=0o700)
+    elif case == "inside worktree":  # プロファイルの隣という規則は満たし、ツリー内であることだけで断る
+        env["PIB_BRIDGE_WORKTREE"] = str(session.parent)
+    elif case == "other directory":
+        (tmp_path / "elsewhere").mkdir(mode=0o700)
+        moved = session.rename(tmp_path / "elsewhere" / "a.jsonl")
+        env["PIB_BRIDGE_SESSION_FILE"] = env["PIB_HARNESS_SESSION_FILE"] = str(moved)
+    elif case == "not jsonl":
+        moved = session.rename(session.with_suffix(".log"))
+        env["PIB_BRIDGE_SESSION_FILE"] = env["PIB_HARNESS_SESSION_FILE"] = str(moved)
+    elif case == "readable by others":
+        session.chmod(0o644)
+    elif case == "open sessions directory":
+        session.parent.chmod(0o755)
+    else:
+        del env["PI_CODING_AGENT_DIR"]
+    out = bridge.run_steps(node, package, env, [TRUE_BASH, {"user": "true"}, *SWITCH_EVENTS])
+    _assert_refused_and_stopped(tmp_path, out, out["results"][:2])
+    assert out["results"][2:] == [CANCELLED, CANCELLED]
+
+
+@pytest.mark.parametrize("case", ["other file", "no file", "cwd in worktree", "shell", "tui"])
+def test_a_launch_that_differs_from_the_reservation_runs_nothing(node, package, tmp_path, case):
+    tmp_path = tmp_path.resolve()
+    env = persisted_env(tmp_path)
+    if case == "other file":
+        env["PIB_HARNESS_SESSION_FILE"] = str(tmp_path / "state" / "sessions" / "b.jsonl")
+    elif case == "no file":
+        del env["PIB_HARNESS_SESSION_FILE"]
+    elif case == "cwd in worktree":
+        env["PIB_HARNESS_SESSION_CWD"] = str(tmp_path / "work")
+    elif case == "shell":
+        env["PIB_HARNESS_SHELL_PATH"] = "/bin/bash"
+    else:
+        env["PIB_HARNESS_MODE"] = "tui"
+    out = bridge.run_steps(node, package, env, [TRUE_BASH, {"user": "true"}])
+    _assert_refused_and_stopped(tmp_path, out, out["results"])
+
+
+@pytest.mark.parametrize("case", ["symlink", "hardlink", "replaced", "other file", "cwd in worktree"])
+def test_a_change_during_the_session_stops_every_later_call(node, package, tmp_path, case):
+    tmp_path = tmp_path.resolve()
+    env = persisted_env(tmp_path)
+    session = env["PIB_BRIDGE_SESSION_FILE"]
+    kept, link = str(tmp_path / "kept"), str(tmp_path / "link")
+    (tmp_path / "decoy").write_text("", encoding="utf-8")
+    change, undo = {
+        "symlink": (
+            {"fs": [["rename", session, kept], ["symlink", kept, session]]},
+            {"fs": [["unlink", session], ["rename", kept, session]]},
+        ),
+        "hardlink": ({"fs": [["link", session, link]]}, {"fs": [["unlink", link]]}),
+        "replaced": (
+            {"fs": [["rename", session, kept], ["write", session, "", {"mode": 0o600}]]},
+            {"fs": [["rename", kept, session]]},
+        ),
+        "other file": ({"env": {"PIB_HARNESS_SESSION_FILE": link}}, {"env": {"PIB_HARNESS_SESSION_FILE": session}}),
+        "cwd in worktree": (
+            {"env": {"PIB_HARNESS_SESSION_CWD": str(tmp_path / "work")}},
+            {"env": {"PIB_HARNESS_SESSION_CWD": str(tmp_path)}},
+        ),
+    }[case]
+    out = bridge.run_steps(node, package, env, [TRUE_BASH, change, TRUE_BASH, undo, TRUE_BASH, {"user": "true"}])
+    first, *rest = out["results"]
+    assert first["ok"], out
+    assert [r["ok"] for r in rest] == [False] * 3 and all("隔離エラー" in r["text"] for r in rest), rest
+    assert len(out["notices"]) == 1 and out["shutdowns"] == 1
+    assert (tmp_path / "events").read_text().split() == ["start", "end"]
 
 
 # --- 実隔離 ------------------------------------------------------------------

@@ -1,0 +1,384 @@
+#!/usr/bin/python3 -IS
+"""T3 Code が起動する、使い捨て隔離ワーカー専用の pi 起動ラッパー (Linux 専用)。
+
+pib-bridge の 7 ツールと ``!`` だけを ``pib --t3-strict`` の隔離内で動かす。受け付ける argv は完全一致の表だけで、
+それ以外は exit 2 で止まる (PATH の探索や、通常の pi への切り替えはしない)。pi の argv と環境変数は、
+受け取ったものを引き継がずに組み立て直す。T3 サーバと起動する人は信頼する (サーバ管理の強制境界ではない)。
+作業ツリーは T3 の置き場 (``~/.t3/worktrees/<プロジェクト>/<名前>``) に限る (手動の worktree は ``pib`` を使う)。
+セッションの再開は非対応で、起動ごとに新しいセッションファイルを 1 本だけ予約する。
+
+see docs/spec/sandbox/pi-sandbox-runner.md#t3-専用の使い捨て隔離ワーカーpi-sandboxed
+"""
+
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import errno
+import grp
+import json
+import os
+import pwd
+import re
+import secrets
+import stat
+import sys
+import time
+from collections.abc import Mapping, Sequence
+
+PREFIX = "pi-sandboxed:"
+PROVIDER = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+RELEASE = re.compile(r"[0-9A-Za-z][0-9A-Za-z._+-]{0,63}")
+PROBES = frozenset(
+    {
+        ("--mode", "rpc", "--no-session", "--offline"),
+        ("--mode", "rpc", "--no-session", "--no-approve", "--offline"),
+        ("--mode", "rpc", "--no-session", "--offline", "--no-extensions", "--no-tools"),
+    }
+)
+# 本番の起動で、末尾の `--extension E` の前に置ける並び
+RPC_HEADS = frozenset(
+    {("--mode", "rpc"), ("--mode", "rpc", "--approve"), ("--mode", "rpc", "--no-approve")}
+)
+# pi に渡す RPC の共通の引数。受け取った --approve などは引き継がない
+COMMON = (
+    "--mode", "rpc", "--no-approve", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates",
+    "--no-context-files", "--no-themes",
+)
+REFUSING_SHELL = "/usr/bin/false"
+SAFE_PATH = "/usr/bin:/bin"
+SETTINGS_MAX = 1024 * 1024
+
+
+class Refused(Exception):
+    """起動しない理由。"""
+
+
+@dataclasses.dataclass(frozen=True)
+class Config:
+    """配備先。本番の入口は :func:`default_config` だけを使い、引数や環境変数では差し替えられない。"""
+
+    state: str  # 専用ルート (作業ツリーの外)
+    install: str  # 通常の pi のマネージドインストール
+    nodes: tuple[str, ...]  # node の固定の候補
+    pib: str
+    bridge: str  # pib-bridge.ts
+    mcp_extension: str  # T3 が注入する MCP 拡張 (受け付けるが読み込まない)
+    worktrees: str  # T3 の作業ツリーの置き場。本番の起動は、この 2 階層下でだけ受け付ける
+
+
+@dataclasses.dataclass(frozen=True)
+class Launch:
+    argv: tuple[str, ...]  # argv[0] は実行する node
+    env: dict[str, str]
+    cwd: str
+
+
+def default_config() -> Config:
+    # HOME ではなくパスワードデータベースを使う (起動元の環境で配備先を差し替えられないように)
+    home = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+    return Config(
+        state=f"{home}/.local/state/pi-sandboxed",
+        install=f"{home}/.pi/agent/install",
+        nodes=(
+            f"{home}/.local/share/pi-node/current/bin/node",
+            f"{home}/.local/share/mise/installs/node/latest/bin/node",
+        ),
+        pib=f"{home}/.local/bin/pib",
+        bridge=f"{home}/.pi/agent/local-packages/pib-bridge/src/pib-bridge.ts",
+        # T3 の既定のキャッシュ (<T3 base>/caches)。T3CODE_HOME を変えた構成は受け付けない
+        mcp_extension=f"{home}/.t3/caches/pi-t3-mcp-extension.ts",
+        worktrees=f"{home}/.t3/worktrees",  # T3 の既定の置き場 (<T3 base>/worktrees)
+    )
+
+
+def classify(argv: Sequence[str], announced: str | None, trusted: str) -> tuple[str, str | None]:
+    """argv を許可表と完全一致で照合し、(種類, provider) を返す。部分一致・重複・並べ替えは拒否する。
+
+    ``announced`` は T3 が環境変数で知らせる拡張のパス、``trusted`` は受け付ける唯一のパス。
+    """
+    args = tuple(argv)
+    if args == ("--version",):
+        return "version", None
+    # 末尾の 2 つとの完全一致が、長さ (6) も固定する
+    if args[:3] == ("auth", "check", "--provider") and args[4:] == ("--json", "--no-refresh") and PROVIDER.fullmatch(args[3]):
+        return "auth", args[3]
+    if args in PROBES:
+        return "probe", None
+    if args[:-2] in RPC_HEADS and args[-2] == "--extension":
+        if args[-1] != trusted or announced != trusted:
+            raise Refused(f"--extension は T3_PI_MCP_EXTENSION_PATH と一致する {trusted} だけを受け付ける")
+        return "rpc", None
+    raise Refused(f"許可していない引数 (セッションの再開・分岐や追加の指定は非対応): {list(args)!r}")
+
+
+def within(root: str, path: str) -> bool:
+    return path == root or path.startswith(root.rstrip("/") + "/")
+
+
+def is_regular(path: str) -> bool:
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def private_group(gid: int) -> bool:
+    """gid が、自分だけの主グループ (user private group) か。"""
+    me = pwd.getpwuid(os.getuid())
+    if gid != me.pw_gid:
+        return False
+    # 同じ GID の登録は複数ありうる (別の名前・別の構成員)。引き当てる 1 件と、列挙の全件を確かめる
+    groups = [grp.getgrgid(gid), *(group for group in grp.getgrall() if group.gr_gid == gid)]
+    return all(group.gr_name == me.pw_name and set(group.gr_mem) <= {me.pw_name} for group in groups) and all(
+        user.pw_uid == me.pw_uid for user in pwd.getpwall() if user.pw_gid == gid
+    )
+
+
+def has_acl(fd: int) -> bool:
+    """POSIX ACL があるか。あると、グループの権限ビットは、名前付きの利用者の分も表す。"""
+    if sys.platform != "linux":
+        return False
+    try:
+        os.getxattr(fd, "system.posix_acl_access")
+    except OSError as error:
+        if error.errno in (errno.ENODATA, errno.ENOTSUP):
+            return False
+        raise
+    return True
+
+
+def replaceable(info: os.stat_result, fd: int) -> bool:
+    """他の利用者が、このディレクトリの直下を改名・置換できるか。"""
+    if info.st_uid not in (0, os.getuid()):
+        return True
+    if info.st_mode & stat.S_ISVTX and info.st_uid == 0:  # /tmp。例外は root の sticky だけ (利用者のものは下で判定)
+        return False
+    if info.st_mode & stat.S_IWOTH:
+        return True
+    if not info.st_mode & stat.S_IWGRP:
+        return False
+    # umask 002 の既定 (0775) は、自分の持ち物で、書けるグループが自分だけのときに認める
+    return not (info.st_uid == os.getuid() and private_group(info.st_gid) and not has_acl(fd))
+
+
+def open_private_dir(path: str, root: str) -> int:
+    """``/`` から 1 段ずつ O_NOFOLLOW で開き、無ければ 0700 で作って、最後の fd を返す。
+
+    ``root`` 以下は、自分が所有する 0700 であることを確かめる。その上の階層は、他の利用者が中身を
+    置き換えられないこと (:func:`replaceable`) を確かめる。
+    """
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open("/", flags)
+    current = ""
+    try:
+        for name in path.split("/")[1:]:
+            if name in ("", ".", ".."):
+                raise Refused(f"正規の絶対パスではない: {path}")
+            current += f"/{name}"
+            try:
+                child = os.open(name, flags, dir_fd=fd)
+            except FileNotFoundError:
+                with contextlib.suppress(FileExistsError):  # 並行して起動した別の自分が作った
+                    os.mkdir(name, 0o700, dir_fd=fd)
+                child = os.open(name, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+            info = os.fstat(fd)
+            if within(root, current):
+                if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+                    raise Refused(f"専用ディレクトリは自分だけの 0700 にする: {current}")
+            elif replaceable(info, fd):
+                raise Refused(f"他の利用者が置き換えられる場所には、専用ルートを置かない (chmod g-w,o-w で直す): {current}")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def private_dir(path: str, root: str) -> str:
+    os.close(open_private_dir(path, root))
+    return path
+
+
+def empty_dir(path: str, root: str) -> str:
+    fd = open_private_dir(path, root)
+    try:
+        if os.listdir(fd):
+            raise Refused(f"退避先が空ではない: {path}")
+    finally:
+        os.close(fd)
+    return path
+
+
+def ensure_settings(agent: str, root: str) -> None:
+    """専用プロファイルの settings.json を (無ければ作って) 検査する。shellPath は実行を拒否するものに限る。"""
+    directory = open_private_dir(agent, root)
+    try:
+        try:
+            os.stat("settings.json", dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            temporary = f".settings.{secrets.token_hex(8)}"
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump({"shellPath": REFUSING_SHELL}, handle)
+            os.replace(temporary, "settings.json", src_dir_fd=directory, dst_dir_fd=directory)
+        fd = os.open("settings.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            private = info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o600
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not private:
+                raise Refused(f"{agent}/settings.json は、ハードリンクの無い自分の通常ファイル (0600) にする")
+            data = handle.read(SETTINGS_MAX + 1)
+    finally:
+        os.close(directory)
+    settings = json.loads(data) if len(data) <= SETTINGS_MAX else None
+    if not isinstance(settings, dict) or settings.get("shellPath") != REFUSING_SHELL:
+        raise Refused(f'{agent}/settings.json の shellPath は "{REFUSING_SHELL}" にする')
+
+
+def find_node(candidates: Sequence[str]) -> str:
+    for candidate in candidates:
+        real = os.path.realpath(candidate)
+        if is_regular(real) and os.access(real, os.X_OK):
+            return real
+    raise Refused(f"固定の場所に node が無い: {', '.join(candidates)}")
+
+
+def find_cli(install: str) -> str:
+    """マネージドインストールの現行版の pi の実体。"""
+    fd = os.open(f"{install}/current-version", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise Refused(f"{install}/current-version が通常ファイルではない")
+        version = handle.read(128).decode("utf-8", "replace").split("\n", 1)[0].strip()
+    if not RELEASE.fullmatch(version):
+        raise Refused(f"{install}/current-version の版が不正")
+    # release は解決しない (自体がリンクなら cli が外に出て、下で拒否する)
+    release = f"{os.path.realpath(install)}/releases/{version}"
+    cli = os.path.realpath(f"{release}/node_modules/.bin/pi")
+    if not within(release, cli) or not is_regular(cli):
+        raise Refused(f"pi {version} の実体を解決できない")
+    return cli
+
+
+def deployed(path: str) -> str:
+    real = os.path.realpath(path)
+    if not is_regular(real):
+        raise Refused(f"配備されていない (chezmoi apply が必要): {path}")
+    return real
+
+
+def deployed_bridge(path: str) -> str:
+    """pib-bridge.ts の実体。pi はこれと依存をホストで読み込むので、パッケージの中のリンクは受け付けない。"""
+    package = os.path.realpath(os.path.dirname(os.path.dirname(path)))
+    for name in ("src/pib-bridge.ts", "src/isolation.ts", "executor.py", "package.json"):
+        file = f"{package}/{name}"
+        if os.path.realpath(file) != file or not is_regular(file):
+            raise Refused(f"配備されていない、またはリンク (chezmoi apply が必要): {file}")
+    return f"{package}/src/pib-bridge.ts"
+
+
+def outside(root: str, *paths: str) -> None:
+    """ホストで実行・読み込み・保存に使うものが、作業ツリーの置き場の中に無いことを確かめる。"""
+    for path in paths:
+        if within(root, path):
+            raise Refused(f"ホストで使うファイルが、T3 の作業ツリーの置き場の中にある: {path}")
+
+
+def verified_worktree(cwd: str, root: str) -> str:
+    """起動した cwd (``os.getcwd()``) が ``<root>/<プロジェクト>/<名前>`` で、根に通常ファイルの .git があることを確かめる。
+
+    PWD は信用しない。Git に登録された worktree かは確かめない。
+    """
+    if os.path.dirname(os.path.dirname(cwd)) != root:
+        raise Refused(f"T3 の作業ツリー ({root}/<プロジェクト>/<名前>) で起動する (手動の worktree は pib を使う): {cwd}")
+    try:
+        git = os.lstat(os.path.join(cwd, ".git"))
+    except OSError:
+        raise Refused(f"linked worktree の根で起動する (.git が無い): {cwd}") from None
+    if not stat.S_ISREG(git.st_mode) or git.st_nlink != 1:
+        raise Refused(f"linked worktree の根で起動する (.git が通常ファイルではない): {cwd}")
+    return cwd
+
+
+def reserve_session(directory: str, root: str, name: str) -> str:
+    """空のセッションファイルを排他で作る。"""
+    fd = open_private_dir(directory, root)
+    try:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        created = os.open(name, flags, 0o600, dir_fd=fd)
+        try:
+            info = os.fstat(created)
+            private = info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o600
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not private:
+                raise Refused("予約したセッションファイルが、自分だけの 0600 の通常ファイルではない")
+        finally:
+            os.close(created)
+    finally:
+        os.close(fd)
+    return f"{directory}/{name}"
+
+
+def plan(argv: Sequence[str], environ: Mapping[str, str], config: Config) -> Launch:
+    """起動内容を決める。環境変数は T3_PI_MCP_EXTENSION_PATH の照合にだけ読み、引き継がない。"""
+    kind, _ = classify(argv, environ.get("T3_PI_MCP_EXTENSION_PATH"), config.mcp_extension)
+    extension = config.mcp_extension
+    # 読み込まないが、T3 が置いたはずの実体でなければ本番は起動しない
+    if kind == "rpc" and (os.path.realpath(extension) != extension or not is_regular(extension)):
+        raise Refused(f"T3 の MCP 拡張が通常ファイルではない: {extension}")
+    node = find_node(config.nodes)
+    cli = find_cli(config.install)
+    worktrees = os.path.realpath(config.worktrees)
+    outside(worktrees, os.path.realpath(__file__), config.state, node, cli)
+
+    state = config.state  # リンクを含むパスは、下の 1 段ずつの O_NOFOLLOW が拒否する
+    ensure_settings(f"{state}/agent", state)
+    env = {
+        "HOME": private_dir(f"{state}/home", state),
+        "PI_CODING_AGENT_DIR": f"{state}/agent",
+        "JITI_FS_CACHE": "0",
+        "PATH": SAFE_PATH,
+    }
+
+    # 短命な起動も、起動ごとの空の cwd/tmp を使う
+    run = f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{secrets.token_hex(8)}"
+    if kind == "rpc":
+        pib = deployed(config.pib)
+        bridge = deployed_bridge(config.bridge)
+        outside(worktrees, pib, bridge)
+        worktree = verified_worktree(os.getcwd(), worktrees)
+    cwd = empty_dir(f"{state}/runs/{run}/cwd", state)
+    env["TMPDIR"] = empty_dir(f"{state}/runs/{run}/tmp", state)
+    if kind == "rpc":
+        session = reserve_session(f"{state}/sessions", state, f"{run}.jsonl")
+        env.update(PIB_BRIDGE_WORKTREE=worktree, PIB_BRIDGE_PIB=pib, PIB_BRIDGE_SESSION_FILE=session)
+        args = (
+            *COMMON, "--no-builtin-tools", "--exclude-tools", "mcp__*", "--extension", bridge, "--session", session,
+        )
+    elif kind == "probe":
+        args = (*COMMON, "--offline", "--no-session", "--no-tools")
+    else:  # version / auth は、照合済みの argv をそのまま使う
+        args = tuple(argv)
+    return Launch((node, cli, *args), env, cwd)
+
+
+def main(argv: Sequence[str], environ: Mapping[str, str] | None = None, config: Config | None = None) -> int:
+    previous = os.umask(0o077)
+    try:
+        launch = plan(argv, os.environ if environ is None else environ, config or default_config())
+        os.chdir(launch.cwd)
+        # umask 077 は pi にも引き継ぐ (pi が専用ルートに作るファイルも 0600)
+        os.execve(launch.argv[0], list(launch.argv), launch.env)  # 戻らない
+    except Exception as error:  # 理由を出して、必ず起動せずに終える
+        print(f"{PREFIX} {error}", file=sys.stderr)
+    finally:
+        os.umask(previous)
+    return 2
+
+
+if __name__ == "__main__":
+    if sys.platform != "linux" or os.geteuid() == 0:
+        print(f"{PREFIX} Linux の非 root で起動する", file=sys.stderr)
+        sys.exit(2)
+    sys.exit(main(sys.argv[1:]))
