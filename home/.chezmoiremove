@@ -232,3 +232,7 @@
 
 # 2026-12: ホスト側 1 語ゲート ph を khron へ改名（Khronometric gravity の khronon 由来）。
 .local/bin/ph
+
+# 2026-12: formal-verify の旧判定スクリプトを撤去した。ファイル単位で指定する。
+# scripts/ を指定すると、source 側に未追跡の __pycache__ が残る機で、配る側の空ディレクトリと削除が衝突しうる。
+.agents/skills/formal-verify/scripts/verify_gate.py
