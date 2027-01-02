@@ -1,5 +1,7 @@
-"""merge_gate と pi-t3 の小スコープ全探索・変異 Canary 検証。
+"""merge_gate の小スコープ全探索と、pi-t3 の参照モデル検査・実ラッパーの代表照合。
 
+pi-t3 の 900 状態と壊した版 5 種は、このファイル内の参照モデルの検査で、実ラッパーの保証ではない。
+実ラッパーとの接続は代表ケースの照合だけが担う。
 Linux カーネルと bwrap 自体の挙動は検証範囲外。
 """
 
@@ -17,7 +19,6 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 AI_PR_DIR = ROOT / "home" / "dot_agents" / "skills" / "ai-pr-pipeline" / "scripts"
-VERIFY_GATE_PATH = ROOT / "home" / "dot_agents" / "skills" / "formal-verify" / "scripts" / "verify_gate.py"
 PI_T3_PATH = ROOT / "home" / "dot_local" / "bin" / "executable_pi-t3"
 
 
@@ -30,7 +31,6 @@ def _load_module(name: str, path: Path):
     return mod
 
 
-vg = _load_module("formal_verify_gate_spec", VERIFY_GATE_PATH)
 mg = _load_module("merge_gate_spec", AI_PR_DIR / "merge_gate.py")
 
 
@@ -40,7 +40,7 @@ def _pi_t3_resolve_mode_reference(
     ledger_state: str,  # "missing" | "corrupt" | "empty" | "has_other" | "has_target"
     match_kind: str,  # "cwd" | "worktree_main_root" | "none"
 ) -> tuple[int, str | None]:
-    """pi-t3 の PIB_SANDBOX 優先順位＆opt-in 台帳解決の純粋実装（実 executable_pi-t3 と同値照合する対象）。"""
+    """pi-t3 の PIB_SANDBOX 優先順位＆opt-in 台帳解決の参照モデル（実 executable_pi-t3 と代表照合する）。"""
     raw = caller_env if (caller_env is not None and caller_env != "") else (userenv or "")
     low = raw.lower()
     if low in ("0", "off", "false"):
@@ -56,40 +56,34 @@ def _pi_t3_resolve_mode_reference(
     return 2, None
 
 
-def _pi_t3_priority_independent_spec(
-    resolve_fn: Callable[[str | None, str | None, str, str], tuple[int, str | None]],
-) -> None:
-    """独立仕様オラクル: pi-t3 の PIB_SANDBOX × userenv × opt-in 台帳 × worktree 解決の全 900 状態を検証する。"""
-    caller_vals = (None, "", "0", "off", "false", "1", "on", "true", "offline", "bogus")
-    user_vals = (None, "", "0", "1", "offline", "bogus")
-    ledger_vals = ("missing", "corrupt", "empty", "has_other", "has_target")
-    match_vals = ("cwd", "worktree_main_root", "none")
-
-    explored = 0
-    for c_val, u_val, l_state, m_kind in itertools.product(caller_vals, user_vals, ledger_vals, match_vals):
-        explored += 1
-        rc, mode = resolve_fn(c_val, u_val, l_state, m_kind)
-
-        eff = c_val if (c_val is not None and c_val != "") else (u_val if (u_val is not None and u_val != "") else None)
-        if eff is None:
-            want_rc = 0
-            want_mode = "1" if (l_state == "has_target" and m_kind != "none") else "off"
-        elif eff.lower() in ("0", "off", "false"):
-            want_rc, want_mode = 0, "off"
-        elif eff.lower() in ("1", "on", "true"):
-            want_rc, want_mode = 0, "1"
-        elif eff.lower() == "offline":
-            want_rc, want_mode = 0, "offline"
-        else:
-            want_rc, want_mode = 2, None
-
-        assert (rc, mode) == (want_rc, want_mode), (c_val, u_val, l_state, m_kind, (rc, mode), (want_rc, want_mode))
-
-    assert explored == 900
+_PI_T3_CASES = tuple(
+    itertools.product(
+        (None, "", "0", "off", "false", "1", "on", "true", "offline", "bogus"),  # 呼出し側の環境変数
+        (None, "", "0", "1", "offline", "bogus"),  # userenv
+        ("missing", "corrupt", "empty", "has_other", "has_target"),  # opt-in 台帳
+        ("cwd", "worktree_main_root", "none"),  # 台帳との一致
+    )
+)
 
 
-def test_formal_pi_t3_sandbox_opt_in_priority_exhaustive_and_canary_audit():
-    """pi-t3 の優先順位と安全側への失敗を 900 状態の全数探索と変異 5 種で検証する。"""
+def _pi_t3_expected(
+    c_val: str | None, u_val: str | None, l_state: str, m_kind: str
+) -> tuple[int, str | None]:
+    """参照モデルの実装とは別に書いた、独立仕様の期待値。"""
+    eff = c_val if (c_val is not None and c_val != "") else (u_val if (u_val is not None and u_val != "") else None)
+    if eff is None:
+        return 0, "1" if (l_state == "has_target" and m_kind != "none") else "off"
+    if eff.lower() in ("0", "off", "false"):
+        return 0, "off"
+    if eff.lower() in ("1", "on", "true"):
+        return 0, "1"
+    if eff.lower() == "offline":
+        return 0, "offline"
+    return 2, None
+
+
+def test_formal_pi_t3_reference_model_exhaustive_and_canaries():
+    """参照モデルの検査: 優先順位と安全側への失敗を 900 状態の全数探索と壊した版 5 種で確かめる。"""
 
     def mutant_ledger_beats_explicit_off(c, u, ls, mk):
         if c in ("0", "off", "false") and ls == "has_target" and mk != "none":
@@ -116,22 +110,36 @@ def test_formal_pi_t3_sandbox_opt_in_priority_exhaustive_and_canary_audit():
             return 2, None
         return _pi_t3_resolve_mode_reference(c, u, ls, mk)
 
-    report = vg.audit_callable(
-        _pi_t3_priority_independent_spec,
-        _pi_t3_resolve_mode_reference,
-        mutants={
-            "ledger_beats_explicit_off": mutant_ledger_beats_explicit_off,
-            "corrupt_ledger_enables_sandbox": mutant_corrupt_ledger_fails_open_on,
-            "ignore_worktree_main_root": mutant_ignore_worktree_main_root,
-            "unknown_value_fail_open_off": mutant_unknown_value_falls_back_off,
-            "false_rejected": mutant_false_not_recognized,
-        },
-        witness_fn=lambda fn: fn("false", None, "has_target", "cwd") == (0, "off")
-        and fn(None, None, "has_target", "worktree_main_root") == (0, "1"),
-    )
-    assert report["ok"] is True, report
-    assert report["status"] == "VERIFIED"
-    assert len(report["killed_mutants"]) == 5
+    assert _pi_t3_resolve_mode_reference("false", None, "has_target", "cwd") == (0, "off")
+    assert _pi_t3_resolve_mode_reference(None, None, "has_target", "worktree_main_root") == (0, "1")
+    assert len(_PI_T3_CASES) == 900
+    reached = set()
+    for case in _PI_T3_CASES:
+        actual = _pi_t3_resolve_mode_reference(*case)
+        assert actual == _pi_t3_expected(*case), (case, actual, _pi_t3_expected(*case))
+        reached.add(actual)
+    assert reached == {(0, "off"), (0, "1"), (0, "offline"), (2, None)}
+
+    mutants = {
+        "ledger_beats_explicit_off": mutant_ledger_beats_explicit_off,
+        "corrupt_ledger_enables_sandbox": mutant_corrupt_ledger_fails_open_on,
+        "ignore_worktree_main_root": mutant_ignore_worktree_main_root,
+        "unknown_value_fail_open_off": mutant_unknown_value_falls_back_off,
+        "false_rejected": mutant_false_not_recognized,
+    }
+    # 壊した版ごとに、代表入力と、そこで返すはずの誤った結果。
+    wrong_results = {
+        "ledger_beats_explicit_off": (("0", None, "has_target", "cwd"), (0, "1")),
+        "corrupt_ledger_enables_sandbox": ((None, None, "corrupt", "cwd"), (0, "1")),
+        "ignore_worktree_main_root": ((None, None, "has_target", "worktree_main_root"), (0, "off")),
+        "unknown_value_fail_open_off": ((None, "bogus", "missing", "cwd"), (0, "off")),
+        "false_rejected": (("false", None, "missing", "cwd"), (2, None)),
+    }
+    assert len(mutants) == 5 and wrong_results.keys() == mutants.keys()
+    # 例外は検出と数えず、そのまま失敗させる。
+    for name, (case, wrong) in wrong_results.items():
+        assert _pi_t3_expected(*case) != wrong, (name, case)
+        assert mutants[name](*case) == wrong, f"壊した版が検査を通過した: {name}"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="pi-t3 の POSIX ラッパーは /bin/bash で動く")
@@ -169,7 +177,7 @@ def test_pi_t3_sandbox_matches_formal_reference(tmp_path):
         encoding="utf-8",
     )
 
-    # 代表 16 ケースで実スクリプト出力と _pi_t3_resolve_mode_reference の 100% 一致を固定
+    # 代表 24 ケースで実スクリプト出力と _pi_t3_resolve_mode_reference の一致を固定
     diff_cases = [
         (None, None, "missing", "none", other),
         (None, None, "has_target", "cwd", repo),
@@ -187,7 +195,18 @@ def test_pi_t3_sandbox_matches_formal_reference(tmp_path):
         ("offline", None, "has_target", "cwd", repo),
         ("0", "1", "has_target", "cwd", repo),
         ("bogus", None, "has_target", "cwd", repo),
+        # 呼出し側が未指定・空文字なら userenv を採用し、userenv も無ければ台帳を見る
+        (None, "1", "missing", "none", other),
+        ("", "1", "missing", "none", other),
+        (None, "0", "has_target", "cwd", repo),
+        ("", "offline", "has_target", "cwd", repo),
+        ("", None, "has_target", "cwd", repo),
+        # 未知の userenv は起動を拒否し、空の台帳は無効にする
+        (None, "bogus", "has_target", "cwd", repo),
+        ("", "bogus", "missing", "none", other),
+        (None, None, "empty", "cwd", repo),
     ]
+    assert len(diff_cases) == 24
     for c_val, u_val, l_state, m_kind, run_cwd in diff_cases:
         if ledger.exists():
             ledger.unlink()
@@ -200,6 +219,9 @@ def test_pi_t3_sandbox_matches_formal_reference(tmp_path):
         elif l_state == "corrupt":
             ledger.parent.mkdir(parents=True, exist_ok=True)
             ledger.write_bytes(b"\xff\xfe\x00\x01invalid-utf8")
+        elif l_state == "empty":
+            ledger.parent.mkdir(parents=True, exist_ok=True)
+            ledger.write_bytes(b"")
         userenv_p = shell_dir / "userenv.sh"
         userenv_p.write_text(f"export PIB_SANDBOX={u_val}\n" if u_val else "", encoding="utf-8")
 
@@ -321,7 +343,7 @@ def _merge_gate_core_independent_spec(eval_fn: Callable[[mg.GateInputs], mg.Gate
             )
 
             if oracle_red:
-                assert dec.verdict == "red", f"I3 fail-closed violated: {inputs} -> {dec}"
+                assert dec.verdict == "red", f"I3 fail-closed violated: {inputs} -> {dec} [oracle_yellow={oracle_yellow}]"
                 assert dec.exit_code == 20 and len(dec.red_reasons) >= 1
             elif oracle_yellow:
                 assert dec.verdict == "yellow", f"I4 yellow violated: {inputs} -> {dec}"
@@ -468,7 +490,7 @@ def _merge_gate_witness(eval_fn: Callable[[mg.GateInputs], mg.GateDecision]) -> 
 
 
 def test_formal_merge_gate_exhaustive_and_canary_audit():
-    """F5a+F5b: merge_gate.evaluate_gate 34,560+1,024 状態全数探索＋11 種変異 Canary 監査。"""
+    """F5a+F5b: merge_gate.evaluate_gate 34,560+1,024 状態全数探索＋11 種変異 Canary。"""
 
     def mutant_yellow_overrides_red(inputs: mg.GateInputs) -> mg.GateDecision:
         dec = mg.evaluate_gate(inputs)
@@ -509,22 +531,38 @@ def test_formal_merge_gate_exhaustive_and_canary_audit():
             return mg.evaluate_gate(mg.GateInputs(**{**inputs.__dict__, "head_sha_state": "matched"}))
         return mg.evaluate_gate(inputs)
 
-    report_core = vg.audit_callable(
-        _merge_gate_core_independent_spec,
-        mg.evaluate_gate,
-        mutants={
-            "yellow_overrides_red": mutant_yellow_overrides_red,
-            "stale_review_is_green": mutant_stale_review_is_green,
-            "unknown_visibility_is_green": mutant_unknown_visibility_is_green,
-            "scanner_error_is_yellow": mutant_scanner_error_is_yellow,
-            "pre_merge_ignores_no_checks": mutant_pre_merge_ignores_no_checks,
-            "pre_merge_skips_expected_sha": mutant_pre_merge_skips_expected_sha,
-        },
-        witness_fn=_merge_gate_witness,
-    )
-    assert report_core["ok"] is True, report_core
-    assert report_core["status"] == "VERIFIED"
-    assert len(report_core["killed_mutants"]) == 6
+    assert _merge_gate_witness(mg.evaluate_gate)
+    _merge_gate_core_independent_spec(mg.evaluate_gate)
+    # 壊した版ごとに、破れるはずの不変条件の見出しと、違反する入力の条件を対にする。
+    mutants = {
+        # 赤と黄が競合する入力で落ちること
+        "yellow_overrides_red": (
+            r"I3 fail-closed violated: .*summary_ja='mut'.*oracle_yellow=True",
+            mutant_yellow_overrides_red,
+        ),
+        "stale_review_is_green": (r"I3 fail-closed violated: .*review_state='stale'", mutant_stale_review_is_green),
+        "unknown_visibility_is_green": (
+            r"I4 yellow violated: .*visibility='unknown'",
+            mutant_unknown_visibility_is_green,
+        ),
+        "scanner_error_is_yellow": (
+            r"I3 fail-closed violated: .*secret_state='scanner_error'",
+            mutant_scanner_error_is_yellow,
+        ),
+        "pre_merge_ignores_no_checks": (
+            r"I3 fail-closed violated: .*pr_remote_state='no_checks'",
+            mutant_pre_merge_ignores_no_checks,
+        ),
+        "pre_merge_skips_expected_sha": (
+            r"I3 fail-closed violated: .*head_sha_state='missing_expected'",
+            mutant_pre_merge_skips_expected_sha,
+        ),
+    }
+    assert len(mutants) == 6
+    for name, (violation, mutant) in mutants.items():
+        with pytest.raises(AssertionError, match=violation):
+            _merge_gate_core_independent_spec(mutant)
+            pytest.fail(f"壊した版が検査を通過した: {name}")
 
     def mutant_drop_empty_diff(inputs: mg.GateInputs) -> mg.GateDecision:
         return mg.evaluate_gate(mg.GateInputs(**{**inputs.__dict__, "has_changes": True}))
@@ -543,21 +581,19 @@ def test_formal_merge_gate_exhaustive_and_canary_audit():
             return mg.evaluate_gate(mg.GateInputs(**{**inputs.__dict__, "secret_state": "clean"}))
         return mg.evaluate_gate(inputs)
 
-    report_int = vg.audit_callable(
-        _merge_gate_integrity_independent_spec,
-        mg.evaluate_gate,
-        mutants={
-            "drop_empty_diff": mutant_drop_empty_diff,
-            "drop_worktree_dirty": mutant_drop_worktree_dirty,
-            "drop_temp_tracked": mutant_drop_temp_tracked,
-            "drop_tool_errors": mutant_drop_tool_errors,
-            "drop_unknown_enum": mutant_drop_unknown_enum,
-        },
-        witness_fn=_merge_gate_witness,
-    )
-    assert report_int["ok"] is True, report_int
-    assert report_int["status"] == "VERIFIED"
-    assert len(report_int["killed_mutants"]) == 5
+    _merge_gate_integrity_independent_spec(mg.evaluate_gate)
+    integrity_mutants = {
+        "drop_empty_diff": ("has_changes=False", mutant_drop_empty_diff),
+        "drop_worktree_dirty": ("worktree_clean=False", mutant_drop_worktree_dirty),
+        "drop_temp_tracked": ("temp_artifact_tracked=True", mutant_drop_temp_tracked),
+        "drop_tool_errors": (r"tool_errors=\('boom',\)", mutant_drop_tool_errors),
+        "drop_unknown_enum": ("secret_state='invalid_enum'", mutant_drop_unknown_enum),
+    }
+    assert len(integrity_mutants) == 5
+    for name, (condition, mutant) in integrity_mutants.items():
+        with pytest.raises(AssertionError, match=f"integrity fail-closed violated: .*{condition}"):
+            _merge_gate_integrity_independent_spec(mutant)
+            pytest.fail(f"壊した版が検査を通過した: {name}")
 
 
 _TAUTOLOGY_SAMPLES: dict[str, str | None] = {
@@ -649,10 +685,14 @@ def _real_diff_parser_independent_spec(
         # BLOCKER-1 恒久ガード: ハンク内の `++ ...` / `++x` が脱落せず path 汚染も起きない
         if has_plusplus:
             texts = [al.text for al in ana.added_lines if al.path == "tests/test_target.py"]
-            assert "++ SECRET_MARKER_LINE" in texts and "++foo_token" in texts, texts
+            assert "++ SECRET_MARKER_LINE" in texts and "++foo_token" in texts, ("++ 行の脱落", texts)
             assert "SECRET_MARKER_LINE" not in ana.changed_paths
         # MINOR-1 恒久ガード: `|| :` を確実に検知
-        assert ("SHELL_ERROR_MASK_INSERTED" in yellow) == has_colon_mask
+        assert ("SHELL_ERROR_MASK_INSERTED" in yellow) == has_colon_mask, (
+            "エラー握りつぶしの検知",
+            has_colon_mask,
+            yellow,
+        )
 
         if want_assert_dec:
             seen_assert_dec = True
@@ -696,23 +736,23 @@ def test_formal_merge_gate_real_diff_parser_exhaustive_and_canary_audit():
             yellow = tuple(r for r in yellow if r != "SHELL_ERROR_MASK_INSERTED")
         return ana, yellow
 
-    report = vg.audit_callable(
-        _real_diff_parser_independent_spec,
-        real_pipeline,
-        mutants={
-            "skip_tautology_filter": mutant_skip_tautology_filter,
-            "global_assertion_sum": mutant_global_assertion_sum,
-            "drop_plusplus_lines": mutant_drop_plusplus_lines,
-            "miss_colon_mask": mutant_miss_colon_mask,
-        },
-        witness_fn=lambda fn: (
-            "TEST_ASSERTION_DECREASED"
-            in fn(
-                "diff --git a/tests/t.py b/tests/t.py\n--- a/tests/t.py\n+++ b/tests/t.py\n"
-                "@@ -1,1 +1,1 @@\n-    assert calc(1) == 2\n+    assert 1 == 1\n"
-            )[1]
-        ),
+    assert (
+        "TEST_ASSERTION_DECREASED"
+        in real_pipeline(
+            "diff --git a/tests/t.py b/tests/t.py\n--- a/tests/t.py\n+++ b/tests/t.py\n"
+            "@@ -1,1 +1,1 @@\n-    assert calc(1) == 2\n+    assert 1 == 1\n"
+        )[1]
     )
-    assert report["ok"] is True, report
-    assert report["status"] == "VERIFIED"
-    assert len(report["killed_mutants"]) == 4
+    _real_diff_parser_independent_spec(real_pipeline)
+    mutants = {
+        # `-> ()` は「実アサーションが純減したのに検出が出ない」側の違反
+        "skip_tautology_filter": (r"I6 violated: .*taut=assert_true, other=0 -> \(\)", mutant_skip_tautology_filter),
+        "global_assertion_sum": (r"I6 violated: .*taut=none, other=3 -> \(\)", mutant_global_assertion_sum),
+        "drop_plusplus_lines": (r"\+\+ 行の脱落", mutant_drop_plusplus_lines),
+        "miss_colon_mask": (r"エラー握りつぶしの検知', True, \(\)", mutant_miss_colon_mask),
+    }
+    assert len(mutants) == 4
+    for name, (violation, mutant) in mutants.items():
+        with pytest.raises(AssertionError, match=violation):
+            _real_diff_parser_independent_spec(mutant)
+            pytest.fail(f"壊した版が検査を通過した: {name}")

@@ -15,7 +15,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import cache
@@ -28,8 +27,6 @@ ROOT = Path(__file__).resolve().parents[1]
 HOME = ROOT / "home"
 IGNORE = HOME / ".chezmoiignore.tmpl"
 REMOVE = HOME / ".chezmoiremove"
-sys.path.insert(0, str(ROOT / "home/dot_agents/skills/formal-verify/scripts"))
-from verify_gate import audit_callable  # noqa: E402
 
 WORK_EXCLUDED = (
     ".config/agents/websearch",
@@ -386,41 +383,61 @@ def test_formal_chezmoi_deploy_boundaries_and_canaries(deploy_model):
 
     native = Profile("linux", False, False, False, False, False, False, True, "locked")
     windows = Profile("windows", False, False, True, False, False, False, False, "locked")
+    # 壊した版ごとに、破れるはずの契約（違反の見出しと対象パス）を対にする。
     mutants = {
-        "配備対象の .vimrc を削除にも列挙": ((*removals, ".vimrc"), deploy_model),
-        "ユーザー名による個人資産の除外を外す": change_profile(
-            lambda p: p == native,
-            lambda rules: tuple(
-                r for r in rules if r != ".agents/skills/imozuru/scripts/fetch_youtube.py"
+        "配備対象の .vimrc を削除にも列挙": (
+            r"remove と managed の衝突.*\.vimrc",
+            ((*removals, ".vimrc"), deploy_model),
+        ),
+        "ユーザー名による個人資産の除外を外す": (
+            r"個人専用の配備.*fetch_youtube\.py",
+            change_profile(
+                lambda p: p == native,
+                lambda rules: tuple(
+                    r for r in rules if r != ".agents/skills/imozuru/scripts/fetch_youtube.py"
+                ),
             ),
         ),
-        "仕事機への個人用検索の除外を外す": change_profile(
-            lambda p: (
-                p == Profile("linux", False, True, False, False, False, False, True, "locked")
+        "仕事機への個人用検索の除外を外す": (
+            r"個人専用の配備.*\.config/agents/websearch/",
+            change_profile(
+                lambda p: (
+                    p == Profile("linux", False, True, False, False, False, False, True, "locked")
+                ),
+                lambda rules: tuple(
+                    r for r in rules if not r.startswith(".config/agents/websearch/")
+                ),
             ),
-            lambda rules: tuple(r for r in rules if not r.startswith(".config/agents/websearch/")),
         ),
-        "Claude MCP を仕事機以外へ配る": change_profile(
-            lambda p: p == native,
-            lambda rules: tuple(r for r in rules if r != ".claude.json"),
+        "Claude MCP を仕事機以外へ配る": (
+            "Claude の分岐",
+            change_profile(
+                lambda p: p == native,
+                lambda rules: tuple(r for r in rules if r != ".claude.json"),
+            ),
         ),
-        "T3 が未導入でも userdata を作る": change_profile(
-            lambda p: p == native,
-            lambda rules: tuple(r for r in rules if r not in {".t3", ".t3/**"}),
+        "T3 が未導入でも userdata を作る": (
+            "T3 の既存判定",
+            change_profile(
+                lambda p: p == native,
+                lambda rules: tuple(r for r in rules if r not in {".t3", ".t3/**"}),
+            ),
         ),
-        "Windows の配備戻しを忘れる": change_profile(
-            lambda p: p == windows,
-            lambda rules: (
-                *(r for r in rules if r != "!.config/mise/config.toml"),
-                ".config/mise/config.toml",
+        "Windows の配備戻しを忘れる": (
+            r"Windows の配備戻し.*\.config/mise/config\.toml",
+            change_profile(
+                lambda p: p == windows,
+                lambda rules: (
+                    *(r for r in rules if r != "!.config/mise/config.toml"),
+                    ".config/mise/config.toml",
+                ),
             ),
         ),
     }
-    report = audit_callable(
-        lambda cases: _assert_boundaries(*cases),
-        (removals, deploy_model),
-        mutants,
-        witness_fn=lambda cases: ".vimrc" in cases[1][1](()) and len(cases[1][0]) == 336,
-    )
-    assert report["ok"], report
-    assert report["killed_mutants"] == list(mutants)
+    assert ".vimrc" in observe(()) and len(rendered) == 336
+    _assert_boundaries(removals, deploy_model)
+    assert len(mutants) == 6
+    for name, (violation, cases) in mutants.items():
+        with pytest.raises(AssertionError, match=violation):
+            _assert_boundaries(*cases)
+            pytest.fail(f"壊した版が検査を通過した: {name}")

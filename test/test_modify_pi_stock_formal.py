@@ -11,7 +11,6 @@ import io
 import json
 import shutil
 import subprocess
-import sys
 from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,8 +19,6 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 MODIFIER = ROOT / "home/.chezmoitemplates/modify_pi_stock_settings.py.tmpl"
-sys.path.insert(0, str(ROOT / "home/dot_agents/skills/formal-verify/scripts"))
-from verify_gate import audit_callable  # noqa: E402
 
 HOME_PARENT = "dotfilesHomeCopilotParentMigrated"
 HOME_CHILD = "dotfilesHomeCopilotChildMigrated"
@@ -354,6 +351,7 @@ def _assert_children(run):
                 assert _json(got) == _json({**entry, "model": expected}), (
                     "子の既定",
                     profile,
+                    migrate,
                     where,
                     got,
                     expected,
@@ -442,17 +440,21 @@ def test_formal_stock_settings_exhaustive_and_canary(modify):
         data = json.loads(modify(profile, text))
         return _json({key: value for key, value in data.items() if key != "futureSetting"})
 
+    # 壊した版は対象の条件に当たる入力だけを書き換える。常に再直列化すると、
+    # 狙った契約ではなくキー順の違い (冪等性) で落ちる。
     def confuse_marker(profile, text):
         data = json.loads(text)
         if profile == "home" and data.get(HOME_CHILD) is True:
             data[HOME_CHILD] = 1
-        return modify(profile, _json(data))
+            text = _json(data)
+        return modify(profile, text)
 
     def forget_generation(profile, text):
         data = json.loads(text)
         if profile == "home" and type(data.get(HOME_CHILD)) is int and data[HOME_CHILD] == 1:
             del data[HOME_CHILD]
-        return modify(profile, _json(data))
+            text = _json(data)
+        return modify(profile, text)
 
     def forget_edited_record(profile, text):
         # 旧実装の再現: 値が記録と違う役の記録を捨てる。壊れた入力はそのまま通す。
@@ -467,21 +469,26 @@ def test_formal_stock_settings_exhaustive_and_canary(modify):
         for role in list(records):
             if "model" in layer.get(role, {}) and layer[role]["model"] != records[role]:
                 del records[role]
-        return modify(profile, _json(data))
+                text = _json(data)
+        return modify(profile, text)
 
-    report = audit_callable(
-        spec,
-        modify,
-        {
-            "管理外キーを落とす": drop_custom,
-            "bool True を子マーカー整数 1 と同一視する": confuse_marker,
-            "世代 1 の機を印の導入前として扱う": forget_generation,
-            "記録と違う値の記録を捨てる": forget_edited_record,
-        },
-        witness_fn=lambda run: json.loads(run("home", "{}"))["defaultModel"] == HOME_CURRENT[0],
-    )
-    assert report["ok"], report
-    assert len(report["killed_mutants"]) == 4
+    assert json.loads(modify("home", "{}"))["defaultModel"] == HOME_CURRENT[0]
+    spec(modify)
+    # 壊した版ごとに、破れるはずの契約（違反の見出し）を対にする。世代の印は、期待が移行する/保つの向きと値まで照合する。
+    mutants = {
+        "管理外キーを落とす": ("管理外キー", drop_custom),
+        "bool True を子マーカー整数 1 と同一視する": (
+            r"子の既定', 'home', True, \('\w+', True,",
+            confuse_marker,
+        ),
+        "世代 1 の機を印の導入前として扱う": (r"子の既定', 'home', False, \('\w+', 1,", forget_generation),
+        "記録と違う値の記録を捨てる": (r"管理の記録', \(.*'custom:record'\), None\)", forget_edited_record),
+    }
+    assert len(mutants) == 4
+    for name, (violation, mutant) in mutants.items():
+        with pytest.raises(AssertionError, match=violation):
+            spec(mutant)
+            pytest.fail(f"壊した版が検査を通過した: {name}")
 
 
 @pytest.mark.parametrize(("key", "next_version"), ((HOME_PARENT, 5), (HOME_CHILD, 3)))

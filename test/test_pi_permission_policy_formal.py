@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import re
-import sys
 from collections import defaultdict, deque
 from functools import cache
 from itertools import product
@@ -22,8 +21,6 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 POLICY = ROOT / "home/.chezmoitemplates/pi-permission-policy.json"
-sys.path.insert(0, str(ROOT / "home/dot_agents/skills/formal-verify/scripts"))
-from verify_gate import audit_callable  # noqa: E402
 
 SURFACES = (
     "bash",
@@ -372,10 +369,9 @@ def _assert_live(surface, rules, *, folded=False):
     assert not dead, ("到達不能規則", sorted(dead))
 
 
-def _assert_allowed_exceptions(surface, rules, *, folded=False, allowed=None):
+def _assert_allowed_exceptions(surface, rules, *, folded=False):
     _, overrides = _winning_and_overrides(rules, folded, path_surface=surface != "bash")
-    if allowed is None:
-        allowed = ALLOW_EXCEPTIONS.get(surface, set())
+    allowed = ALLOW_EXCEPTIONS.get(surface, set())
     extra_count, missing_count = len(overrides - allowed), len(allowed - overrides)
     assert extra_count == missing_count == 0, (
         "緩和規則",
@@ -504,6 +500,14 @@ def test_formal_permission_nfa_against_independent_regex():
         )
 
 
+def _assert_canaries(check, mutants):
+    """壊した版ごとに、予定した違反 (見出しと対象) で落ちることを確かめる。"""
+    for name, (violation, mutant) in mutants.items():
+        with pytest.raises(AssertionError, match=violation):
+            check(mutant)
+            pytest.fail(f"壊した版が検査を通過した: {name}")
+
+
 def test_formal_permission_reachability_and_canary():
     policy = _read_policy()
 
@@ -512,69 +516,75 @@ def test_formal_permission_reachability_and_canary():
             for folded in (False,) if surface == "bash" else (False, True):
                 _assert_live(surface, rules, folded=folded)
 
-    report = audit_callable(
-        spec,
-        policy,
-        {
-            "後続の deny に完全包含される規則": {
-                **policy,
-                "bash": {"git push --force": "deny", **policy["bash"]},
-            }
-        },
-        witness_fn=lambda p: len(p["bash"]) > 1 and len(p["path"]) > 1,
+    assert len(policy["bash"]) > 1 and len(policy["path"]) > 1
+    spec(policy)
+    mutant = {**policy, "bash": {"git push --force": "deny", **policy["bash"]}}
+    _assert_canaries(
+        spec, {"後続の deny に完全包含される規則": (r"到達不能規則.*git push --force", mutant)}
     )
-    assert report["ok"], report
-    assert len(report["killed_mutants"]) == 1
 
 
 def test_formal_permission_command_boundary_and_canary():
     rules = _read_policy()["bash"]
-    report = audit_callable(
+    assert rules["chezmoi apply --dry-run"] == "allow"
+    _assert_command_boundary(rules)
+    _assert_canaries(
         _assert_command_boundary,
-        rules,
-        {"人間専用コマンドの allow": {**rules, "chezmoi apply": "allow"}},
-        witness_fn=lambda p: p["chezmoi apply --dry-run"] == "allow",
+        {
+            "人間専用コマンドの allow": (
+                r"人間専用コマンドを allow.*chezmoi apply",
+                {**rules, "chezmoi apply": "allow"},
+            )
+        },
     )
-    assert report["ok"], report
-    assert len(report["killed_mutants"]) == 1
+
+
+def _assert_unapproved_allow_canary(name, surface, added, restricted):
+    """実規則に allow を末尾追加し、例外表を変えずに未承認の緩和として落ちることを確かめる。"""
+    rules = _read_policy()[surface]
+    assert rules[restricted] != "allow" and added not in rules
+    mutant = {**rules, added: "allow"}
+    _, overrides = _winning_and_overrides(mutant, path_surface=surface != "bash")
+    allowed = ALLOW_EXCEPTIONS[surface]
+    unapproved = overrides - allowed
+    assert (restricted, added) in unapproved, unapproved
+    assert {allow for _, allow in unapproved} == {added}, unapproved
+    assert not allowed - overrides, allowed - overrides
+    violation = rf"緩和規則', '{surface}'.*'未承認件数', [1-9]"
+    _assert_canaries(lambda p: _assert_allowed_exceptions(surface, p), {name: (violation, mutant)})
 
 
 def test_formal_permission_allowlist_canary():
     rules = _read_policy()["external_directory"]
-    report = audit_callable(
-        lambda p: _assert_allowed_exceptions("external_directory", p),
-        rules,
-        {"未承認の外部パスを allow": {**rules, "/formal-canary/*": "allow"}},
-        witness_fn=lambda p: p["*"] == "ask" and p["/tmp/*"] == "allow",
+    assert rules["*"] == "ask" and rules["/tmp/*"] == "allow"
+    _assert_allowed_exceptions("external_directory", rules)
+    _assert_unapproved_allow_canary(
+        "未承認の外部パスを allow", "external_directory", "/formal-canary/*", "*"
     )
-    assert report["ok"], report
-    assert len(report["killed_mutants"]) == 1
 
 
 def test_formal_permission_bash_allowlist_canary():
-    rules = {"*": "allow", "formal-boundary *": "deny"}
-    report = audit_callable(
-        lambda p: _assert_allowed_exceptions("bash", p, allowed=set()),
-        rules,
-        {"架空の制限コマンドに許可を足す": {**rules, "formal-boundary sample": "allow"}},
-        witness_fn=lambda p: p["formal-boundary *"] == "deny",
+    # 正常系 (未承認の緩和が無いこと) は test_formal_permission_no_unapproved_overrides[bash]。
+    # 旧「架空の制限コマンドに許可を足す」(架空 2 規則) は、実規則の deny と交差する allow に置き換えた。
+    assert _read_policy()["bash"]["git push*"] == "deny"
+    _assert_unapproved_allow_canary(
+        "実規則の deny を緩める allow を足す", "bash", "git push formal-canary", "git push*"
     )
-    assert report["ok"], report
-    assert len(report["killed_mutants"]) == 1
 
 
 def test_formal_permission_t3_reblock_and_canaries():
     rules = _read_policy()["path"]
     deny = T3_SECRET_ROOT + "*.pem"
+    assert deny in rules and "*.env.example" in rules
+    _assert_t3_reblocks_public_suffixes(rules)
     without = {pattern: action for pattern, action in rules.items() if pattern != deny}
-    report = audit_callable(
+    _assert_canaries(
         _assert_t3_reblocks_public_suffixes,
-        rules,
-        {"再遮断を削る": without, "再遮断を先頭へ移す": {deny: rules[deny], **without}},
-        witness_fn=lambda p: deny in p and "*.env.example" in p,
+        {
+            "再遮断を削る": (r"秘密ルートの再遮断', 'pem'", without),
+            "再遮断を先頭へ移す": (r"再遮断の順序', 'pem'", {deny: rules[deny], **without}),
+        },
     )
-    assert report["ok"], report
-    assert len(report["killed_mutants"]) == 2
 
 
 def test_formal_permission_t3_bin_deny_is_disjoint_from_public_suffixes():
@@ -599,18 +609,24 @@ def test_formal_permission_git_guard_priority_and_canaries():
             reordered[config_deny] = rules[config_deny]
         if pattern != config_deny:
             reordered[pattern] = action
-    report = audit_callable(
-        _assert_git_guard_priority,
-        rules,
-        {
-            "拒否が許可より先行する": {guard: rules[guard], **other},
-            "設定変更の拒否を ask より前へ戻す": reordered,
-            "直接の push の拒否を削る": {p: a for p, a in rules.items() if p != "git push*"},
-        },
-        witness_fn=lambda p: p[guard] == "deny" and p["git -C * config --get *"] == "allow",
-    )
-    assert report["ok"], report
-    assert len(report["killed_mutants"]) == 3
+    assert rules[guard] == "deny" and rules["git -C * config --get *"] == "allow"
+    _assert_git_guard_priority(rules)
+    mutants = {
+        "拒否が許可より先行する": (
+            r"Git deny の優先.*commit \*--no-verify\*",
+            {guard: rules[guard], **other},
+        ),
+        "設定変更の拒否を ask より前へ戻す": (
+            r"Git deny の優先.*config \*worktree remove\*",
+            reordered,
+        ),
+        "直接の push の拒否を削る": (
+            "直接の push を拒否",
+            {p: a for p, a in rules.items() if p != "git push*"},
+        ),
+    }
+    assert len(mutants) == 3
+    _assert_canaries(_assert_git_guard_priority, mutants)
 
 
 @pytest.mark.parametrize("surface", SURFACES)
