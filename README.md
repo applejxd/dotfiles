@@ -175,7 +175,7 @@ pi          # 通常起動（確認は permission-system が行う）
 | ツール管理 | OS パッケージ + mise（`gh`・`gt`・`uv`・`node` など）+ pi | [CLI の導入と管理](docs/spec/cli-management.md) |
 | 秘密情報 | Bitwarden CLI（初回展開）+ sops (age) | [セキュリティ](docs/spec/security.md) |
 | AI 実行境界 | pi 権限ポリシー（T3 Code MCP 含む）+ Linux/WSL サンドボックス（`pib`） | [pi の設定](docs/spec/agent-config-generation.md)・[pi-sandbox-runner](docs/spec/sandbox/pi-sandbox-runner.md) |
-| 検証・更新 | 3 OS CI（`ci-gate`）・`CODEOWNERS` 0 承認ゲート・`tachy` CLI・安全更新（`mise run safe-update`） | [全体パイプライン仕様](docs/spec/automation-pipeline.md)（[仕様図 HTML](docs/spec/automation-pipeline.html)） |
+| 検証・更新 | 3 OS CI（`ci-gate`）・`CODEOWNERS` 0 承認ゲート・`tachy` CLI・安全更新（`mise run safe-update`） | [全体パイプライン仕様](docs/spec/automation-pipeline.md) |
 
 - 全体索引: [ドキュメント一覧](docs/index.md)（[目的から探す](docs/index.md#目的から探す)）
 - 仕様・運用一覧: [docs/spec/index.md](docs/spec/index.md)

@@ -25,7 +25,7 @@
 | 文書 | 内容 |
 | --- | --- |
 | [開発ガイド](development.md) | 環境準備、検証選択（`verify` / `verify:all`）、Windows 検証、ブランチ運用、`krun` |
-| [main への自動統合と端末安全更新パイプライン](automation-pipeline.md) | `tachy` による `ai/*` 統合、3 OS 隔離スモークと `ci-gate`、端末の自動切り戻し（[仕様図 HTML](automation-pipeline.html)） |
+| [main への自動統合と端末安全更新パイプライン](automation-pipeline.md) | `ai/*` の統合と `ci-gate`、端末の安全更新・一括更新（`fleet-update`） |
 | [決定論的 3 色信号機検問（`merge_gate.py`）](merge-gate.md) | GitHub Flow（単一 `main`）＋ T3 Code 標準 MCP の出口 2 扉検問（🟢/🟡/🔴、会社 PC・自宅共通）と `tachy` 段階縮退の仕様 |
 | [テストと検証の仕組み](testing.md) | 3 OS CI、Windows / PowerShell テスト、Docker cold start ハーネス |
 | [セキュリティ](security.md) | Bitwarden / sops による秘密保護対象、SSH 鍵・HF login、実行境界の原則 |
