@@ -210,6 +210,10 @@ git の `config.local` のように、共有設定を上書きできるものも
 - **`mise activate zsh` の fork が約 30 ms**: 出力を `~/.cache/zsh/mise-activate.zsh` に
   キャッシュし、mise 本体が新しいときだけ作り直す。一時ファイルへ生成して成功時だけ
   `mv` で置き換え、失敗時は旧キャッシュを使う（旧キャッシュも無ければ直接 `eval`）
+- **mise と zinit が `.zcompdump` を作り直し合う**: mise の補完登録も `compinit` を走らせるため、
+  zinit 側のダンプを `~/.zcompdump-zinit` に分ける（一時対処。
+  [一時対処の一覧](temporary-workarounds.md#mise-の補完登録による-compinit-の二重実行)）。
+  遅延読み込みの遅さは `zsh -i -c exit` に出ないので、擬似端末で対話ログインして測る
 
 残り: 初回 `_mise_hook`（約 40 ms、環境の確定に必要なため同期のまま）と zinit の
 同期ロード（zeno・fast-syntax-highlighting・pure）。

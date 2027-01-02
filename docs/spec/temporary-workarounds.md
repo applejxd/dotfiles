@@ -19,6 +19,7 @@
 | [pi-permission-system の cd 先の誤判定](#pi-permission-system-の-cd-先の誤判定) | `agent-instructions-stock.md` の「確認（ask）」の 1 行（`cd` は絶対パスで書く） | `@gotgenes/pi-permission-system` の修正版が出て、再実験で `cd ~/…` の誤判定が消えたと確認できたとき |
 | [tree-sitter-bash の == による改行の飲み込み](#tree-sitter-bash-の--による改行の飲み込み) | `pi-permission-policy.json` の `==` / `=~` の `deny` 4 件と判定表の例 | `tree-sitter-bash` #381 が直った版が拡張に入り、再実験で次の行が独立して判定されるとき |
 | [T3 Code の idle 中の完了通知の欠落](#t3-code-の-idle-中の完了通知の欠落) | `agent-instructions-stock.md` の「委譲の作法」の例外 1 項目（同じターンで `subagent_wait`） | 上流の修正を含む T3 Code で、ターンを閉じた子スレッドが完了通知で再開すると実機で確認できたとき |
+| [mise の補完登録による compinit の二重実行](#mise-の補完登録による-compinit-の二重実行) | `dot_zshrc.tmpl` の `ZINIT[ZCOMPDUMP_PATH]` | jdx/mise#18253 を含む版の mise に上げ、分離なしでログインしても `.zcompdump` が作り直されないと確認できたとき |
 
 ## pwsh 7.6.x の更新通知クラッシュ
 
@@ -144,6 +145,45 @@ T3 Code 配下の Pi の子スレッドで、`reviewer` などの Pi ネイテ�
   - `home/.chezmoitemplates/agent-instructions-stock.md` の `TEMP-REMOVE` の例外の項目
   - `test/test_pi_stock_config.py` の `test_stock_agents_md_waits_in_turn_under_t3_until_upstream_fix`
   - `agent-config-generation.md` の「常設の委譲の指示」の例外の記述
+  - この小節と一覧の行
+
+## mise の補完登録による compinit の二重実行
+
+mise 2026.12.15 の `hook-env`（`mise activate zsh` が呼ぶ）は、ツールの補完を登録する前に
+`compdef` が無ければ `compinit -i` をその場で走らせます。`.zshrc` はほかに zinit の遅延読み込み
+（`wait'0b'` の `zicompinit`）でも `compinit` を走らせます。両方が既定の `~/.zcompdump` を使うと、
+fpath の中身が違うため毎回互いに作り直し、2 回ともフル実行になります。最初のプロンプトが遅れ、
+直後の打鍵もしばらく反映されません（SSH で WSL に入ったときに目立ちました）。
+
+対処は、zinit 側のダンプを `ZINIT[ZCOMPDUMP_PATH]`（zinit の設定項目）で `${ZDOTDIR:-$HOME}/.zcompdump-zinit` に
+分けることです。`compinit` は 2 回走りますが、補完ファイルの構成が変わらない通常のログインでは、どちらも
+キャッシュを読むだけになります（初回や補完を足したときは作り直します）。mise の動きは変えません。
+一時対処の間は、機ごとに設定した zinit のダンプの場所もこの値で上書きします。
+`run_onchange_after_020_zinit_completions.sh` は、同じ `ZDOTDIR` で実行すれば両方のダンプを消します。
+
+- 出典（2027-01-02 取得）: [jdx/mise#18253](https://github.com/jdx/mise/pull/18253)（2027-01-02 マージ。`mise activate` の補完登録を
+  明示指定だけにする）。同日の最新リリース v2027.1.1 には含まれない。
+  [zinit の README](https://github.com/zdharma-continuum/zinit#customizing-paths) の `ZINIT[ZCOMPDUMP_PATH]`
+- 実測（2027-01-02、WSL2、mise 2026.12.15。擬似端末で対話ログインした中央値。対処は一時の `ZDOTDIR` で再現）:
+
+  | 項目 | 対処前 | 対処後 |
+  | --- | --- | --- |
+  | 最初のプロンプト | 707 ms | 313 ms |
+  | プロンプトの 0.1 s 後に打った 1 文字が出るまで | 431 ms | 38 ms |
+  | ダンプが作り直されたログイン | 14/14 回 | 0/14 回 |
+
+  最初の precmd 後の補完の登録（2026 件）と mise のツール補完の関数は、対処前と一致した
+- `zsh -i -c exit` では遅延読み込みが走らないので、この遅さは測れません（同じ機で約 0.2 s でした）
+- 選ばなかった案
+  - mise の読み込み前に何もしない `compdef` と空の `_comps` を置く: 49 ms 速い（264 ms）が、mise が空の退避値を
+    保持して、後の解除処理が本物の補完を消しうる。zinit の遅延読み込みが動かない場合に仮の定義が残る
+  - `experimental = false`: mise 全体の設定を変える
+  - 上流のリリースを待つ: それまで遅いまま
+- **撤去**: #18253 を含む版へ mise を上げたあと、次を消して対話ログインを 2 回行い、2 回目で
+  `~/.zcompdump` の更新時刻が変わらないことを確かめる。各機に残る `.zcompdump-zinit` は消してよい
+  - `home/dot_zshrc.tmpl` の `TEMP-REMOVE` の行と `ZINIT` の 2 行
+  - `test/test_shell_startup.py` の `test_zshrc_gives_zinit_a_compdump_apart_from_mise`
+  - `shell.md` の「zsh の起動時間」の該当の項
   - この小節と一覧の行
 
 ## tree-sitter-bash の == による改行の飲み込み
