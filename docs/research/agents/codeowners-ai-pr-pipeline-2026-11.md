@@ -33,6 +33,7 @@
 | Case C（保護パス純粋削除） | #40 | `docs/exp-codeowners/protected/file.txt` 削除のみ | `policy` 通過後も `mergeable_state: blocked`（`@applejxd` へレビュー要求）。App からの直接マージは HTTP 405（`Waiting on code owner review from applejxd.`）で拒否 | 合格 |
 
 - **観測上の注意**: `required_approving_review_count: 0` の場合、GraphQL の `pullRequest.reviewDecision` は保護パス PR でも `null` を返した（一次資料の報告どおり）。外部スクリプトで `reviewDecision` をゲート判定に使ってはならない（実マージ判定の Ruleset 側は確実にブロックする）。
+- **追記（2027-01-01）**: `tachy status` がこの値だけを読んでいたため、[PR #229](https://github.com/applejxd/dotfiles/pull/229) の承認待ちを `READY_TO_MERGE` と案内した。新しい HEAD への push 後の timeline には、取り下げ後のレビュー再依頼が無い。現在は `mergeStateStatus` と最新レビューも読む（[判定表](../../../home/dot_agents/skills/ai-pr-pipeline/references/cli-and-ops.md#機械判定用-json)）。同じ事象の外部報告: [atlantis#7321](https://github.com/runatlantis/atlantis/issues/7321)、[hive#12953](https://github.com/hivecommons/hive/issues/12953)。
 - **未実測（GitHub 側）**: Approve 後の追加コミットによる `dismiss_stale_reviews_on_push` の実測は GitHub では省略し、一次公式ドキュメントと Gitea 実機側で確認した。
 
 ## 3. Gitea v28.4.0 実機実測（Docker 一時コンテナ）

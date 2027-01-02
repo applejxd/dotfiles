@@ -1545,7 +1545,9 @@ def test_status_json_strict_verifies_required_checks_and_review(
     forge.pr["auto_merge"] = {"merge_method": "squash"} if auto_merge else None
     forge.rules[1]["parameters"]["required_status_checks"] = [{"context": "ci", "integration_id": 42}]
     forge.graphql = (200, {"data": {"repository": {"pullRequest": {
-        "state": "OPEN", "headRefOid": sha, "baseRefOid": forge.branch_shas["develop"], "reviewDecision": decision,
+        "state": "OPEN", "headRefOid": sha, "baseRefName": "develop",
+        "baseRefOid": forge.branch_shas["develop"],
+        **observed_pr("CLEAN" if decision == "APPROVED" else "BLOCKED", decision=decision),
     }}}})
     underlying = forge.request
 
@@ -1573,6 +1575,155 @@ def test_status_json_strict_verifies_required_checks_and_review(
                                       "awaiting_approval": decision == "REVIEW_REQUIRED", "ready": reason == "AWAIT_APPROVAL"}
     [query] = forge.writes()
     assert query[:2] == ("POST", "/graphql") and query[2]["query"].startswith("query(")
+
+
+def _strict_status(tmp_path, capsys, monkeypatch, *, pr: dict[str, Any], files: dict[str, str] | None = None,
+                   check: str | None = "success", rules_code_owner: bool = True, codeowners: str = CODEOWNERS_TEXT,
+                   codeowners_errors: tuple[int, Any] = (200, {"errors": []})):
+    """status --json を、必須チェックと GraphQL の PR 観測を差し替えた偽の GitHub で実行する。"""
+    repo = make_repo(tmp_path, files=files, codeowners=codeowners)
+    sha = head_sha(repo)
+    forge = FakeGitHub()
+    env = StrictEnv(repo, forge)
+    forge.pr = forge.make_pr("ai/x", "develop")
+    forge.pr["head"]["sha"] = sha
+    forge.pr["auto_merge"] = {"merge_method": "squash"}
+    forge.rules[0]["parameters"]["require_code_owner_review"] = rules_code_owner
+    forge.rules[1]["parameters"]["required_status_checks"] = [{"context": "ci", "integration_id": 42}]
+    reviews = pr.get("latestOpinionatedReviews", {"nodes": []})
+    for node in reviews["nodes"]:
+        node["commit"]["oid"] = node["commit"]["oid"] or sha
+    forge.graphql = (200, {"data": {"repository": {"pullRequest": {
+        "state": "OPEN", "headRefOid": sha, "baseRefName": "develop",
+        "baseRefOid": forge.branch_shas["develop"], **pr,
+    }}}})
+    underlying = forge.request
+
+    def request(method, path, body=None):
+        if path == f"{ROOT_PATH}/codeowners/errors?ref={forge.branch_shas['develop']}":
+            assert method == "GET"
+            return codeowners_errors
+        if path.startswith(f"{ROOT_PATH}/commits/{sha}/check-runs?"):
+            assert method == "GET"
+            rows = [] if check is None else [{"id": 2, "name": "ci", "app": {"id": 42}, "head_sha": sha,
+                                              "status": "completed", "conclusion": check}]
+            return 200, {"check_runs": rows, "total_count": len(rows)}
+        return underlying(method, path, body)
+
+    monkeypatch.setattr(forge, "request", request)
+    code = env.run("status", "--json", "--expect-sha", sha)
+    return code, json.loads(capsys.readouterr().out), forge
+
+
+def observed_pr(merge_state: str = "BLOCKED", *reviews: tuple[str, ...], decision: str | None = None,
+                draft: bool = False) -> dict[str, Any]:
+    """reviews は (login, state[, 旧コミットの SHA])。SHA を省くと現 HEAD へのレビュー。"""
+    return {"reviewDecision": decision, "isDraft": draft, "mergeStateStatus": merge_state, "latestOpinionatedReviews": {
+        "pageInfo": {"hasNextPage": False},
+        "nodes": [{"state": state, "author": {"login": login}, "commit": {"oid": old[0] if old else None}}
+                  for login, state, *old in reviews]}}
+
+
+def test_status_json_strict_requests_approval_when_the_zero_approval_rule_leaves_no_review_decision(
+    tmp_path, capsys, monkeypatch,
+):
+    """実例 #229: 承認数 0 + Code Owner 必須の ruleset は reviewDecision を null にし、旧承認は新 HEAD で DISMISSED。"""
+    code, result, _ = _strict_status(tmp_path, capsys, monkeypatch, files={"secure/a.txt": "x\n"},
+                                     pr=observed_pr("BLOCKED", ("owner", "DISMISSED")))
+    assert code == 0
+    assert (result["status"], result["reason_code"], result["approve_gate"]["ready"]) == (
+        "awaiting-approval", "AWAIT_APPROVAL", True), result
+
+
+PROTECTED = {"secure/a.txt": "x\n"}
+GENERAL = {"feature.txt": "x\n"}
+AWAIT = ("awaiting-approval", "AWAIT_APPROVAL", True)
+MERGE_READY = ("auto-merge-scheduled", "READY_TO_MERGE", False)
+UNVERIFIED = None  # status は失敗し、承認もマージ可も案内しない
+CHANGES = ("blocked", "REVIEW_CHANGES_REQUESTED", False)
+OLD = "e" * 40
+
+
+@pytest.mark.parametrize(("files", "pr", "options", "expected"), [
+    pytest.param(PROTECTED, observed_pr("BLOCKED"), {}, AWAIT, id="初回提出で未承認"),
+    pytest.param(PROTECTED, observed_pr("BLOCKED", ("passerby", "APPROVED")), {}, AWAIT, id="持ち主でない人の承認"),
+    pytest.param({**PROTECTED, ".github/CODEOWNERS": "# 保護なし\n"}, observed_pr("BLOCKED"), {}, AWAIT,
+                 id="作業枝で CODEOWNERS を緩めても base で判定"),
+    pytest.param(PROTECTED, observed_pr("CLEAN", ("Owner", "APPROVED")), {}, MERGE_READY, id="持ち主の承認が有効"),
+    pytest.param(GENERAL, observed_pr("CLEAN"), {}, MERGE_READY, id="一般変更"),
+    pytest.param(GENERAL, observed_pr("UNSTABLE"), {}, MERGE_READY, id="任意チェックだけ失敗"),
+    pytest.param(PROTECTED, observed_pr("BLOCKED", ("owner", "APPROVED")), {}, UNVERIFIED, id="承認済みなのに BLOCKED"),
+    pytest.param(PROTECTED, observed_pr("CLEAN"), {}, UNVERIFIED, id="未承認なのに CLEAN"),
+    pytest.param(GENERAL, observed_pr("BLOCKED"), {}, UNVERIFIED, id="一般変更が別の理由で BLOCKED"),
+    pytest.param(PROTECTED, observed_pr("BLOCKED"), {"rules_code_owner": False}, UNVERIFIED, id="ルールが承認を求めない"),
+    pytest.param(PROTECTED, observed_pr("UNKNOWN"), {}, UNVERIFIED, id="GitHub が計算中"),
+    pytest.param(PROTECTED, observed_pr("DIRTY"), {}, UNVERIFIED, id="競合"),
+    pytest.param(PROTECTED, observed_pr("BEHIND", decision="REVIEW_REQUIRED"), {}, UNVERIFIED, id="base 遅れ"),
+    pytest.param(PROTECTED, observed_pr("BLOCKED", draft=True), {}, UNVERIFIED, id="Draft"),
+    pytest.param(PROTECTED, observed_pr("BLOCKED", decision="APPROVED"), {}, UNVERIFIED, id="APPROVED なのに BLOCKED"),
+    pytest.param(PROTECTED, observed_pr("UNKNOWN", decision="REVIEW_REQUIRED"), {}, UNVERIFIED, id="REVIEW_REQUIRED だが計算中"),
+    pytest.param(PROTECTED, observed_pr("CLEAN", decision="REVIEW_REQUIRED"), {}, UNVERIFIED, id="REVIEW_REQUIRED だが CLEAN"),
+    pytest.param(PROTECTED, observed_pr("BLOCKED", ("owner", "CHANGES_REQUESTED")), {}, CHANGES,
+                 id="判定が空でも変更要求があれば停止"),
+    pytest.param(PROTECTED, observed_pr("CLEAN", ("owner", "APPROVED", OLD)), {}, UNVERIFIED, id="旧 HEAD の承認で CLEAN"),
+    pytest.param(PROTECTED, observed_pr("BLOCKED", ("owner", "APPROVED", OLD)), {}, UNVERIFIED, id="旧 HEAD の承認で BLOCKED"),
+    pytest.param(PROTECTED, observed_pr("CLEAN", ("owner", "APPROVED", OLD), ("passerby", "APPROVED")),
+                 {"codeowners": "/secure/ @owner @org/team\n"}, UNVERIFIED, id="team を含む持ち主で照合できない承認"),
+    pytest.param(PROTECTED, {**observed_pr(), "baseRefName": "other"}, {}, UNVERIFIED, id="問い合わせ中に宛先が変更"),
+    pytest.param(PROTECTED, {**observed_pr(), "latestOpinionatedReviews": {"pageInfo": {"hasNextPage": False}, "nodes": {}}},
+                 {}, UNVERIFIED, id="レビュー一覧がリストでない"),
+    pytest.param(PROTECTED, observed_pr("BLOCKED", ("owner", "SOMETHING_NEW")), {}, UNVERIFIED, id="未知のレビュー状態"),
+    pytest.param(PROTECTED, observed_pr("BLOCKED", (None, "APPROVED")), {}, UNVERIFIED, id="author の中が null"),
+    pytest.param(PROTECTED, observed_pr("BLOCKED"), {"codeowners_errors": (200, {"errors": [{"kind": "Unknown owner"}]})},
+                 UNVERIFIED, id="GitHub が CODEOWNERS の誤りを報告"),
+    pytest.param(PROTECTED, observed_pr("BLOCKED"), {"codeowners_errors": (404, {"message": "Not Found"})},
+                 UNVERIFIED, id="CODEOWNERS の検証を読めない"),
+    pytest.param(PROTECTED, {"reviewDecision": None}, {}, UNVERIFIED, id="応答の項目欠落"),
+    pytest.param(PROTECTED, {**observed_pr(), "latestOpinionatedReviews": {"pageInfo": {"hasNextPage": True}, "nodes": []}},
+                 {}, UNVERIFIED, id="レビューが 1 ページに収まらない"),
+    pytest.param(PROTECTED, {**observed_pr(), "headRefOid": "f" * 40}, {}, UNVERIFIED, id="問い合わせ中に head が移動"),
+])
+def test_status_json_strict_zero_approval_code_owner_rule(tmp_path, capsys, monkeypatch, files, pr, options, expected):
+    code, result, forge = _strict_status(tmp_path, capsys, monkeypatch, files=files, pr=pr, **options)
+    if expected is UNVERIFIED:
+        assert (code, result["status"], result["reason_code"]) == (1, "error", "ERROR"), result
+        assert "approve_gate" not in result
+    else:
+        assert code == 0, result
+        assert (result["status"], result["reason_code"], result["approve_gate"]["ready"]) == expected, result
+    assert [c[:2] for c in forge.writes()] == [("POST", "/graphql")]  # 問い合わせ 1 回だけで、書き込みはしない
+    assert sum("/rules/branches/" in c[1] for c in forge.calls) == 1  # CI と承認の判定は同じルール応答
+
+
+@pytest.mark.parametrize(("check", "reason"), [("failure", "CODE_FAILED"), (None, "CI_PENDING")])
+def test_status_json_strict_reports_ci_before_approval(tmp_path, capsys, monkeypatch, check, reason):
+    """CI が緑でない間は、Draft や計算中の mergeStateStatus があっても CI の状態を返す。"""
+    code, result, _ = _strict_status(tmp_path, capsys, monkeypatch, files=PROTECTED, check=check,
+                                     pr=observed_pr("UNKNOWN", draft=True))
+    assert code == 0 and result["reason_code"] == reason and result["approve_gate"]["ready"] is False, result
+
+
+@pytest.mark.parametrize(("check", "decision", "reason"), [
+    ("failure", None, "CODE_FAILED"), ("success", "REVIEW_REQUIRED", "AWAIT_APPROVAL"),
+])
+def test_status_json_strict_ignores_the_review_list_when_it_is_not_evidence(
+    tmp_path, capsys, monkeypatch, check, decision, reason,
+):
+    pr = {**observed_pr(decision=decision), "latestOpinionatedReviews": {"pageInfo": {"hasNextPage": True}, "nodes": []}}
+    code, result, _ = _strict_status(tmp_path, capsys, monkeypatch, files=PROTECTED, check=check, pr=pr)
+    assert code == 0 and result["reason_code"] == reason, result
+
+
+@pytest.mark.parametrize("failure", ["graphql", "rules", "codeowners"])
+def test_status_json_strict_stops_when_approval_evidence_is_unreadable(tmp_path, capsys, monkeypatch, failure):
+    if failure == "graphql":
+        pr, options = {**observed_pr(), "mergeStateStatus": None}, {}
+    elif failure == "rules":
+        pr, options = observed_pr(), {"rules_code_owner": None}
+    else:
+        pr, options = observed_pr(), {"codeowners": "!unsupported @owner\n"}
+    code, result, _ = _strict_status(tmp_path, capsys, monkeypatch, files=PROTECTED, pr=pr, **options)
+    assert (code, result["status"]) == (1, "error") and "approve_gate" not in result, result
 
 
 def test_status_without_pr(tmp_path, capsys):

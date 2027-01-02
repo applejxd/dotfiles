@@ -19,7 +19,7 @@
 | コマンド | 主な追加フィールド | 終了コードの読み方 |
 | --- | --- | --- |
 | `pr --json` | `preflight`、提出後の `pr_url`・`head_sha` | 提出・検問・待機の結果 |
-| `status --json` | `approve_gate`、対象 PR、照合 SHA、消費回数 | `0` は観測成功。次の手は JSON で読む |
+| `status --json` | `approve_gate`、対象 PR、照合 SHA、消費回数 | `0` は観測成功。次の手は JSON で読む。`1` は観測失敗・検証未確定 |
 | `cleanup --json` | `events` | `0` は完了・見送り、`1` は失敗 |
 
 `status --json --expect-sha <SHA>` には `pr --json` の提出・検証済み `head_sha` を渡す。
@@ -30,6 +30,20 @@
 この結果は観測時点のもので、マージを実行したり予約したりしない。
 
 `strict` は GitHub の実効 Ruleset の必須ステータスチェックと GitHub のレビュー判定を読む。必要なチェックが未到着なら緑にしない。
+
+承認数 0 + Code Owner 必須の Ruleset では、承認待ちでも `reviewDecision` が空になる。CI が緑のときは次の組で判定する。
+
+| GitHub の `mergeStateStatus` | 承認側の根拠 | 結果 |
+| --- | --- | --- |
+| `BLOCKED` | `REVIEW_REQUIRED`、または判定が空で未承認の保護パスがある | `AWAIT_APPROVAL` |
+| `CLEAN` / `UNSTABLE` / `HAS_HOOKS` | `APPROVED`、または判定が空で保護パスがすべて現 HEAD で承認済み（保護パスなしを含む） | `READY_TO_MERGE` |
+| 問わない | `CHANGES_REQUESTED`（判定が空でも最新レビューに変更要求がある場合を含む） | `REVIEW_CHANGES_REQUESTED` |
+| 上記以外 | 食い違い・計算中・競合・照合できない承認（旧 HEAD、team・メールの持ち主） | 検証未確定 |
+
+保護パスは、実効ルールが Code Owner の承認を求めるときの、信頼済み base の CODEOWNERS で持ち主のいる変更パス。
+取り下げられた承認は数えない。承認を依頼する前に GitHub の `codeowners/errors` が空であることも確かめる。
+Draft も含め、検証未確定は終了コード `1`（`status: "error"`、`approve_gate` なし）になる。承認は依頼せず、少し待って再実行し、続くなら PR のマージ欄を確認して理由を引き継ぐ。
+
 他のティアは対象 SHA の workflow run を観測する。
 GitHub API のフィールドは [PullRequest](https://docs.github.com/en/graphql/reference/pulls) と [チェックランの取得](https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference) を参照（2026-12-30 確認）。
 
