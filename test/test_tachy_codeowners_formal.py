@@ -18,10 +18,8 @@ import pytest
 
 SKILLS = Path(__file__).resolve().parents[1] / "home/dot_agents/skills"
 sys.path.insert(0, str(SKILLS / "ai-pr-pipeline/scripts"))
-sys.path.insert(0, str(SKILLS / "formal-verify/scripts"))
 from tachy import codeowners, config, pipeline  # noqa: E402
 from tachy.common import FlowError  # noqa: E402
-from verify_gate import audit_callable  # noqa: E402
 
 
 def _strings(alphabet, depth):
@@ -83,8 +81,18 @@ def _check_globs(compile_glob):
     )
     for pattern, path, expected in cases:
         assert _oracle(pattern, path) is expected, (pattern, path)
-        assert bool(compile_glob(pattern, 0).match(path)) is expected, (pattern, path)
-        assert compile_glob(pattern, re.IGNORECASE).match(path.upper()) is not None or not expected
+        assert bool(compile_glob(pattern, 0).match(path)) is expected, (
+            "照合の不一致",
+            pattern,
+            path,
+        )
+        assert (
+            compile_glob(pattern, re.IGNORECASE).match(path.upper()) is not None or not expected
+        ), (
+            "大小文字折り畳みの不一致",
+            pattern,
+            path,
+        )
 
     pats = tuple(p for p in _strings("ab/.*?", 4) if p.strip("/"))
     paths = tuple(
@@ -110,20 +118,28 @@ def _check_globs(compile_glob):
 
 
 def test_formal_codeowners_globs():
-    report = audit_callable(
-        _check_globs,
-        codeowners._compile,
-        {
-            "単一 star が階層を越える": lambda p, flags: codeowners._compile(
-                p.replace("/*", "/**"), flags
-            ),
-            "根への固定を外す": lambda p, flags: codeowners._compile(p.lstrip("/"), flags),
-            "大小文字を折り畳まない": lambda p, _flags: codeowners._compile(p, 0),
-        },
-        witness_fn=lambda compile_glob: bool(compile_glob("a/**/b", 0).match("a/b")),
-    )
-    assert report["ok"], report
-    assert len(report["killed_mutants"]) == 3
+    assert codeowners._compile("a/**/b", 0).match("a/b")
+    _check_globs(codeowners._compile)
+    # 壊した版ごとに、破れるはずの照合 (見出しと代表例) を対にする。
+    mutants = {
+        "単一 star が階層を越える": (
+            r"照合の不一致', 'a/\*', 'a/b/a'",
+            lambda p, flags: codeowners._compile(p.replace("/*", "/**"), flags),
+        ),
+        "根への固定を外す": (
+            r"照合の不一致', '/a', 'b/a'",
+            lambda p, flags: codeowners._compile(p.lstrip("/"), flags),
+        ),
+        "大小文字を折り畳まない": (
+            r"大小文字折り畳みの不一致', 'a/\*\*/b', 'a/b'",
+            lambda p, _flags: codeowners._compile(p, 0),
+        ),
+    }
+    assert len(mutants) == 3
+    for name, (violation, mutant) in mutants.items():
+        with pytest.raises(AssertionError, match=violation):
+            _check_globs(mutant)
+            pytest.fail(f"壊した版が検査を通過した: {name}")
 
 
 def test_formal_codeowners_last_match():
@@ -177,12 +193,19 @@ def _check_classification(classify):
                 path for path in sorted(set(paths) - set(protected)) if last(path, folded=True)
             )
             observed = classify("\n".join(lines), (*paths, paths[0]))
-            assert (observed.protected, observed.case_evasion) == (protected, evasion), (
+            assert observed.protected == protected, (
+                "保護対象の不一致",
+                observed.protected,
+                protected,
                 selected,
                 comments,
-                observed,
-                protected,
+            )
+            assert observed.case_evasion == evasion, (
+                "すり抜け候補の不一致",
+                observed.case_evasion,
                 evasion,
+                selected,
+                comments,
             )
             if protected:
                 reached.add("protected")
@@ -198,22 +221,30 @@ def _classify(text, paths):
 
 
 def test_formal_codeowners_classification_and_canary():
-    report = audit_callable(
-        _check_classification,
-        _classify,
-        {
-            "すり抜け候補を捨てる": lambda text, paths: replace(
-                _classify(text, paths), case_evasion=()
-            ),
-            "所有者なしを無視する": lambda text, paths: codeowners.classify(
+    assert _classify("/a/b @base # @comment", ("A/b",)).case_evasion == ("A/b",)
+    _check_classification(_classify)
+    mutants = {
+        "すり抜け候補を捨てる": (
+            r"すり抜け候補の不一致', \(\), \(",
+            lambda text, paths: replace(_classify(text, paths), case_evasion=()),
+        ),
+        "所有者なしを無視する": (
+            "保護対象の不一致",
+            lambda text, paths: codeowners.classify(
                 [rule for rule in codeowners.parse_codeowners(text) if rule.owners],
                 paths,
             ),
-        },
-        witness_fn=lambda impl: impl("/a/b @base # @comment", ("A/b",)).case_evasion == ("A/b",),
-    )
-    assert report["ok"], report
-    assert len(report["killed_mutants"]) == 2
+        ),
+    }
+    assert len(mutants) == 2
+    # 壊した向きを代表入力で固定する（検出の取りこぼしと、所有者なしの行を無視した過剰な保護）。
+    assert mutants["すり抜け候補を捨てる"][1]("/a/b @base", ("A/b",)).case_evasion == ()
+    assert _classify("a/ @base\n/a/b", ("a/b",)).protected == ()
+    assert mutants["所有者なしを無視する"][1]("a/ @base\n/a/b", ("a/b",)).protected == ("a/b",)
+    for name, (violation, mutant) in mutants.items():
+        with pytest.raises(AssertionError, match=violation):
+            _check_classification(mutant)
+            pytest.fail(f"壊した版が検査を通過した: {name}")
 
 
 @pytest.mark.parametrize("invalid", ("!a", "a[b", "a]b", r"a\b", r"\#a", "/"))
@@ -281,7 +312,7 @@ def _check_config(implementations):
         except FlowError:
             continue
         accepted.add(row)
-    assert accepted == VALID, {"誤受理": accepted - VALID, "誤拒否": VALID - accepted}
+    assert accepted == VALID, ("設定の受理の不一致", accepted - VALID, VALID - accepted)
     assert len(ROWS) == 36 and len(VALID) == 11
 
     configs = tuple(map(_cfg, ROWS))
@@ -308,10 +339,11 @@ def _check_config(implementations):
             expected = {field for field in required if required[field] - retained[field]}
             reasons = weakening(current, base)
             assert len(reasons) == len(expected), (
-                base,
-                current,
+                "非弱体化の違反数の不一致",
                 expected,
                 reasons,
+                base,
+                current,
             )
             if not reasons:
                 ge[base].add(current)
@@ -322,21 +354,25 @@ def _check_config(implementations):
 
 
 def test_formal_tachy_config():
-    report = audit_callable(
-        _check_config,
-        (config.check_invariants, pipeline.weakening),
-        {
-            "無効な行もすべて許す": (lambda *_args: None, pipeline.weakening),
-            "peer が外れても検出しない": (
+    assert pipeline.weakening(_cfg(ROWS[0]), _cfg(("strict", "codeowners", "github-app", False)))
+    _check_config((config.check_invariants, pipeline.weakening))
+    mutants = {
+        "無効な行もすべて許す": (
+            r"設定の受理の不一致', \{.*, set\(\)\)",  # 誤受理だけで、誤拒否は無い
+            (lambda *_args: None, pipeline.weakening),
+        ),
+        "peer が外れても検出しない": (
+            r"非弱体化の違反数の不一致', \{'require_peer_review'\}, \[\]",
+            (
                 config.check_invariants,
                 lambda current, base: pipeline.weakening(
                     replace(current, require_peer_review=base.require_peer_review), base
                 ),
             ),
-        },
-        witness_fn=lambda impl: bool(
-            impl[1](_cfg(ROWS[0]), _cfg(("strict", "codeowners", "github-app", False)))
         ),
-    )
-    assert report["ok"], report
-    assert len(report["killed_mutants"]) == 2
+    }
+    assert len(mutants) == 2
+    for name, (violation, mutant) in mutants.items():
+        with pytest.raises(AssertionError, match=violation):
+            _check_config(mutant)
+            pytest.fail(f"壊した版が検査を通過した: {name}")

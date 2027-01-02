@@ -1,4 +1,4 @@
-"""PR ライフサイクルの有界全探索（T2 × F2）と変異 Canary 監査。
+"""PR ライフサイクルの有界全探索（T2 × F2）と、壊した版を検出することの確認。
 
 保証済み範囲は、列挙した forge 応答の同値類と SHA の比較、実 wait / land / cleanup への接続。
 任意 JSON、ネットワーク、同時 push やローカル ref 更新との競合はこのモデルの範囲外。
@@ -15,12 +15,10 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / "home" / "dot_agents" / "skills"
 sys.path.insert(0, str(SKILLS / "ai-pr-pipeline" / "scripts"))
-sys.path.insert(0, str(SKILLS / "formal-verify" / "scripts"))
 from tachy import pipeline, tidy  # noqa: E402
 from tachy.common import FlowError  # noqa: E402
 from tachy.forge import ForgeClient, evaluate_merged_sha, evaluate_pr_target  # noqa: E402
 from tachy.preflight import run_preflight  # noqa: E402
-from verify_gate import audit_callable  # noqa: E402
 
 BASE, HEAD, REPO = "main", "ai/x", "owner/repo"
 LIFECYCLE = {
@@ -119,8 +117,10 @@ def _target_witness(impl) -> bool:
     )
 
 
-def test_formal_pr_target_exhaustive_and_canary_audit():
-    report = audit_callable(_assert_target, _target, {
+def test_formal_pr_target_exhaustive_and_canaries():
+    assert _target_witness(_target)
+    _assert_target(_target)
+    mutants = {
         "未知の目的を許す": lambda c: _target(replace(c, purpose="read") if c.purpose == "invalid" else c),
         "番号不一致を許す": lambda c: _target(replace(c, pinned=False)),
         "True を PR #1 とみなす": lambda c: _target(replace(c, number="match") if c.number == "bool" else c),
@@ -134,9 +134,35 @@ def test_formal_pr_target_exhaustive_and_canary_audit():
         "別 PR の ref を許す": lambda c: _target(replace(c, ref="own-pull") if c.ref == "other-pull" else c),
         "番号未指定時に不正番号で専用 ref を許す": lambda c: _target(
             replace(c, number="match") if not c.pinned and c.ref == "own-pull" else c),
-    }, witness_fn=_target_witness)
-    assert report["ok"], report
-    assert len(report["killed_mutants"]) == 11, report
+    }
+    # 壊した版ごとに、決定表では拒否する代表入力と、その拒否理由。壊した版はそこで受理（None）する。
+    ordinary = TargetCase("gitea", "write", "open", "expected", "match", True, "match", "match")
+    terminal = replace(ordinary, purpose="read", lifecycle="closed", ref="own-pull")
+    accepted = {
+        "未知の目的を許す": (replace(ordinary, purpose="invalid"), "purpose"),
+        "番号不一致を許す": (replace(ordinary, number="mismatch"), "number"),
+        "True を PR #1 とみなす": (replace(ordinary, number="bool"), "number"),
+        "宛先不一致を許す": (replace(ordinary, base="wrong"), "base"),
+        "repo 不一致を許す": (replace(ordinary, repo="wrong"), "repo"),
+        "書込でも PR 専用 ref を許す": (replace(terminal, purpose="write"), "head"),
+        "GitHub でも PR 専用 ref を許す": (replace(terminal, forge="github"), "head"),
+        "未終了でも PR 専用 ref を許す": (replace(terminal, lifecycle="open"), "head"),
+        "truthy な merged を終了とみなす": (replace(terminal, lifecycle="open-int"), "head"),
+        "別 PR の ref を許す": (replace(terminal, ref="other-pull"), "head"),
+        "番号未指定時に不正番号で専用 ref を許す": (replace(terminal, number="missing", pinned=False), "head"),
+    }
+    assert len(mutants) == 11 and accepted.keys() == mutants.keys()
+    # 例外は検出と数えず、そのまま失敗させる。
+    for name, (case, reason) in accepted.items():
+        assert _target_oracle(case) == reason, (name, case)
+        assert mutants[name](case) is None, f"壊した版が検査を通過した: {name}"
+    # 狭い壊し方は、より広い壊し方の代表入力は拒否し続ける（別の壊し方との取り違えを防ぐ）。
+    for narrow, broad in (
+        ("True を PR #1 とみなす", "番号不一致を許す"),
+        ("truthy な merged を終了とみなす", "未終了でも PR 専用 ref を許す"),
+    ):
+        case, reason = accepted[broad]
+        assert mutants[narrow](case) == reason, (narrow, broad)
 
 
 SHA1, SHA2 = "a" * 40, "a" * 39 + "b"
@@ -169,10 +195,14 @@ def _observe_sha(expected, merged, actual):
         lambda: pipeline.land_client(ctx, SimpleNamespace(wait=1, interval=1), 1, HEAD, BASE, expect_sha=expected),
     ):
         try:
-            observed.append(action() == pipeline.EXIT_OK)
+            code = action()
         except FlowError as exc:
             assert "push した先端" in str(exc), exc
             observed.append(False)
+        else:
+            # 完了以外に許すのは「マージされずクローズ」だけ。タイムアウトなどは観測に丸めない。
+            assert code in (pipeline.EXIT_OK, pipeline.EXIT_CI_FAILED), (code, expected, merged, actual)
+            observed.append(code == pipeline.EXIT_OK)
 
     deleted = []
 
@@ -187,38 +217,71 @@ def _observe_sha(expected, merged, actual):
     return (*observed, bool(deleted))
 
 
-def test_formal_merged_sha_exhaustive_and_canary_audit(monkeypatch):
-    def observe(impl, *case):
-        with monkeypatch.context() as m:
-            m.setattr(pipeline, "evaluate_merged_sha", impl)
-            m.setattr(tidy, "evaluate_merged_sha", impl)
-            return _observe_sha(*case)
+# 既知 SHA の完了確定・削除は対角線だけ。
+PINNED_MATCHES = {(SHA1, SHA1), (SHA2, SHA2)}
+SHA_MUTANTS = {
+    "欠落 SHA を許す": lambda expected, actual: bool(expected) and (not actual or expected == actual),
+    "短縮 SHA の一致で許す": lambda expected, actual: bool(expected and actual) and expected[:8] == actual[:8],
+    "空の SHA 同士も一致とみなす": lambda expected, actual: expected == actual,
+}
+# 壊した版ごとに、誤って一致とみなすはずの (固定 SHA, PR の SHA)。
+SHA_WRONG_MATCHES = {
+    "欠落 SHA を許す": {(SHA1, None), (SHA1, ""), (SHA2, None), (SHA2, "")},
+    "短縮 SHA の一致で許す": {(SHA1, SHA2), (SHA2, SHA1)},
+    "空の SHA 同士も一致とみなす": {("", "")},
+}
 
-    def spec(impl):
-        assert len(SHA_CASES) == 48  # True と整数 1 を含むため set 化しない。
-        # 既知 SHA の完了確定・削除は対角線だけ。未固定時の完了観測は可、削除は不可。
-        pinned_matches = {(SHA1, SHA1), (SHA2, SHA2)}
-        for expected, merged, actual in SHA_CASES:
-            pair = (expected, actual)
-            assert impl(*pair) == (pair in pinned_matches), ("I6: SHA 照合", pair)
-            matches = merged is True and pair in pinned_matches
-            completed = matches or (merged is True and expected == "")
-            actual_result = observe(impl, expected, merged, actual)
-            assert actual_result == (completed, completed, matches), ("I6: 完了・削除", expected, merged, actual, actual_result)
 
-    def witness(impl):
-        return (observe(impl, SHA1, True, SHA1) == (True, True, True)
-                and observe(impl, SHA1, False, SHA1) == (False, False, False)
-                and observe(impl, SHA1, True, None) == (False, False, False)
-                and observe(impl, "", True, None) == (True, True, False))
+def test_formal_merged_sha_core_exhaustive_and_canaries():
+    pairs = tuple(product(("", SHA1, SHA2), (None, "", SHA1, SHA2)))
+    assert len(pairs) == 12
+    for pair in pairs:
+        assert evaluate_merged_sha(*pair) == (pair in PINNED_MATCHES), ("I6: SHA 照合", pair)
+    assert len(SHA_MUTANTS) == 3 and SHA_WRONG_MATCHES.keys() == SHA_MUTANTS.keys()
+    for name, mutant in SHA_MUTANTS.items():
+        # 正しい一致は保ったまま、対象の組だけを誤って受理する。
+        for pair in pairs:
+            assert mutant(*pair) == (pair in PINNED_MATCHES | SHA_WRONG_MATCHES[name]), (name, pair)
 
-    report = audit_callable(spec, evaluate_merged_sha, {
-        "欠落 SHA を許す": lambda expected, actual: bool(expected) and (not actual or expected == actual),
-        "短縮 SHA の一致で許す": lambda expected, actual: bool(expected and actual) and expected[:8] == actual[:8],
-        "空の SHA 同士も一致とみなす": lambda expected, actual: expected == actual,
-    }, witness_fn=witness)
-    assert report["ok"], report
-    assert len(report["killed_mutants"]) == 3, report
+
+def _expected_sha_observation(expected, merged, actual):
+    """(wait の完了, land の完了, cleanup の削除)。未固定時の完了観測は可、削除は不可。"""
+    matches = merged is True and (expected, actual) in PINNED_MATCHES
+    completed = matches or (merged is True and expected == "")
+    return completed, completed, matches
+
+
+def test_formal_merged_sha_wiring_and_canaries(monkeypatch):
+    assert len(SHA_CASES) == 48  # True と整数 1 を含むため set 化しない。
+    reached = set()
+    for case in SHA_CASES:
+        actual_result = _observe_sha(*case)
+        assert actual_result == _expected_sha_observation(*case), ("I6: 完了・削除", case, actual_result)
+        reached.add(actual_result)
+    assert reached == {(True, True, True), (False, False, False), (True, True, False)}
+    assert _observe_sha(SHA1, True, SHA1) == (True, True, True)
+    assert _observe_sha(SHA1, False, SHA1) == (False, False, False)
+    assert _observe_sha(SHA1, True, None) == (False, False, False)
+    assert _observe_sha("", True, None) == (True, True, False)
+
+    # pipeline と tidy の名前束縛を別々に壊す。対象の組では、その経路の観測（0・1 は完了、2 は削除）だけが
+    # 誤って成立し、ほかの入力の観測は変わらないことを見る。
+    # 空の SHA 同士の変異は配線では観測できない（pipeline は未固定なら照合を呼ばず、tidy.local_branches は
+    # 空の SHA の枝を列挙しない）。未固定の枝を削除しないのは枝列挙側の契約で、空同士の拒否は核の検査で固定する。
+    for name in ("欠落 SHA を許す", "短縮 SHA の一致で許す"):
+        for module, targeted in ((pipeline, (True, True, False)), (tidy, (False, False, True))):
+            with monkeypatch.context() as m:
+                m.setattr(module, "evaluate_merged_sha", SHA_MUTANTS[name])
+                wrongly_accepted = 0
+                for case in SHA_CASES:
+                    expected, merged, actual = case
+                    want = _expected_sha_observation(*case)
+                    if merged is True and (expected, actual) in SHA_WRONG_MATCHES[name]:
+                        assert want == (False, False, False), (name, case)
+                        want = targeted
+                        wrongly_accepted += 1
+                    assert _observe_sha(*case) == want, (name, module.__name__, case)
+            assert wrongly_accepted == len(SHA_WRONG_MATCHES[name]), (name, module.__name__)
 
 
 def test_formal_preflight_stop_priority_and_workflow_resume():
