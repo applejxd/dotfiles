@@ -276,6 +276,8 @@ def test_pi_sandbox_runner_is_linux_only(tmp_path, os_name, ignored):
         ".config/pi-sandbox/**",
         ".pi/agent/local-packages/pi-sandbox-toggle",
         ".pi/agent/local-packages/pi-sandbox-toggle/**",
+        ".pi/agent/local-packages/pib-bridge",
+        ".pi/agent/local-packages/pib-bridge/**",
     )
     for target in targets:
         assert (target in rendered) is ignored, target

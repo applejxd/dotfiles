@@ -279,7 +279,15 @@ RULES: tuple[Rule, ...] = (
             "home/dot_config/pi-sandbox/**",
             "home/dot_pi/agent/local-packages/pi-sandbox-toggle/**",
         ),
-        ("test_pi_sandbox_runner", "test_pi_sandbox_toggle", "test_pib_handoff", "test_tachy_flow_model_formal"),
+        ("test_pi_sandbox_runner", "test_pi_sandbox_toggle", "test_pib_handoff", "test_tachy_flow_model_formal", "test_pib_bridge"),
+    ),
+    Rule(
+        "pib-bridge (サンドボックス PoC)",
+        (
+            "home/dot_pi/agent/local-packages/pib-bridge/**",
+            "scripts/pib_poc/**",
+        ),
+        ("test_pib_bridge",),
     ),
     Rule(
         "t3-usage-status",
