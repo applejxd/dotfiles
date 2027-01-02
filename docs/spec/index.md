@@ -48,7 +48,7 @@
 | [スキルの frontmatter の方針](skill-frontmatter.md) | `allowed-tools`、`context: fork`、手動起動、Orca 除外、委譲の型 |
 | [imozuru（調べものスキル）](imozuru.md) | 原文保存型リサーチスキルの配布・書き込み制限・接続固定・上流パッチ管理 |
 | [experiment-runner（離席中モードの設計・実測）](away-shift.md) | 離席中に専用 worktree の子へ検証を反復させる運用設計・実測リハーサル・制約 |
-| [formal-verify（形式的検証＆保証ラダー）](verification-skills.md) | 構造 3 条件による予防・反復打破ルーティング（全探索・SMT・モデル検査・コード検証・演繹証明）と空虚証明防止ゲート |
+| [formal-verify（形式的検証）](verification-skills.md) | 構造 3 条件による予防・反復打破、本番コードの直接検証、非空虚性と保証の二軸 |
 | [test-design（テスト設計と検出力監査）](test-design.md) | 回帰の検出実証・外部境界の確認・証拠に基づく剪定・高速化 |
 | [math-studio（数学・数理物理の研究・読解・検証・PDF 執筆スキル）](math-studio.md) | 推論を縛らない超薄型コア＋オンデマンド参照 4 枚（読解・長期研究・選択的 Lean 4 補助・日本語 LuaLaTeX PDF 解説） |
 | [arxiv-paper-ja（arXiv 論文を日本語 PDF に全文和訳するスキル）](arxiv-paper-ja.md) | `skill-lab` 複製スキルの取得・ライセンス抽出・PDF/TeX 検証・配布除外 |

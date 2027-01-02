@@ -28,11 +28,29 @@ def test_skill_entrypoint_has_explicit_routing_boundaries():
     use_for, except_for = description.split("で使う。", 1)
     for keyword in ("テストを設計", "回帰防止", "重複テスト", "監査", "剪定", "高速化"):
         assert keyword in use_for, keyword
-    for keyword in ("formal-verify", "review-loop", "experiment-runner", "仕様未確定", "見た目・命名"):
+    for keyword in (
+        "formal-verify",
+        "往復・冪等性",
+        "review-loop",
+        "experiment-runner",
+        "仕様未確定",
+        "見た目・命名",
+    ):
         assert keyword in except_for, keyword
 
     assert {"## 入口の 5 問", "## 2 経路", "## 4 鉄則"} <= set(body.splitlines())
-    for marker in ("formal-verify", "同種反例が 2 回以上", "Red→Green", "Canary", "残る未確認", "削除側が立証"):
+    for marker in (
+        "不正状態を消せるか",
+        "どこを直接検査するか",
+        "往復・冪等性",
+        "組合せ・操作列・境界空間",
+        "formal-verify",
+        "同種反例が 2 回以上",
+        "Red→Green",
+        "Canary",
+        "残る未確認",
+        "削除側が立証",
+    ):
         assert marker in body, marker
     assert not (SKILL / "scripts").exists()
 
@@ -100,12 +118,15 @@ def test_formal_verify_routes_ordinary_test_design_back_to_test_design():
     assert "（通常の検証設計・外部境界・テスト剪定・高速化）は `test-design` スキルを使う。" in excluded
     design = (SKILL / "references/verify-design.md").read_text(encoding="utf-8")
     assert "`formal-verify` へ渡す" in design
+    assert "道具名（PBT など）ではなく" in design
 
 
 def test_common_instructions_mention_test_design_and_evidence_boundaries():
     text = (ROOT / "home/.chezmoitemplates/agent-instructions-common.md").read_text(encoding="utf-8")
     assert "`formal-verify` スキルで網羅探索または形式検査" in text
     assert "`test-design` スキルを使う" in text
+    for marker in ("型・制約で表現できなくする", "通常の性質検査は PBT でも `test-design`"):
+        assert marker in text, marker
     for marker in ("実物確認と報告せず", "未確認境界", "無断で弱体化・skip・削除せず", "同じ故障の重複テストは避ける"):
         assert marker in text, marker
 

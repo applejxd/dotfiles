@@ -1,4 +1,7 @@
-"""formal-verify スキルと verify_gate.py (環境検知・空虚証明防止ゲート) の単体試験。"""
+"""formal-verify スキルの入口・参照と、移行期間中だけ残す verify_gate.py の単体試験。
+
+verify_gate.py の試験と旧 pstack 5 件の撤去検査は、実テストが直接検証へ移った後にまとめて撤去する。
+"""
 
 from __future__ import annotations
 
@@ -16,6 +19,11 @@ ROOT = Path(__file__).resolve().parents[2]
 SKILL_DIR = ROOT / "home" / "dot_agents" / "skills" / "formal-verify"
 SKILL_MD = SKILL_DIR / "SKILL.md"
 SCRIPT = SKILL_DIR / "scripts" / "verify_gate.py"
+REFERENCES = (
+    "routing-and-guide.md",
+    "recipes-model-and-smt.md",
+    "recipes-code-and-proof.md",
+)
 
 
 def _load_gate():
@@ -29,50 +37,124 @@ def _load_gate():
 gate = _load_gate()
 
 
-def test_skill_entrypoint_describes_routing_and_references_exist():
-    text = SKILL_MD.read_text(encoding="utf-8")
-    assert text.startswith("---\n")
-    end = text.index("\n---", 3)
-    fm = yaml.safe_load(text[4:end])
-    body = text[end + 4 :].strip()
+def _entry() -> tuple[dict, str]:
+    frontmatter, body = SKILL_MD.read_text(encoding="utf-8")[4:].split("\n---\n", 1)
+    return yaml.safe_load(frontmatter), body
 
+
+def _reference(name: str) -> str:
+    return (SKILL_DIR / "references" / name).read_text(encoding="utf-8")
+
+
+def test_skill_entrypoint_states_conditions_timing_and_exclusions():
+    fm, body = _entry()
     assert fm["name"] == "formal-verify"
     assert len(fm["description"]) <= 1024
-
-    for ref in (
-        "routing-and-guide.md",
-        "recipes-model-and-smt.md",
-        "recipes-code-and-proof.md",
+    for marker in (
+        "真偽で書ける性質",
+        "組み合わせ・順序・境界",
+        "純粋ロジックか小モデル",
+        "予防",
+        "2回以上反復",
+        "仕様未確定",
+        "定性指摘",
+        "外部環境依存",
+        "test-design",
     ):
-        assert (SKILL_DIR / "references" / ref).is_file(), ref
-        assert ref in body
-
-    for keyword in (
-        "Quint",
-        "TLA+",
-        "z3-solver",
-        "Alloy",
-        "CrossHair",
-        "Kani",
-        "CBMC",
-        "Dafny",
-        "Verus",
-        "Lean 4",
-        "Canary",
-        "assume",
-        "反例",
-        "3条件",
-        "~/.agents/skills/formal-verify/scripts/verify_gate.py probe",
-    ):
-        assert keyword in body, keyword
-
-    # description は構造条件先頭で予防・レビュー反復打破と対象外境界を明示する
-    for marker in ("真偽で書ける性質", "2回以上反復", "仕様未確定"):
         assert marker in fm["description"], marker
+    for marker in (
+        "3 条件",
+        "真偽で書ける性質",
+        "組合せ・順序・境界の探索",
+        "純粋核か小モデル",
+        "予防",
+        "2 回以上反復",
+        "仕様未確定",
+        "定性指摘",
+        "外部環境依存",
+        "単発の単純ミス",
+        "`test-design`",
+    ):
+        assert marker in body, marker
 
-    guide = (SKILL_DIR / "references" / "routing-and-guide.md").read_text(encoding="utf-8")
-    for marker in ("アンカリング防止", "効く 3 条件", "効かない 4 領域", "レビュー・デバッグ反復時の打破手順"):
-        assert marker in guide, marker
+
+def test_skill_entrypoint_requires_direct_check_nonvacuity_and_bounded_claims():
+    _, body = _entry()
+    for marker in (
+        "本番関数を直接",
+        "conformance",
+        "保証はモデルに限る",
+        "探索の上限",
+        "本番との接続",
+        "未保証の境界",
+        "回帰テストに固定",
+        "無断で導入しない",
+    ):
+        assert marker in body, marker
+
+    nonvacuity = body.split("\n## 4. 非空虚性\n", 1)[1].split("\n## ", 1)[0]
+    for marker in (
+        "同じ仕様",
+        "**到達**",
+        "本番の**合格**",
+        "**変異の検出**",
+        "検出に数えない",
+        "失敗した後に前提（`assume` など）を緩めない",
+    ):
+        assert marker in nonvacuity, marker
+
+
+def test_references_exist_and_are_linked_from_entrypoint():
+    _, body = _entry()
+    assert sorted(p.name for p in (SKILL_DIR / "references").glob("*.md")) == sorted(REFERENCES)
+    for ref in REFERENCES:
+        assert f"(references/{ref})" in body, ref
+
+
+def test_references_keep_routing_and_guarantee_boundaries():
+    for name, markers in (
+        (
+            "routing-and-guide.md",
+            (
+                "アンカリング防止",
+                "効く 3 条件",
+                "効かない 4 領域",
+                "レビュー・デバッグ反復時の打破手順",
+                "探索の幅",
+                "本番との接続",
+                "直接検証",
+                "差分検査",
+                "モデル単独",
+                "全操作列の網羅ではない",
+            ),
+        ),
+        (
+            "recipes-model-and-smt.md",
+            (
+                "本番の遷移関数",
+                "独立モデルとの差分",
+                "定義域",
+                "全操作列の網羅ではない",
+                "反例が出なくても証明ではなく",
+                "`unknown`・タイムアウトは未解決",
+            ),
+        ),
+        (
+            "recipes-code-and-proof.md",
+            ("契約の実到達", "展開上限", "前提の矛盾", "公理と未証明", "本番との接続"),
+        ),
+    ):
+        text = _reference(name)
+        for marker in markers:
+            assert marker in text, (name, marker)
+
+
+@pytest.mark.parametrize("relpath", ["SKILL.md", *(f"references/{ref}" for ref in REFERENCES)])
+def test_active_procedures_do_not_route_to_legacy_gate(relpath):
+    """旧ゲートは既存の実テストが移るまで残すだけで、現役の手順は案内しない。"""
+    text = (SKILL_DIR / relpath).read_text(encoding="utf-8")
+    for legacy in ("verify_gate", "audit_callable", "VERIFIED"):
+        assert legacy not in text, legacy
 
 
 def test_retired_pstack_prose_skills_are_removed_and_in_chezmoiremove():
