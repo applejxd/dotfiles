@@ -31,5 +31,5 @@ Antigravity（agy）は自宅機でのみ使う。ADR-0037 に従い、`xsearch`
 - **拒否時のフォールバック**: 子で過剰拒否・無回答（空応答）・content filter エラーが起きた場合は、`claude-sonnet-5.6` → `claude-sonnet-5.5` → `gpt-6.2-sol` の順に `target.model`（`github-copilot/`）を替えて委譲し直し、置き換えたことを報告する。フォールバックで実装が Sol になった場合、独立監査は別系統（`claude-sonnet-5.5` 等）へ切り替え、別系統の候補が尽きたら同系統で済ませず未監査として止める。
 - **膠着時の打破**: 同じ失敗に対する修正を 2 回試しても原因を絞る証拠が得られないとき、または Sonnet / Sol / Neon で原因を絞れない難問に限り、`providerInstanceId: "pi"`、`model: "openai-codex/gpt-6.3-astra"`、`thinking: "high"` で 1 回だけ委譲する。再現手順・否定済みの仮説・根拠を渡し、別の仮説とそれを区別できる最小の実験を求める。Astra は通常作業には使わない。
 
-独立した依頼は `delegate_task`（`mode: "async"`）で並列に出し、ポーリングせず通知で再開する。重要な変更・検査結果は親が確認する。
+重要な変更・検査結果は親が確認する。
 {{- end }}
