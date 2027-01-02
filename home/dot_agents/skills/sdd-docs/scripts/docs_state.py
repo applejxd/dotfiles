@@ -6,7 +6,8 @@
 サブコマンド:
 
     status    docs/ の状態 (absent / partial / complete) と、そのあとの差分 (前回 docs を
-              更新したコミット以降のコミット・未コミットの変更・それに言及している文書) を出す
+              更新したコミット以降のコミット・未コミットの変更・それに言及している文書) を出す。
+              absent はカテゴリ索引が 1 つも無い状態 (docs/index.md だけの場合を含む)
     scaffold  足りない索引 (docs/index.md と各カテゴリの index.md) の骨組みだけを作る。
               既存のファイルは上書きしない
 
@@ -42,7 +43,8 @@ MAX_LIST = 40  # 1 つの一覧に出す最大行数 (出力を読める量に�
 def structure(docs: Path) -> tuple[str, list[str]]:
     """(absent | partial | complete, 足りない索引の docs からの相対パス) を返す。"""
     missing = [name for name in SCAFFOLD_FILES if not (docs / name).is_file()]
-    if len(missing) == len(SCAFFOLD_FILES):
+    # docs/index.md は一般の文書サイトにもあるので、SDD の構成の有無はカテゴリ索引で判定する
+    if all(name in missing for name in SCAFFOLD_FILES if name != "index.md"):
         return "absent", missing
     return ("complete" if not missing else "partial"), missing
 
@@ -174,12 +176,12 @@ def cmd_status(args: argparse.Namespace) -> int:
     print(f"state: {state}")
     if state == "absent":
         others = [p.relative_to(docs).as_posix() for p in existing_docs(docs)]
-        print(f"{docs}/ に構成（index.md と spec / adr / research / change の索引）が無い。")
+        print(f"{docs}/ に SDD の構成（spec / adr / research / change の索引）が無い。")
         if others:
-            print("既にある .md と調査の .html（消さない・動かさない。取り込む対象）:")
+            print("既にある .md と調査の .html（消さない・動かさない。追記は合意した分だけ）:")
             for line in _capped(others):
                 print(f"  {line}")
-        print("次: scaffold で骨組みを作り、リポジトリと今の文脈から中身を書く (SKILL.md「新規に作る」)")
+        print("次: 何も作らず (scaffold も実行せず)、この状態と作る案を示して利用者に尋ねる")
         return 0
     if state == "partial":
         print("足りない索引: " + ", ".join(missing))

@@ -1,7 +1,7 @@
 # sdd-docs（探索型 SDD の文書を整える）
 
 - **正本**: `applejxd/skill-lab` の `skills/sdd-docs/`。共通の文章ガイドも正本で更新する。
-- **取り込んだ版**: skill-lab のコミット `3690d8e`（2026-11-26）の追跡ファイル（21 件。`git archive` で取得）。
+- **取り込んだ版**: skill-lab のコミット `c021c1f`（2027-01-02）の追跡ファイル（21 件。`git archive` で取得）。
 - **通常配布**: `home/dot_agents/skills/sdd-docs/` は正本の複製として扱い、直接編集しない。
 - **予備の Claude Code 版**: [既存の固定版](claude-code.md#スキルの写しcommitsdd-docs)を維持する。通常配布の同期対象にはしない。
 

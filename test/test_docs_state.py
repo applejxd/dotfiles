@@ -2,7 +2,8 @@
 
 押さえること:
 
-- 状態の判定 (absent / partial / complete)。索引が全て在るときだけ complete
+- 状態の判定 (absent / partial / complete)。索引が全て在るときだけ complete。
+  カテゴリ索引が 1 つも無ければ、`docs/index.md` が在っても absent (一般の文書サイトを SDD と見なさない)
 - `scaffold` は足りない索引だけを作り、既存を上書きしない。作った骨組みは `lint_docs.py` を通る
 - `status` は前回 docs を更新したコミット以降の差分 (コミット・未コミット・未追跡) を出し、
   docs の中の変更は含めず、変わったファイルに言及している文書を示す
@@ -71,6 +72,20 @@ def test_structure_distinguishes_absent_partial_and_complete(tmp_path):
     (docs / "adr" / "index.md").unlink()
     state, missing = ds.structure(docs)
     assert state == "partial" and missing == ["adr/index.md"]
+
+
+def test_structure_judges_sdd_by_category_indexes_not_by_the_root_index(repo, capsys):
+    docs = repo / "docs"
+    docs.mkdir()
+    (docs / "index.md").write_text("# 文書サイト\n", encoding="utf-8")
+
+    assert ds.main(["status"]) == 0
+    out = capsys.readouterr().out
+    assert "state: absent" in out and "scaffold も実行せず" in out
+
+    (docs / "adr").mkdir()
+    (docs / "adr" / "index.md").write_text("# ADR\n", encoding="utf-8")
+    assert ds.structure(docs)[0] == "partial"
 
 
 def test_scaffold_fills_in_title_and_purpose_and_passes_the_docs_lint(tmp_path):
